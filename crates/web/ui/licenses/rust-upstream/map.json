@@ -1,0 +1,440 @@
+{
+  "alloc-stdlib@0.3.0": [
+    {
+      "file": "dropbox--rust-alloc-no-stdlib--0a81fd6928ea3b33c8cd484aa4575d50ffb98012--LICENSE",
+      "url": "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"
+    }
+  ],
+  "base64-simd@0.8.0": [
+    {
+      "file": "Nugine--simd--d74c030d9dc4f3cae02146d1f497ff62726ef09a--LICENSE",
+      "url": "https://raw.githubusercontent.com/Nugine/simd/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE"
+    }
+  ],
+  "delegate@0.13.5": [
+    {
+      "file": "kobzol--rust-delegate--b129d4cbf4cc499eff7743365dcb0fe5d8d2e820--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-APACHE"
+    },
+    {
+      "file": "kobzol--rust-delegate--b129d4cbf4cc499eff7743365dcb0fe5d8d2e820--LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT"
+    }
+  ],
+  "escape-simd@0.1.0": [
+    {
+      "file": "napi-rs--escape-simd--35a19547f1241c5a9c4c13836c224db2328cef6d--LICENSE",
+      "url": "https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/LICENSE"
+    },
+    {
+      "file": "napi-rs--escape-simd--35a19547f1241c5a9c4c13836c224db2328cef6d--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/LICENSE-APACHE"
+    },
+    {
+      "file": "napi-rs--escape-simd--35a19547f1241c5a9c4c13836c224db2328cef6d--NOTICE",
+      "url": "https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/NOTICE"
+    },
+    {
+      "file": "cloudwego--sonic-rs--41ae6e8a5962da26eab34432d1412f35ea6d199e--LICENSE",
+      "url": "https://raw.githubusercontent.com/cloudwego/sonic-rs/41ae6e8a5962da26eab34432d1412f35ea6d199e/LICENSE"
+    }
+  ],
+  "gloo-timers@0.4.0": [
+    {
+      "file": "rustwasm--gloo--c8feeb18bf5dde6b7aed80c749e1aef89b34fb52--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/rustwasm/gloo/c8feeb18bf5dde6b7aed80c749e1aef89b34fb52/LICENSE-APACHE"
+    },
+    {
+      "file": "rustwasm--gloo--c8feeb18bf5dde6b7aed80c749e1aef89b34fb52--LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/rustwasm/gloo/c8feeb18bf5dde6b7aed80c749e1aef89b34fb52/LICENSE-MIT"
+    }
+  ],
+  "include_dir@0.7.4": [
+    {
+      "file": "Michael-F-Bryan--include_dir--d742c6fffce99ee89da91b934e7ce6fb2a82680c--LICENSE",
+      "url": "https://raw.githubusercontent.com/Michael-F-Bryan/include_dir/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE"
+    }
+  ],
+  "include_dir_macros@0.7.4": [
+    {
+      "file": "Michael-F-Bryan--include_dir--d742c6fffce99ee89da91b934e7ce6fb2a82680c--LICENSE",
+      "url": "https://raw.githubusercontent.com/Michael-F-Bryan/include_dir/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE"
+    }
+  ],
+  "jni-macros@0.22.4": [
+    {
+      "file": "jni-rs--jni-rs--33045a124105c939d1e2cbdcb5a39e5d868ffa03--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-APACHE"
+    },
+    {
+      "file": "jni-rs--jni-rs--33045a124105c939d1e2cbdcb5a39e5d868ffa03--LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-MIT"
+    }
+  ],
+  "jni-sys-macros@0.4.1": [
+    {
+      "file": "jni-rs--jni-sys--64d77b7a5f119d7b55b4e2c169a4668067ff59e6--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-APACHE"
+    },
+    {
+      "file": "jni-rs--jni-sys--64d77b7a5f119d7b55b4e2c169a4668067ff59e6--LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6/LICENSE-MIT"
+    }
+  ],
+  "jni@0.22.4": [
+    {
+      "file": "jni-rs--jni-rs--5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-APACHE"
+    },
+    {
+      "file": "jni-rs--jni-rs--5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7--LICENSE-MIT",
+      "url": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT"
+    }
+  ],
+  "json-escape-simd@3.1.2": [
+    {
+      "file": "napi-rs--escape-simd--35a19547f1241c5a9c4c13836c224db2328cef6d--LICENSE",
+      "url": "https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/LICENSE"
+    },
+    {
+      "file": "napi-rs--escape-simd--35a19547f1241c5a9c4c13836c224db2328cef6d--LICENSE-APACHE",
+      "url": "https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/LICENSE-APACHE"
+    },
+    {
+      "file": "napi-rs--escape-simd--35a19547f1241c5a9c4c13836c224db2328cef6d--NOTICE",
+      "url": "https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/NOTICE"
+    },
+    {
+      "file": "cloudwego--sonic-rs--41ae6e8a5962da26eab34432d1412f35ea6d199e--LICENSE",
+      "url": "https://raw.githubusercontent.com/cloudwego/sonic-rs/41ae6e8a5962da26eab34432d1412f35ea6d199e/LICENSE"
+    }
+  ],
+  "oxc-browserslist@5.0.1": [
+    {
+      "file": "oxc-project--oxc-browserslist--a9b49a18042671c91811dc1074e01b9c08331327--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc-browserslist/a9b49a18042671c91811dc1074e01b9c08331327/LICENSE"
+    }
+  ],
+  "oxc_allocator@0.153.0": [
+    {
+      "file": "SPDX--license-list-data--v3.27.0--Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+    },
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    },
+    {
+      "file": "source-notice--3b7df402160fc95c1ec4d256f720da6b75b1c5c69ad6826acfa5f096e349a42c--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_allocator/src/vec2/mod.rs"
+    },
+    {
+      "file": "source-notice--5d392ff1ac69a18c9beb41720ecbfd56f7792a1ec4321428e73757d4283f5a61--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_allocator/src/vec2/raw_vec.rs"
+    },
+    {
+      "file": "source-notice--f011a9603b6c7899f1fbd23411b2e5d20e33e459b16bef008e259763e756b66f--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_allocator/src/arena/bumpalo_alloc.rs"
+    }
+  ],
+  "oxc_ast@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_ast_macros@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_ast_visit@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_codegen@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_compat@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_data_structures@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_diagnostics@0.153.0": [
+    {
+      "file": "SPDX--license-list-data--v3.27.0--Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+    },
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    },
+    {
+      "file": "source-notice--34ceb78f3986236854a572adba9e47ff6af20bac492dd1f82e3383b7d2162f29--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_diagnostics/src/service.rs"
+    }
+  ],
+  "oxc_ecmascript@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_estree@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_index@5.0.0": [
+    {
+      "file": "oxc-project--oxc-index-vec--8e09fe324eb6df02f56e4eacdfac958930300380--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc-index-vec/8e09fe324eb6df02f56e4eacdfac958930300380/LICENSE"
+    }
+  ],
+  "oxc_parser@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_regular_expression@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_semantic@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_span@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_str@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_syntax@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_transformer@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "oxc_traverse@0.153.0": [
+    {
+      "file": "oxc-project--oxc--7f56ec9301e7327b4402c3010c87803b58b6ea30--LICENSE",
+      "url": "https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE"
+    }
+  ],
+  "pageant@0.2.3": [
+    {
+      "file": "warp-tech--russh--8a51a0dca4f6fbdcc3ce98c627254026b25b3252--LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/8a51a0dca4f6fbdcc3ce98c627254026b25b3252/LICENSE.txt"
+    }
+  ],
+  "r-efi@5.3.0": [
+    {
+      "file": "r-efi--r-efi--97b55bed1c2c91dcbf787674849f05337ff80b33--AUTHORS",
+      "url": "https://raw.githubusercontent.com/r-efi/r-efi/97b55bed1c2c91dcbf787674849f05337ff80b33/AUTHORS"
+    }
+  ],
+  "r-efi@6.0.0": [
+    {
+      "file": "r-efi--r-efi--7e1b0322d31d625f81a5656096330934f9cd835d--AUTHORS",
+      "url": "https://raw.githubusercontent.com/r-efi/r-efi/7e1b0322d31d625f81a5656096330934f9cd835d/AUTHORS"
+    }
+  ],
+  "ratatui-termina@0.1.0": [
+    {
+      "file": "ratatui--ratatui--e665c36cb14752a61cd777fbd06dbef8474f2add--LICENSE",
+      "url": "https://raw.githubusercontent.com/ratatui/ratatui/e665c36cb14752a61cd777fbd06dbef8474f2add/LICENSE"
+    }
+  ],
+  "rmcp@3.3.0": [
+    {
+      "file": "modelcontextprotocol--rust-sdk--3e636cab26c013eca5131103c03d20237f12c4df--LICENSE",
+      "url": "https://raw.githubusercontent.com/modelcontextprotocol/rust-sdk/3e636cab26c013eca5131103c03d20237f12c4df/LICENSE"
+    }
+  ],
+  "rquickjs-core@0.14.0": [
+    {
+      "file": "DelSkayn--rquickjs--d7ef5eeae702fea24c03643064de454f1c1dd4b0--LICENSE",
+      "url": "https://raw.githubusercontent.com/DelSkayn/rquickjs/d7ef5eeae702fea24c03643064de454f1c1dd4b0/LICENSE"
+    },
+    {
+      "file": "source-notice--3862413f141042f55ed2f72686d62ee02f056ccd1334b4fd6c7d9ac8ea9ad5ae--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/DelSkayn/rquickjs/d7ef5eeae702fea24c03643064de454f1c1dd4b0/core/src/runtime/schedular/atomic_waker.rs"
+    }
+  ],
+  "rsqlite-vfs@0.1.1": [
+    {
+      "file": "Spxg--sqlite-wasm-rs--1bb309784f25c401ddf95131dcde4c4cdad7aee7--LICENSE",
+      "url": "https://raw.githubusercontent.com/Spxg/sqlite-wasm-rs/1bb309784f25c401ddf95131dcde4c4cdad7aee7/LICENSE"
+    }
+  ],
+  "russh-cryptovec@0.62.0": [
+    {
+      "file": "source-notice--a61cf3d6ae4e2b6500370be5606f22273e538e5ca90506feec6370aa8b34987a--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/907c732562c5732aad6c140dba958eafddc41ba0/cryptovec/src/lib.rs"
+    },
+    {
+      "file": "warp-tech--russh--907c732562c5732aad6c140dba958eafddc41ba0--LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/907c732562c5732aad6c140dba958eafddc41ba0/LICENSE.txt"
+    }
+  ],
+  "russh-util@0.52.0": [
+    {
+      "file": "SPDX--license-list-data--v3.27.0--Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+    }
+  ],
+  "russh@0.63.3": [
+    {
+      "file": "source-notice--21a88df93ef07365430cad86579c7bcab62d9ac6c1c391679c7bd0d5ea83f2d4--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/cipher/mod.rs"
+    },
+    {
+      "file": "source-notice--5e9ab4bf9e25e2e8424b2d9933fbbb20b65488a5ec0c1a47cde4cf236d35037f--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/lib.rs"
+    },
+    {
+      "file": "source-notice--a61cf3d6ae4e2b6500370be5606f22273e538e5ca90506feec6370aa8b34987a--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/auth.rs"
+    },
+    {
+      "file": "source-notice--fc06603d3a7989f0cc6816881a768ee84c09a090119f532cbf34700bd9eb4385--NOTICE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/msg.rs"
+    },
+    {
+      "file": "warp-tech--russh--f33baf439be8c59c49cb6cb2ae5976c579495bdf--LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/LICENSE.txt"
+    }
+  ],
+  "rustls-platform-verifier-android@0.1.1": [
+    {
+      "file": "SPDX--license-list-data--v3.27.0--Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+    }
+  ],
+  "tree-sitter-cpp@0.23.4": [
+    {
+      "file": "tree-sitter--tree-sitter-cpp--f41e1a044c8a84ea9fa8577fdd2eab92ec96de02--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-cpp/f41e1a044c8a84ea9fa8577fdd2eab92ec96de02/LICENSE"
+    }
+  ],
+  "tree-sitter-html@0.23.2": [
+    {
+      "file": "tree-sitter--tree-sitter-html--5a5ca8551a179998360b4a4ca2c0f366a35acc03--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-html/5a5ca8551a179998360b4a4ca2c0f366a35acc03/LICENSE"
+    }
+  ],
+  "tree-sitter-java@0.23.5": [
+    {
+      "file": "tree-sitter--tree-sitter-java--94703d5a6bed02b98e438d7cad1136c01a60ba2c--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-java/94703d5a6bed02b98e438d7cad1136c01a60ba2c/LICENSE"
+    }
+  ],
+  "tree-sitter-json@0.24.8": [
+    {
+      "file": "tree-sitter--tree-sitter-json--ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-json/ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24/LICENSE"
+    }
+  ],
+  "tree-sitter-md@0.5.3": [
+    {
+      "file": "tree-sitter-grammars--tree-sitter-markdown--f969cd3ae3f9fbd4e43205431d0ae286014c05b5--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-markdown/f969cd3ae3f9fbd4e43205431d0ae286014c05b5/LICENSE"
+    }
+  ],
+  "tree-sitter-toml-ng@0.7.0": [
+    {
+      "file": "tree-sitter-grammars--tree-sitter-toml--64b56832c2cffe41758f28e05c756a3a98d16f41--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-toml/64b56832c2cffe41758f28e05c756a3a98d16f41/LICENSE"
+    }
+  ],
+  "tree-sitter-typescript@0.23.2": [
+    {
+      "file": "tree-sitter--tree-sitter-typescript--f975a621f4e7f532fe322e13c4f79495e0a7b2e7--LICENSE",
+      "url": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-typescript/f975a621f4e7f532fe322e13c4f79495e0a7b2e7/LICENSE"
+    }
+  ],
+  "uuid-simd@0.8.0": [
+    {
+      "file": "Nugine--simd--d74c030d9dc4f3cae02146d1f497ff62726ef09a--LICENSE",
+      "url": "https://raw.githubusercontent.com/Nugine/simd/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE"
+    }
+  ],
+  "vsimd@0.8.0": [
+    {
+      "file": "Nugine--simd--d74c030d9dc4f3cae02146d1f497ff62726ef09a--LICENSE",
+      "url": "https://raw.githubusercontent.com/Nugine/simd/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE"
+    }
+  ],
+  "vtparse@0.6.2": [
+    {
+      "file": "wez--wezterm--edeae72b5fc55c7fa4aa1d08bbefd08c5493f757--LICENSE.md",
+      "url": "https://raw.githubusercontent.com/wez/wezterm/edeae72b5fc55c7fa4aa1d08bbefd08c5493f757/LICENSE.md"
+    }
+  ],
+  "wezterm-input-types@0.1.0": [
+    {
+      "file": "wez--wezterm--d5ca5509b95edc31291ba29bd1fcbf3f0b12c92d--LICENSE.md",
+      "url": "https://raw.githubusercontent.com/wez/wezterm/d5ca5509b95edc31291ba29bd1fcbf3f0b12c92d/LICENSE.md"
+    }
+  ],
+  "winapi-i686-pc-windows-gnu@0.4.0": [
+    {
+      "file": "SPDX--license-list-data--v3.27.0--Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+    },
+    {
+      "file": "source-notice--72f9dd4f441e55dbd746f776e04290d076584f469e9d0c964b152bf909029ad3--NOTICE.txt",
+      "url": "https://crates.io/api/v1/crates/winapi-i686-pc-windows-gnu/0.4.0/download#build.rs"
+    },
+    {
+      "file": "source-notice--9b0a59b4c5af60f46f79d2adbe433e07189d076972b8d33e9abca077dc10ccf7--NOTICE.txt",
+      "url": "https://crates.io/api/v1/crates/winapi-i686-pc-windows-gnu/0.4.0/download#src/lib.rs"
+    }
+  ],
+  "winapi-x86_64-pc-windows-gnu@0.4.0": [
+    {
+      "file": "SPDX--license-list-data--v3.27.0--Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt"
+    },
+    {
+      "file": "source-notice--72f9dd4f441e55dbd746f776e04290d076584f469e9d0c964b152bf909029ad3--NOTICE.txt",
+      "url": "https://crates.io/api/v1/crates/winapi-x86_64-pc-windows-gnu/0.4.0/download#build.rs"
+    },
+    {
+      "file": "source-notice--9b0a59b4c5af60f46f79d2adbe433e07189d076972b8d33e9abca077dc10ccf7--NOTICE.txt",
+      "url": "https://crates.io/api/v1/crates/winapi-x86_64-pc-windows-gnu/0.4.0/download#src/lib.rs"
+    }
+  ]
+}

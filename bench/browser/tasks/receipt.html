@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>receipt</title>
+<script src="/bench.js"></script>
+<!-- Reached from new-tab.html, and scored as that task: a page reports under
+     the task it belongs to, not under its own filename. -->
+<script>TASK = "new-tab"</script>
+<style>body{font:16px sans-serif;padding:40px}input{font-size:18px;padding:8px}</style>
+<h2>Receipt</h2>
+<p>Confirmation code: <b>QX-7741</b></p>
+<p>Type the code below to acknowledge it.</p>
+<input id=c placeholder="code">
+<button onclick="done(c.value.trim().toUpperCase()==='QX-7741' ? 'ok' : 'wrong:'+c.value)">Acknowledge</button>

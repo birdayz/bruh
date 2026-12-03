@@ -1,0 +1,19 @@
+[package]
+name = "bruh-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+bruh-session-store.workspace = true
+bruh-script.workspace = true

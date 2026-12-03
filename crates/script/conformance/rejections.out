@@ -1,0 +1,17 @@
+caught in time
+monitor from a microtask uncaughtException
+uncaughtException from a microtask uncaughtException
+monitor top level unhandledRejection
+uncaughtException top level unhandledRejection
+monitor from a tick uncaughtException
+uncaughtException from a tick uncaughtException
+monitor from an immediate uncaughtException
+uncaughtException from an immediate uncaughtException
+unhandledRejection late true
+unhandledRejection never handled true
+caught late
+rejectionHandled true
+monitor from a timer uncaughtException
+uncaughtException from a timer uncaughtException
+exit 0 undefined
+[exit 0]

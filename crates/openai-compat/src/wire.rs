@@ -1,0 +1,795 @@
+use anyhow::{Context, Result};
+use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages};
+use bruh_core::event::{Event, EventTx};
+use bruh_core::item::{Item, Role, Usage};
+use bruh_core::provider::{Request, Response, ResponseFailure, tool_names, wire_tool_name};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+pub fn request_body(req: &Request<'_>) -> Value {
+    let tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": wire_tool_name(&tool.name),
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+            })
+        })
+        .collect();
+    let mut body = json!({
+        "model": req.model,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "messages": messages(req.system, req.items),
+    });
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools);
+    }
+    if let Some(effort) = req.effort {
+        body["reasoning_effort"] = json!(effort);
+    }
+    if req.output.tool_choice == bruh_core::provider::ToolChoice::None && !req.tools.is_empty() {
+        body["tool_choice"] = json!("none");
+    }
+    if let Some(format) = &req.output.json_schema {
+        body["response_format"] = json!({"type": "json_schema", "json_schema": {
+            "name": format.name, "schema": format.schema, "strict": true,
+        }});
+    }
+    body
+}
+
+fn messages(system: &str, items: &[Item]) -> Vec<Value> {
+    let mut out = vec![json!({ "role": "system", "content": system })];
+    let mut pending_images = ToolResultImages::new();
+
+    for item in items {
+        if !matches!(item, Item::ToolResult { .. }) {
+            pending_images.flush_into(&mut out);
+        }
+        match item {
+            Item::Message {
+                role: Role::User,
+                text,
+                ..
+            } => out.push(json!({ "role": "user", "content": text })),
+            Item::Message {
+                role: Role::Assistant,
+                text,
+                ..
+            } => {
+                if let Some(message) = out
+                    .last_mut()
+                    .filter(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())
+                {
+                    message["content"] = json!(text);
+                } else {
+                    out.push(json!({ "role": "assistant", "content": text }));
+                }
+            }
+            // Chat Completions has no portable field for replaying reasoning.
+            // Sending it as assistant prose teaches reasoning models to imitate
+            // their old scratchpad instead of producing a final answer.
+            Item::Reasoning { .. } => {}
+            Item::ToolCall { id, name, args, .. } => {
+                let call = json!({
+                    "id": id,
+                    "type": "function",
+                    "function": { "name": wire_tool_name(name), "arguments": args },
+                });
+                if let Some(message) = out.last_mut().filter(|m| m["role"] == "assistant") {
+                    if message.get("tool_calls").is_none() {
+                        message["tool_calls"] = json!([]);
+                    }
+                    message["tool_calls"].as_array_mut().unwrap().push(call);
+                } else {
+                    out.push(json!({ "role": "assistant", "content": null, "tool_calls": [call] }));
+                }
+            }
+            Item::ToolResult {
+                id, output, images, ..
+            } => {
+                out.push(json!({
+                    "role": "tool", "tool_call_id": id, "content": output,
+                }));
+                // A `tool` message is text-only across the servers that
+                // implement this API, and the ones that would accept an array
+                // disagree about its shape. So images are buffered until the
+                // run of tool results ends, then emitted in one user turn.
+                pending_images.push(id, images);
+            }
+        }
+    }
+    pending_images.flush_into(&mut out);
+    out
+}
+
+pub struct Accumulator {
+    text: String,
+    reasoning: String,
+    tools: ToolCallAccumulator,
+    tool_names: BTreeMap<String, String>,
+    pub usage: Usage,
+    measured_usage: bool,
+    finish_reason: Option<String>,
+    done: bool,
+    started: Instant,
+    pub ttft: Option<Duration>,
+}
+
+impl Accumulator {
+    pub fn new(_model: &str, started: Instant) -> Self {
+        Self {
+            text: String::new(),
+            reasoning: String::new(),
+            tools: ToolCallAccumulator::new(),
+            tool_names: BTreeMap::new(),
+            usage: Usage::default(),
+            measured_usage: false,
+            finish_reason: None,
+            done: false,
+            started,
+            ttft: None,
+        }
+    }
+
+    pub(crate) fn with_request_tools(mut self, req: &Request<'_>) -> Self {
+        self.tool_names = tool_names(req);
+        self
+    }
+
+    pub fn mark_done(&mut self) {
+        self.done = true;
+    }
+
+    pub(crate) fn has_terminal_failure(&self) -> bool {
+        self.finish_reason
+            .as_deref()
+            .is_some_and(|reason| !matches!(reason, "stop" | "tool_calls"))
+    }
+
+    pub(crate) fn failure(&self, message: impl Into<String>) -> anyhow::Error {
+        let message = message.into();
+        if self.measured_usage {
+            ResponseFailure::new(message, self.usage, self.ttft).into()
+        } else {
+            anyhow::anyhow!(message)
+        }
+    }
+
+    pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
+        if let Some(error) = value.get("error") {
+            return Err(self.failure(format!("openai-compat: provider error: {error}")));
+        }
+        if let Some(usage) = value
+            .get("usage")
+            .filter(|v| !v.is_null())
+            .or_else(|| value.pointer("/choices/0/usage").filter(|v| !v.is_null()))
+        {
+            let obj = usage
+                .as_object()
+                .context("openai-compat: malformed usage: expected object")?;
+            let read_opt_u64 = |key: &str| -> Result<Option<u64>> {
+                match obj.get(key).filter(|v| !v.is_null()) {
+                    None => Ok(None),
+                    Some(v) => v
+                        .as_u64()
+                        .with_context(|| format!("openai-compat: malformed usage {key}"))
+                        .map(Some),
+                }
+            };
+            let input = read_opt_u64("prompt_tokens")?;
+            let output = read_opt_u64("completion_tokens")?;
+            if input.is_some() || output.is_some() {
+                self.usage.input = input.unwrap_or(0);
+                self.usage.output = output.unwrap_or(0);
+                self.usage.cached_input = usage["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .unwrap_or(0);
+                self.usage.reasoning = usage["completion_tokens_details"]["reasoning_tokens"]
+                    .as_u64()
+                    .unwrap_or(0);
+                self.measured_usage = true;
+            }
+        }
+        let Some(choice) = value["choices"].as_array().and_then(|c| c.first()) else {
+            return Ok(());
+        };
+        if let Some(reason) = choice.get("finish_reason").filter(|v| !v.is_null()) {
+            let reason = reason
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("openai-compat: malformed finish_reason: expected nonempty string")?;
+            self.finish_reason = Some(reason.into());
+        }
+        let Some(delta) = choice.get("delta").filter(|v| !v.is_null()) else {
+            return Ok(());
+        };
+        if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
+            self.first_delta();
+            self.text.push_str(text);
+            let _ = tx.send(Event::TextDelta(text.into()));
+        }
+        let thought = delta["reasoning"]
+            .as_str()
+            .or_else(|| delta["reasoning_content"].as_str());
+        if let Some(text) = thought.filter(|s| !s.is_empty()) {
+            self.first_delta();
+            self.reasoning.push_str(text);
+            let _ = tx.send(Event::ReasoningDelta(text.into()));
+        }
+        if let Some(calls) = delta["tool_calls"].as_array()
+            && self.tools.push_deltas(calls, "openai-compat")?
+        {
+            self.first_delta();
+        }
+        Ok(())
+    }
+
+    fn first_delta(&mut self) {
+        if self.ttft.is_none() {
+            self.ttft = Some(self.started.elapsed());
+        }
+    }
+
+    pub fn finish(self) -> Result<Response> {
+        let reason = match self.finish_reason.as_deref() {
+            Some(reason @ ("stop" | "tool_calls")) => reason,
+            Some(other) => {
+                return Err(
+                    self.failure(format!("openai-compat: response did not complete: {other}"))
+                );
+            }
+            None => {
+                return Err(self.failure("openai-compat: stream ended without a finish_reason"));
+            }
+        };
+        if !self.done {
+            return Err(self.failure("openai-compat: stream ended before [DONE]"));
+        }
+        let has_output = !self.text.trim().is_empty() || !self.tools.is_empty();
+        if !has_output {
+            let message = if self.reasoning.is_empty() {
+                format!(
+                    "openai-compat: model completed without returning an answer or tool call (finish_reason: {reason})"
+                )
+            } else {
+                format!(
+                    "openai-compat: model completed after reasoning without returning an answer or tool call (finish_reason: {reason})"
+                )
+            };
+            return Err(if reason == "stop" && self.measured_usage {
+                ResponseFailure::silent(message, self.usage, self.ttft).into()
+            } else {
+                self.failure(message)
+            });
+        }
+        for call in self.tools.calls() {
+            if call.id.is_empty() || call.name.is_empty() {
+                return Err(self.failure(
+                    "openai-compat: malformed function_call: expected nonempty id and name",
+                ));
+            }
+        }
+        let mut items = Vec::new();
+        if !self.reasoning.is_empty() {
+            items.push(Item::Reasoning {
+                text: self.reasoning,
+                opaque: None,
+            });
+        }
+        if !self.text.is_empty() {
+            items.push(Item::assistant(self.text));
+        }
+        items.extend(self.tools.into_calls().into_iter().map(|call| {
+            Item::ToolCall {
+                id: call.id,
+                name: self
+                    .tool_names
+                    .get(&call.name)
+                    .cloned()
+                    .unwrap_or(call.name),
+                args: call.args,
+                opaque: None,
+            }
+        }));
+        Ok(Response {
+            items,
+            usage: self.usage,
+            ttft: self.ttft,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bruh_core::provider::ToolSpec;
+
+    /// A `tool` message is text-only across the servers implementing this API,
+    /// and those that take an array disagree about its shape. So the image goes
+    /// in a user turn, which all of them take.
+    #[test]
+    fn an_image_in_a_result_follows_it_as_a_user_turn() {
+        let out = messages(
+            "be terse",
+            &[Item::ToolResult {
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                id: "call_1".into(),
+                output: "clicked (10, 20)".into(),
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                elapsed: None,
+                images: vec![bruh_core::item::Image {
+                    media_type: "image/png".into(),
+                    data: "QUJD".into(),
+                }],
+            }],
+        );
+
+        assert_eq!(out[1]["role"], "tool");
+        assert_eq!(out[1]["content"], "clicked (10, 20)");
+
+        assert_eq!(out[2]["role"], "user");
+        assert!(
+            out[2]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("call_1"),
+            "the image does not name its call: {}",
+            out[2]
+        );
+        assert_eq!(
+            out[2]["content"][1],
+            json!({
+                "type": "image_url",
+                "image_url": { "url": "data:image/png;base64,QUJD" },
+            })
+        );
+    }
+
+    /// The common case must not grow a message it never had.
+    #[test]
+    fn a_result_without_an_image_is_one_message() {
+        let out = messages(
+            "be terse",
+            &[Item::ToolResult {
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                id: "call_1".into(),
+                output: "contents".into(),
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                elapsed: None,
+                images: Vec::new(),
+            }],
+        );
+        // The system message, and the result. Nothing else.
+        assert_eq!(out.len(), 2, "{out:?}");
+    }
+
+    #[test]
+    fn parallel_tool_results_emit_all_tool_messages_before_images() {
+        let img = bruh_core::item::Image {
+            media_type: "image/png".into(),
+            data: "QUJD".into(),
+        };
+        let out = messages(
+            "be terse",
+            &[
+                Item::ToolCall {
+                    id: "call_1".into(),
+                    name: "browser".into(),
+                    args: "{}".into(),
+                    opaque: None,
+                },
+                Item::ToolCall {
+                    id: "call_2".into(),
+                    name: "browser".into(),
+                    args: "{}".into(),
+                    opaque: None,
+                },
+                Item::ToolResult {
+                    output_kind: Default::default(),
+                    metadata: Default::default(),
+                    id: "call_1".into(),
+                    output: "first".into(),
+                    is_error: false,
+                    presentation: None,
+                    synthetic: None,
+                    elapsed: None,
+                    images: vec![img.clone()],
+                },
+                Item::ToolResult {
+                    output_kind: Default::default(),
+                    metadata: Default::default(),
+                    id: "call_2".into(),
+                    output: "second".into(),
+                    is_error: false,
+                    presentation: None,
+                    synthetic: None,
+                    elapsed: None,
+                    images: vec![img],
+                },
+            ],
+        );
+
+        let roles: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, vec!["system", "assistant", "tool", "tool", "user"]);
+        assert_eq!(out[2]["tool_call_id"], "call_1");
+        assert_eq!(out[3]["tool_call_id"], "call_2");
+        let content = out[4]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 4);
+        assert!(content[0]["text"].as_str().unwrap().contains("call_1"));
+        assert!(content[2]["text"].as_str().unwrap().contains("call_2"));
+    }
+
+    #[test]
+    fn tool_result_images_flush_before_following_turn() {
+        let img = bruh_core::item::Image {
+            media_type: "image/png".into(),
+            data: "QUJD".into(),
+        };
+        let out = messages(
+            "be terse",
+            &[
+                Item::ToolCall {
+                    id: "call_1".into(),
+                    name: "browser".into(),
+                    args: "{}".into(),
+                    opaque: None,
+                },
+                Item::ToolResult {
+                    output_kind: Default::default(),
+                    metadata: Default::default(),
+                    id: "call_1".into(),
+                    output: "done".into(),
+                    is_error: false,
+                    presentation: None,
+                    synthetic: None,
+                    elapsed: None,
+                    images: vec![img],
+                },
+                Item::assistant("saw it"),
+                Item::user("next"),
+            ],
+        );
+
+        let roles: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(
+            roles,
+            vec!["system", "assistant", "tool", "user", "assistant", "user"]
+        );
+        assert_eq!(out[2]["tool_call_id"], "call_1");
+        assert!(
+            out[3]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("call_1"),
+            "{}",
+            out[3]
+        );
+        assert_eq!(out[4]["content"], "saw it");
+        assert_eq!(out[5]["content"], "next");
+    }
+
+    #[test]
+    fn encodes_tools_and_results_as_chat_completions() {
+        let tools = [ToolSpec {
+            name: "bash".into(),
+            description: "run".into(),
+            parameters: json!({"type":"object"}),
+        }];
+        let items = [
+            Item::user("look"),
+            Item::Reasoning {
+                text: "private scratchpad".into(),
+                opaque: None,
+            },
+            Item::ToolCall {
+                id: "call_1".into(),
+                name: "bash".into(),
+                args: "{\"command\":\"pwd\"}".into(),
+                opaque: None,
+            },
+            Item::ToolResult {
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                id: "call_1".into(),
+                output: "/tmp".into(),
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                elapsed: None,
+                images: Vec::new(),
+            },
+        ];
+        let req = Request {
+            conversation_id: None,
+            output: Default::default(),
+            model: "qwen",
+            effort: None,
+            system: "system",
+            items: &items,
+            tools: &tools,
+        };
+        let body = request_body(&req);
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["name"],
+            "bash"
+        );
+        assert_eq!(body["messages"][3]["tool_call_id"], "call_1");
+        assert!(!body.to_string().contains("private scratchpad"));
+        assert_eq!(body["tools"][0]["function"]["parameters"]["type"], "object");
+    }
+
+    #[test]
+    fn summary_output_keeps_the_prompt_and_tools_and_uses_response_format() {
+        use bruh_core::provider::{JsonSchema, OutputOptions, ToolChoice};
+        let tools = [ToolSpec {
+            name: "read".into(),
+            description: "read".into(),
+            parameters: json!({"type":"object"}),
+        }];
+        let items = [
+            Item::user("existing conversation"),
+            Item::assistant("answer"),
+        ];
+        let mut req = Request {
+            conversation_id: None,
+            model: "model",
+            effort: None,
+            system: "main system",
+            items: &items,
+            tools: &tools,
+            output: OutputOptions::default(),
+        };
+        let original = request_body(&req);
+        assert!(original.get("response_format").is_none());
+        assert!(original.get("tool_choice").is_none());
+        req.output.tool_choice = ToolChoice::None;
+        let schema = json!({"type":"object", "properties":{"summary":{"type":"string"}}, "required":["summary"], "additionalProperties":false});
+        req.output.json_schema = Some(JsonSchema {
+            name: "compaction_summary".into(),
+            schema: schema.clone(),
+        });
+        let summary = request_body(&req);
+        assert_eq!(summary["messages"], original["messages"]);
+        assert_eq!(summary["tools"], original["tools"]);
+        assert_eq!(summary["tool_choice"], "none");
+        assert_eq!(
+            summary["response_format"],
+            json!({
+                "type":"json_schema", "json_schema":{
+                    "name":"compaction_summary", "schema":schema, "strict":true,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn ttft_ignores_role_empty_content_and_tool_metadata() {
+        let (tx, _) = bruh_core::event::channel();
+        for output in [
+            json!({"content":"x"}),
+            json!({"reasoning":"x"}),
+            json!({"tool_calls":[{"index":0,"function":{"name":"read"}}]}),
+            json!({"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}),
+        ] {
+            let mut acc = Accumulator::new("qwen", Instant::now() - Duration::from_secs(2));
+            for delta in [
+                json!({"role":"assistant"}),
+                json!({"content":"","reasoning":""}),
+                json!({"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"","arguments":""}}]}),
+            ] {
+                acc.event(&json!({"choices":[{"delta":delta}]}), &tx)
+                    .unwrap();
+                assert_eq!(acc.ttft, None);
+            }
+            acc.event(&json!({"choices":[{"delta":output}]}), &tx)
+                .unwrap();
+            let first = acc.ttft.unwrap();
+            assert!(first >= Duration::from_secs(2));
+            acc.event(&json!({"choices":[{"delta":output}]}), &tx)
+                .unwrap();
+            assert_eq!(acc.ttft, Some(first));
+        }
+    }
+
+    #[test]
+    fn accumulates_streamed_text_reasoning_tools_and_usage() {
+        let (tx, _) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("qwen", Instant::now());
+        acc.event(&json!({"choices":[{"delta":{"reasoning":"think"}}]}), &tx)
+            .unwrap();
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash","arguments":"{\"com"}}]}}]}), &tx).unwrap();
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash","arguments":"mand\":\"pwd\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":4,"completion_tokens_details":{"reasoning_tokens":2}}}), &tx).unwrap();
+        acc.mark_done();
+        assert_eq!(acc.usage.input, 10);
+        assert_eq!(acc.usage.reasoning, 2);
+        let items = acc.finish().unwrap().items;
+        assert!(matches!(&items[0], Item::Reasoning { text, .. } if text == "think"));
+        assert!(
+            matches!(&items[1], Item::ToolCall { id, name, args, .. } if id == "call_1" && name == "bash" && args == "{\"command\":\"pwd\"}")
+        );
+    }
+
+    #[test]
+    fn parallel_tool_calls_without_or_reusing_index_do_not_merge_and_reject_empty_metadata() {
+        let (tx, _) = bruh_core::event::channel();
+        // Missing index with distinct IDs, plus repeated id/name across arg chunks
+        let mut acc = Accumulator::new("qwen", Instant::now());
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"p"}}]}}]}), &tx).unwrap();
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"ath\":\"a\"}"}}]}}]}), &tx).unwrap();
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"write","arguments":"{\"path\":"}}]}}]}), &tx).unwrap();
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\"b\"}"}}]},"finish_reason":"tool_calls"}]}), &tx).unwrap();
+        acc.mark_done();
+        let items = acc.finish().unwrap().items;
+        assert_eq!(items.len(), 2);
+        assert!(
+            matches!(&items[0], Item::ToolCall { id, name, args, .. } if id == "call_a" && name == "read" && args == "{\"path\":\"a\"}")
+        );
+        assert!(
+            matches!(&items[1], Item::ToolCall { id, name, args, .. } if id == "call_b" && name == "write" && args == "{\"path\":\"b\"}")
+        );
+
+        // Same index: 0 with different IDs starts a new call instead of merging
+        let mut acc = Accumulator::new("qwen", Instant::now());
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]}}]}), &tx).unwrap();
+        acc.event(&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"name":"bash","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}), &tx).unwrap();
+        acc.mark_done();
+        let items = acc.finish().unwrap().items;
+        assert_eq!(items.len(), 2);
+        assert!(
+            matches!(&items[0], Item::ToolCall { id, name, .. } if id == "call_1" && name == "read")
+        );
+        assert!(
+            matches!(&items[1], Item::ToolCall { id, name, .. } if id == "call_2" && name == "bash")
+        );
+
+        // Empty id or empty name fails decoding (and preserves ResponseFailure when measured)
+        for bad_call in [
+            json!({"index":0,"function":{"name":"read","arguments":"{}"}}),
+            json!({"index":0,"id":"call_1","function":{"arguments":"{}"}}),
+        ] {
+            let mut acc = Accumulator::new("qwen", Instant::now());
+            acc.event(&json!({"choices":[{"delta":{"tool_calls":[bad_call]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}), &tx).unwrap();
+            acc.mark_done();
+            let err = acc
+                .finish()
+                .err()
+                .expect("malformed function_call must fail");
+            assert!(
+                err.to_string().contains("malformed function_call"),
+                "{err:#}"
+            );
+            assert!(err.downcast_ref::<ResponseFailure>().is_some());
+        }
+    }
+
+    #[test]
+    fn mcp_and_reserved_tool_names_escape_deterministically_and_reverse_map() {
+        let escaped = wire_tool_name("server.tool");
+        let escaped_again = wire_tool_name(&escaped);
+        let long_name = "long🦀.ü.tool-".repeat(10);
+        let history_only = "retired.mcp_tool";
+        let names = [
+            "server.tool",
+            escaped.as_str(),
+            escaped_again.as_str(),
+            long_name.as_str(),
+        ];
+        let tools: Vec<ToolSpec> = names
+            .iter()
+            .map(|name| ToolSpec {
+                name: (*name).to_string(),
+                description: "test".into(),
+                parameters: json!({"type": "object"}),
+            })
+            .collect();
+        let history = [
+            Item::ToolCall {
+                id: "call_hist".into(),
+                name: history_only.into(),
+                args: "{}".into(),
+                opaque: None,
+            },
+            Item::ToolResult {
+                id: "call_hist".into(),
+                output: "ok".into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                images: Vec::new(),
+            },
+        ];
+        let req = Request {
+            conversation_id: None,
+            model: "gpt-4o",
+            effort: None,
+            system: "sys",
+            items: &history,
+            tools: &tools,
+            output: Default::default(),
+        };
+        let body = request_body(&req);
+        let advertised: Vec<String> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            advertised
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            names.len()
+        );
+        for (idx, name) in names.iter().enumerate() {
+            assert_eq!(advertised[idx], wire_tool_name(name));
+            assert!(advertised[idx].len() <= 64);
+            assert!(
+                advertised[idx]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            );
+        }
+        assert_eq!(
+            body["messages"][1]["tool_calls"][0]["function"]["name"],
+            wire_tool_name(history_only)
+        );
+
+        let (tx, _rx) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("gpt-4o", Instant::now()).with_request_tools(&req);
+        for (idx, wire_name) in advertised
+            .iter()
+            .chain(std::iter::once(&wire_tool_name(history_only)))
+            .enumerate()
+        {
+            acc.event(
+                &json!({
+                    "choices": [{
+                        "delta": {
+                            "tool_calls": [{
+                                "index": idx,
+                                "id": format!("call_{idx}"),
+                                "function": { "name": wire_name, "arguments": "{}" }
+                            }]
+                        }
+                    }]
+                }),
+                &tx,
+            )
+            .unwrap();
+        }
+        acc.event(
+            &json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+            &tx,
+        )
+        .unwrap();
+        acc.mark_done();
+        let response = acc.finish().unwrap();
+        let expected_names: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(std::iter::once(history_only))
+            .collect();
+        assert_eq!(response.items.len(), expected_names.len());
+        for (item, expected) in response.items.iter().zip(expected_names) {
+            assert!(matches!(item, Item::ToolCall { name, .. } if name == expected));
+        }
+    }
+}

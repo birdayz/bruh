@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>drag-slider</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}input{width:600px}output{font-size:22px;margin-left:14px}button{display:block;margin-top:24px;padding:10px 18px}</style>
+<h2>Volume</h2>
+<input type=range id=r min=0 max=100 value=0 oninput="o.textContent=r.value">
+<output id=o>0</output>
+<button onclick="done(r.value>=45 && r.value<=55 ? 'ok' : 'wrong:'+r.value)">Save</button>

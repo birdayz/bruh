@@ -1,0 +1,1802 @@
+// The browser's and attached terminal's shared view of bruh.
+//
+// Conversations live on the server, not in a connection: a browser watches
+// one, and its input goes in with unary calls. Closing the tab stops nothing;
+// opening a second one shows the same conversation, live. Everything that
+// changes reaches the browser through `Watch`, in order; nothing a command
+// returns needs to be applied to the view, so a command and the stream can
+// never disagree.
+//
+// A conversation is a tree of agents. The root is the one the human started;
+// the others are created by agents with the `agents` tool. Every agent's
+// state, transcript and live output are on the same stream, named.
+//
+// A conversation has one writer at a time. While another bruh process (a
+// terminal, say) has it open, `Watch` and every command naming it fail with
+// `ABORTED` and change nothing; once that process lets go, the same call
+// opens it here.
+syntax = "proto3";
+
+package bruh.web.v1;
+
+service BruhService {
+  // The workspace this server runs in, and the upload limit.
+  rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
+  rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
+  // A provider's models, and a model's context window and effort levels.
+  rpc GetModelInfo(GetModelInfoRequest) returns (GetModelInfoResponse);
+  // Human-demand subscription metadata; independent of conversations and models.
+  rpc GetProviderQuota(GetProviderQuotaRequest) returns (GetProviderQuotaResponse);
+
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
+  // Every listed conversation, live: the whole list first, then each change.
+  // Changes by any process writing the session store arrive within about a
+  // second. Heartbeats keep idle streams open through proxies.
+  rpc WatchConversations(WatchConversationsRequest) returns (stream WatchConversationsResponse);
+  // The host at a glance, for the browser's home page: its MCP servers now,
+  // then whenever any changes. Heartbeats keep idle streams open through
+  // proxies.
+  rpc WatchHost(WatchHostRequest) returns (stream WatchHostResponse);
+  // A new, empty conversation, or a socket-only journal resume. It exists once this returns.
+  rpc CreateConversation(CreateConversationRequest) returns (CreateConversationResponse);
+  // Capture the root's committed prefix immediately, even while it runs. A
+  // host-owned job persists and opens an independent root; no input is sent.
+  rpc ForkConversation(ForkConversationRequest) returns (ForkConversationResponse);
+  rpc RenameConversation(RenameConversationRequest) returns (RenameConversationResponse);
+
+  // One conversation, live: a snapshot first, then every change, in order.
+  // Heartbeats may precede the initial snapshot while setup and replay are
+  // pending, and keep idle streams open through proxies. When a watcher falls
+  // too far behind, the server sends a fresh snapshot rather than dropping
+  // updates; a client replaces its state whenever a snapshot arrives.
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+  // Settled entries of one agent from before its snapshot window. Fails with
+  // FAILED_PRECONDITION when the epoch is no longer the agent's.
+  rpc GetTranscript(GetTranscriptRequest) returns (GetTranscriptResponse);
+
+  // Input for one agent of the conversation, the root unless named. Queued:
+  // it joins the agent's running turn at its next boundary, or starts one.
+  rpc Send(SendRequest) returns (SendResponse);
+  // Stop an agent's running turn. Its interrupted calls are answered.
+  rpc Stop(StopRequest) returns (StopResponse);
+  // The root's provider, model and effort, applied between turns.
+  rpc Configure(ConfigureRequest) returns (ConfigureResponse);
+  // Summarize the root's history to free context, between turns.
+  rpc Compact(CompactRequest) returns (CompactResponse);
+  // Queue a local action (effort, directory move, session name) or record
+  // observed effort options.
+  rpc RunAction(RunActionRequest) returns (RunActionResponse);
+  // Delete an agent and the agents it created. Never the root.
+  rpc DeleteAgent(DeleteAgentRequest) returns (DeleteAgentResponse);
+  // Skip remaining graceful teardown countdown on a switching conversation and escalate to SIGKILL.
+  rpc ForceSwitch(ForceSwitchRequest) returns (ForceSwitchResponse);
+
+  // Password manager / secret broker approvals, vault unlocks, and leases (RFC 0029).
+  rpc ResolveSecretRequest(ResolveSecretRequestRequest) returns (ResolveSecretRequestResponse);
+  rpc UnlockVault(UnlockVaultRequest) returns (UnlockVaultResponse);
+  rpc LockVault(LockVaultRequest) returns (LockVaultResponse);
+  rpc SyncVault(SyncVaultRequest) returns (SyncVaultResponse);
+  rpc RevokeSecretLease(RevokeSecretLeaseRequest) returns (RevokeSecretLeaseResponse);
+
+  // Act on one of the conversation's MCP servers (the terminal's Ctrl-M).
+  // Local socket clients only: enabling and disabling edit the daemon's config.
+  rpc RunMcpAction(RunMcpActionRequest) returns (RunMcpActionResponse);
+
+  // The live browser pane (RFC 0026). Browser statuses arrive on `Watch`;
+  // JPEG frames, the fallback when WebRTC cannot connect, come from
+  // `GET /api/browser/frame`. None of this reaches a transcript.
+  //
+  // Start an agent's browser without an agent action. Nothing when running.
+  rpc OpenBrowser(OpenBrowserRequest) returns (OpenBrowserResponse);
+  // Begin a native WebRTC stream of one tab: Firefox's offer, ICE gathered.
+  rpc StartBrowserStream(StartBrowserStreamRequest) returns (StartBrowserStreamResponse);
+  // The viewer's answer to that offer, ICE gathered.
+  rpc AnswerBrowserStream(AnswerBrowserStreamRequest) returns (AnswerBrowserStreamResponse);
+  // Show another tab on an open stream, without renegotiating.
+  rpc SwitchBrowserStream(SwitchBrowserStreamRequest) returns (SwitchBrowserStreamResponse);
+  rpc StopBrowserStream(StopBrowserStreamRequest) returns (StopBrowserStreamResponse);
+  // Take or return control, private mode, mark a moment, discard recorded steps.
+  rpc ControlBrowser(ControlBrowserRequest) returns (ControlBrowserResponse);
+  // Human input while in control, applied in order. FAILED_PRECONDITION when
+  // the human does not hold control. Send it in the binary protocol: this is
+  // the one request with JSON numbers, and the server's JSON decoding cannot
+  // read numbers (serde_json's arbitrary_precision is on in bruh's build).
+  rpc BrowserInput(BrowserInputRequest) returns (BrowserInputResponse);
+
+  // Local owner endpoints only. These never invoke human commands or resume a journal.
+  rpc SendSessionMessage(SendSessionMessageRequest) returns (SendSessionMessageResponse);
+  rpc WaitSessionMessage(WaitSessionMessageRequest) returns (WaitSessionMessageResponse);
+  rpc ValidateSessionMessageSource(ValidateSessionMessageSourceRequest) returns (ValidateSessionMessageSourceResponse);
+  // Authorize one immutable native send before recipient admission.
+  rpc AuthorizeSessionMessage(AuthorizeSessionMessageRequest) returns (AuthorizeSessionMessageResponse);
+
+  // Dictation for an attached terminal (docs/specs/speech.md): the terminal
+  // records, this host recognises. Audio goes up, text comes back. Ending the
+  // request stream without `finish` cancels. Only on the native socket.
+  rpc Dictate(stream DictateRequest) returns (stream DictateResponse);
+}
+
+message GetAccountRequest {}
+
+message GetAccountResponse {
+  string cwd = 1;
+  uint64 max_upload_bytes = 2;
+  optional string home = 3;
+}
+
+message ListProvidersRequest {}
+
+message ListProvidersResponse {
+  repeated Provider providers = 1;
+}
+
+// A configured instance, identified by both its provider type and instance name.
+message ProviderIdentity {
+  string type = 1;
+  string name = 2;
+}
+
+message Provider {
+  ProviderIdentity id = 1;
+  // Signed in and ready to answer.
+  bool available = 2;
+  // The instance's configured default model, without consulting its catalog
+  // (GetModelInfo resolves it against the catalog). Empty from older servers.
+  string default_model = 3;
+}
+
+message UnavailableModel {
+  string name = 1;
+  string reason = 2;
+}
+
+message GetModelInfoRequest {
+  // The server's default provider when absent.
+  ProviderIdentity provider = 1;
+  // The provider's default model when empty.
+  string model = 2;
+}
+
+message GetModelInfoResponse {
+  string default_model = 1;
+  repeated string models = 2;
+  // Absent when the provider does not say.
+  optional uint64 context_window = 3;
+  repeated string efforts = 4;
+  optional string default_effort = 5;
+  optional string display_name = 6;
+  repeated UnavailableModel unavailable_models = 7;
+}
+
+message GetProviderQuotaRequest {
+  // The server's default provider when absent.
+  ProviderIdentity provider = 1;
+  // Bypass freshness, not provider cooldown or singleflight.
+  bool refresh = 2;
+}
+
+message GetProviderQuotaResponse {
+  QuotaReport report = 1;
+}
+
+enum QuotaStatus {
+  QUOTA_STATUS_UNSPECIFIED = 0;
+  QUOTA_STATUS_READY = 1;
+  QUOTA_STATUS_UNSUPPORTED = 2;
+  QUOTA_STATUS_UNAVAILABLE = 3;
+  QUOTA_STATUS_FAILED = 4;
+}
+
+enum QuotaErrorKind {
+  QUOTA_ERROR_KIND_UNSPECIFIED = 0;
+  QUOTA_ERROR_KIND_AUTHENTICATION_REQUIRED = 1;
+  QUOTA_ERROR_KIND_PERMISSION_DENIED = 2;
+  QUOTA_ERROR_KIND_NO_DATA = 3;
+  QUOTA_ERROR_KIND_RATE_LIMITED = 4;
+  QUOTA_ERROR_KIND_TIMEOUT = 5;
+  QUOTA_ERROR_KIND_TRANSPORT = 6;
+  QUOTA_ERROR_KIND_INVALID_RESPONSE = 7;
+}
+
+message QuotaReport {
+  QuotaStatus status = 1;
+  QuotaSnapshot snapshot = 2;
+  QuotaError error = 3;
+  QuotaDuration age = 4;
+  QuotaDuration fresh_for = 5;
+}
+
+message QuotaError {
+  QuotaErrorKind kind = 1;
+  // Safe bounded plain diagnostic data, not frontend wording.
+  optional string detail = 2;
+  // UTC RFC3339 with Z, preserving subsecond precision.
+  optional string retry_at = 3;
+}
+
+message QuotaSnapshot {
+  // Local receipt time: UTC RFC3339 with Z, preserving subsecond precision.
+  string observed_at = 1;
+  repeated QuotaMeter meters = 2;
+}
+
+// Lossless nonnegative duration, not rounded minutes. nanos is below 1e9.
+message QuotaDuration {
+  uint64 seconds = 1;
+  uint32 nanos = 2;
+}
+
+message QuotaMeter {
+  optional string id = 1;
+  optional string source_label = 2;
+  optional string source_group_label = 3;
+  // Ordered inert source labels, never exact model membership.
+  repeated string source_scope_labels = 4;
+  QuotaApplicability applicability = 5;
+  optional string source_window_label = 6;
+  QuotaDuration duration = 7;
+  // UTC RFC3339 with Z, preserving subsecond precision.
+  optional string resets_at = 8;
+  QuotaMeasure measure = 9;
+  optional bool allowed = 10;
+  optional bool limit_reached = 11;
+  optional bool disabled = 12;
+  optional bool source_primary = 13;
+  QuotaSourceSeverity source_severity = 14;
+}
+
+message QuotaMarker {}
+
+message QuotaModelIds {
+  repeated string ids = 1;
+}
+
+message QuotaApplicability {
+  oneof kind {
+    QuotaMarker unspecified = 1;
+    QuotaMarker all_models = 2;
+    QuotaModelIds models = 3;
+  }
+}
+
+message QuotaRemainingAmount {
+  // Protobuf int64; canonical decimal string in JSON, bigint in TypeScript.
+  int64 value = 1;
+  optional string unit = 2;
+}
+
+message QuotaMeasure {
+  oneof kind {
+    QuotaMarker unknown = 1;
+    double used_fraction = 2;
+    QuotaRemainingAmount remaining_amount = 3;
+    QuotaMarker unlimited = 4;
+  }
+}
+
+message QuotaSourceSeverity {
+  enum Known {
+    KNOWN_UNSPECIFIED = 0;
+    KNOWN_NORMAL = 1;
+    KNOWN_WARNING = 2;
+    KNOWN_CRITICAL = 3;
+  }
+  oneof kind {
+    Known known = 1;
+    string other = 2;
+  }
+}
+
+message ListConversationsRequest {}
+
+message ListConversationsResponse {
+  // Most recent activity first.
+  repeated ConversationSummary conversations = 1;
+}
+
+message WatchConversationsRequest {}
+
+message WatchConversationsResponse {
+  oneof update {
+    // The whole list, most recent activity first; it replaces the client's.
+    ListConversationsResponse snapshot = 1;
+    ConversationsChanged changed = 2;
+    Heartbeat heartbeat = 3;
+  }
+}
+
+message WatchHostRequest {}
+
+message WatchHostResponse {
+  oneof update {
+    // Every MCP server of the host, whole; empty where the host runs none.
+    McpServerList mcp = 1;
+    Heartbeat heartbeat = 2;
+  }
+}
+
+message ConversationsChanged {
+  // Conversations new to the list or changed, each whole.
+  repeated ConversationSummary upserted = 1;
+  // IDs of conversations no longer listed.
+  repeated string removed = 2;
+}
+
+message ConversationSummary {
+  string id = 1;
+  string title = 2;
+  string model = 3;
+  // Unix milliseconds.
+  int64 activity = 4;
+  // For renaming: a rename names the revision it saw.
+  uint64 revision = 5;
+  // The directory it works in: its project.
+  string cwd = 6;
+  ProviderIdentity provider = 7;
+  // Host journal path.
+  optional string path = 8;
+  // The actual saved name, absent when unnamed. `title` may be a display fallback.
+  optional string name = 9;
+}
+
+enum ConversationProfile {
+  CONVERSATION_PROFILE_UNSPECIFIED = 0;
+  CONVERSATION_PROFILE_BROWSER = 1;
+  CONVERSATION_PROFILE_TERMINAL = 2;
+}
+
+message ConversationOptions {
+  ConversationProfile profile = 1;
+  ProviderIdentity provider = 2;
+  string model = 3;
+  string effort = 4;
+  bool no_context_files = 5;
+  bool no_skills = 6;
+  bool project_skills = 7;
+  bool no_browser = 8;
+  string browser_profile = 9;
+  bool no_desktop = 10;
+}
+
+message CreateConversationRequest {
+  // The directory to work in: the server's when empty, otherwise a project
+  // the server already knows, the cwd of a listed conversation. Socket clients
+  // may open any existing directory.
+  string cwd = 1;
+  // Open or resume an existing journal in the server's session directory.
+  optional string path = 2;
+  // Construction options for a terminal-profile conversation.
+  ConversationOptions options = 3;
+}
+
+message CreateConversationResponse {
+  string id = 1;
+}
+
+message ForkConversationRequest {
+  string source_conversation_id = 1;
+  // A client-generated UUID. Reuse it after a lost response to obtain the same
+  // destination; reusing it for another source is rejected.
+  string idempotency_key = 2;
+}
+
+message ForkConversationResponse {
+  string id = 1;
+  // The cutoff is canonical history, never unfinished streamed text. Unhosted
+  // saved replay uses a saved- incarnation and zero generation/publication;
+  // record_count is its durable position, not a claimed live publication.
+  string source_incarnation = 2;
+  uint64 source_generation = 3;
+  uint64 source_publication = 4;
+  uint64 record_count = 5;
+}
+
+message RenameConversationRequest {
+  string id = 1;
+  // Empty explicitly clears the name. Rename and clear disable automatic naming.
+  string title = 2;
+  uint64 revision = 3;
+}
+
+message RenameConversationResponse {
+  string title = 1;
+  uint64 revision = 2;
+}
+
+message WatchRequest {
+  string conversation_id = 1;
+  // Cached settled intervals to resume in the initial snapshot, when valid.
+  repeated TranscriptCursor transcript_cache = 2;
+}
+
+// A contiguous cached interval [start, end) in one agent's transcript.
+message TranscriptCursor {
+  string agent = 1;
+  uint64 epoch = 2;
+  uint64 start = 3;
+  uint64 end = 4;
+  // Changes when an existing settled entry is enriched, not when one appends.
+  uint64 revision = 5;
+}
+
+message GetTranscriptRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  // Entries end just before this index.
+  uint64 before = 3;
+  // The `transcript_epoch` the index belongs to.
+  uint64 epoch = 4;
+}
+
+message GetTranscriptResponse {
+  // Oldest first; whole turns where they fit, never a tool result without
+  // its call.
+  repeated Entry entries = 1;
+  // The index of `entries[0]`.
+  uint64 start = 2;
+}
+
+message WatchResponse {
+  oneof update {
+    Snapshot snapshot = 1;
+    AgentUpdate agent = 2;
+    // An agent was deleted, with those it created.
+    AgentsRemoved removed = 3;
+    Heartbeat heartbeat = 4;
+    // The conversation's title changed.
+    Title title = 5;
+    // The conversation's browsers changed: the whole list, replacing the last.
+    BrowserList browsers = 6;
+    // The root's action/input queue snapshot changed.
+    InboxSnapshot inbox = 7;
+    // The root's plugin command catalog or statuses changed.
+    CommandCatalog commands = 8;
+    // A background task transitioned.
+    TaskUpdate task = 9;
+    // Authoritative historical deleted-agent catalog after a table mutation.
+    DeletedAgentsUpdate deleted_agents = 10;
+    // Vault statuses, pending approval/unlock requests, and active leases.
+    SecretState secrets = 11;
+    // The root's task tally changed without a transition: a result was
+    // collected, or delivered to the model.
+    TaskTally task_tally = 12;
+    // The conversation's MCP servers changed: the whole list, replacing the last.
+    McpServerList mcp = 13;
+    // The root's background tasks changed: the whole list, replacing the last.
+    TaskList task_list = 14;
+    // Progress or terminal redirect of an agent-initiated session switch.
+    SessionSwitch session_switch = 15;
+  }
+  // This conversation's update sequence: one more for each update published
+  // to its watchers, in the order they are published. Zero on heartbeats.
+  uint64 seq = 20;
+}
+
+message DeletedAgentsUpdate {
+  repeated DeletedAgent agents = 1;
+}
+
+message Heartbeat {}
+
+message Title {
+  string title = 1;
+  // Store metadata revision; older observations cannot overwrite a newer name.
+  uint64 revision = 2;
+}
+
+enum SessionSwitchState {
+  SESSION_SWITCH_STATE_UNSPECIFIED = 0;
+  SESSION_SWITCH_STATE_PREPARING = 1;
+  SESSION_SWITCH_STATE_CLOSING = 2;
+  SESSION_SWITCH_STATE_SWITCHED = 3;
+  SESSION_SWITCH_STATE_FAILED = 4;
+}
+
+// Progress or terminal redirect of an agent-initiated session switch (`sessions.switch`).
+// Durations are relative so clients tick countdowns from a local monotonic clock.
+message SessionSwitch {
+  SessionSwitchState state = 1;
+  // Destination conversation ID on this server once prepared or switched.
+  string target_conversation_id = 2;
+  string target_label = 3;
+  uint64 remaining_ms = 4;
+  uint64 total_ms = 5;
+  uint32 processes = 6;
+  uint32 active_agents = 7;
+  string error = 8;
+}
+
+message ForceSwitchRequest {
+  string conversation_id = 1;
+}
+
+message ForceSwitchResponse {}
+
+// Everything about the conversation now.
+message Snapshot {
+  string conversation_id = 1;
+  string title = 2;
+  // The root first, then the tree: each agent followed by those it created.
+  repeated Agent agents = 3;
+  // The revision for title, including an explicitly cleared name.
+  uint64 title_revision = 4;
+  BrowserList browsers = 5;
+  // Context files loaded for the root (e.g. AGENTS.md, CLAUDE.md).
+  repeated string context_files = 6;
+  // Original human inputs in the root's full transcript.
+  optional uint64 human_turns = 7;
+  // The root's running turn number, when a turn is running.
+  optional uint64 running_turn = 8;
+  // The root's session journal path on the host.
+  optional string session_path = 9;
+  // The root's action/input queue snapshot.
+  InboxSnapshot inbox = 10;
+  // The root's background task tally.
+  TaskTally tasks = 11;
+  // Registered plugin commands and statuses.
+  CommandCatalog commands = 12;
+  // Agents deleted from the conversation's agent table.
+  repeated DeletedAgent deleted_agents = 13;
+  // Vault statuses, pending approval/unlock requests, and active leases.
+  SecretState secrets = 14;
+  // Whether the conversation has a password manager at all; false when none
+  // is configured or it was disabled. Absent from older servers.
+  optional bool secrets_enabled = 15;
+  // The last update sequence this snapshot includes; see WatchResponse.seq.
+  optional uint64 seq = 16;
+  // The conversation's MCP servers; absent when it has no MCP runtime, or
+  // from older servers.
+  McpServerList mcp = 17;
+  // The root's background tasks; absent from older servers.
+  TaskList task_list = 18;
+  // Active or terminal session-switch state; absent when not switching.
+  SessionSwitch session_switch = 19;
+}
+
+message Agent {
+  AgentStatus status = 1;
+  // The latest settled entries, oldest first: a window ending now. Earlier
+  // ones come from `GetTranscript`.
+  repeated Entry transcript = 2;
+  // Output still being written, not yet an entry.
+  string streaming_text = 3;
+  string streaming_reasoning = 4;
+  Delivery delivery = 5;
+  // The index of `transcript[0]` in the agent's whole transcript; zero when
+  // nothing earlier exists.
+  uint64 transcript_start = 6;
+  // Names this agent's transcript for `GetTranscript`. A different one means
+  // indices from before no longer apply.
+  uint64 transcript_epoch = 7;
+  // The latest message the human typed to it, wherever it is in the
+  // transcript, so it can be sent again; absent when there is none.
+  Message last_prompt = 8;
+  // The initial snapshot accepted this agent's cached interval; transcript
+  // continues it at the cursor's end, rather than replacing the cache.
+  bool transcript_resumed = 9;
+  // Changes when an existing settled entry is enriched, not when one appends.
+  uint64 transcript_revision = 10;
+}
+
+// Ephemeral runtime state, not conversation entries or model read receipts.
+message Delivery {
+  string owner = 1;
+  uint64 generation = 2;
+  uint64 revision = 3;
+  repeated DeliveryInput inputs = 4;
+  repeated DeliveryWait waits = 5;
+}
+
+message DeliveryInput {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_QUEUED = 1;
+    STATE_ACCEPTED = 2;
+    STATE_SUBMITTED = 3;
+    STATE_DISCARDED = 4;
+  }
+  uint64 id = 1;
+  uint64 generation = 2;
+  Message.Origin origin = 3;
+  // Only present while queued; never a second rendering of a durable message.
+  string preview = 4;
+  optional uint64 operation_id = 5;
+  State state = 6;
+  optional uint64 record = 7;
+  optional uint64 request = 8;
+  optional string reason = 9;
+  optional uint64 blocked_by_action = 10;
+  string status = 11;
+}
+
+message DeliveryWait {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_PREPARING = 1;
+    KIND_PROVIDER = 2;
+    KIND_TOOL = 3;
+    KIND_OBSERVER = 4;
+  }
+  uint64 id = 1;
+  Kind kind = 2;
+  string name = 3;
+  optional string call_id = 4;
+  optional uint64 operation_id = 5;
+  optional uint64 request = 6;
+  string label = 7;
+}
+
+// What an agent is and is doing. Sent whole whenever any of it changes.
+message AgentStatus {
+  string name = 1;
+  // Empty for the root.
+  string parent = 2;
+  uint32 depth = 3;
+  AgentState state = 4;
+  // Why it is paused; empty otherwise.
+  string paused_reason = 5;
+  // What the running turn is waiting on.
+  Phase phase = 6;
+  ProviderIdentity provider = 7;
+  string model = 8;
+  // Empty for the provider's default.
+  string effort = 9;
+  // The call it is making now.
+  optional Call activity = 10;
+  Cost cost = 11;
+  // The last request's prompt size: how full the context is. Absent until a
+  // request has been measured.
+  optional uint64 context_tokens = 12;
+  // Absent when unknown.
+  optional uint64 context_window = 13;
+  // Agents waiting on this one for an answer.
+  repeated string answering = 14;
+  string cwd = 15;
+  // Its tools when narrowed at creation; empty for all of its creator's.
+  repeated string tools = 16;
+  // Actions queued for it and not yet applied, e.g. a model switch.
+  uint32 pending_actions = 17;
+  // Why its last turn failed; empty once a turn succeeds.
+  string last_error = 18;
+  // Pinned execution computer name, when any.
+  optional string computer = 19;
+  // Milliseconds elapsed in the current turn, when running.
+  optional uint64 turn_elapsed_ms = 20;
+  // Tool calls made in the current turn.
+  optional uint32 turn_calls = 21;
+  optional string last_reply = 22;
+  optional uint32 turns = 23;
+  optional uint32 colour = 24;
+  optional string journal = 25;
+  optional uint64 running_turn = 26;
+  InboxSnapshot inbox = 27;
+  StepUsage last_step_usage = 28;
+  ActionFinishedUpdate action_finished = 29;
+  // Milliseconds elapsed in the current live step, when running.
+  optional uint64 step_elapsed_ms = 30;
+  // Current live step details, when running.
+  AgentLiveStep live_step = 31;
+  // Running background tasks owned by this agent.
+  optional uint32 bg_tasks = 32;
+  // The computer its machine tools run on now; absent while that is the
+  // host itself (`local`). Follows attach, detach, pins and revocation.
+  ExecutionTarget execution = 33;
+}
+
+// A remote computer an agent is attached to (docs/specs/computers.md).
+message ExecutionTarget {
+  enum Connection {
+    CONNECTION_UNSPECIFIED = 0;
+    // Its calls run there.
+    CONNECTION_CONNECTED = 1;
+    // A connection is being made.
+    CONNECTION_CONNECTING = 2;
+    // None: revoked, failed, or never made in this session. Its calls are
+    // refused, never run on the host instead.
+    CONNECTION_DISCONNECTED = 3;
+  }
+  // The computer's ID: a sandbox's or SSH provider's name.
+  string computer = 1;
+  // Where it is, as the Computers panel shows it; empty when unknown.
+  string endpoint = 2;
+  // Its working directory there; empty when unknown.
+  string cwd = 3;
+  Connection connection = 4;
+  // Why its last connection failed, if it did.
+  string error = 5;
+}
+
+message AgentLiveStep {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_AWAITING_PROVIDER = 1;
+    KIND_RETRY = 2;
+    KIND_REASONING = 3;
+    KIND_RESPONDING = 4;
+    KIND_RUNNING_TOOLS = 5;
+    KIND_PROGRESS = 6;
+    KIND_CHECKING_STOP = 7;
+  }
+  Kind kind = 1;
+  uint32 running_tools = 2;
+  uint64 stream_bytes = 3;
+  RetryNotice retry = 4;
+  ProgressUpdate progress = 5;
+}
+
+message DeletedAgent {
+  string name = 1;
+  string parent = 2;
+  ProviderIdentity provider = 3;
+  string model = 4;
+  string effort = 5;
+  string cwd = 6;
+  string computer = 7;
+  repeated string tools = 8;
+  string journal = 9;
+  uint64 created = 10;
+}
+
+enum AgentState {
+  AGENT_STATE_UNSPECIFIED = 0;
+  AGENT_STATE_IDLE = 1;
+  AGENT_STATE_RUNNING = 2;
+  // Not running until the human speaks again.
+  AGENT_STATE_PAUSED = 3;
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_IDLE = 1;
+  PHASE_AWAITING_PROVIDER = 2;
+  PHASE_RUNNING_TOOLS = 3;
+  PHASE_CHECKING_STOP = 4;
+}
+
+message Call {
+  string tool = 1;
+  // JSON, as the model wrote it.
+  string args = 2;
+  optional string id = 3;
+  optional uint32 of = 4;
+}
+
+message Cost {
+  // The latest prompt's size.
+  uint64 context = 1;
+  uint64 output = 2;
+  uint32 steps = 3;
+  uint64 fresh_input = 4;
+  uint64 cached_input = 5;
+  uint64 cache_write = 6;
+}
+
+// One change to one agent.
+message AgentUpdate {
+  string agent = 1;
+  oneof change {
+    // Its status, whole. Also how a new agent first appears.
+    AgentStatus status = 2;
+    // More of the output still being written.
+    Delta delta = 3;
+    // A settled entry. It replaces the streamed output of its kind.
+    Entry entry = 4;
+    // Something to tell the human that is not part of the transcript.
+    Notice notice = 5;
+    // A turn ended.
+    TurnEnded turn_ended = 6;
+    Delivery delivery = 7;
+    ProgressUpdate progress = 9;
+    // A running script started or settled one of its calls. Live only: the
+    // script's result carries the record.
+    NestedCall nested_call = 10;
+  }
+  // Present on every entry change, including append-only changes. Absent on
+  // other changes, which must not reset the client's revision.
+  optional uint64 transcript_revision = 8;
+}
+
+message NestedCall {
+  // The running call's ID.
+  string id = 1;
+  // Its position in that execution's trace.
+  uint32 index = 2;
+  string name = 3;
+  string args = 4;
+  // Settled, rather than started.
+  bool finished = 5;
+  bool is_error = 6;
+  optional uint64 elapsed_ns = 7;
+}
+
+message Delta {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_TEXT = 1;
+    KIND_REASONING = 2;
+  }
+  Kind kind = 1;
+  string text = 2;
+}
+
+message Entry {
+  oneof kind {
+    Message message = 1;
+    Reasoning reasoning = 2;
+    ToolCall tool_call = 3;
+    ToolResult tool_result = 4;
+  }
+  // Display-only failed-attempt text/label already sealed by the retry notice.
+  // Clients which seal retry drafts locally retain this in replay but do not
+  // reconcile it again as new live output.
+  optional bool failed_attempt = 5;
+}
+
+message Message {
+  enum Role {
+    ROLE_UNSPECIFIED = 0;
+    ROLE_USER = 1;
+    ROLE_ASSISTANT = 2;
+  }
+  enum Origin {
+    // Typed by the human.
+    ORIGIN_UNSPECIFIED = 0;
+    // From bruh itself: a task finished, a goal check.
+    ORIGIN_RUNTIME = 1;
+    // A summary written by compaction.
+    ORIGIN_COMPACTION = 2;
+    // A message from another agent: `[request #N from X]`, `[note from X]`,
+    // or `[reply from X]` leads the text.
+    ORIGIN_AGENT = 3;
+  }
+  Role role = 1;
+  string text = 2;
+  repeated Attachment attachments = 3;
+  Origin origin = 4;
+  // Steps the human took in an agent's browser, handed over with this message
+  // in a `<bruh-browser-activity>` block that `text` no longer contains.
+  BrowserActivity browser_activity = 5;
+}
+
+message BrowserActivity {
+  // The agent whose browser it was.
+  string agent = 1;
+  // One line per step, oldest first; at most the first 50.
+  repeated string steps = 2;
+  // Every step recorded, including any not listed.
+  uint32 total = 3;
+}
+
+message Attachment {
+  string id = 1;
+  string name = 2;
+  uint64 size = 3;
+  string media_type = 4;
+}
+
+message Reasoning {
+  string text = 1;
+}
+
+message ToolCall {
+  string id = 1;
+  string name = 2;
+  string args = 3;
+  // How many calls were dispatched together with this one.
+  optional uint32 of = 4;
+}
+
+enum OutputKind {
+  OUTPUT_KIND_UNSPECIFIED = 0;
+  OUTPUT_KIND_TEXT = 1;
+  OUTPUT_KIND_JSON = 2;
+  OUTPUT_KIND_RAW_TEXT = 3;
+}
+
+message ToolResult {
+  // The call it answers.
+  string id = 1;
+  string output = 2;
+  bool is_error = 3;
+  optional uint64 elapsed_ms = 4;
+  // Frontend-neutral ToolPresentation JSON; literal output remains available.
+  optional string presentation_json = 5;
+  // Transient tool images, matching core image ownership; not journal assets.
+  repeated ToolImage images = 6;
+  OutputKind output_kind = 7;
+  // Frontend-neutral ResultMetadata JSON, separate from literal output.
+  optional string metadata_json = 8;
+  // A repair for a call that never returned, not an ordinary live completion.
+  optional SyntheticResultKind synthetic = 9;
+}
+
+enum SyntheticResultKind {
+  SYNTHETIC_RESULT_KIND_UNSPECIFIED = 0;
+  SYNTHETIC_RESULT_KIND_NEVER_RAN = 1;
+  SYNTHETIC_RESULT_KIND_MAY_HAVE_RUN = 2;
+}
+
+message ToolImage {
+  string media_type = 1;
+  // Base64 bytes, never a URL. Clients only display supported image MIME types.
+  string data = 2;
+}
+
+message Notice {
+  enum Level {
+    LEVEL_UNSPECIFIED = 0;
+    LEVEL_INFO = 1;
+    // A request is being retried.
+    LEVEL_RETRY = 2;
+    LEVEL_ERROR = 3;
+  }
+  Level level = 1;
+  string text = 2;
+  optional string source = 3;
+  optional bool repaired = 4;
+  RetryNotice retry = 5;
+  StopEvaluation stop_evaluated = 6;
+  // An ordinary core error, which need not terminate the current turn.
+  // Distinct from display-only error-level notices and TurnEnded.error.
+  bool core_error = 7;
+}
+
+message TurnEnded {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    REASON_COMPLETE = 1;
+    REASON_STOPPED = 2;
+    REASON_FAILED = 3;
+  }
+  Reason reason = 1;
+  // Why it failed.
+  string error = 2;
+  optional Phase phase = 3;
+  Cost cost = 4;
+  repeated Entry interrupted = 5;
+}
+
+message StepUsage {
+  uint64 input = 1;
+  uint64 cached_input = 2;
+  uint64 cache_write = 3;
+  uint64 output = 4;
+  uint64 elapsed_ms = 5;
+  optional uint64 ttft_ms = 6;
+  bool auxiliary = 7;
+  // Thinking tokens, a subset of output.
+  uint64 reasoning = 8;
+  // `elapsed_ms` and `ttft_ms` exactly. A terminal derives the step's
+  // throughput from them, which whole milliseconds would change or, under one,
+  // drop. Absent from older servers.
+  optional uint64 elapsed_ns = 9;
+  optional uint64 ttft_ns = 10;
+}
+
+message RetryNotice {
+  uint32 attempt = 1;
+  uint32 max_retries = 2;
+  uint64 delay_ms = 3;
+  string error = 4;
+  bool reset_output = 5;
+}
+
+enum StopOutcomeKind {
+  STOP_OUTCOME_KIND_UNSPECIFIED = 0;
+  STOP_OUTCOME_KIND_COMPLETED = 1;
+  STOP_OUTCOME_KIND_CONTINUED = 2;
+  STOP_OUTCOME_KIND_PAUSED = 3;
+  STOP_OUTCOME_KIND_FAILED = 4;
+}
+
+message StopEvaluation {
+  string source = 1;
+  StopOutcomeKind outcome = 2;
+  string message = 3;
+}
+
+message ProgressUpdate {
+  string purpose = 1;
+  uint64 completed = 2;
+  uint64 total = 3;
+}
+
+message ActionSelect {
+  ProviderIdentity provider = 1;
+  string model = 2;
+  optional string effort = 3;
+}
+
+message ActionSpec {
+  oneof kind {
+    // Empty string inspects; non-empty selects an effort level.
+    string effort = 1;
+    bool cycle_effort = 2;
+    bool inspect_name = 3;
+    // Empty string clears; non-empty sets the manual name.
+    string name = 4;
+    bool generate_name = 5;
+    bool compact = 6;
+    ActionSelect select = 7;
+    string resume = 8;
+    string change_directory = 9;
+  }
+}
+
+message PendingActionInfo {
+  uint64 id = 1;
+  uint64 generation = 2;
+  ActionSpec action = 3;
+  bool running = 4;
+}
+
+message SettingsInfo {
+  ProviderIdentity provider = 1;
+  string model = 2;
+  optional string effort = 3;
+}
+
+message DesiredSettings {
+  SettingsInfo settings = 1;
+  optional string effort_label = 2;
+  bool model_pending = 3;
+  bool effort_pending = 4;
+}
+
+message PendingInputItem {
+  oneof kind {
+    string message = 1;
+    PendingActionInfo action = 2;
+  }
+}
+
+message InboxSnapshot {
+  DesiredSettings desired = 1;
+  uint64 generation = 2;
+  string session_path = 3;
+  SettingsInfo settings = 4;
+  repeated PendingActionInfo actions = 5;
+  repeated PendingInputItem pending = 6;
+  bool empty = 7;
+}
+
+message EffortOutcome {
+  SettingsInfo settings = 1;
+  repeated string levels = 2;
+  optional string default_effort = 3;
+  bool changed = 4;
+}
+
+message SelectionOutcome {
+  SettingsInfo settings = 1;
+  repeated string levels = 2;
+  optional string default_effort = 3;
+  optional uint64 context_window = 4;
+}
+
+message CompactOutcome {
+  bool compacted = 1;
+  uint64 before = 2;
+  uint64 after = 3;
+  repeated Entry introduced = 4;
+}
+
+message DirectoryOutcome {
+  string cwd = 1;
+  string previous = 2;
+  repeated string context_files = 3;
+}
+
+message ActionFinishedUpdate {
+  PendingActionInfo action = 1;
+  uint64 elapsed_ms = 2;
+  oneof result {
+    string error = 3;
+    EffortOutcome effort = 4;
+    SelectionOutcome selection = 5;
+    // Empty string means unnamed/cleared.
+    string name = 6;
+    CompactOutcome compact = 7;
+    DirectoryOutcome directory = 8;
+  }
+}
+
+enum TaskStateKind {
+  TASK_STATE_KIND_UNSPECIFIED = 0;
+  TASK_STATE_KIND_QUEUED = 1;
+  TASK_STATE_KIND_RUNNING = 2;
+  TASK_STATE_KIND_FINISHED = 3;
+  TASK_STATE_KIND_FAILED = 4;
+  TASK_STATE_KIND_CANCELLED = 5;
+}
+
+message TaskTally {
+  uint64 running = 1;
+  uint64 ready = 2;
+}
+
+message TaskUpdate {
+  uint64 id = 1;
+  string tool = 2;
+  TaskStateKind state = 3;
+  optional uint64 elapsed_ms = 4;
+  bool has_result = 5;
+  bool is_error = 6;
+  optional string presentation_json = 7;
+  TaskTally tally = 8;
+  // Authoritative completion body, including literal output and annotations.
+  ToolResult result = 10;
+}
+
+// One of the root's background tasks, as a list of them shows it.
+message TaskInfo {
+  uint64 id = 1;
+  string tool = 2;
+  TaskStateKind state = 3;
+  // The arguments it was started with, verbatim up to a bound.
+  string args = 4;
+  // `args` stops at the bound; the task's own arguments go on.
+  bool args_clipped = 5;
+  // Since it was accepted: as of this message while it is open, final once
+  // it ended.
+  uint64 elapsed_ms = 6;
+  // Finished, with a result nobody has collected.
+  bool ready = 7;
+}
+
+// The root's background tasks, oldest first, up to a bound.
+message TaskList {
+  repeated TaskInfo tasks = 1;
+  // Older tasks left out of `tasks` by the bound.
+  uint64 omitted = 2;
+}
+
+enum PluginStateKind {
+  PLUGIN_STATE_KIND_UNSPECIFIED = 0;
+  PLUGIN_STATE_KIND_WORKING = 1;
+  PLUGIN_STATE_KIND_COMPLETED = 2;
+  PLUGIN_STATE_KIND_BLOCKED = 3;
+  PLUGIN_STATE_KIND_PAUSED = 4;
+  PLUGIN_STATE_KIND_FAILED = 5;
+}
+
+message PluginStatusInfo {
+  string label = 1;
+  string description = 2;
+  PluginStateKind state = 3;
+}
+
+message CommandCatalog {
+  repeated string names = 1;
+  repeated PluginStatusInfo statuses = 2;
+}
+
+message CommandDetail {
+  string key = 1;
+  string value = 2;
+}
+
+message CommandRowInfo {
+  string id = 1;
+  repeated string cells = 2;
+  repeated CommandDetail details = 3;
+}
+
+message CommandTableInfo {
+  string title = 1;
+  string subtitle = 2;
+  repeated string columns = 3;
+  repeated CommandRowInfo rows = 4;
+  string notice = 5;
+}
+
+message SendRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  string text = 3;
+  // Ids from `POST /api/uploads`.
+  repeated string attachment_ids = 4;
+  // Run `text` only if it is a registered colon command; do not send as chat.
+  optional bool command_only = 5;
+}
+
+message SendResponse {
+  optional string message = 1;
+  CommandTableInfo table = 2;
+  // Every update this request published has at most this sequence, so a
+  // watcher that has applied it sees its own input queued.
+  optional uint64 watch_seq = 3;
+}
+
+message StopRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  // Root only: stop this specific turn number if still running. Numbered stops
+  // for named children are rejected. Absent stops the current turn or cancels
+  // idle maintenance.
+  optional uint64 turn = 3;
+  // Cancel idle auxiliary work without stopping a conversational turn. Cannot
+  // be combined with agent or turn.
+  optional bool maintenance_only = 4;
+}
+
+message StopResponse {}
+
+message ConfigureRequest {
+  string conversation_id = 1;
+  ProviderIdentity provider = 2;
+  string model = 3;
+  // The model's default when empty.
+  string effort = 4;
+}
+
+message ConfigureResponse {}
+
+message CompactRequest {
+  string conversation_id = 1;
+}
+
+message CompactResponse {
+  // As SendResponse.watch_seq.
+  optional uint64 watch_seq = 1;
+}
+
+message ObservedEffortOptions {
+  ProviderIdentity provider = 1;
+  string model = 2;
+  repeated string levels = 3;
+  optional string default_effort = 4;
+}
+
+message RunActionRequest {
+  string conversation_id = 1;
+  optional uint64 generation = 2;
+  ActionSpec action = 3;
+  ObservedEffortOptions observe_effort_options = 4;
+  bool human_input = 5;
+}
+
+message RunActionResponse {
+  optional uint64 action_id = 1;
+  // As SendResponse.watch_seq.
+  optional uint64 watch_seq = 2;
+}
+
+message DeleteAgentRequest {
+  string conversation_id = 1;
+  string agent = 2;
+}
+
+message DeleteAgentResponse {
+  // It and every agent it created.
+  repeated string deleted = 1;
+}
+
+message AgentsRemoved {
+  repeated string names = 1;
+}
+
+// The browsers of a conversation's agents (RFC 0026), the root first. An agent
+// appears once its browser tool exists, before Firefox starts.
+message BrowserList {
+  repeated BrowserStatus browsers = 1;
+}
+
+enum BrowserControl {
+  BROWSER_CONTROL_UNSPECIFIED = 0;
+  // The agent drives; viewers watch.
+  BROWSER_CONTROL_AGENT = 1;
+  // A human drives; agent browser actions are refused until control returns.
+  BROWSER_CONTROL_HUMAN = 2;
+}
+
+message BrowserStatus {
+  // The agent that owns this browser.
+  string agent = 1;
+  // Firefox is running. A browser that has not started has no tabs.
+  bool running = 2;
+  bool headless = 3;
+  // The page's CSS pixel size: the coordinate space of input and frames.
+  uint32 viewport_width = 4;
+  uint32 viewport_height = 5;
+  // Open tabs, in the order the agent indexes them.
+  repeated BrowserTab tabs = 6;
+  // The active tab: the one the agent last acted on, or the human last
+  // selected while in control.
+  string active_tab = 7;
+  BrowserControl control = 8;
+  // Recording is paused while the human enters something sensitive.
+  bool private_mode = 9;
+  // Steps recorded and not yet handed to the agent.
+  uint32 recorded_steps = 10;
+  // Native WebRTC streaming is possible; otherwise only JPEG frames.
+  bool webrtc = 11;
+}
+
+message BrowserTab {
+  // Opaque; names the tab in input, streams and frames.
+  string id = 1;
+  string url = 2;
+  string title = 3;
+}
+
+message OpenBrowserRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+}
+
+message OpenBrowserResponse {}
+
+message StartBrowserStreamRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  // The agent's active tab when empty.
+  string tab = 3;
+}
+
+message StartBrowserStreamResponse {
+  string stream_id = 1;
+  // A complete SDP offer from Firefox, video only, host candidates included.
+  string offer_sdp = 2;
+}
+
+message AnswerBrowserStreamRequest {
+  string conversation_id = 1;
+  string agent = 2;
+  string stream_id = 3;
+  string answer_sdp = 4;
+}
+
+message AnswerBrowserStreamResponse {}
+
+message SwitchBrowserStreamRequest {
+  string conversation_id = 1;
+  string agent = 2;
+  string stream_id = 3;
+  string tab = 4;
+}
+
+message SwitchBrowserStreamResponse {}
+
+message StopBrowserStreamRequest {
+  string conversation_id = 1;
+  string agent = 2;
+  string stream_id = 3;
+}
+
+message StopBrowserStreamResponse {}
+
+enum BrowserControlAction {
+  BROWSER_CONTROL_ACTION_UNSPECIFIED = 0;
+  // Pause agent browser actions, wait for one in flight, start recording.
+  BROWSER_CONTROL_ACTION_TAKE = 1;
+  // Release held input and hand the browser back to the agent.
+  BROWSER_CONTROL_ACTION_RELEASE = 2;
+  BROWSER_CONTROL_ACTION_PRIVATE_ON = 3;
+  BROWSER_CONTROL_ACTION_PRIVATE_OFF = 4;
+  // Record a marker with `note` and a screenshot of `tab`; in private mode,
+  // nothing at all.
+  BROWSER_CONTROL_ACTION_MARK = 5;
+  // Forget recorded steps instead of handing them to the agent.
+  BROWSER_CONTROL_ACTION_DISCARD = 6;
+}
+
+message ControlBrowserRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  BrowserControlAction action = 3;
+  // For MARK: what the human wants the agent to notice. Optional.
+  string note = 4;
+  // For MARK: the tab to photograph; the active tab when empty.
+  string tab = 5;
+}
+
+message ControlBrowserResponse {}
+
+message BrowserInputRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  // The tab pointer and keyboard input is aimed at; the active tab when empty.
+  string tab = 3;
+  // Applied in order. A client may coalesce pointer moves, sum wheel turns
+  // and join adjacent text; at most 512 events, text events at most 64 KiB.
+  repeated BrowserInputEvent events = 4;
+}
+
+message BrowserInputResponse {
+  // After events that end a click: whether focus is now in something to type
+  // into (a text field, an editor), so a touch screen can open its keyboard
+  // as the page itself would. Unset when nothing was clicked.
+  optional bool editable = 1;
+}
+
+message BrowserInputEvent {
+  oneof kind {
+    BrowserPointer pointer = 1;
+    BrowserWheel wheel = 2;
+    BrowserKey key = 3;
+    // Text to type as it would be typed: printable keys, IME results, paste.
+    string text = 4;
+    // Load a URL in the tab; a bare host becomes https.
+    string navigate = 5;
+    BrowserHistory history = 6;
+    // Make this tab the active one.
+    string select_tab = 7;
+    // Open a tab, with this URL or blank, and make it active.
+    BrowserNewTab new_tab = 8;
+    string close_tab = 9;
+  }
+}
+
+message BrowserPointer {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_MOVE = 1;
+    TYPE_DOWN = 2;
+    TYPE_UP = 3;
+  }
+  Type type = 1;
+  // CSS pixels in the viewport, origin top-left.
+  double x = 2;
+  double y = 3;
+  // 0 left, 1 middle, 2 right, as in DOM MouseEvent.button.
+  uint32 button = 4;
+}
+
+message BrowserWheel {
+  double x = 1;
+  double y = 2;
+  double delta_x = 3;
+  double delta_y = 4;
+}
+
+message BrowserKey {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_DOWN = 1;
+    TYPE_UP = 2;
+  }
+  Type type = 1;
+  // A DOM KeyboardEvent.key value: "Enter", "Control", "ArrowLeft", "a".
+  string key = 2;
+}
+
+enum BrowserHistory {
+  BROWSER_HISTORY_UNSPECIFIED = 0;
+  BROWSER_HISTORY_BACK = 1;
+  BROWSER_HISTORY_FORWARD = 2;
+  BROWSER_HISTORY_RELOAD = 3;
+}
+
+message BrowserNewTab {
+  string url = 1;
+}
+
+enum VaultState {
+  VAULT_STATE_UNSPECIFIED = 0;
+  VAULT_STATE_UNLOCKED = 1;
+  VAULT_STATE_LOCKED = 2;
+  VAULT_STATE_UNAVAILABLE = 3;
+}
+
+message VaultStatusInfo {
+  string id = 1;
+  string kind = 2;
+  VaultState state = 3;
+  string reason = 4;
+  bool can_unlock_interactive = 5;
+}
+
+enum SecretItemKind {
+  SECRET_ITEM_KIND_UNSPECIFIED = 0;
+  SECRET_ITEM_KIND_LOGIN = 1;
+  SECRET_ITEM_KIND_CARD = 2;
+  SECRET_ITEM_KIND_IDENTITY = 3;
+  SECRET_ITEM_KIND_NOTE = 4;
+  SECRET_ITEM_KIND_OTHER = 5;
+}
+
+enum SecretOriginMatch {
+  SECRET_ORIGIN_MATCH_UNSPECIFIED = 0;
+  SECRET_ORIGIN_MATCH_MATCHES = 1;
+  SECRET_ORIGIN_MATCH_MISMATCH = 2;
+  SECRET_ORIGIN_MATCH_NO_SAVED_URIS = 3;
+  SECRET_ORIGIN_MATCH_INSECURE_HTTP = 4;
+  SECRET_ORIGIN_MATCH_EXTERNAL_TOOL = 5;
+}
+
+message SecretBrowserTarget {
+  string origin = 1;
+  bool tls_verified = 2;
+}
+
+message SecretToolTarget {
+  string name = 1;
+  string summary = 2;
+}
+
+message SecretElicitationTarget {
+  string server = 1;
+  string message = 2;
+}
+
+message SecretTargetInfo {
+  oneof kind {
+    SecretBrowserTarget browser = 1;
+    SecretToolTarget tool = 2;
+    SecretElicitationTarget elicitation = 3;
+  }
+}
+
+message SecretApprovalItemInfo {
+  string vault = 1;
+  string item_id = 2;
+  string item_name = 3;
+  SecretItemKind item_kind = 4;
+  optional string folder = 5;
+  optional string username = 6;
+  repeated string hosts = 7;
+  repeated string fields = 8;
+  SecretOriginMatch origin_match = 9;
+  repeated string warnings = 10;
+}
+
+message SecretApprovalInfo {
+  string agent = 1;
+  SecretTargetInfo target = 2;
+  repeated SecretApprovalItemInfo items = 3;
+}
+
+message VaultUnlockInfo {
+  string agent = 1;
+  string vault = 2;
+  string reason = 3;
+}
+
+message SecretRequestInfo {
+  string id = 1;
+  uint64 created_at_ms = 2;
+  oneof kind {
+    SecretApprovalInfo approval = 3;
+    VaultUnlockInfo unlock = 4;
+  }
+}
+
+message SecretLeaseInfo {
+  string id = 1;
+  string agent = 2;
+  string vault = 3;
+  string item_id = 4;
+  string item_name = 5;
+  string target_label = 6;
+  uint64 expires_in_secs = 7;
+  repeated string fields = 8;
+}
+
+message SecretState {
+  repeated VaultStatusInfo vaults = 1;
+  repeated SecretRequestInfo pending_requests = 2;
+  repeated SecretLeaseInfo active_leases = 3;
+  // Default lease duration in seconds used when ApproveLease omits ttl_secs.
+  optional uint64 default_ttl_secs = 4;
+}
+
+enum SecretDecision {
+  SECRET_DECISION_UNSPECIFIED = 0;
+  SECRET_DECISION_DENY = 1;
+  SECRET_DECISION_APPROVE_ONCE = 2;
+  SECRET_DECISION_APPROVE_LEASE = 3;
+}
+
+message ResolveSecretRequestRequest {
+  string conversation_id = 1;
+  string request_id = 2;
+  SecretDecision decision = 3;
+  optional uint64 ttl_secs = 4;
+  string deny_reason = 5;
+}
+
+message ResolveSecretRequestResponse {}
+
+message UnlockVaultRequest {
+  string conversation_id = 1;
+  string vault = 2;
+  string password = 3;
+}
+
+message UnlockVaultResponse {}
+
+message LockVaultRequest {
+  string conversation_id = 1;
+  string vault = 2;
+}
+
+message LockVaultResponse {}
+
+message SyncVaultRequest {
+  string conversation_id = 1;
+  string vault = 2;
+}
+
+message SyncVaultResponse {}
+
+message RevokeSecretLeaseRequest {
+  string conversation_id = 1;
+  // Empty revokes all active leases in the conversation.
+  string lease_id = 2;
+}
+
+message RevokeSecretLeaseResponse {}
+
+// One configured MCP server, as its runtime last reported it.
+message McpServer {
+  string id = 1;
+  // Changes whenever the server is reconfigured or restarted; actions name it,
+  // so one never applies to a server that changed since it was shown.
+  uint64 generation = 2;
+  // Tools offered, when ready.
+  uint32 tools = 3;
+  bool authenticated = 4;
+  McpServerState state = 5;
+  // Why it is degraded or needs authorization; while authorizing, the
+  // authorization URL when one is known.
+  string detail = 6;
+  // "HTTP" or "stdio".
+  string transport = 7;
+  optional string endpoint = 8;
+  // Where it is configured, on the daemon host.
+  string config_location = 9;
+}
+
+enum McpServerState {
+  MCP_SERVER_STATE_UNSPECIFIED = 0;
+  MCP_SERVER_STATE_APPLYING = 1;
+  MCP_SERVER_STATE_READY = 2;
+  MCP_SERVER_STATE_DEGRADED = 3;
+  MCP_SERVER_STATE_AUTHORIZATION_REQUIRED = 4;
+  MCP_SERVER_STATE_AUTHORIZING = 5;
+  MCP_SERVER_STATE_DISABLED = 6;
+}
+
+message McpServerList {
+  repeated McpServer servers = 1;
+}
+
+enum McpAction {
+  MCP_ACTION_UNSPECIFIED = 0;
+  MCP_ACTION_AUTHENTICATE = 1;
+  MCP_ACTION_RECONNECT = 2;
+  MCP_ACTION_CANCEL_AUTHORIZATION = 3;
+  MCP_ACTION_ENABLE = 4;
+  MCP_ACTION_DISABLE = 5;
+}
+
+message RunMcpActionRequest {
+  string conversation_id = 1;
+  string server_id = 2;
+  uint64 generation = 3;
+  McpAction action = 4;
+}
+
+message RunMcpActionResponse {}
+
+message SessionMessageIdentity {
+  string owner = 1;
+  uint64 generation = 2;
+  optional string session_path = 3;
+}
+
+message SessionMessageSource {
+  SessionMessageIdentity identity = 1;
+  string agent = 2;
+}
+
+enum SessionMessageKind {
+  SESSION_MESSAGE_KIND_UNSPECIFIED = 0;
+  SESSION_MESSAGE_KIND_NOTE = 1;
+  SESSION_MESSAGE_KIND_REQUEST = 2;
+}
+
+message SessionMessageReceipt {
+  string request_id = 1;
+  SessionMessageIdentity recipient = 2;
+  SessionMessageKind kind = 3;
+}
+
+enum SessionMessageOutcomeStatus {
+  SESSION_MESSAGE_OUTCOME_STATUS_UNSPECIFIED = 0;
+  SESSION_MESSAGE_OUTCOME_STATUS_COMPLETED = 1;
+  SESSION_MESSAGE_OUTCOME_STATUS_STOPPED = 2;
+  SESSION_MESSAGE_OUTCOME_STATUS_FAILED = 3;
+  SESSION_MESSAGE_OUTCOME_STATUS_DISCARDED = 4;
+  SESSION_MESSAGE_OUTCOME_STATUS_INTERRUPTED = 5;
+}
+
+message SessionMessageOutcome {
+  SessionMessageReceipt receipt = 1;
+  SessionMessageOutcomeStatus status = 2;
+  string text = 3;
+}
+
+message SendSessionMessageRequest {
+  string request_id = 1;
+  string target = 2;
+  string owner_token = 3;
+  optional string source_grant = 4;
+  string message = 5;
+  bool request = 6;
+  optional string external_receipt_token = 7;
+}
+
+message SendSessionMessageResponse {
+  SessionMessageReceipt receipt = 1;
+}
+
+message WaitSessionMessageRequest {
+  string request_id = 1;
+  string owner_token = 2;
+  optional string source_grant = 3;
+  optional string external_receipt_token = 4;
+}
+
+message WaitSessionMessageResponse {
+  SessionMessageOutcome outcome = 1;
+}
+
+message SessionMessageAuthorization {
+  string request_id = 1;
+  SessionMessageSource source = 2;
+  SessionMessageIdentity recipient = 3;
+  SessionMessageKind kind = 4;
+  string message = 5;
+}
+
+message AuthorizeSessionMessageRequest {
+  string grant = 1;
+  string request_id = 2;
+  SessionMessageIdentity recipient = 3;
+  SessionMessageKind kind = 4;
+  string message = 5;
+}
+
+message AuthorizeSessionMessageResponse {
+  SessionMessageAuthorization authorization = 1;
+}
+
+message ValidateSessionMessageSourceRequest {
+  string grant = 1;
+}
+
+message ValidateSessionMessageSourceResponse {
+  SessionMessageSource source = 1;
+}
+
+message DictateRequest {
+  oneof input {
+    // 16 kHz mono signed 16-bit little-endian PCM.
+    bytes audio = 1;
+    // Stop listening; the final text follows, then the stream ends.
+    bool finish = 2;
+  }
+}
+
+message DictateResponse {
+  oneof event {
+    DictationText text = 1;
+    // The final text; nothing follows.
+    string done = 2;
+    string error = 3;
+  }
+}
+
+message DictationText {
+  string committed = 1;
+  string tentative = 2;
+}

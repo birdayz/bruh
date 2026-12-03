@@ -1,0 +1,55 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "reviewed": {
+      "type": "string",
+      "description": "The reviewed commit sha, or worktree:<digest>, exactly as in your prompt."
+    },
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A finding id from your prompt, for example F3."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "refuted",
+              "duplicate"
+            ]
+          },
+          "duplicate_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For duplicate: the id of the finding it repeats, which must be another finding from your prompt, at least as severe, and not itself marked duplicate; otherwise null."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What you read and why it settles the question, with file:line."
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "duplicate_of",
+          "evidence"
+        ]
+      }
+    }
+  },
+  "required": [
+    "reviewed",
+    "verdicts"
+  ],
+  "description": "The verifier's verdict on each finding it could decide.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bruh code review: verification"
+}

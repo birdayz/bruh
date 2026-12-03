@@ -1,0 +1,10 @@
+{
+  "recorded": "2026-10-24",
+  "source": "documented: github/rest-api-description operation issues/delete-comment, 204 with no body",
+  "request": {
+    "method": "DELETE",
+    "path": "/repos/{repo}/issues/comments/{id}"
+  },
+  "status": 204,
+  "response": null
+}

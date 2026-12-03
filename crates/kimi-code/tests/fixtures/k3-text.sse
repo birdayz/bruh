@@ -1,0 +1,30 @@
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":" user explicitly"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":" asks to reply exactly"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":" FIXTURE_OK."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":" Final"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":" should be exactly that"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":","},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":" no extra."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"reasoning_content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"content":"FIXTURE"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{"content":"_OK"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[{"index":0,"delta":{},"finish_reason":"stop","usage":{"prompt_tokens":93,"completion_tokens":38,"total_tokens":131,"completion_tokens_details":{"reasoning_tokens":20},"prompt_tokens_details":{}}}]}
+
+data: {"id":"chatcmpl-FixtureK3TextStream000000","object":"chat.completion.chunk","created":1700000000,"model":"k3","choices":[],"usage":{"prompt_tokens":93,"completion_tokens":38,"total_tokens":131,"completion_tokens_details":{"reasoning_tokens":20},"prompt_tokens_details":{}}}
+
+data: [DONE]
+

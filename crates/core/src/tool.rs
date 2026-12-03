@@ -1,0 +1,2294 @@
+//! The tool seam.
+//!
+//! Everything the model can do to the machine goes through here. Four built-in
+//! implementations live in `tools`; a plugin host will register more against
+//! this same trait, which is why the registry holds `Arc<dyn Tool>` rather than
+//! an enum.
+
+use async_trait::async_trait;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, Weak};
+
+use crate::item::Image;
+use crate::managed::Managed;
+use crate::provider::ToolSpec;
+
+/// Meaning carried by one line of a tool's optional rich presentation.
+/// Frontends choose colours and glyphs; core tools never emit terminal syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresentationKind {
+    Context,
+    Added,
+    Removed,
+    Hunk,
+    Summary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PresentationLine {
+    pub kind: PresentationKind,
+    pub text: String,
+    /// 1-based line number in the file: the old file's for a removal, the new
+    /// file's otherwise. `None` when the tool cannot know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+/// A frontend-neutral alternative to printing a tool's literal output.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolPresentation {
+    /// A change to one file, as `edit` and `write` make.
+    Diff(Diff),
+    /// A shell command, as a person reads it.
+    Command(Command),
+    /// Source code and its execution report, independent of engine or language.
+    CodeExecution(Box<CodeExecution>),
+}
+
+impl ToolPresentation {
+    pub fn diff(&self) -> Option<&Diff> {
+        match self {
+            ToolPresentation::Diff(diff) => Some(diff),
+            ToolPresentation::Command(_) | ToolPresentation::CodeExecution(_) => None,
+        }
+    }
+}
+
+/// Source code and a completed execution report. Literal tool output remains
+/// authoritative; this durable projection lets frontends group code, returned
+/// values, diagnostics and nested activity without reconstructing tool calls.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CodeExecution {
+    pub language: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    pub logs: Vec<String>,
+    pub error: Option<String>,
+    pub calls: Vec<ExecutionCall>,
+    /// Calls after the itemized prefix of `calls`; totals include them.
+    #[serde(default, skip_serializing_if = "OmittedCalls::is_empty")]
+    pub omitted: OmittedCalls,
+    /// What the execution did to files, one diff per file, as `edit` shows
+    /// its change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Diff>,
+}
+
+/// Nested calls a bounded audit counted without itemizing. An unsettled call
+/// counts as failed, as an itemized one stays marked uncertain.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OmittedCalls {
+    pub calls: usize,
+    pub failed: usize,
+}
+
+impl OmittedCalls {
+    pub fn is_empty(&self) -> bool {
+        self.calls == 0
+    }
+}
+
+/// An operation performed inside one code execution, not a provider tool call.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecutionCall {
+    pub name: String,
+    pub arguments: String,
+    pub result: String,
+    pub is_error: bool,
+    /// Resolved nested target, separate from the clipped result excerpt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// How long the call took, from admission to its result. Absent while
+    /// unsettled and in traces recorded before durations were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    /// How many images the call attached to the execution's result. Those
+    /// follow the images of earlier itemized calls, so a frontend can show
+    /// each with the call that produced it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub images: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Lines added to and removed from one file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Diff {
+    pub added: usize,
+    pub removed: usize,
+    pub lines: Vec<PresentationLine>,
+    /// The file shown, as the tool was given it. Frontends may pick a syntax
+    /// highlighter from its extension; core names no language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// A shell command: the directory it changed into first, the rest of it, and
+/// what it read, listed and searched when that is all it did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Command {
+    pub shell: bruh_shell::Shell,
+    /// Lines the command printed, not counting the tool's own notes about
+    /// its exit status or truncation.
+    pub output_lines: usize,
+    /// The exit status of a command that failed with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+}
+
+/// Optional bespoke presentation implemented by a tool, not by a frontend's
+/// name switch. The ordinary `Done::text` remains what the model receives.
+///
+/// Called for failed results too: a renderer that has nothing to add to an
+/// error returns `None`, and the error is shown as written.
+pub trait ToolRenderer: Send + Sync {
+    fn render(&self, args: &serde_json::Value, done: &Done) -> Option<ToolPresentation>;
+}
+
+/// What a tool is allowed to assume about the world.
+pub struct ToolCtx {
+    pub cwd: PathBuf,
+}
+
+/// Whether a tool may hand its work back to the runtime to finish.
+///
+/// Three, because each produces a different response shape and the host can
+/// advertise only one per tool: the result, a `future_id`, or either. The model
+/// never sees this enum — under `Sometimes` it gets a boolean, and otherwise
+/// nothing. A three-valued knob in front of a model is one it stops setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Async {
+    /// The result is the point, or returning early would be unsafe.
+    #[default]
+    Never,
+    /// Every call is deferred. For work that does not finish.
+    Always,
+    /// The caller chooses, per call, with `background`.
+    Sometimes,
+}
+
+/// How direct tool calls are batched within one provider response.
+///
+/// Consecutive parallel calls run together; an exclusive call forms its own
+/// ordered batch. This is sequencing, not lifetime-wide exclusion: background
+/// operations, nested calls and other agents may still run concurrently.
+/// Tool I/O is optimistic and this policy supplies no file isolation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Concurrency {
+    /// Shares a batch with adjacent parallel calls, including calls to itself.
+    Parallel,
+    /// Forms its own ordered direct-response batch. The conservative default.
+    #[default]
+    Exclusive,
+}
+
+/// The argument the host injects into a `Sometimes` tool's schema.
+///
+/// Named here so no tool can misspell it, mark it required, or forget it.
+pub const BACKGROUND_ARG: &str = "background";
+
+/// How long a direct call waits for foreground work that set no deadline of
+/// its own before that work becomes a background task. Moved, never stopped:
+/// a long build or a server is ordinary, and killing it at a deadline nobody
+/// asked for only makes the model start it again.
+pub const FOREGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// One published version of a tool's definition.
+///
+/// The host derives the provider advertisement from this whole value. A source
+/// replaces definitions atomically; core never reads these fields piecemeal.
+#[derive(Debug, Clone)]
+pub struct ToolDef {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments object.
+    pub parameters: serde_json::Value,
+    pub asyncness: Async,
+    pub concurrency: Concurrency,
+}
+
+/// The encoding of the single authoritative result body. A JSON body is
+/// explicitly declared, never inferred from text that happens to look like JSON.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    #[default]
+    Text,
+    Json,
+    RawText,
+}
+
+impl OutputKind {
+    pub fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
+}
+
+/// Host-authored provenance and completeness, separate from result content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ResultMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<Box<ReadMetadata>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+impl ResultMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.computer.is_none() && self.read.is_none() && self.notes.is_empty()
+    }
+}
+
+/// Byte ranges are half-open and refer to the original UTF-8 file. Selected
+/// ranges retain original terminators; a cap never masquerades as a complete read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReadMetadata {
+    pub path: String,
+    pub file_bytes: usize,
+    pub total_lines: usize,
+    pub start_line: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub selected_end_byte: usize,
+    pub truncated: bool,
+}
+
+/// Validate explicit transport bodies at both live execution and replay. This
+/// is not validation against today's catalog: historical contracts can differ.
+pub fn validate_result_body(
+    kind: OutputKind,
+    body: &str,
+    metadata: &ResultMetadata,
+) -> Result<(), String> {
+    decode_result_body(kind, body, metadata).map(|_| ())
+}
+
+/// A JSON object or array printed as text, or `None`. Scalars stay text: a
+/// tool that prints `42` or `true` means the words.
+fn parse_json_text(text: &str) -> Option<serde_json::Value> {
+    let trimmed = text.trim_start();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) || text.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+fn decode_result_body(
+    kind: OutputKind,
+    body: &str,
+    metadata: &ResultMetadata,
+) -> Result<Option<serde_json::Value>, String> {
+    if kind != OutputKind::RawText && metadata.read.is_some() {
+        return Err("read metadata requires raw text output".into());
+    }
+    match kind {
+        OutputKind::Text => Ok(None),
+        OutputKind::Json => {
+            if body.len() > 8 * 1024 * 1024 {
+                return Err("JSON tool result exceeds 8 MiB transport limit".into());
+            }
+            serde_json::from_str(body)
+                .map(Some)
+                .map_err(|error| format!("invalid JSON tool result: {error}"))
+        }
+        OutputKind::RawText => {
+            let read = metadata
+                .read
+                .as_ref()
+                .ok_or("raw text tool result is missing read metadata")?;
+            if read.start_line == 0
+                || read.start_byte > read.end_byte
+                || read.end_byte > read.selected_end_byte
+                || read.selected_end_byte > read.file_bytes
+                || read.end_byte - read.start_byte != body.len()
+                || read.truncated != (read.end_byte < read.selected_end_byte)
+                || (read.file_bytes == 0) != (read.total_lines == 0)
+                || read.total_lines > read.file_bytes
+                || (read.start_line > read.total_lines && read.start_byte != read.file_bytes)
+            {
+                return Err("raw text tool result has inconsistent read metadata".into());
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// A finished tool result. Failure is data, not an `Err`: the model is supposed
+/// to see what went wrong and try something else, so only a bug in the harness
+/// itself should abort the turn.
+///
+/// `images` is what a tool drew rather than described. A screenshot is not
+/// prose about a screenshot, and a tool that can only return text makes a
+/// model driving a browser click from memory. Providers that cannot carry an
+/// image in a tool result say so in their own crate; none of them may drop it
+/// in silence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Done {
+    /// The single authoritative body, encoded according to `output_kind`.
+    pub text: String,
+    pub output_kind: OutputKind,
+    pub metadata: ResultMetadata,
+    /// Proposed durable facts, accepted atomically with this immediate result.
+    pub records: Vec<crate::plugin::PluginRecord>,
+    pub(crate) records_owner: Option<String>,
+    pub(crate) execution_trace: Vec<ExecutionCall>,
+    pub(crate) execution_omitted: OmittedCalls,
+    /// Files a coordinator's execution changed, as diffs.
+    /// Boxed: most results have none, and `ToolOut` stays small.
+    pub(crate) file_changes: Option<Box<[Diff]>>,
+    /// The value code receives when it is not what the body decodes to; see
+    /// [`Done::code_value`]. Ephemeral: never journaled or sent to a model.
+    pub(crate) value: Option<Box<serde_json::Value>>,
+    /// A contract failure after execution; unlike NeverRan, this never claims
+    /// effects were absent. Nested callers reject it instead of consuming data.
+    pub(crate) protocol_error: Option<String>,
+    pub is_error: bool,
+    pub images: Vec<Image>,
+    pub presentation: Option<ToolPresentation>,
+    /// Set when the host produced the result without executing the tool.
+    pub synthetic: Option<crate::item::Synthetic>,
+    /// Wall-clock time measured by the runtime. A collected background result
+    /// keeps the task's duration, not the time spent looking it up.
+    pub elapsed: Option<std::time::Duration>,
+}
+
+pub(crate) type Work = Pin<Box<dyn Future<Output = Done> + Send>>;
+pub(crate) type ResultMap = Box<dyn FnOnce(Done) -> Work + Send>;
+
+/// Admission of work is distinct from a call's preference for observing it.
+/// This is carried through tool wrappers, never inferred from a tool name.
+pub(crate) enum WaitMode {
+    /// A coordinator owns work but never consumes a leaf execution slot. In
+    /// the background it is promoted at once, like any background call.
+    Coordinate {
+        background: bool,
+    },
+    New {
+        background: bool,
+    },
+    Collect {
+        tasks: crate::task::Tasks,
+        id: u64,
+    },
+}
+
+/// Owned continuation plus its observation contract. Awaiting it directly is
+/// useful to tool tests; the agent instead admits it to the operation manager.
+pub struct Pending {
+    pub(crate) future: Work,
+    pub(crate) mode: WaitMode,
+    pub(crate) started: tokio::time::Instant,
+    pub(crate) maps: std::collections::VecDeque<ResultMap>,
+    /// For a direct call's foreground work: how long the call waits before the
+    /// work becomes a background task instead. Nested calls always wait.
+    pub(crate) yield_after: Option<std::time::Duration>,
+}
+
+impl Pending {
+    /// Transform the eventual result without changing ownership or wait policy.
+    pub fn map<F, Fut>(mut self, map: F) -> Self
+    where
+        F: FnOnce(Done) -> Fut + Send + 'static,
+        Fut: Future<Output = Done> + Send + 'static,
+    {
+        self.maps
+            .push_back(Box::new(move |done| Box::pin(map(done))));
+        self
+    }
+}
+
+impl Future for Pending {
+    type Output = Done;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Done> {
+        loop {
+            let done = std::task::ready!(self.future.as_mut().poll(cx));
+            match self.maps.pop_front() {
+                Some(map) => self.future = map(done),
+                None => return std::task::Poll::Ready(done),
+            }
+        }
+    }
+}
+
+/// What a tool hands back: an answer, or the rest of the work.
+///
+/// A tool never mints an id, keeps a table, polls, or cancels. It returns a
+/// value or a future and the runtime owns everything after that.
+pub enum ToolOut {
+    Done(Done),
+    /// Started, and handed to the runtime to finish.
+    Deferred(Pending),
+}
+
+impl ToolOut {
+    pub fn ok(text: impl Into<String>) -> Self {
+        ToolOut::Done(Done::ok(text))
+    }
+    pub fn err(text: impl Into<String>) -> Self {
+        ToolOut::Done(Done::err(text))
+    }
+    /// Hand work to the runtime and promptly return its operation receipt.
+    pub fn deferred(f: impl Future<Output = Done> + Send + 'static) -> Self {
+        Self::owned(f, true)
+    }
+
+    /// Admit foreground work and await its final result. Queued input does not
+    /// release the wait. Execution deadlines belong inside the owned future.
+    pub fn foreground(f: impl Future<Output = Done> + Send + 'static) -> Self {
+        Self::owned(f, false)
+    }
+
+    /// Foreground work that a direct call waits for only `after`: still
+    /// running then, it becomes a background task and the call returns its
+    /// receipt. A call nested in a coordinator waits for the result regardless.
+    pub fn foreground_yielding(
+        f: impl Future<Output = Done> + Send + 'static,
+        after: std::time::Duration,
+    ) -> Self {
+        let Self::Deferred(mut pending) = Self::owned(f, false) else {
+            unreachable!()
+        };
+        pending.yield_after = Some(after);
+        Self::Deferred(pending)
+    }
+
+    /// A coordinator's execution. In the foreground it may move to the
+    /// background after `yield_after`, as a direct call's yielding work does.
+    pub(crate) fn coordinate(
+        background: bool,
+        yield_after: Option<std::time::Duration>,
+        f: impl Future<Output = Done> + Send + 'static,
+    ) -> Self {
+        let Self::Deferred(mut pending) = Self::foreground(f) else {
+            unreachable!()
+        };
+        pending.mode = WaitMode::Coordinate { background };
+        pending.yield_after = yield_after.filter(|_| !background);
+        Self::Deferred(pending)
+    }
+
+    fn owned(f: impl Future<Output = Done> + Send + 'static, background: bool) -> Self {
+        Self::Deferred(Pending {
+            future: Box::pin(f),
+            mode: WaitMode::New { background },
+            started: tokio::time::Instant::now(),
+            maps: Default::default(),
+            yield_after: None,
+        })
+    }
+
+    pub(crate) fn collect(tasks: crate::task::Tasks, id: u64) -> Self {
+        let observed = tasks.clone();
+        Self::Deferred(Pending {
+            future: Box::pin(async move { observed.wait_result(id).await }),
+            mode: WaitMode::Collect { tasks, id },
+            started: tokio::time::Instant::now(),
+            maps: Default::default(),
+            yield_after: None,
+        })
+    }
+}
+
+impl Done {
+    /// Host-owned nested audit data. This is presentation metadata, never part
+    /// of the model-visible result unless the guest explicitly exports it.
+    pub fn execution_trace(&self) -> &[ExecutionCall] {
+        &self.execution_trace
+    }
+
+    /// Nested calls after the itemized trace, counted but not recorded.
+    pub fn execution_omitted(&self) -> OmittedCalls {
+        self.execution_omitted
+    }
+
+    /// Files a coordinator's execution changed, one diff per file.
+    pub fn file_changes(&self) -> &[Diff] {
+        self.file_changes.as_deref().unwrap_or_default()
+    }
+
+    pub fn ok(text: impl Into<String>) -> Self {
+        Done {
+            text: text.into(),
+            output_kind: OutputKind::Text,
+            metadata: ResultMetadata::default(),
+            records: Vec::new(),
+            records_owner: None,
+            execution_trace: Vec::new(),
+            execution_omitted: OmittedCalls::default(),
+            file_changes: None,
+            value: None,
+            protocol_error: None,
+            is_error: false,
+            images: Vec::new(),
+            presentation: None,
+            synthetic: None,
+            elapsed: None,
+        }
+    }
+    pub fn err(text: impl Into<String>) -> Self {
+        Done {
+            text: text.into(),
+            output_kind: OutputKind::Text,
+            metadata: ResultMetadata::default(),
+            records: Vec::new(),
+            records_owner: None,
+            execution_trace: Vec::new(),
+            execution_omitted: OmittedCalls::default(),
+            file_changes: None,
+            value: None,
+            protocol_error: None,
+            is_error: true,
+            images: Vec::new(),
+            presentation: None,
+            synthetic: None,
+            elapsed: None,
+        }
+    }
+    /// Encode a declared JSON value once; journal and provider transport retain
+    /// this body rather than storing another copy of its structured value.
+    pub fn json(value: serde_json::Value) -> Self {
+        Self {
+            output_kind: OutputKind::Json,
+            ..Self::ok(value.to_string())
+        }
+    }
+
+    pub fn raw_text(text: impl Into<String>, read: ReadMetadata) -> Self {
+        Self {
+            output_kind: OutputKind::RawText,
+            metadata: ResultMetadata {
+                read: Some(Box::new(read)),
+                ..ResultMetadata::default()
+            },
+            ..Self::ok(text)
+        }
+    }
+
+    /// Set the value code receives, when it is not what the body decodes to:
+    /// structured output whose model-facing body was shortened, say. The body
+    /// stays what the model and history see.
+    pub fn with_value(mut self, value: serde_json::Value) -> Self {
+        self.value = Some(Box::new(value));
+        self
+    }
+
+    /// Whether the body is a valid instance of its declared encoding.
+    /// Malformed canonical bodies are harness errors, never successful nulls.
+    pub fn check_encoding(&self) -> Result<(), String> {
+        decode_result_body(self.output_kind, &self.text, &self.metadata).map(|_| ())
+    }
+
+    /// What code receives from this call, by one rule for every tool
+    /// (`docs/specs/tools.md#results`): a failure is an `Err` carrying the
+    /// body; otherwise the explicit value, a declared-JSON body, a raw read as
+    /// `{text, read}`, JSON text when the tool `declared` no output schema,
+    /// or the text itself (`null` when empty).
+    pub fn code_value(&self, declared: bool) -> Result<serde_json::Value, String> {
+        let decoded = decode_result_body(self.output_kind, &self.text, &self.metadata)?;
+        if self.is_error {
+            return Err(if self.text.trim().is_empty() {
+                "tool failed without a message".into()
+            } else {
+                self.text.clone()
+            });
+        }
+        if let Some(value) = &self.value {
+            return Ok(value.as_ref().clone());
+        }
+        match self.output_kind {
+            OutputKind::Json => Ok(decoded.expect("JSON decoding produced a value")),
+            OutputKind::RawText => {
+                let read = self
+                    .metadata
+                    .read
+                    .as_ref()
+                    .ok_or("raw text tool result is missing read metadata")?;
+                Ok(serde_json::json!({"text": self.text, "read": read}))
+            }
+            OutputKind::Text if self.text.is_empty() => Ok(serde_json::Value::Null),
+            OutputKind::Text => Ok((!declared)
+                .then(|| parse_json_text(&self.text))
+                .flatten()
+                .unwrap_or_else(|| serde_json::Value::String(self.text.clone()))),
+        }
+    }
+
+    /// Attach what the tool drew. The text still has to stand on its own: a
+    /// provider that cannot carry the image sends only the words.
+    pub fn with_images(mut self, images: Vec<Image>) -> Self {
+        self.images = images;
+        self
+    }
+}
+
+#[async_trait]
+pub trait Tool: Send + Sync {
+    /// A fresh executor for a child agent, when this tool owns agent-local
+    /// state. `None` shares the existing executor. Copy configuration only:
+    /// processes, tasks and other external resources must remain lazy.
+    /// `agent` names the child that will own the executor, for tools whose
+    /// frontends address per-agent state. Wrappers forward this hook around
+    /// the replacement executor.
+    fn fork_for_agent(&self, _agent: &str) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
+    /// Pin a computer-routed executor to an agent's selected target and working
+    /// directory. `None` leaves target-independent tools unchanged. A routed
+    /// replacement must preserve capability checks and target revocation, and
+    /// apply the same scope to its filesystem and process interfaces.
+    fn scoped_to_computer(&self, _computer: &str, _cwd: &std::path::Path) -> Option<Arc<dyn Tool>> {
+        None
+    }
+
+    /// A coordinator is admitted by core with an invocation-scoped host. Calling
+    /// `run` directly never grants this capability.
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        None
+    }
+
+    /// Whether this executor may run inside an owned coordinator. Immediate
+    /// native facts use core's acknowledged, agent-owned settlement boundary.
+    fn supports_nested(&self) -> bool {
+        true
+    }
+
+    /// Structured child processes under this tool's authority, for a
+    /// coordinator's host. Only a shell tool offers it; core admits each call
+    /// (catalog, gates, generation) before the runner sees it.
+    fn process(&self) -> Option<&dyn crate::process_run::Runner> {
+        None
+    }
+
+    /// Filesystem operations under this tool's authority, for a coordinator's
+    /// host. The `read` and `write` tools offer it; core admits each path
+    /// (catalog, gates, generation) as one of them before the filesystem sees
+    /// it. See [`crate::fs_op`].
+    fn files(&self) -> Option<&dyn crate::fs_op::FileSystem> {
+        None
+    }
+
+    /// Optional contract for the actual `Done::bridge_value`, including ordinary
+    /// failure branches. Snapshotted with the executor; absent native contracts
+    /// describe the ordinary `{text, is_error}` envelope, not inferred JSON.
+    fn output_schema(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Optional semantic renderer for this tool's successful result.
+    fn renderer(&self) -> Option<&dyn ToolRenderer> {
+        None
+    }
+
+    /// MCP `(server, remote_tool)` origin when published by an MCP source.
+    fn mcp_origin(&self) -> Option<(&str, &str)> {
+        None
+    }
+    async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut;
+}
+
+/// Why a tool-set publication could not be accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rejected {
+    /// Two tools claiming one name. Silently keeping the second leaves the
+    /// first telling the model to call something that is no longer its own.
+    DuplicateName(String),
+    /// The producer outlived the registry it published into.
+    RegistryDropped,
+    /// This source was explicitly revoked and cannot publish again.
+    SourceClosed,
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Rejected::DuplicateName(n) => {
+                write!(f, "two tools are both called `{n}`")
+            }
+            Rejected::RegistryDropped => write!(f, "the tool registry was dropped"),
+            Rejected::SourceClosed => write!(f, "the tool source was closed"),
+        }
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// Whether a source's tools are provider tools or reachable only through a
+/// coordinator. See `docs/specs/tools.md#exposure`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Exposure {
+    /// Advertised to the provider; callable directly and from coordinators.
+    #[default]
+    Direct,
+    /// Callable only from a coordinator, which advertises it in its own
+    /// description. Advertised directly when no coordinator is in the catalog.
+    /// Executors that cannot run nested retain direct exposure instead.
+    Nested,
+}
+
+/// Application-wide eligibility for direct exposure, independent of source
+/// exposure and tool selection. Without a coordinator, nested tools still
+/// fall back to direct advertisement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ExposurePolicy {
+    /// Keep each source's exposure.
+    #[default]
+    Source,
+    /// Only these names may be direct, except executors that cannot run nested.
+    /// A source's nestable tools keep their nested exposure.
+    DirectOnly(BTreeSet<String>),
+}
+
+/// A managed tools setting the registry applies at its catalog boundary: the
+/// exposure policy, plus whatever the value also carries for the built-ins.
+pub trait ToolPolicy: Send + Sync + 'static {
+    fn exposure(&self) -> &ExposurePolicy;
+    /// Called with each accepted value the registry takes up.
+    fn apply(&self) {}
+}
+
+impl ToolPolicy for ExposurePolicy {
+    fn exposure(&self) -> &ExposurePolicy {
+        self
+    }
+}
+
+/// The application's `tools` configuration as core consumes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSettings {
+    pub exposure: ExposurePolicy,
+    /// The text cap of one `read`; see [`crate::tools::set_read_max_bytes`].
+    pub read_max_bytes: usize,
+}
+
+impl ToolPolicy for ToolSettings {
+    fn exposure(&self) -> &ExposurePolicy {
+        &self.exposure
+    }
+    fn apply(&self) {
+        crate::tools::set_read_max_bytes(self.read_max_bytes);
+    }
+}
+
+type PolicySource = Arc<dyn Fn() -> Option<ExposurePolicy> + Send + Sync>;
+
+/// One definition and the implementation that answers it.
+#[derive(Clone)]
+pub struct ToolBinding {
+    pub(crate) tool: Arc<dyn Tool>,
+    pub(crate) def: ToolDef,
+}
+
+impl ToolBinding {
+    pub fn new(tool: Arc<dyn Tool>, def: ToolDef) -> Self {
+        ToolBinding { tool, def }
+    }
+}
+
+/// The complete current value published by one tool source.
+///
+/// Replacing the set is atomic. A missing binding is a removal, not an event
+/// that core has to reconcile with earlier updates.
+#[derive(Clone, Default)]
+pub struct ToolSet {
+    pub(crate) bindings: Vec<ToolBinding>,
+}
+
+impl ToolSet {
+    pub fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn one(tool: Arc<dyn Tool>, def: ToolDef) -> Self {
+        ToolSet {
+            bindings: vec![ToolBinding::new(tool, def)],
+        }
+    }
+
+    pub fn push(&mut self, tool: Arc<dyn Tool>, def: ToolDef) -> &mut Self {
+        self.bindings.push(ToolBinding::new(tool, def));
+        self
+    }
+
+    /// Replace every executor, keeping its definition: how a source owner
+    /// wraps tools it did not build, such as capping their output.
+    pub fn map_tools(
+        mut self,
+        mut f: impl FnMut(&ToolDef, Arc<dyn Tool>) -> Arc<dyn Tool>,
+    ) -> Self {
+        for binding in &mut self.bindings {
+            let tool = Arc::clone(&binding.tool);
+            binding.tool = f(&binding.def, tool);
+        }
+        self
+    }
+}
+
+/// A registered tool: one published definition and its executor.
+struct Entry {
+    tool: Arc<dyn Tool>,
+    spec: ToolSpec,
+    asyncness: Async,
+    concurrency: Concurrency,
+    output_schema: Option<serde_json::Value>,
+    mcp: Option<crate::execution::McpTool>,
+    // A malformed published schema does not remove an ordinary tool, but nested
+    // execution must refuse it rather than silently weakening the contract.
+    // Compiled when first needed: most tools are never called in a given
+    // conversation, and compiling every schema made building one slow.
+    input_validator: std::sync::OnceLock<Result<crate::execution::validation::Validator, String>>,
+    output_validator: std::sync::OnceLock<Result<crate::execution::validation::Validator, String>>,
+}
+
+impl Entry {
+    fn input_validator(&self) -> &Result<crate::execution::validation::Validator, String> {
+        self.input_validator
+            .get_or_init(|| crate::execution::validation::Validator::new(&self.spec.parameters))
+    }
+
+    /// An undeclared tool promises nothing about its value.
+    fn output_validator(&self) -> &Result<crate::execution::validation::Validator, String> {
+        self.output_validator.get_or_init(|| {
+            crate::execution::validation::Validator::new(
+                self.output_schema
+                    .as_ref()
+                    .unwrap_or(&serde_json::Value::Bool(true)),
+            )
+        })
+    }
+}
+
+/// One immutable catalog used for one complete model step.
+#[derive(Clone, Default)]
+pub struct CatalogSnapshot {
+    revision: u64,
+    tools: Arc<BTreeMap<String, Arc<Entry>>>,
+    /// Tools whose source has nested exposure, before application policy.
+    source_nested: Arc<BTreeSet<String>>,
+    /// Tools with effective nested exposure, whether or not a coordinator
+    /// is present to carry them.
+    nested: Arc<BTreeSet<String>>,
+    coordinators: Arc<Vec<String>>,
+    /// What the provider is told, computed once per catalog revision, when
+    /// first asked: building a conversation registers its tools one source at
+    /// a time, and each registration is a revision nobody advertises.
+    advertised: Arc<std::sync::OnceLock<Vec<ToolSpec>>>,
+}
+
+impl CatalogSnapshot {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).map(|e| Arc::clone(&e.tool))
+    }
+
+    pub fn output_schema(&self, name: &str) -> Option<serde_json::Value> {
+        self.tools
+            .get(name)
+            .and_then(|entry| entry.output_schema.clone())
+    }
+
+    pub fn mcp(&self, name: &str) -> Option<crate::execution::McpTool> {
+        self.tools.get(name).and_then(|entry| entry.mcp.clone())
+    }
+
+    pub fn asyncness(&self, name: &str) -> Option<Async> {
+        self.tools.get(name).map(|e| e.asyncness)
+    }
+
+    pub fn concurrency(&self, name: &str) -> Concurrency {
+        self.tools
+            .get(name)
+            .map_or(Concurrency::Exclusive, |e| e.concurrency)
+    }
+
+    /// The provider advertisement: direct tools, each coordinator's pointer to
+    /// the nested tools it reaches, and nested tools only when no coordinator is
+    /// present to carry them.
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.advertised
+            .get_or_init(|| advertisement(&self.tools, &self.nested, !self.coordinators.is_empty()))
+            .clone()
+    }
+
+    /// Every tool's own definition, whatever its exposure: the operations a
+    /// coordinator reaches, or the source of a derived catalog.
+    pub fn all_specs(&self) -> Vec<ToolSpec> {
+        self.tools.values().map(|e| e.spec.clone()).collect()
+    }
+
+    /// Effective exposure after executor compatibility and application policy,
+    /// before the no-coordinator fallback used by advertisement and direct routing.
+    pub fn exposure(&self, name: &str) -> Option<Exposure> {
+        self.tools.get(name).map(|_| {
+            if self.nested.contains(name) {
+                Exposure::Nested
+            } else {
+                Exposure::Direct
+            }
+        })
+    }
+
+    /// The publishing source's exposure, without application policy. Derived
+    /// registries copy this value so a policy change can restore direct tools.
+    pub fn source_exposure(&self, name: &str) -> Option<Exposure> {
+        self.tools.get(name).map(|_| {
+            if self.source_nested.contains(name) {
+                Exposure::Nested
+            } else {
+                Exposure::Direct
+            }
+        })
+    }
+
+    /// For a nested tool a direct call cannot reach: the coordinators that can.
+    pub(crate) fn nested_only(&self, name: &str) -> Option<&[String]> {
+        (self.nested.contains(name) && !self.coordinators.is_empty())
+            .then_some(self.coordinators.as_slice())
+    }
+
+    pub(crate) fn validate_arguments(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<(), String> {
+        let entry = self
+            .tools
+            .get(name)
+            .ok_or_else(|| format!("unknown operation: {name}"))?;
+        entry
+            .input_validator()
+            .as_ref()
+            .map_err(Clone::clone)?
+            .validate(arguments)
+    }
+
+    pub(crate) fn validate_output_contract(&self, name: &str) -> Result<(), String> {
+        self.tools
+            .get(name)
+            .ok_or_else(|| format!("unknown operation: {name}"))?
+            .output_validator()
+            .as_ref()
+            .map(|_| ())
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn validate_output(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.tools
+            .get(name)
+            .ok_or_else(|| format!("unknown operation: {name}"))?
+            .output_validator()
+            .as_ref()
+            .map_err(Clone::clone)?
+            .validate(value)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+}
+
+/// Brings a producer's published definitions up to date when a turn begins.
+///
+/// Core awaits every live refresher concurrently at the start of a turn, before
+/// that turn's first [`CatalogSnapshot`]. A refresher publishes through its
+/// ordinary [`Definitions`]; there is no other path into the catalog. It must
+/// bound its own wait and never fail the turn: it returns human-only
+/// diagnostics, which core reports as notices rather than conversation items.
+#[async_trait]
+pub trait CatalogRefresher: Send + Sync {
+    async fn refresh(&self) -> Vec<String>;
+}
+
+#[derive(Default)]
+struct Inner {
+    next_source: u64,
+    /// Weak, so dropping a refresher's owner unregisters it.
+    refreshers: Vec<(String, Weak<dyn CatalogRefresher>)>,
+    sources: BTreeMap<u64, BTreeMap<String, Arc<Entry>>>,
+    /// Sources published with non-default exposure.
+    exposures: BTreeMap<u64, Exposure>,
+    keep: Option<BTreeSet<String>>,
+    policy: Option<PolicySource>,
+    applied_policy: ExposurePolicy,
+    catalog: CatalogSnapshot,
+}
+
+/// The push side of one registered source's current tool set.
+///
+/// `set` is value replacement, not an event. Core owns catalog merging and the
+/// model-step boundary at which the newest accepted value becomes visible.
+#[derive(Clone)]
+pub struct Definitions {
+    lease: Arc<SourceLease>,
+}
+
+struct SourceLease {
+    source: u64,
+    registry: Weak<Mutex<Inner>>,
+}
+
+impl Definitions {
+    /// Revoke this source and every definition it currently publishes.
+    ///
+    /// Clones are publisher capabilities, not lifetime votes: closing through
+    /// any owner closes the source, and later `set` calls cannot resurrect it.
+    pub fn close(&self) {
+        let Some(registry) = self.lease.registry.upgrade() else {
+            return;
+        };
+        let mut inner = registry.lock().unwrap();
+        inner.exposures.remove(&self.lease.source);
+        if inner.sources.remove(&self.lease.source).is_some() {
+            rebuild(&mut inner);
+        }
+    }
+
+    /// Replace this source's exposure, keeping its current set. Applies from
+    /// the next snapshot, like a publication.
+    pub fn set_exposure(&self, exposure: Exposure) -> Result<(), Rejected> {
+        let registry = self
+            .lease
+            .registry
+            .upgrade()
+            .ok_or(Rejected::RegistryDropped)?;
+        let mut inner = registry.lock().unwrap();
+        if !inner.sources.contains_key(&self.lease.source) {
+            return Err(Rejected::SourceClosed);
+        }
+        let previous = match exposure {
+            Exposure::Direct => inner.exposures.remove(&self.lease.source),
+            Exposure::Nested => inner.exposures.insert(self.lease.source, exposure),
+        };
+        if previous.unwrap_or_default() != exposure {
+            rebuild(&mut inner);
+        }
+        Ok(())
+    }
+
+    pub fn set(&self, tools: ToolSet) -> Result<(), Rejected> {
+        let entries = entries(tools)?;
+        let registry = self
+            .lease
+            .registry
+            .upgrade()
+            .ok_or(Rejected::RegistryDropped)?;
+        let mut inner = registry.lock().unwrap();
+        if !inner.sources.contains_key(&self.lease.source) {
+            return Err(Rejected::SourceClosed);
+        }
+        reject_collisions(&inner, self.lease.source, &entries)?;
+        inner.sources.insert(self.lease.source, entries);
+        rebuild(&mut inner);
+        Ok(())
+    }
+}
+
+/// The push side of one ordinary tool's current definition.
+#[derive(Clone)]
+pub struct Definition {
+    tool: Arc<dyn Tool>,
+    definitions: Definitions,
+}
+
+impl Definition {
+    /// Replace this tool's current definition without changing its executor.
+    pub fn set(&self, def: ToolDef) -> Result<(), Rejected> {
+        self.definitions
+            .set(ToolSet::one(Arc::clone(&self.tool), def))
+    }
+
+    /// See [`Definitions::set_exposure`].
+    pub fn set_exposure(&self, exposure: Exposure) -> Result<(), Rejected> {
+        self.definitions.set_exposure(exposure)
+    }
+}
+
+/// Reactive tool sources merged into one current catalog.
+#[derive(Clone, Default)]
+pub struct Registry {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a constant or independently updated one-tool source.
+    pub fn register(&self, tool: Arc<dyn Tool>, def: ToolDef) -> Result<Definition, Rejected> {
+        let definitions = self.register_set(ToolSet::one(Arc::clone(&tool), def))?;
+        Ok(Definition { tool, definitions })
+    }
+
+    /// Register one source and its complete initial tool set.
+    ///
+    /// The returned handle may replace the set from any thread or task. An
+    /// empty initial set is valid for a source whose discovery has not finished.
+    pub fn register_set(&self, tools: ToolSet) -> Result<Definitions, Rejected> {
+        let entries = entries(tools)?;
+        let mut inner = self.inner.lock().unwrap();
+        let source = inner.next_source;
+        reject_collisions(&inner, source, &entries)?;
+        inner.next_source += 1;
+        inner.sources.insert(source, entries);
+        rebuild(&mut inner);
+        Ok(Definitions {
+            lease: Arc::new(SourceLease {
+                source,
+                registry: Arc::downgrade(&self.inner),
+            }),
+        })
+    }
+
+    /// Share a live application exposure policy. A closed handle preserves the
+    /// last accepted policy rather than restoring source exposure.
+    pub fn set_exposure_policy<P: ToolPolicy>(&self, policy: Managed<P>) {
+        let source: PolicySource = Arc::new(move || {
+            let lease = policy.pin().ok()?;
+            lease.apply();
+            Some(lease.exposure().clone())
+        });
+        let mut inner = self.inner.lock().unwrap();
+        inner.policy = Some(source);
+        refresh_policy(&mut inner);
+    }
+
+    /// Share a parent's live policy and its last accepted value. Seeding the
+    /// cache keeps a newly derived registry from broadening exposure when the
+    /// managed policy has already closed.
+    pub fn inherit_exposure_policy(&self, parent: &Registry) {
+        let (policy, applied_policy) = {
+            let mut parent = parent.inner.lock().unwrap();
+            refresh_policy(&mut parent);
+            (parent.policy.clone(), parent.applied_policy.clone())
+        };
+        let mut inner = self.inner.lock().unwrap();
+        inner.policy = policy;
+        if inner.applied_policy != applied_policy {
+            inner.applied_policy = applied_policy;
+            rebuild(&mut inner);
+        }
+    }
+
+    /// Register a [`CatalogRefresher`] for the turns of every agent using this
+    /// registry. Held weakly: dropping it unregisters it. `source` names its
+    /// diagnostics.
+    pub fn add_refresher(&self, source: impl Into<String>, refresher: Weak<dyn CatalogRefresher>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .refreshers
+            .retain(|(_, refresher)| refresher.strong_count() > 0);
+        inner.refreshers.push((source.into(), refresher));
+    }
+
+    /// Run every live refresher concurrently, at a turn start. Returns their
+    /// diagnostics as `(source, message)`.
+    pub async fn refresh(&self) -> Vec<(String, String)> {
+        let live: Vec<(String, Arc<dyn CatalogRefresher>)> = {
+            let mut inner = self.inner.lock().unwrap();
+            inner
+                .refreshers
+                .retain(|(_, refresher)| refresher.strong_count() > 0);
+            inner
+                .refreshers
+                .iter()
+                .filter_map(|(source, refresher)| Some((source.clone(), refresher.upgrade()?)))
+                .collect()
+        };
+        if live.is_empty() {
+            return Vec::new();
+        }
+        futures_util::future::join_all(live.into_iter().map(|(source, refresher)| async move {
+            refresher
+                .refresh()
+                .await
+                .into_iter()
+                .map(move |message| (source.clone(), message))
+                .collect::<Vec<_>>()
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The immutable catalog to advertise and route for one model step.
+    pub fn snapshot(&self) -> CatalogSnapshot {
+        let mut inner = self.inner.lock().unwrap();
+        refresh_policy(&mut inner);
+        inner.catalog.clone()
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.snapshot().get(name)
+    }
+
+    /// Keep only the named tools. Returns the names that matched nothing, so a
+    /// caller can refuse a typo rather than silently offering less than asked.
+    ///
+    /// The selection remains policy on future publications: a source cannot
+    /// reintroduce a tool that was filtered out here.
+    pub fn retain(&self, keep: &[String]) -> Vec<String> {
+        let mut inner = self.inner.lock().unwrap();
+        let known: BTreeSet<&str> = inner
+            .sources
+            .values()
+            .flat_map(|source| source.keys().map(String::as_str))
+            .collect();
+        let unknown = keep
+            .iter()
+            .filter(|name| !known.contains(name.as_str()))
+            .cloned()
+            .collect();
+        inner.keep = Some(keep.iter().cloned().collect());
+        rebuild(&mut inner);
+        unknown
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.snapshot().tools.keys().cloned().collect()
+    }
+
+    /// Add a core-owned late registration to an existing selection policy.
+    pub(crate) fn include_in_retain(&self, name: impl Into<String>) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(keep) = &mut inner.keep {
+            keep.insert(name.into());
+            rebuild(&mut inner);
+        }
+    }
+
+    pub fn asyncness(&self, name: &str) -> Option<Async> {
+        self.snapshot().asyncness(name)
+    }
+
+    pub fn concurrency(&self, name: &str) -> Concurrency {
+        self.snapshot().concurrency(name)
+    }
+
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.snapshot().specs()
+    }
+
+    pub fn all_specs(&self) -> Vec<ToolSpec> {
+        self.snapshot().all_specs()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.snapshot().is_empty()
+    }
+}
+
+fn entries(tools: ToolSet) -> Result<BTreeMap<String, Arc<Entry>>, Rejected> {
+    let mut entries = BTreeMap::new();
+    for ToolBinding { tool, def } in tools.bindings {
+        if entries.contains_key(&def.name) {
+            return Err(Rejected::DuplicateName(def.name));
+        }
+        let spec = advertise(&def);
+        let output_schema = tool.output_schema();
+        let mcp = tool
+            .mcp_origin()
+            .map(|(server, remote)| crate::execution::McpTool {
+                server: server.to_owned(),
+                tool: remote.to_owned(),
+            });
+        entries.insert(
+            def.name,
+            Arc::new(Entry {
+                tool,
+                spec,
+                asyncness: def.asyncness,
+                concurrency: def.concurrency,
+                output_schema,
+                mcp,
+                input_validator: std::sync::OnceLock::new(),
+                output_validator: std::sync::OnceLock::new(),
+            }),
+        );
+    }
+    Ok(entries)
+}
+
+fn reject_collisions(
+    inner: &Inner,
+    replacing: u64,
+    entries: &BTreeMap<String, Arc<Entry>>,
+) -> Result<(), Rejected> {
+    for name in entries.keys() {
+        if inner
+            .sources
+            .iter()
+            .any(|(source, tools)| *source != replacing && tools.contains_key(name))
+        {
+            return Err(Rejected::DuplicateName(name.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn refresh_policy(inner: &mut Inner) {
+    let Some(policy) = inner.policy.as_ref().and_then(|policy| policy()) else {
+        return;
+    };
+    if policy != inner.applied_policy {
+        inner.applied_policy = policy;
+        rebuild(inner);
+    }
+}
+
+fn rebuild(inner: &mut Inner) {
+    let mut tools = BTreeMap::new();
+    let mut source_nested = BTreeSet::new();
+    let mut nested = BTreeSet::new();
+    for (source, entries) in &inner.sources {
+        let exposure = inner.exposures.get(source).copied().unwrap_or_default();
+        for (name, entry) in entries {
+            if inner.keep.as_ref().is_none_or(|keep| keep.contains(name)) {
+                tools.insert(name.clone(), Arc::clone(entry));
+                if exposure == Exposure::Nested {
+                    source_nested.insert(name.clone());
+                }
+                // Coordinators and direct-only executors cannot be carried by
+                // another coordinator, regardless of the requested exposure.
+                if (exposure == Exposure::Nested
+                    || matches!(&inner.applied_policy, ExposurePolicy::DirectOnly(names) if !names.contains(name)))
+                    && entry.tool.coordinator().is_none()
+                    && entry.tool.supports_nested()
+                {
+                    nested.insert(name.clone());
+                }
+            }
+        }
+    }
+    let coordinators: Vec<String> = tools
+        .iter()
+        .filter(|(name, entry)| !nested.contains(*name) && entry.tool.coordinator().is_some())
+        .map(|(name, _)| name.clone())
+        .collect();
+    inner.catalog = CatalogSnapshot {
+        revision: inner.catalog.revision + 1,
+        tools: Arc::new(tools),
+        source_nested: Arc::new(source_nested),
+        nested: Arc::new(nested),
+        coordinators: Arc::new(coordinators),
+        advertised: Arc::default(),
+    };
+}
+
+/// Direct tools as defined, coordinators with their pointer to the nested
+/// tools they reach, and nested tools directly when nothing could carry them.
+fn advertisement(
+    tools: &BTreeMap<String, Arc<Entry>>,
+    nested: &BTreeSet<String>,
+    carried: bool,
+) -> Vec<ToolSpec> {
+    if !carried || nested.is_empty() {
+        return tools.values().map(|entry| entry.spec.clone()).collect();
+    }
+    let operations: Vec<crate::execution::Operation> = nested
+        .iter()
+        .map(|name| {
+            let entry = &tools[name];
+            crate::execution::Operation {
+                name: name.clone(),
+                description: entry.spec.description.clone(),
+                input_schema: entry.spec.parameters.clone(),
+                output_schema: entry.output_schema.clone(),
+                mcp: entry.mcp.clone(),
+            }
+        })
+        .collect();
+    tools
+        .iter()
+        .filter(|(name, _)| !nested.contains(*name))
+        .map(|(_, entry)| {
+            let mut spec = entry.spec.clone();
+            if let Some(coordinator) = entry.tool.coordinator() {
+                let pointer = coordinator.describe_nested(&operations);
+                if !pointer.is_empty() {
+                    spec.description.push_str("\n\n");
+                    spec.description.push_str(&pointer);
+                }
+            }
+            spec
+        })
+        .collect()
+}
+
+const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
+    {\"future_id\": \"<id>\"} immediately, never a result. You \
+    will receive a user message when it finishes; use `tasks \
+    collect <id>` only to wait for the outcome now.";
+
+const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
+    {\"future_id\": \"<id>\"} immediately instead of a result. A \
+    user message notifies you when it finishes; `tasks collect \
+    <id>` is only needed to wait for the outcome now. Without \
+    background mode, it waits for the completed result unless explicitly \
+    interrupted or cancelled. Input arriving meanwhile queues for the next \
+    model request after the current tool batch results.";
+
+/// Turn a definition into what the provider is told.
+///
+/// The host owns this end to end — the sentence, the injected argument, the
+/// wording — so that every tool of the same declaration reads identically and
+/// no tool author can misname, omit, or require the flag.
+///
+/// Neither provider accepts a tool *output* schema, so the shape of a result
+/// cannot be declared as a schema and has to be said in the description.
+fn advertise(def: &ToolDef) -> ToolSpec {
+    let mut parameters = def.parameters.clone();
+    let mut description = def.description.clone();
+
+    match def.asyncness {
+        Async::Never => {}
+        Async::Always => {
+            if !description.contains(ALWAYS_ADVERTISED) {
+                description.push_str("\n\n");
+                description.push_str(ALWAYS_ADVERTISED);
+            }
+        }
+        Async::Sometimes => {
+            if let Some(props) = parameters
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                props.insert(
+                    BACKGROUND_ARG.to_string(),
+                    serde_json::json!({
+                        "type": "boolean",
+                        "description":
+                            "Default false. Independent foreground tool calls in the same \
+                             response already run concurrently. Example: to run tests and lint, \
+                             call bash twice with background=false in one response, then read \
+                             both results; do NOT use background=true followed by tasks collect. \
+                             Slow commands alone do not need background mode. Use true only \
+                             when another model step must do useful independent work before \
+                             this result is needed (such as reading code and deciding on an \
+                             edit), or to keep a service running.",
+                    }),
+                );
+            }
+            if !description.contains(SOMETIMES_ADVERTISED) {
+                description.push_str("\n\n");
+                description.push_str(SOMETIMES_ADVERTISED);
+            }
+        }
+    }
+
+    ToolSpec {
+        name: def.name.clone(),
+        description,
+        parameters,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Stub;
+
+    #[async_trait]
+    impl Tool for Stub {
+        async fn run(&self, _a: serde_json::Value, _c: &ToolCtx) -> ToolOut {
+            ToolOut::ok("ok")
+        }
+    }
+
+    struct NonNested;
+
+    #[async_trait]
+    impl Tool for NonNested {
+        fn supports_nested(&self) -> bool {
+            false
+        }
+        async fn run(&self, _a: serde_json::Value, _c: &ToolCtx) -> ToolOut {
+            ToolOut::ok("ok")
+        }
+    }
+
+    fn def(name: &str, a: Async) -> ToolDef {
+        ToolDef {
+            name: name.into(),
+            description: "does a thing".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "x": { "type": "string" } }
+            }),
+            asyncness: a,
+            concurrency: Concurrency::Parallel,
+        }
+    }
+
+    struct Carrier;
+    #[async_trait]
+    impl crate::execution::Coordinator for Carrier {
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: Arc<dyn crate::execution::Host>,
+        ) -> Result<serde_json::Value, String> {
+            Ok(json!(null))
+        }
+        fn describe_nested(&self, operations: &[crate::execution::Operation]) -> String {
+            let names: Vec<&str> = operations.iter().map(|op| op.name.as_str()).collect();
+            format!("reaches: {}", names.join(", "))
+        }
+    }
+    #[async_trait]
+    impl Tool for Carrier {
+        fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+            Some(self)
+        }
+        async fn run(&self, _a: serde_json::Value, _c: &ToolCtx) -> ToolOut {
+            ToolOut::err("coordinators are admitted with a host")
+        }
+    }
+
+    fn advertised(registry: &Registry) -> BTreeMap<String, String> {
+        registry
+            .specs()
+            .into_iter()
+            .map(|spec| (spec.name, spec.description))
+            .collect()
+    }
+
+    #[test]
+    fn code_values_follow_one_rule_for_every_tool() {
+        use serde_json::Value;
+        // Failures are not values.
+        assert_eq!(
+            Done::err("no such file").code_value(false),
+            Err("no such file".into())
+        );
+        assert_eq!(
+            Done::err("").code_value(false),
+            Err("tool failed without a message".into())
+        );
+        let mut failed_json = Done::json(json!({"detail": 1}));
+        failed_json.is_error = true;
+        assert_eq!(failed_json.code_value(true), Err(r#"{"detail":1}"#.into()));
+        // Declared JSON is its value; an explicit value wins over the body.
+        assert_eq!(
+            Done::json(json!({"a": 1})).code_value(true),
+            Ok(json!({"a": 1}))
+        );
+        assert_eq!(
+            Done::ok("{\"a\":1}… [truncated]")
+                .with_value(json!({"a": 1}))
+                .code_value(false),
+            Ok(json!({"a": 1}))
+        );
+        // Undeclared JSON objects and arrays printed as text are parsed.
+        assert_eq!(
+            Done::ok("{\"holidays\":[]}").code_value(false),
+            Ok(json!({"holidays": []}))
+        );
+        assert_eq!(Done::ok("  [1, 2]\n").code_value(false), Ok(json!([1, 2])));
+        // ...but not when the tool declared its output, nor scalars or near misses.
+        assert_eq!(
+            Done::ok("{\"a\":1}").code_value(true),
+            Ok(Value::String("{\"a\":1}".into()))
+        );
+        for text in ["42", "true", "\"quoted\"", "{not json", "[1/3] Compiling"] {
+            assert_eq!(
+                Done::ok(text).code_value(false),
+                Ok(Value::String(text.into())),
+                "{text}"
+            );
+        }
+        assert_eq!(Done::ok("").code_value(false), Ok(Value::Null));
+    }
+
+    #[test]
+    fn declared_schemas_validate_success_values_only() {
+        struct Typed;
+        #[async_trait]
+        impl Tool for Typed {
+            fn output_schema(&self) -> Option<serde_json::Value> {
+                Some(json!({"type": "object", "required": ["n"]}))
+            }
+            async fn run(&self, _a: serde_json::Value, _c: &ToolCtx) -> ToolOut {
+                ToolOut::ok("unused")
+            }
+        }
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Typed), def("typed", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("plain", Async::Never))
+            .unwrap();
+        let snapshot = registry.snapshot();
+        assert!(snapshot.validate_output("typed", &json!({"n": 1})).is_ok());
+        assert!(
+            snapshot
+                .validate_output("typed", &json!({"text": "x", "is_error": false}))
+                .is_err()
+        );
+        // An undeclared tool promises nothing.
+        for value in [json!("text"), json!(null), json!({"any": "shape"})] {
+            assert!(snapshot.validate_output("plain", &value).is_ok());
+        }
+    }
+
+    #[test]
+    fn nested_tools_are_advertised_through_the_coordinator_only() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Stub), def("direct", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        let mut set = ToolSet::new();
+        set.push(Arc::new(Stub), def("docs.search", Async::Never));
+        set.push(Arc::new(Stub), def("docs.read", Async::Never));
+        let source = registry.register_set(set).unwrap();
+        let before = registry.snapshot().revision();
+        source.set_exposure(Exposure::Nested).unwrap();
+        let snapshot = registry.snapshot();
+        assert!(snapshot.revision() > before);
+
+        let shown = advertised(&registry);
+        assert_eq!(shown.keys().collect::<Vec<_>>(), ["direct", "script"]);
+        assert_eq!(
+            shown["script"],
+            "does a thing\n\nreaches: docs.read, docs.search"
+        );
+        assert_eq!(shown["direct"], "does a thing");
+        // Still operations, with their own definitions.
+        let all: Vec<String> = snapshot.all_specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(all, ["direct", "docs.read", "docs.search", "script"]);
+        assert!(snapshot.get("docs.search").is_some());
+        assert_eq!(snapshot.exposure("docs.search"), Some(Exposure::Nested));
+        assert_eq!(snapshot.exposure("direct"), Some(Exposure::Direct));
+        assert_eq!(
+            snapshot.nested_only("docs.search"),
+            Some(&["script".to_owned()][..])
+        );
+        assert_eq!(snapshot.nested_only("direct"), None);
+
+        // A publication keeps the source's exposure.
+        let mut set = ToolSet::new();
+        set.push(Arc::new(Stub), def("docs.search", Async::Never));
+        source.set(set).unwrap();
+        assert_eq!(
+            advertised(&registry)["script"],
+            "does a thing\n\nreaches: docs.search"
+        );
+
+        // Unchanged exposure does not publish a new catalog.
+        let revision = registry.snapshot().revision();
+        source.set_exposure(Exposure::Nested).unwrap();
+        assert_eq!(registry.snapshot().revision(), revision);
+
+        source.set_exposure(Exposure::Direct).unwrap();
+        let shown = advertised(&registry);
+        assert_eq!(
+            shown.keys().collect::<Vec<_>>(),
+            ["direct", "docs.search", "script"]
+        );
+        assert_eq!(shown["script"], "does a thing");
+
+        source.close();
+        assert_eq!(
+            source.set_exposure(Exposure::Nested),
+            Err(Rejected::SourceClosed)
+        );
+    }
+
+    #[test]
+    fn nested_tools_are_advertised_directly_when_nothing_carries_them() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("docs.search", Async::Never))
+            .unwrap()
+            .set_exposure(Exposure::Nested)
+            .unwrap();
+        assert_eq!(advertised(&registry).len(), 1);
+        assert!(registry.retain(&["docs.search".into()]).is_empty());
+        let snapshot = registry.snapshot();
+        assert_eq!(
+            advertised(&registry).keys().collect::<Vec<_>>(),
+            ["docs.search"]
+        );
+        assert_eq!(snapshot.exposure("docs.search"), Some(Exposure::Nested));
+        assert_eq!(snapshot.nested_only("docs.search"), None);
+    }
+
+    fn direct_only(names: &[&str]) -> ExposurePolicy {
+        ExposurePolicy::DirectOnly(names.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    #[test]
+    fn application_exposure_applies_per_tool_without_promoting_nested_sources() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        let mut mixed = ToolSet::new();
+        mixed.push(Arc::new(Stub), def("bash", Async::Never));
+        mixed.push(Arc::new(Stub), def("browser", Async::Never));
+        registry.register_set(mixed).unwrap();
+        registry
+            .register(Arc::new(Stub), def("docs.search", Async::Never))
+            .unwrap()
+            .set_exposure(Exposure::Nested)
+            .unwrap();
+        registry.set_exposure_policy(Managed::fixed(direct_only(&[
+            "bash",
+            "script",
+            "docs.search",
+        ])));
+
+        let snapshot = registry.snapshot();
+        let shown = advertised(&registry);
+        assert_eq!(shown.keys().collect::<Vec<_>>(), ["bash", "script"]);
+        assert_eq!(
+            shown["script"],
+            "does a thing\n\nreaches: browser, docs.search"
+        );
+        assert_eq!(snapshot.exposure("bash"), Some(Exposure::Direct));
+        assert_eq!(snapshot.exposure("browser"), Some(Exposure::Nested));
+        assert_eq!(snapshot.source_exposure("browser"), Some(Exposure::Direct));
+        assert_eq!(snapshot.exposure("docs.search"), Some(Exposure::Nested));
+        assert_eq!(
+            snapshot.source_exposure("docs.search"),
+            Some(Exposure::Nested)
+        );
+        assert_eq!(snapshot.source_exposure("missing"), None);
+        assert_eq!(
+            snapshot.nested_only("browser"),
+            Some(&["script".to_owned()][..])
+        );
+        assert!(snapshot.get("browser").is_some());
+        assert_eq!(snapshot.all_specs().len(), 4);
+    }
+
+    #[test]
+    fn application_exposure_keeps_non_nestable_executors_direct() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(NonNested), def("load", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("browser", Async::Never))
+            .unwrap();
+        registry.set_exposure_policy(Managed::fixed(direct_only(&["script"])));
+
+        let snapshot = registry.snapshot();
+        let shown = advertised(&registry);
+        assert_eq!(shown.keys().collect::<Vec<_>>(), ["load", "script"]);
+        assert_eq!(shown["script"], "does a thing\n\nreaches: browser");
+        assert_eq!(snapshot.source_exposure("load"), Some(Exposure::Direct));
+        assert_eq!(snapshot.exposure("load"), Some(Exposure::Direct));
+        assert_eq!(snapshot.nested_only("load"), None);
+        assert!(!snapshot.get("load").unwrap().supports_nested());
+        assert_eq!(
+            snapshot.nested_only("browser"),
+            Some(&["script".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn application_exposure_keeps_custom_coordinators_direct() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Carrier), def("program", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("browser", Async::Never))
+            .unwrap();
+        registry.set_exposure_policy(Managed::fixed(direct_only(&["script"])));
+
+        let snapshot = registry.snapshot();
+        let shown = advertised(&registry);
+        assert_eq!(shown.keys().collect::<Vec<_>>(), ["program"]);
+        assert_eq!(shown["program"], "does a thing\n\nreaches: browser");
+        assert_eq!(snapshot.source_exposure("program"), Some(Exposure::Direct));
+        assert_eq!(snapshot.exposure("program"), Some(Exposure::Direct));
+        assert_eq!(snapshot.nested_only("program"), None);
+        assert_eq!(
+            snapshot.nested_only("browser"),
+            Some(&["program".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn incompatible_source_nested_executors_stay_direct_without_promoting_nestable_leaves() {
+        for policy in [ExposurePolicy::Source, direct_only(&["browser"])] {
+            let registry = Registry::new();
+            let mut mixed = ToolSet::new();
+            mixed.push(Arc::new(NonNested), def("load", Async::Never));
+            mixed.push(Arc::new(Carrier), def("program", Async::Never));
+            mixed.push(Arc::new(Stub), def("browser", Async::Never));
+            registry
+                .register_set(mixed)
+                .unwrap()
+                .set_exposure(Exposure::Nested)
+                .unwrap();
+            registry.set_exposure_policy(Managed::fixed(policy));
+
+            let snapshot = registry.snapshot();
+            let shown = advertised(&registry);
+            assert_eq!(shown.keys().collect::<Vec<_>>(), ["load", "program"]);
+            assert_eq!(shown["program"], "does a thing\n\nreaches: browser");
+            for name in ["load", "program"] {
+                assert_eq!(snapshot.source_exposure(name), Some(Exposure::Nested));
+                assert_eq!(snapshot.exposure(name), Some(Exposure::Direct));
+                assert_eq!(snapshot.nested_only(name), None);
+            }
+            assert_eq!(snapshot.source_exposure("browser"), Some(Exposure::Nested));
+            assert_eq!(snapshot.exposure("browser"), Some(Exposure::Nested));
+            assert_eq!(
+                snapshot.nested_only("browser"),
+                Some(&["program".to_owned()][..])
+            );
+
+            assert!(
+                registry
+                    .retain(&["load".into(), "browser".into()])
+                    .is_empty()
+            );
+            let fallback = registry.snapshot();
+            assert_eq!(
+                advertised(&registry).keys().collect::<Vec<_>>(),
+                ["browser", "load"]
+            );
+            assert_eq!(fallback.exposure("load"), Some(Exposure::Direct));
+            assert_eq!(fallback.exposure("browser"), Some(Exposure::Nested));
+            assert_eq!(fallback.nested_only("browser"), None);
+        }
+    }
+
+    #[test]
+    fn application_exposure_covers_future_publications_and_late_registrations() {
+        let registry = Registry::new();
+        registry.set_exposure_policy(Managed::fixed(direct_only(&["bash", "script", "tasks"])));
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        let source = registry.register_set(ToolSet::new()).unwrap();
+        let mut published = ToolSet::new();
+        published.push(Arc::new(Stub), def("bash", Async::Never));
+        published.push(Arc::new(Stub), def("browser", Async::Never));
+        source.set(published).unwrap();
+        assert_eq!(
+            advertised(&registry).keys().collect::<Vec<_>>(),
+            ["bash", "script"]
+        );
+
+        let mut published = ToolSet::new();
+        published.push(Arc::new(Stub), def("bash", Async::Always));
+        published.push(Arc::new(Stub), def("browser", Async::Never));
+        published.push(Arc::new(Stub), def("new.operation", Async::Never));
+        source.set(published).unwrap();
+        registry
+            .register(Arc::new(Stub), def("tasks", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("skills", Async::Never))
+            .unwrap();
+
+        let snapshot = registry.snapshot();
+        assert_eq!(
+            advertised(&registry).keys().collect::<Vec<_>>(),
+            ["bash", "script", "tasks"]
+        );
+        assert_eq!(snapshot.asyncness("bash"), Some(Async::Always));
+        for name in ["browser", "new.operation", "skills"] {
+            assert_eq!(snapshot.exposure(name), Some(Exposure::Nested));
+            assert_eq!(snapshot.source_exposure(name), Some(Exposure::Direct));
+            assert!(snapshot.get(name).is_some());
+        }
+        assert_eq!(snapshot.exposure("tasks"), Some(Exposure::Direct));
+    }
+
+    #[test]
+    fn managed_exposure_changes_pin_snapshots_without_unchanged_revision_churn() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("browser", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("docs.search", Async::Never))
+            .unwrap()
+            .set_exposure(Exposure::Nested)
+            .unwrap();
+        let (policy, publisher) = crate::managed::channel(ExposurePolicy::Source);
+        let original = registry.snapshot();
+        registry.set_exposure_policy(policy.clone());
+        assert_eq!(registry.snapshot().revision(), original.revision());
+
+        publisher.replace(direct_only(&["script"]));
+        let minimal = registry.snapshot();
+        assert!(minimal.revision() > original.revision());
+        assert_eq!(minimal.exposure("browser"), Some(Exposure::Nested));
+        assert_eq!(original.exposure("browser"), Some(Exposure::Direct));
+        assert_eq!(original.specs().len(), 2);
+        assert_eq!(minimal.specs().len(), 1);
+        assert_eq!(registry.snapshot().revision(), minimal.revision());
+        publisher.replace(direct_only(&["script"]));
+        assert_eq!(registry.snapshot().revision(), minimal.revision());
+        registry.set_exposure_policy(policy);
+        assert_eq!(registry.snapshot().revision(), minimal.revision());
+
+        publisher.replace(ExposurePolicy::Source);
+        let restored = registry.snapshot();
+        assert!(restored.revision() > minimal.revision());
+        assert_eq!(restored.exposure("browser"), Some(Exposure::Direct));
+        assert_eq!(restored.exposure("docs.search"), Some(Exposure::Nested));
+        assert_eq!(restored.specs().len(), 2);
+        assert_eq!(minimal.exposure("browser"), Some(Exposure::Nested));
+        assert_eq!(minimal.specs().len(), 1);
+    }
+
+    #[test]
+    fn a_closed_exposure_policy_keeps_its_last_accepted_value() {
+        let registry = Registry::new();
+        let (policy, publisher) = crate::managed::channel(direct_only(&["script"]));
+        registry.set_exposure_policy(policy);
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("browser", Async::Never))
+            .unwrap();
+        let before = registry.snapshot();
+        publisher.close();
+        assert_eq!(registry.snapshot().revision(), before.revision());
+        registry
+            .register(Arc::new(Stub), def("skills", Async::Never))
+            .unwrap();
+
+        let snapshot = registry.snapshot();
+        assert_eq!(advertised(&registry).keys().collect::<Vec<_>>(), ["script"]);
+        for name in ["browser", "skills"] {
+            assert_eq!(snapshot.exposure(name), Some(Exposure::Nested));
+        }
+    }
+
+    #[test]
+    fn application_exposure_preserves_the_no_coordinator_fallback() {
+        let registry = Registry::new();
+        registry.set_exposure_policy(Managed::fixed(direct_only(&["script"])));
+        registry
+            .register(Arc::new(Stub), def("browser", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("docs.search", Async::Never))
+            .unwrap()
+            .set_exposure(Exposure::Nested)
+            .unwrap();
+        let snapshot = registry.snapshot();
+        assert_eq!(
+            advertised(&registry).keys().collect::<Vec<_>>(),
+            ["browser", "docs.search"]
+        );
+        assert_eq!(snapshot.exposure("browser"), Some(Exposure::Nested));
+        assert_eq!(snapshot.nested_only("browser"), None);
+        assert_eq!(snapshot.nested_only("docs.search"), None);
+
+        registry
+            .register(Arc::new(Carrier), def("script", Async::Never))
+            .unwrap();
+        assert_eq!(advertised(&registry).keys().collect::<Vec<_>>(), ["script"]);
+        assert!(
+            registry
+                .retain(&["browser".into(), "docs.search".into()])
+                .is_empty()
+        );
+        let selected = registry.snapshot();
+        assert_eq!(
+            advertised(&registry).keys().collect::<Vec<_>>(),
+            ["browser", "docs.search"]
+        );
+        assert_eq!(selected.nested_only("browser"), None);
+        assert_eq!(selected.nested_only("docs.search"), None);
+    }
+
+    fn spec_of(a: Async) -> ToolSpec {
+        let r = Registry::new();
+        r.register(Arc::new(Stub), def("t", a)).unwrap();
+        r.specs().pop().unwrap()
+    }
+
+    #[test]
+    fn snapshot_validation_uses_the_advertised_schema() {
+        let registry = Registry::new();
+        let mut definition = def("t", Async::Sometimes);
+        definition.parameters["additionalProperties"] = json!(false);
+        registry.register(Arc::new(Stub), definition).unwrap();
+        let snapshot = registry.snapshot();
+        snapshot
+            .validate_arguments("t", &json!({"x":"ok","background":true}))
+            .unwrap();
+        assert!(
+            snapshot
+                .validate_arguments("t", &json!({"background":"true"}))
+                .is_err()
+        );
+        assert!(
+            snapshot
+                .validate_arguments("t", &json!({"extra":true}))
+                .is_err()
+        );
+        assert!(snapshot.validate_arguments("missing", &json!({})).is_err());
+    }
+
+    #[test]
+    fn invalid_schema_refuses_nested_calls_without_removing_tool() {
+        let registry = Registry::new();
+        let mut definition = def("t", Async::Never);
+        definition.parameters = json!({"type":"invalid"});
+        registry.register(Arc::new(Stub), definition).unwrap();
+        let snapshot = registry.snapshot();
+        assert!(snapshot.get("t").is_some());
+        assert!(
+            snapshot
+                .validate_arguments("t", &json!({}))
+                .unwrap_err()
+                .contains("invalid schema")
+        );
+    }
+
+    #[test]
+    fn a_never_tool_is_advertised_exactly_as_written() {
+        let s = spec_of(Async::Never);
+        assert_eq!(s.description, "does a thing");
+        assert!(s.parameters["properties"].get(BACKGROUND_ARG).is_none());
+    }
+
+    /// Only `Sometimes` gives the model a knob, because only `Sometimes` has a
+    /// choice to make. `Always` defers every call.
+    #[test]
+    fn only_sometimes_gets_the_background_argument() {
+        let always = spec_of(Async::Always);
+        assert!(
+            always.parameters["properties"]
+                .get(BACKGROUND_ARG)
+                .is_none()
+        );
+        assert!(always.description.contains("always runs in the background"));
+
+        let sometimes = spec_of(Async::Sometimes);
+        let flag = &sometimes.parameters["properties"][BACKGROUND_ARG];
+        assert_eq!(flag["type"], "boolean");
+        let guidance = flag["description"].as_str().unwrap();
+        assert!(guidance.contains("Default false"));
+        assert!(guidance.contains("another model step"));
+        assert!(guidance.contains("foreground tool calls"));
+        assert!(guidance.contains("background=false"));
+        assert!(guidance.contains("Slow commands alone do not need background mode"));
+        assert!(!guidance.contains("more than a few seconds"));
+        assert!(sometimes.description.contains("future_id"));
+        assert!(sometimes.description.contains("notifies you"));
+    }
+
+    /// The host injects it, so it cannot be marked required by a tool author
+    /// who would thereby force every call to carry it.
+    #[test]
+    fn the_injected_argument_is_never_required() {
+        let s = spec_of(Async::Sometimes);
+        let required = s.parameters.get("required").and_then(|r| r.as_array());
+        assert!(
+            required.is_none_or(|r| !r.iter().any(|v| v == BACKGROUND_ARG)),
+            "background was made required: {:?}",
+            s.parameters
+        );
+    }
+
+    /// A map insert let the second registration win in silence, leaving the
+    /// first tool's owner advertising something that no longer answers.
+    #[test]
+    fn a_duplicate_name_is_refused_rather_than_overwriting() {
+        let r = Registry::new();
+        r.register(Arc::new(Stub), def("same", Async::Never))
+            .unwrap();
+
+        let err = r.register(Arc::new(Stub), def("same", Async::Always)).err();
+
+        assert_eq!(err, Some(Rejected::DuplicateName("same".into())));
+        // And the first one is still the one that answers.
+        assert_eq!(r.asyncness("same"), Some(Async::Never));
+    }
+
+    #[test]
+    fn a_source_push_replaces_its_complete_current_set() {
+        let r = Registry::new();
+        let updates = r
+            .register(Arc::new(Stub), def("old", Async::Never))
+            .unwrap();
+
+        updates.set(def("new", Async::Always)).unwrap();
+
+        assert!(r.get("old").is_none());
+        assert_eq!(r.asyncness("new"), Some(Async::Always));
+    }
+
+    #[test]
+    fn a_set_source_can_start_empty_and_publish_a_complete_list() {
+        let r = Registry::new();
+        let updates = r.register_set(ToolSet::new()).unwrap();
+        assert!(r.is_empty());
+
+        let mut discovered = ToolSet::new();
+        discovered.push(Arc::new(Stub), def("one", Async::Never));
+        discovered.push(Arc::new(Stub), def("two", Async::Never));
+        updates.set(discovered).unwrap();
+        assert_eq!(r.names(), vec!["one", "two"]);
+
+        updates.set(ToolSet::new()).unwrap();
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn a_rejected_push_leaves_the_previous_set_current() {
+        let r = Registry::new();
+        r.register(Arc::new(Stub), def("taken", Async::Never))
+            .unwrap();
+        let updates = r
+            .register(Arc::new(Stub), def("mine", Async::Never))
+            .unwrap();
+
+        let err = updates.set(def("taken", Async::Always)).unwrap_err();
+
+        assert_eq!(err, Rejected::DuplicateName("taken".into()));
+        assert_eq!(r.asyncness("mine"), Some(Async::Never));
+        assert_eq!(r.asyncness("taken"), Some(Async::Never));
+    }
+
+    #[test]
+    fn an_old_snapshot_keeps_the_definition_it_advertised() {
+        let r = Registry::new();
+        let updates = r
+            .register(Arc::new(Stub), def("tool", Async::Never))
+            .unwrap();
+        let old = r.snapshot();
+
+        updates.set(def("tool", Async::Always)).unwrap();
+
+        assert_eq!(old.asyncness("tool"), Some(Async::Never));
+        assert_eq!(r.asyncness("tool"), Some(Async::Always));
+        assert!(r.snapshot().revision() > old.revision());
+    }
+
+    #[test]
+    fn closing_a_source_revokes_its_tools_and_all_its_clones() {
+        let r = Registry::new();
+        let source = r
+            .register_set(ToolSet::one(Arc::new(Stub), def("remote", Async::Never)))
+            .unwrap();
+        let other_owner = source.clone();
+        let before = r.snapshot();
+
+        source.close();
+
+        assert!(r.get("remote").is_none());
+        assert_eq!(
+            other_owner.set(ToolSet::one(Arc::new(Stub), def("late", Async::Never))),
+            Err(Rejected::SourceClosed),
+        );
+        assert!(r.snapshot().revision() > before.revision());
+        assert!(
+            before.get("remote").is_some(),
+            "revocation mutated an already pinned snapshot"
+        );
+    }
+
+    #[test]
+    fn retained_names_stay_filtered_after_a_later_push() {
+        let r = Registry::new();
+        let updates = r
+            .register_set(ToolSet::one(Arc::new(Stub), def("kept", Async::Never)))
+            .unwrap();
+        assert!(r.retain(&["kept".into()]).is_empty());
+
+        let mut next = ToolSet::new();
+        next.push(Arc::new(Stub), def("kept", Async::Never));
+        next.push(Arc::new(Stub), def("new", Async::Never));
+        updates.set(next).unwrap();
+
+        assert!(r.get("kept").is_some());
+        assert!(r.get("new").is_none());
+    }
+
+    #[test]
+    fn derived_catalogs_built_from_all_specs_do_not_repeat_background_paragraphs() {
+        let base = Registry::new();
+        base.register(Arc::new(Stub), def("sometimes", Async::Sometimes))
+            .unwrap();
+        base.register(Arc::new(Stub), def("always", Async::Always))
+            .unwrap();
+
+        let mut derived = base.clone();
+        for _ in 0..2 {
+            let next = Registry::new();
+            for spec in derived.all_specs() {
+                let tool = derived.get(&spec.name).unwrap();
+                let rebuilt = ToolDef {
+                    asyncness: derived.asyncness(&spec.name).unwrap(),
+                    concurrency: derived.concurrency(&spec.name),
+                    name: spec.name,
+                    description: spec.description,
+                    parameters: spec.parameters,
+                };
+                next.register(tool, rebuilt).unwrap();
+            }
+            derived = next;
+        }
+
+        let specs = advertised(&derived);
+        assert_eq!(
+            specs["sometimes"].matches(SOMETIMES_ADVERTISED).count(),
+            1,
+            "{}",
+            specs["sometimes"]
+        );
+        assert_eq!(
+            specs["always"].matches(ALWAYS_ADVERTISED).count(),
+            1,
+            "{}",
+            specs["always"]
+        );
+    }
+}

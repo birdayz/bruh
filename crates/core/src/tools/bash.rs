@@ -1,0 +1,1582 @@
+use async_trait::async_trait;
+use serde::Deserialize;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+use crate::tool::{
+    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut, ToolPresentation,
+    ToolRenderer,
+};
+
+const MAX_BYTES: usize = 60_000;
+/// Output beyond the model-facing cap is kept in a file rather than discarded,
+/// so a long build log can be read afterwards instead of rerun. The file is on
+/// the controller even when the routed `bash` ran on another computer.
+const SPILL: super::spill::Spill<'static> = super::spill::Spill::BASH;
+/// How long a direct call waits before the command becomes a background task.
+const FOREGROUND_WAIT: Duration = crate::tool::FOREGROUND_WAIT;
+/// After the shell exits, how long what it started may keep its output open
+/// before the call returns without it. Whatever holds it is left running.
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
+/// After a timeout kills the group, how long its pipes get to close. They
+/// close at once unless something that left the group still holds them.
+const TIMEOUT_DRAIN: Duration = Duration::from_secs(2);
+const PATH_DETECTION_TIMEOUT: Duration = Duration::from_secs(5);
+const DETECTED_PATH_ENV: &str = "BRUH_DETECTED_PATH";
+
+#[derive(Deserialize)]
+struct Args {
+    command: String,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    /// Injected into the schema by the host, not written here.
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    sudo: bool,
+}
+
+/// Read PATH out of `env` output, ignoring anything an interactive startup file
+/// printed before it. The last match is the one from `env` if startup chatter
+/// happened to look like an assignment too.
+fn path_from_env(out: &[u8]) -> Option<OsString> {
+    let value = out
+        .split(|byte| *byte == b'\n')
+        .rev()
+        .find_map(|line| line.strip_prefix(b"PATH="))?;
+    if value.is_empty() {
+        return None;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(OsString::from_vec(value.to_vec()))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(OsString::from(String::from_utf8(value.to_vec()).ok()?))
+    }
+}
+
+/// Ask one shell for the environment it gives an interactive login session.
+async fn path_from_shell(shell: &Path, timeout: Duration) -> Option<OsString> {
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.arg("-ilc")
+        .arg("env")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    // Its startup files may hang or start things; a timeout reaches them all.
+    crate::process::isolate(&mut cmd);
+
+    let child = cmd.spawn().ok()?;
+    let group = crate::process::Group::adopt(child.id());
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    group.release();
+    out.status.success().then(|| path_from_env(&out.stdout))?
+}
+
+/// The PATH an interactive session of the user's chosen shell would have.
+///
+/// Detection is best-effort: a missing or broken shell falls back to the PATH
+/// bruh inherited. The shell is queried only for `env`; tool calls still use
+/// bash.
+pub async fn detect_user_path() -> Option<OsString> {
+    let inherited = std::env::var_os("PATH");
+    let Some(shell) = std::env::var_os("SHELL").filter(|shell| !shell.is_empty()) else {
+        return inherited;
+    };
+    path_from_shell(Path::new(&shell), PATH_DETECTION_TIMEOUT)
+        .await
+        .or(inherited)
+}
+
+#[derive(Clone)]
+enum ToolPath {
+    Fixed(Option<OsString>),
+    UserShell(Arc<tokio::sync::OnceCell<Option<OsString>>>),
+}
+
+impl ToolPath {
+    async fn get(&self) -> Option<OsString> {
+        match self {
+            ToolPath::Fixed(path) => path.clone(),
+            ToolPath::UserShell(path) => path.get_or_init(detect_user_path).await.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Bash {
+    elevation: Option<Elevation>,
+    elevation_lock: Arc<tokio::sync::Semaphore>,
+    path: ToolPath,
+}
+
+impl Default for Bash {
+    fn default() -> Self {
+        Self {
+            elevation: None,
+            elevation_lock: Arc::new(tokio::sync::Semaphore::new(1)),
+            path: ToolPath::Fixed(std::env::var_os("PATH")),
+        }
+    }
+}
+
+/// A native program that authenticates and executes one command as root.
+///
+/// The frontend chooses this once, before the tool schema is advertised. Core
+/// only invokes it; authentication remains entirely inside the OS facility.
+#[derive(Clone)]
+pub struct Elevation {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub shell: PathBuf,
+}
+
+/// A path as one shell word.
+///
+/// Single quotes, because inside them a shell honours nothing but the closing
+/// quote — and the only thing to handle is a single quote in the path itself.
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Shell source restoring the captured journal and scratch environment after
+/// login files or an elevation broker may have replaced it.
+///
+/// [`SESSION_ENV`]: crate::process::SESSION_ENV
+fn exported(journal: &crate::process::Journal) -> String {
+    [
+        (crate::process::SESSION_ENV, journal.path()),
+        (crate::process::SCRATCH_ENV, journal.scratchpad()),
+    ]
+    .into_iter()
+    .map(|(name, path)| match path {
+        Some(path) => format!("export {name}={}\n", quoted(path)),
+        None => format!("unset {name}\n"),
+    })
+    .collect()
+}
+
+impl Bash {
+    pub fn with_elevation(elevation: Elevation) -> Self {
+        Self {
+            elevation: Some(elevation),
+            elevation_lock: Arc::new(tokio::sync::Semaphore::new(1)),
+            path: ToolPath::Fixed(std::env::var_os("PATH")),
+        }
+    }
+
+    /// Use this PATH for ordinary commands after bash has read its login files.
+    pub fn with_path(mut self, path: Option<OsString>) -> Self {
+        self.path = ToolPath::Fixed(path);
+        self
+    }
+
+    /// Discover the user's interactive-login PATH on the first ordinary bash
+    /// call. Every clone shares the answer, so startup does not pay for shell
+    /// initialization and a parallel first batch still runs it only once.
+    pub fn with_lazy_user_path(mut self) -> Self {
+        self.path = ToolPath::UserShell(Arc::new(tokio::sync::OnceCell::new()));
+        self
+    }
+
+    pub fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: "bash".into(),
+            description:
+                "Run a shell command in the working directory and return its combined output. \
+         Use this for searching (rg, find), building, running tests, and git."
+                    .into(),
+            parameters: {
+                let mut properties = serde_json::json!({
+                    "command": { "type": "string", "description": "Shell command to run." },
+                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, nothing stops it: the call waits 2 minutes, and a command still running then keeps running as a background task (the call returns its receipt). Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
+                });
+                if self.elevation.is_some() {
+                    properties["sudo"] = serde_json::json!({
+                        "type": "boolean",
+                        "description": "Run the entire command as root using the host's native authentication UI. Foreground only."
+                    });
+                }
+                serde_json::json!({
+                    "type": "object",
+                    "properties": properties,
+                    "required": ["command"],
+                    "additionalProperties": false
+                })
+            },
+            asyncness: Async::Sometimes,
+            concurrency: Concurrency::Parallel,
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for Bash {
+    fn renderer(&self) -> Option<&dyn ToolRenderer> {
+        Some(self)
+    }
+
+    fn process(&self) -> Option<&dyn crate::process_run::Runner> {
+        Some(self)
+    }
+
+    async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut {
+        let args: Args = match serde_json::from_value(args) {
+            Ok(a) => a,
+            Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
+        };
+
+        if args.sudo && args.background {
+            return ToolOut::err("sudo commands cannot run in the background");
+        }
+        let elevation = if args.sudo {
+            match self.elevation.clone() {
+                Some(elevation) => Some(elevation),
+                None => return ToolOut::err("sudo is not available in this frontend"),
+            }
+        } else {
+            None
+        };
+        let elevation_lock = args
+            .sudo
+            .then(|| self.elevation_lock.clone().acquire_owned());
+        let command = args.command;
+        let path = self.path.clone();
+        let cwd = ctx.cwd.clone();
+        // No deadline unless the model asked for one: a long command is moved
+        // to the background, never stopped by a clock it did not set.
+        let timeout = args.timeout_ms.map(Duration::from_millis);
+
+        // Owns everything it touches, so the runtime can hold it after `run`
+        // has returned. The process `Group` guard lives in here rather than outside it:
+        // dropping this future is what cancellation *is*, and the guard is the
+        // only thing that runs afterwards.
+        let work = async move {
+            // Authentication UIs are singular. Even if the provider asks for two
+            // elevated calls together, never race two desktop prompts.
+            let _elevation_permit = match elevation_lock {
+                Some(lock) => match lock.await {
+                    Ok(permit) => Some(permit),
+                    Err(_) => return Done::err("sudo coordinator is unavailable"),
+                },
+                None => None,
+            };
+
+            // Elevated calls deliberately use root's login PATH. Resolve the
+            // user's shell only for an ordinary call, and only once across every
+            // clone and parallel invocation.
+            let path = if elevation.is_none() {
+                path.get().await
+            } else {
+                None
+            };
+            // The agent whose call this is, read where the command starts, as
+            // its process scope is.
+            let journal = crate::process::Journal::current();
+
+            // bash rather than /bin/sh: the model writes bashisms, and the tool
+            // is called bash. For elevation the native broker starts that same
+            // shell; no password or PAM conversation passes through bruh.
+            let mut cmd = if let Some(elevation) = elevation {
+                // The shell changes directory itself rather than trusting the
+                // broker to preserve it. pkexec resets the child's working
+                // directory to the target user's home, and the option that
+                // stops it — `--keep-cwd` — only exists in polkit 0.118 and
+                // later. On an older one it is read as the *program name* and
+                // every elevated command dies with "Cannot run program
+                // --keep-cwd: No such file or directory", which is a confusing
+                // way to learn about a version skew. Measured on Ubuntu 22.04
+                // (polkit 0.105), where it cost a benchmark task.
+                //
+                // The journal is set by the shell for the same reason: pkexec
+                // resets the environment it was given.
+                let mut cmd = tokio::process::Command::new(elevation.program);
+                cmd.args(elevation.args)
+                    .arg(elevation.shell)
+                    .arg("-lc")
+                    .arg(format!(
+                        "{}cd {} && {command}",
+                        exported(&journal),
+                        quoted(&cwd)
+                    ));
+                cmd
+            } else {
+                let mut cmd = tokio::process::Command::new("bash");
+                if let Some(path) = path {
+                    // `-l` may read bash profiles that replace the environment
+                    // inherited from the user's actual shell. Restore the
+                    // detected value afterwards without interpolating it into
+                    // shell source (PATH may contain shell metacharacters).
+                    cmd.env(DETECTED_PATH_ENV, path).arg("-lc").arg(format!(
+                        "export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n{}{command}",
+                        exported(&journal)
+                    ));
+                } else {
+                    cmd.arg("-lc")
+                        .arg(format!("{}{command}", exported(&journal)));
+                }
+                cmd
+            };
+            journal.apply(&mut cmd);
+            cmd.current_dir(&cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // Its own group, so a timeout, a cancellation or its owner's
+            // shutdown can reach whatever it started rather than just the
+            // shell. Signalling the shell alone leaves the interesting half
+            // running: `bash -lc "cargo build"` exits the moment it is killed
+            // and `cargo` does not notice.
+            #[cfg(unix)]
+            cmd.process_group(0);
+
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => return Done::err(format!("spawn failed: {e}")),
+            };
+
+            // Captured before `child.wait()` / pipe tasks run: the pid outlives
+            // the `Child`, so there is still something to signal. The guard
+            // lives in this future: dropping it is what cancellation is.
+            let group = crate::process::Group::adopt(child.id());
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let scratchpad = journal.scratchpad().map(Path::to_path_buf);
+
+            run_bounded(
+                child,
+                group,
+                stdout,
+                stderr,
+                timeout,
+                scratchpad,
+                super::spill::MAX_SPILL_BYTES,
+            )
+            .await
+        };
+
+        if args.background {
+            ToolOut::deferred(work)
+        } else if args.sudo {
+            // Native authentication is deliberately non-detachable.
+            ToolOut::Done(work.await)
+        } else if args.timeout_ms.is_none() {
+            ToolOut::foreground_yielding(work, FOREGROUND_WAIT)
+        } else {
+            ToolOut::foreground(work)
+        }
+    }
+}
+
+struct SpillStream {
+    file: tokio::io::BufWriter<tokio::fs::File>,
+    temp: tempfile::TempPath,
+    written: usize,
+}
+
+struct StreamCapture {
+    head: String,
+    total_bytes: usize,
+    ends_with_nl: bool,
+    all_whitespace: bool,
+    utf8: crate::utf8::Utf8Stream,
+    decoded: String,
+    spill: Option<SpillStream>,
+    spill_error: Option<std::io::Error>,
+    scratchpad: Option<PathBuf>,
+}
+
+impl StreamCapture {
+    fn new(scratchpad: Option<PathBuf>) -> Self {
+        Self {
+            head: String::new(),
+            total_bytes: 0,
+            ends_with_nl: false,
+            all_whitespace: true,
+            utf8: crate::utf8::Utf8Stream::default(),
+            decoded: String::new(),
+            spill: None,
+            spill_error: None,
+            scratchpad,
+        }
+    }
+
+    async fn push_lossy(&mut self, chunk: &[u8]) {
+        let mut decoded = std::mem::take(&mut self.decoded);
+        self.utf8.decode_lossy(chunk, &mut decoded);
+        self.push_str(&decoded).await;
+        decoded.clear();
+        self.decoded = decoded;
+    }
+
+    async fn push_str(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.total_bytes += s.len();
+        self.ends_with_nl = s.ends_with('\n');
+        if self.all_whitespace && !s.trim().is_empty() {
+            self.all_whitespace = false;
+        }
+        if self.spill.is_none() && self.spill_error.is_none() {
+            if self.head.len() + s.len() <= MAX_BYTES {
+                self.head.push_str(s);
+                return;
+            }
+            // Keep at most MAX_BYTES in `head` (on a char boundary) and stream
+            // everything past MAX_BYTES directly to disk.
+            let room = MAX_BYTES.saturating_sub(self.head.len());
+            let mut take = room.min(s.len());
+            while take > 0 && !s.is_char_boundary(take) {
+                take -= 1;
+            }
+            self.head.push_str(&s[..take]);
+            let scratchpad = self.scratchpad.clone();
+            let created = tokio::task::spawn_blocking(move || -> std::io::Result<SpillStream> {
+                let dir = super::spill::output_dir(scratchpad.as_deref())?;
+                let temp = SPILL.create_temp(&dir)?;
+                let (file, temp) = temp.into_parts();
+                Ok(SpillStream {
+                    file: tokio::io::BufWriter::with_capacity(
+                        64 * 1024,
+                        tokio::fs::File::from_std(file),
+                    ),
+                    temp,
+                    written: 0,
+                })
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|res| res);
+            match created {
+                Ok(mut spill) => {
+                    if let Err(err) = spill.file.write_all(self.head.as_bytes()).await {
+                        self.spill_error = Some(err);
+                    } else {
+                        spill.written = self.head.len();
+                        if let Err(err) = spill.file.write_all(&s.as_bytes()[take..]).await {
+                            self.spill_error = Some(err);
+                        } else {
+                            spill.written += s.len() - take;
+                            self.spill = Some(spill);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.spill_error = Some(err);
+                }
+            }
+            return;
+        }
+        if let Some(spill) = &mut self.spill {
+            if let Err(err) = spill.file.write_all(s.as_bytes()).await {
+                self.spill_error = Some(err);
+                self.spill = None;
+            } else {
+                spill.written += s.len();
+            }
+        }
+    }
+
+    async fn finish(&mut self) {
+        let mut decoded = std::mem::take(&mut self.decoded);
+        self.utf8.finish_lossy(&mut decoded);
+        if !decoded.is_empty() {
+            self.push_str(&decoded).await;
+        }
+        decoded.clear();
+        self.decoded = decoded;
+        if let Some(spill) = &mut self.spill
+            && let Err(err) = spill.file.flush().await
+        {
+            self.spill_error = Some(err);
+            self.spill = None;
+        }
+    }
+}
+
+async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
+    pipe: Option<R>,
+    scratchpad: Option<PathBuf>,
+    shared_total: Arc<AtomicUsize>,
+    max_spill_bytes: usize,
+    exceeded: Arc<AtomicBool>,
+    exceeded_notify: Arc<tokio::sync::Notify>,
+    mut detach: tokio::sync::watch::Receiver<bool>,
+) -> std::io::Result<StreamCapture> {
+    let mut cap = StreamCapture::new(scratchpad);
+    let Some(mut reader) = pipe else {
+        return Ok(cap);
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let read = tokio::select! {
+            res = reader.read(&mut buf) => res?,
+            _ = exceeded_notify.notified() => break,
+            _ = detach.wait_for(|detached| *detached) => {
+                // The shell is gone but something it started still writes
+                // here. Keep reading into nothing, so that a write does not
+                // fail on a closed pipe and take it down.
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+                });
+                break;
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        let prev = shared_total.fetch_add(read, Ordering::Relaxed);
+        if prev >= max_spill_bytes {
+            exceeded.store(true, Ordering::Release);
+            exceeded_notify.notify_waiters();
+            break;
+        }
+        let allowed = read.min(max_spill_bytes - prev);
+        cap.push_lossy(&buf[..allowed]).await;
+        if allowed < read {
+            exceeded.store(true, Ordering::Release);
+            exceeded_notify.notify_waiters();
+            break;
+        }
+    }
+    cap.finish().await;
+    Ok(cap)
+}
+
+async fn run_bounded(
+    child: tokio::process::Child,
+    group: crate::process::Group,
+    stdout: Option<tokio::process::ChildStdout>,
+    stderr: Option<tokio::process::ChildStderr>,
+    timeout: Option<Duration>,
+    scratchpad: Option<PathBuf>,
+    max_spill_bytes: usize,
+) -> Done {
+    let left_running = Arc::new(AtomicBool::new(false));
+    let escaped = Arc::new(AtomicBool::new(false));
+    let mut done = run_bounded_inner(
+        child,
+        group,
+        stdout,
+        stderr,
+        timeout,
+        scratchpad,
+        max_spill_bytes,
+        left_running.clone(),
+        escaped.clone(),
+    )
+    .await;
+    if escaped.load(Ordering::Acquire) {
+        done.text.push_str(
+            "\n(something it started left its process group, so stopping the command did not \
+             reach it; it still holds the output and was left running)",
+        );
+    } else if left_running.load(Ordering::Acquire) {
+        done.text.push_str(
+            "\n(the command finished, but something it started is still running and holds \
+             its output, so what it prints from now on is not shown; it was left running)",
+        );
+    }
+    done
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_bounded_inner(
+    mut child: tokio::process::Child,
+    group: crate::process::Group,
+    stdout: Option<tokio::process::ChildStdout>,
+    stderr: Option<tokio::process::ChildStderr>,
+    timeout: Option<Duration>,
+    scratchpad: Option<PathBuf>,
+    max_spill_bytes: usize,
+    left_running: Arc<AtomicBool>,
+    escaped: Arc<AtomicBool>,
+) -> Done {
+    let (detach_tx, detach_rx) = tokio::sync::watch::channel(false);
+    let shared_total = Arc::new(AtomicUsize::new(0));
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let exceeded_notify = Arc::new(tokio::sync::Notify::new());
+
+    let cap_out = capture_pipe(
+        stdout,
+        scratchpad.clone(),
+        shared_total.clone(),
+        max_spill_bytes,
+        exceeded.clone(),
+        exceeded_notify.clone(),
+        detach_rx.clone(),
+    );
+    let cap_err = capture_pipe(
+        stderr,
+        scratchpad.clone(),
+        shared_total,
+        max_spill_bytes,
+        exceeded.clone(),
+        exceeded_notify.clone(),
+        detach_rx,
+    );
+
+    let mut timed_out = false;
+    // Scoped, so the borrow of `child` ends with the race and the output-cap
+    // path below can still reap it.
+    let ((out_res, err_res), status_opt) = {
+        let work = async {
+            let captures = async { tokio::join!(cap_out, cap_err) };
+            tokio::pin!(captures);
+            let status = async {
+                tokio::select! {
+                    res = child.wait() => Some(res),
+                    _ = exceeded_notify.notified() => None,
+                }
+            };
+            tokio::pin!(status);
+            tokio::select! {
+                parts = &mut captures => (parts, status.await),
+                status = &mut status => {
+                    // The shell is done. Its output is too, unless something
+                    // it started kept the pipes: that is a service or a
+                    // daemon, and it is left running rather than waited for.
+                    match tokio::time::timeout(EXIT_DRAIN, &mut captures).await {
+                        Ok(parts) => (parts, status),
+                        Err(_) => {
+                            left_running.store(matches!(status, Some(Ok(_))), Ordering::Release);
+                            let _ = detach_tx.send(true);
+                            (captures.await, status)
+                        }
+                    }
+                }
+            }
+        };
+        tokio::pin!(work);
+        let deadline = async {
+            match timeout {
+                Some(timeout) => tokio::time::sleep(timeout).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            parts = &mut work => parts,
+            _ = deadline => {
+                let timeout = timeout.expect("a deadline passed");
+                // Stop the command and everything it started, then let the
+                // captures finish: its pipes close with the group, and what was
+                // read so far is the model's best clue about how far it got.
+                timed_out = true;
+                group.signal(crate::process::KILL);
+                // The shell dies with its group; the exit drain then lets go
+                // of anything that escaped the group and still holds a pipe.
+                match tokio::time::timeout(TIMEOUT_DRAIN + EXIT_DRAIN, &mut work).await {
+                    Ok(parts) => {
+                        escaped.store(left_running.swap(false, Ordering::AcqRel), Ordering::Release);
+                        parts
+                    }
+                    // `group` is still owned and drops here.
+                    Err(_) => {
+                        return Done::err(format!(
+                            "timed out after {}ms and was stopped; something it started kept its \
+                             output open, so none could be shown",
+                            timeout.as_millis()
+                        ));
+                    }
+                }
+            }
+        }
+    };
+    // Why a non-success status ended: the timeout, or the command itself.
+    let ending = |status: &std::process::ExitStatus| -> String {
+        if timed_out {
+            return format!(
+                "timed out after {}ms and was stopped",
+                timeout.unwrap_or_default().as_millis()
+            );
+        }
+        match status.code() {
+            Some(c) => format!("exit {c}"),
+            None => "killed by signal".to_string(),
+        }
+    };
+
+    let hit_cap = exceeded.load(Ordering::Acquire);
+    let status = match status_opt {
+        Some(Ok(status)) => {
+            // It exited on its own; there is nothing left to kill, and the pid
+            // may already belong to something else.
+            group.release();
+            Some(status)
+        }
+        Some(Err(e)) => return Done::err(format!("wait failed: {e}")),
+        None => {
+            // Output exceeded `max_spill_bytes`: kill the group immediately.
+            drop(group);
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            None
+        }
+    };
+
+    let out = match out_res {
+        Ok(c) => c,
+        Err(e) => return Done::err(format!("read stdout failed: {e}")),
+    };
+    let err = match err_res {
+        Ok(c) => c,
+        Err(e) => return Done::err(format!("read stderr failed: {e}")),
+    };
+
+    if out.spill.is_none()
+        && err.spill.is_none()
+        && out.spill_error.is_none()
+        && err.spill_error.is_none()
+        && !hit_cap
+    {
+        let status = status.expect("status present when output did not exceed cap");
+        let mut text = out.head;
+        if !err.head.is_empty() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&err.head);
+        }
+
+        let failed = timed_out || !status.success();
+        if failed {
+            let label = ending(&status);
+            text = if text.trim().is_empty() {
+                format!("({label}, no output)")
+            } else {
+                format!("{}\n({label})", text.trim_end())
+            };
+        } else if text.trim().is_empty() {
+            text = "(no output)".to_string();
+        }
+
+        let text = if text.len() > MAX_BYTES {
+            tokio::task::spawn_blocking(move || {
+                SPILL.cap_in_scratchpad(text, MAX_BYTES, scratchpad.as_deref())
+            })
+            .await
+            .unwrap_or_else(|_| "[output was too large and could not be truncated]".into())
+        } else {
+            text
+        };
+        return if failed {
+            Done::err(text)
+        } else {
+            Done::ok(text)
+        };
+    }
+
+    // At least one stream spilled to disk or hit the hard output cap.
+    let failed = hit_cap || timed_out || status.as_ref().is_some_and(|s| !s.success());
+    let exit_label = if hit_cap {
+        None
+    } else {
+        status
+            .as_ref()
+            .filter(|s| timed_out || !s.success())
+            .map(ending)
+    };
+
+    if !hit_cap && out.all_whitespace && err.all_whitespace {
+        let text = match exit_label {
+            Some(label) => format!("({label}, no output)"),
+            None => "(no output)".to_string(),
+        };
+        return if failed {
+            Done::err(text)
+        } else {
+            Done::ok(text)
+        };
+    }
+
+    let mut head = out.head.clone();
+    if !err.head.is_empty() && head.len() < MAX_BYTES {
+        if !head.is_empty() && !head.ends_with('\n') {
+            head.push('\n');
+        }
+        let room = MAX_BYTES.saturating_sub(head.len());
+        let mut take = room.min(err.head.len());
+        while take > 0 && !err.head.is_char_boundary(take) {
+            take -= 1;
+        }
+        head.push_str(&err.head[..take]);
+    }
+    let shown = head.len();
+
+    let sep_len = usize::from(out.total_bytes > 0 && err.total_bytes > 0 && !out.ends_with_nl);
+    let total_bytes = out.total_bytes + sep_len + err.total_bytes;
+
+    let saved = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
+        if let Some(e) = out.spill_error {
+            return Err(e);
+        }
+        if let Some(e) = err.spill_error {
+            return Err(e);
+        }
+        let out_spill = match out.spill {
+            Some(spill) => spill,
+            None => {
+                let dir = super::spill::output_dir(scratchpad.as_deref())?;
+                let temp = SPILL.create_temp(&dir)?;
+                let (mut std_file, temp) = temp.into_parts();
+                std_file.write_all(out.head.as_bytes())?;
+                SpillStream {
+                    file: tokio::io::BufWriter::with_capacity(
+                        64 * 1024,
+                        tokio::fs::File::from_std(std_file),
+                    ),
+                    temp,
+                    written: out.head.len(),
+                }
+            }
+        };
+        let mut dst = out_spill
+            .file
+            .into_inner()
+            .try_into_std()
+            .expect("blocking");
+        if out.total_bytes > 0 && err.total_bytes > 0 && !out.ends_with_nl {
+            dst.write_all(b"\n")?;
+        }
+        if let Some(err_spill) = err.spill {
+            drop(err_spill.file);
+            let mut src = std::fs::File::open(&err_spill.temp)?;
+            std::io::copy(&mut src, &mut dst)?;
+        } else if !err.head.is_empty() {
+            dst.write_all(err.head.as_bytes())?;
+        }
+        if let Some(label) = &exit_label {
+            let need_nl = if err.total_bytes > 0 {
+                !err.ends_with_nl
+            } else {
+                !out.ends_with_nl
+            };
+            if need_nl {
+                dst.write_all(b"\n")?;
+            }
+            writeln!(dst, "({label})")?;
+        }
+        dst.flush()?;
+        out_spill.temp.keep().map_err(|e| e.error)
+    })
+    .await
+    .map_err(std::io::Error::other)
+    .and_then(|res| res);
+
+    let note = if hit_cap {
+        SPILL.killed_note(shown, max_spill_bytes, &saved)
+    } else {
+        SPILL.note(shown, total_bytes, &saved)
+    };
+    let text = format!("{head}\n\n{note}");
+    if failed {
+        Done::err(text)
+    } else {
+        Done::ok(text)
+    }
+}
+
+/// A command as a person reads it: without the `cd` into the directory it
+/// already ran in, and as the files it read and searched when that is all it
+/// did. A command neither applies to is left to the frontend as written.
+impl ToolRenderer for Bash {
+    fn render(&self, args: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
+        let command = args.get("command")?.as_str()?;
+        let shell = bruh_shell::describe(command);
+        if shell.cd.is_none() && shell.actions.is_empty() {
+            return None;
+        }
+        let (output_lines, exit) = output_shape(&done.text, done.is_error);
+        Some(ToolPresentation::Command(Command {
+            shell,
+            output_lines,
+            exit,
+        }))
+    }
+}
+
+/// How many lines the command printed, and the exit status it failed with,
+/// from the result text this tool wrote: the output, then `(exit N)` on a line
+/// of its own, or `(exit N, no output)` alone, then any truncation note.
+fn output_shape(text: &str, is_error: bool) -> (usize, Option<i32>) {
+    let text = match text.rfind("\n\n[truncated: ") {
+        Some(at) if text.ends_with(']') && text[at..].contains(" bytes shown") => &text[..at],
+        _ => text,
+    };
+    if text == "(no output)" {
+        return (0, None);
+    }
+    if !is_error {
+        return (text.lines().count(), None);
+    }
+    let code = |s: &str| s.strip_prefix("(exit ")?.parse().ok();
+    if let Some(alone) = text.strip_suffix(", no output)") {
+        return (0, code(alone));
+    }
+    let note = |line: &str| {
+        (line.starts_with("(exit ") || line.starts_with("(timed out after ")) && line.ends_with(')')
+    };
+    match text.rsplit_once('\n') {
+        Some((body, last)) if note(last) => (body.lines().count(), code(&last[..last.len() - 1])),
+        _ => (text.lines().count(), None),
+    }
+}
+
+/// Structured child processes for a coordinator's host, with the same user
+/// PATH as ordinary commands. Never elevated. The model-facing `run` above, its
+/// combined output and its truncation are unaffected.
+#[async_trait]
+impl crate::process_run::Runner for Bash {
+    async fn run_process(
+        &self,
+        request: crate::process_run::Request,
+        ctx: &ToolCtx,
+    ) -> Result<crate::process_run::Output, String> {
+        let path = self.path.get().await;
+        Ok(crate::process_run::run(request, &ctx.cwd, path).await)
+    }
+
+    async fn spawn_process(
+        &self,
+        request: crate::process_run::Request,
+        pipes: crate::process_run::Pipes,
+        ctx: &ToolCtx,
+    ) -> Result<Result<crate::process_run::Spawned, i32>, String> {
+        let path = self.path.get().await;
+        Ok(crate::process_run::spawn(&request, pipes, &ctx.cwd, path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::*;
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn finds_path_after_shell_startup_chatter() {
+        let path = path_from_env(b"welcome\nPATH=/old\nHOME=/home/me\nPATH=/wanted/bin:/bin\n")
+            .expect("PATH");
+        assert_eq!(path, OsString::from("/wanted/bin:/bin"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn asks_a_different_user_shell_only_for_its_environment() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let shell = dir.path().join("not-bash");
+        std::fs::write(
+            &shell,
+            "#!/bin/sh\nprintf 'startup chatter\\nPATH=/from/user-shell:/bin\\n'\n",
+        )
+        .expect("write shell");
+        let mut permissions = std::fs::metadata(&shell)
+            .expect("shell metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&shell, permissions).expect("make shell executable");
+        // A test thread that forked while the script was open for writing
+        // holds that descriptor until its child execs, and exec of a file open
+        // for writing fails with ETXTBSY. Wait it out, or this flakes whenever
+        // other tests spawn processes concurrently.
+        for _ in 0..100 {
+            match std::process::Command::new(&shell).status() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                _ => break,
+            }
+        }
+
+        let path = path_from_shell(&shell, Duration::from_secs(1))
+            .await
+            .expect("detected PATH");
+
+        assert_eq!(path, OsString::from("/from/user-shell:/bin"));
+    }
+
+    #[tokio::test]
+    async fn ordinary_foreground_commands_return_owned_work() {
+        let (_dir, ctx) = fixture();
+        let out = Bash::default()
+            .run(json!({ "command": "printf foreground" }), &ctx)
+            .await;
+        let ToolOut::Deferred(work) = out else {
+            panic!("ordinary commands must be owned before observation");
+        };
+        assert!(matches!(
+            work.mode,
+            crate::tool::WaitMode::New {
+                background: false,
+                ..
+            }
+        ));
+        assert_eq!(work.await, Done::ok("foreground"));
+    }
+
+    #[tokio::test]
+    async fn elevated_commands_remain_inline_and_non_detachable() {
+        let (_dir, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: Vec::new(),
+            shell: "/bin/bash".into(),
+        });
+        let out = bash
+            .run(json!({ "command": "printf elevated", "sudo": true }), &ctx)
+            .await;
+        let ToolOut::Done(done) = out else {
+            panic!("native authentication must not be detached");
+        };
+        assert_eq!(done, Done::ok("elevated"));
+    }
+
+    #[tokio::test]
+    async fn returns_stdout() {
+        let (_d, ctx) = fixture();
+
+        let out = run(&Bash::default(), &ctx, json!({ "command": "echo hello" })).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text, "hello\n");
+    }
+
+    #[tokio::test]
+    async fn runs_in_the_context_directory() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "marker.txt", "");
+
+        let out = run(&Bash::default(), &ctx, json!({ "command": "ls" })).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("marker.txt"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn restores_the_detected_path_inside_bash() {
+        let (_d, ctx) = fixture();
+        let bash = Bash::default().with_path(Some(OsString::from("/from/user-shell:/bin")));
+
+        let out = run(&bash, &ctx, json!({ "command": "printf %s \"$PATH\"" })).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text, "/from/user-shell:/bin");
+    }
+
+    #[tokio::test]
+    async fn a_nonzero_exit_is_an_error_carrying_the_code() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo out; exit 3" }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(out.text.contains("out"), "{}", out.text);
+        assert!(out.text.contains("exit 3"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn stderr_is_merged_into_the_output() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo o; echo e >&2" }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains('o'), "{}", out.text);
+        assert!(out.text.contains('e'), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn silence_is_reported_rather_than_returned_empty() {
+        let (_d, ctx) = fixture();
+
+        // An empty tool result reads to the model as a broken tool.
+        let out = run(&Bash::default(), &ctx, json!({ "command": "true" })).await;
+        assert!(!out.is_error);
+        assert_eq!(out.text, "(no output)");
+
+        let out = run(&Bash::default(), &ctx, json!({ "command": "exit 1" })).await;
+        assert!(out.is_error);
+        assert_eq!(out.text, "(exit 1, no output)");
+    }
+
+    #[tokio::test]
+    async fn exploration_is_presented_as_what_it_read_with_its_real_output_shape() {
+        let (_d, ctx) = fixture();
+        std::fs::write(ctx.cwd.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        let cwd = ctx.cwd.display().to_string();
+        let args = json!({ "command": format!("cd {cwd} && sed -n '2,3p' a.txt") });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
+            panic!("not presented as a command");
+        };
+        assert_eq!(shown.shell.cd.as_deref(), Some(cwd.as_str()));
+        assert_eq!(
+            shown.shell.actions,
+            [bruh_shell::Action::Read {
+                path: "a.txt".into(),
+                lines: Some("2-3".into()),
+            }]
+        );
+        assert_eq!((shown.output_lines, shown.exit), (2, None));
+    }
+
+    #[tokio::test]
+    async fn a_search_that_finds_nothing_keeps_its_exit_status() {
+        let (_d, ctx) = fixture();
+        let args = json!({ "command": "grep -rn nothing-here-at-all ." });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+        assert!(out.is_error, "{}", out.text);
+
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
+            panic!("a failed search is still a search");
+        };
+        assert_eq!((shown.output_lines, shown.exit), (0, Some(1)));
+    }
+
+    #[test]
+    fn a_plain_command_is_left_as_written() {
+        let args = json!({ "command": "cargo test" });
+        assert_eq!(Bash::default().render(&args, &Done::ok("ok")), None);
+    }
+
+    #[test]
+    fn output_shape_reads_the_notes_this_tool_writes() {
+        assert_eq!(output_shape("(no output)", false), (0, None));
+        assert_eq!(output_shape("a\nb\n", false), (2, None));
+        assert_eq!(output_shape("(exit 1, no output)", true), (0, Some(1)));
+        assert_eq!(output_shape("a\nb\n(exit 2)", true), (2, Some(2)));
+        assert_eq!(
+            output_shape("a\nb\n\n[truncated: 4 of 9 bytes shown]", false),
+            (2, None)
+        );
+        assert_eq!(
+            output_shape(
+                "a\nb\n\n[truncated: 4 of 9 bytes shown; full output saved on the controller to /tmp/bruh-bash-x.txt]",
+                false
+            ),
+            (2, None)
+        );
+        assert_eq!(
+            output_shape("a\nb\n(timed out after 5ms and was stopped)", true),
+            (2, None)
+        );
+        assert_eq!(
+            output_shape("(timed out after 5ms and was stopped, no output)", true),
+            (0, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_timeout_is_an_error_not_a_hang() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "sleep 30", "timeout_ms": 150 }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(out.text.contains("timed out"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_keeps_what_the_command_printed_and_stops_what_it_started() {
+        let (d, ctx) = fixture();
+        let marker = d.path().join("still-running");
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({
+                // Output on both streams, then a child that would outlive the
+                // shell, then a wait the timeout ends.
+                "command": format!(
+                    "echo building; echo warning >&2; (sleep 3; touch {}) & sleep 30",
+                    marker.display()
+                ),
+                "timeout_ms": 400
+            }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert_eq!(
+            out.text, "building\nwarning\n(timed out after 400ms and was stopped)",
+            "the output so far, then why it ended"
+        );
+        // The background child was in the group, so it was stopped too.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(
+            !marker.exists(),
+            "a child of the timed-out command kept running"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_silent_timeout_says_it_had_no_output() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "sleep 30", "timeout_ms": 150 }),
+        )
+        .await;
+        assert_eq!(
+            out.text,
+            "(timed out after 150ms and was stopped, no output)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_timeout_whose_pipes_stay_open_is_abandoned_after_the_drain() {
+        let (_d, ctx) = fixture();
+        let started = std::time::Instant::now();
+        // setsid leaves the group, and the escaped sleep keeps stdout open.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "setsid sleep 20 & sleep 30", "timeout_ms": 150 }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(
+            out.text.starts_with("(timed out after 150ms"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("left its process group"), "{}", out.text);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "waited for the escaped process"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_finished_command_returns_and_leaves_what_it_started_running() {
+        let (dir, ctx) = fixture();
+        let pidfile = dir.path().join("server.pid");
+        let started = std::time::Instant::now();
+        // The server keeps stdout: the shell exits, the pipe stays open.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({
+                "command": format!(
+                    "echo starting; sleep 30 & echo $! > {}; echo started",
+                    pidfile.display()
+                ),
+                "timeout_ms": 20_000,
+            }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.starts_with("starting\nstarted"), "{}", out.text);
+        assert!(out.text.contains("it was left running"), "{}", out.text);
+        assert!(started.elapsed() < Duration::from_secs(10), "waited for it");
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Still alive: the call did not stop it.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the server was stopped");
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    #[tokio::test]
+    async fn a_command_that_closes_its_output_is_not_held_for_the_drain() {
+        let (_d, ctx) = fixture();
+        let started = std::time::Instant::now();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "sleep 30 >/dev/null 2>&1 & echo ok", "timeout_ms": 20_000 }),
+        )
+        .await;
+        assert_eq!(out.text, "ok\n");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn stdin_is_closed_so_a_reader_cannot_wedge_the_agent() {
+        let (_d, ctx) = fixture();
+
+        // With an inherited stdin this blocks forever.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "cat", "timeout_ms": 5000 }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text, "(no output)");
+    }
+
+    #[tokio::test]
+    async fn output_is_capped() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": format!("yes x | head -c {}", MAX_BYTES * 2) }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("truncated"), "output was not capped");
+        assert!(out.text.len() < MAX_BYTES + 200);
+
+        // The rest is on the controller, not discarded.
+        let marker = "full output saved on the controller to ";
+        let at = out.text.rfind(marker).expect("a saved path") + marker.len();
+        let path = std::path::PathBuf::from(out.text[at..].trim_end_matches(']'));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved.len(), MAX_BYTES * 2);
+        assert!(saved.starts_with("x\nx\n"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn sudo_is_advertised_only_with_an_elevation_backend() {
+        let plain = Bash::default().definition();
+        assert!(plain.parameters["properties"].get("sudo").is_none());
+
+        let elevated = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: Vec::new(),
+            shell: "/bin/bash".into(),
+        })
+        .definition();
+        assert_eq!(elevated.parameters["properties"]["sudo"]["type"], "boolean");
+    }
+
+    #[tokio::test]
+    async fn sudo_is_rejected_when_it_was_not_advertised() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "true", "sudo": true }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(out.text.contains("not available"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn runaway_output_is_bounded_without_waiting_for_timeout() {
+        let mut cmd = tokio::process::Command::new("bash");
+        cmd.args(["-c", "yes runaway-line"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let group = crate::process::Group::adopt(child.id());
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let done = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_bounded(
+                child,
+                group,
+                stdout,
+                stderr,
+                Some(Duration::from_secs(60)),
+                None,
+                256 * 1024,
+            ),
+        )
+        .await
+        .expect("runaway command must stop when spill limit is reached");
+
+        assert!(done.is_error);
+        assert!(done.text.contains("output exceeded"), "{}", done.text);
+        assert!(done.text.len() < MAX_BYTES + 512);
+        let marker = "captured prefix saved on the controller to ";
+        if let Some(at) = done.text.rfind(marker) {
+            let path =
+                std::path::PathBuf::from(done.text[at + marker.len()..].trim_end_matches(']'));
+            let meta = std::fs::metadata(&path).unwrap();
+            assert!(meta.len() <= 256 * 1024 + 64);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[tokio::test]
+    async fn split_utf8_across_spilled_stdout_and_stderr_preserves_output() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({
+                "command": "python3 -c \"import sys; sys.stdout.write('🦀' * 30000); sys.stderr.write('err-tail\\n')\""
+            }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("[truncated:"), "{}", out.text);
+        let marker = "full output saved on the controller to ";
+        let at = out.text.rfind(marker).unwrap() + marker.len();
+        let path = std::path::PathBuf::from(out.text[at..].trim_end_matches(']'));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with(&"🦀".repeat(100)));
+        assert!(saved.ends_with("err-tail\n"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// An elevated command runs in the working directory, and does not rely on
+    /// the broker to arrange that.
+    ///
+    /// This is a regression test with a story. The elevation was configured with
+    /// pkexec's `--keep-cwd`, which exists only in polkit 0.118 and later; on
+    /// Ubuntu 22.04's 0.105 pkexec reads it as the *program name* and answers
+    /// "Cannot run program --keep-cwd: No such file or directory". Every
+    /// elevated command failed, and it cost an OSWorld task. `/usr/bin/env`
+    /// stands in for the broker here — it does not change the directory, so this
+    /// test only passes if the shell is told to.
+    #[tokio::test]
+    async fn an_elevated_command_runs_in_the_working_directory() {
+        let (dir, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: Vec::new(),
+            shell: "/bin/bash".into(),
+        });
+
+        let out = run(&bash, &ctx, json!({ "command": "pwd", "sudo": true })).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        let want = dir.path().canonicalize().expect("the fixture directory");
+        assert_eq!(
+            out.text.trim(),
+            want.to_string_lossy(),
+            "an elevated command ran somewhere else"
+        );
+    }
+
+    /// A working directory with a quote in it is still one shell word.
+    #[tokio::test]
+    async fn a_directory_needing_quoting_survives_elevation() {
+        assert_eq!(quoted(std::path::Path::new("/tmp/plain")), "'/tmp/plain'");
+        assert_eq!(
+            quoted(std::path::Path::new("/tmp/it's here")),
+            "'/tmp/it'\\''s here'"
+        );
+        assert_eq!(
+            quoted(std::path::Path::new("/tmp/a b; rm -rf /")),
+            "'/tmp/a b; rm -rf /'"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_elevated_command_does_not_use_the_detected_user_path() {
+        let (_d, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: Vec::new(),
+            shell: "/bin/bash".into(),
+        })
+        .with_path(Some(OsString::from("/user-writable/bin:/bin")));
+
+        let out = run(
+            &bash,
+            &ctx,
+            json!({ "command": "printf %s \"$PATH\"", "sudo": true }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(!out.text.contains("/user-writable/bin"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn elevated_commands_are_foreground_only() {
+        let (_d, ctx) = fixture();
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: Vec::new(),
+            shell: "/bin/bash".into(),
+        });
+
+        let out = run(
+            &bash,
+            &ctx,
+            json!({ "command": "true", "sudo": true, "background": true }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(out.text.contains("background"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn elevation_backend_runs_the_entire_shell_command() {
+        let (_d, ctx) = fixture();
+        // `env` is a harmless stand-in for pkexec: it executes the shell and
+        // arguments that follow it without changing their shape.
+        let bash = Bash::with_elevation(Elevation {
+            program: "/usr/bin/env".into(),
+            args: Vec::new(),
+            shell: "/bin/bash".into(),
+        });
+
+        let out = run(
+            &bash,
+            &ctx,
+            json!({ "command": "printf elevated", "sudo": true }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text, "elevated");
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_arguments() {
+        let (_d, ctx) = fixture();
+
+        let out = run(&Bash::default(), &ctx, json!({ "cmd": "echo hi" })).await;
+
+        assert!(out.is_error);
+        assert!(out.text.contains("bad arguments"), "{}", out.text);
+    }
+}

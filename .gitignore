@@ -1,0 +1,11 @@
+/target
+/bench/dist
+/bench/.cache
+/bench/runs
+/bench/compare
+__pycache__/
+/evals/speech/.cache
+core.[0-9]*
+/crates/web/ui/node_modules
+/node_modules
+/crates/web/ui/*.tsbuildinfo

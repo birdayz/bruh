@@ -1,0 +1,105 @@
+[ 'a', 'e', 'link-dir', 'link-file', 'top.txt' ]
+[ 'a:d', 'e:d', 'link-dir:l', 'link-file:l', 'top.txt:f' ]
+true
+[
+  'a',
+  'a/b',
+  'a/b/c',
+  'a/b/c/three.txt',
+  'a/b/two.txt',
+  'a/one.txt',
+  'e',
+  'e/z',
+  'link-dir',
+  'link-dir/c',
+  'link-dir/c/three.txt',
+  'link-dir/two.txt',
+  'link-file',
+  'top.txt'
+]
+[
+  'a/b/c/three.txt:f',
+  'a/b/c:d',
+  'a/b/two.txt:f',
+  'a/b:d',
+  'a/one.txt:f',
+  'a:d',
+  'e/z:f',
+  'e:d',
+  'link-dir/c/three.txt:f',
+  'link-dir/c:d',
+  'link-dir/two.txt:f',
+  'link-dir:l',
+  'link-file:l',
+  'top.txt:f'
+]
+[
+  'a',
+  'a/b',
+  'a/b/c',
+  'a/b/c/three.txt',
+  'a/b/two.txt',
+  'a/one.txt',
+  'e',
+  'e/z',
+  'link-dir',
+  'link-dir/c',
+  'link-dir/c/three.txt',
+  'link-dir/two.txt',
+  'link-file',
+  'top.txt'
+]
+[
+  'a/b/c/three.txt:f',
+  'a/b/c:d',
+  'a/b/two.txt:f',
+  'a/b:d',
+  'a/one.txt:f',
+  'a:d',
+  'e/z:f',
+  'e:d',
+  'link-dir/c/three.txt:f',
+  'link-dir/c:d',
+  'link-dir/two.txt:f',
+  'link-dir:l',
+  'link-file:l',
+  'top.txt:f'
+]
+[
+  'a',
+  'a/b',
+  'a/b/c',
+  'a/b/c/three.txt',
+  'a/b/two.txt',
+  'a/one.txt',
+  'e',
+  'e/z',
+  'link-dir',
+  'link-dir/c',
+  'link-dir/c/three.txt',
+  'link-dir/two.txt',
+  'link-file',
+  'top.txt'
+]
+a
+[ 'a/b:d', 'a/one.txt:f' ]
+ERR_DIR_CLOSED
+[ 'a', 'e', 'link-dir', 'link-file', 'top.txt' ]
+[
+  'a/b/c/three.txt:f',
+  'a/b/c:d',
+  'a/b/two.txt:f',
+  'a/b:d',
+  'a/one.txt:f',
+  'a:d',
+  'e/z:f',
+  'e:d',
+  'link-dir:l',
+  'link-file:l',
+  'top.txt:f'
+]
+z null
+null a/b
+null string
+[ 'e', 'link-dir', 'link-file', 'top.txt' ] false
+[exit 0]

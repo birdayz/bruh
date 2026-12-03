@@ -1,0 +1,22 @@
+# The sandbox host and guest API (RFC 0026): `just sandbox-proto`. The output
+# is checked in, so building needs neither buf nor the plugins.
+# Toolchain: buf from crates/web/ui (npm ci), protoc-gen-buffa and
+# protoc-gen-buffa-packaging 0.9.2, protoc-gen-connect-rust 0.9.0
+# (cargo install --locked protoc-gen-buffa protoc-gen-buffa-packaging
+# connectrpc-codegen).
+version: v2
+clean: true
+plugins:
+  - local: protoc-gen-buffa
+    out: crates/sandbox-api/src/gen/buffa
+    opt: [views=true, json=true]
+  - local: protoc-gen-buffa-packaging
+    out: crates/sandbox-api/src/gen/buffa
+    strategy: all
+  - local: protoc-gen-connect-rust
+    out: crates/sandbox-api/src/gen/connect
+    opt: [buffa_module=crate::proto]
+  - local: protoc-gen-buffa-packaging
+    out: crates/sandbox-api/src/gen/connect
+    strategy: all
+    opt: [filter=services]

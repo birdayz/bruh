@@ -1,0 +1,13 @@
+[package]
+name = "bruh-md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# The parser is a pull parser with byte offsets, which is what makes the
+# append-only sealing rule cheap: the offsets *are* the boundary machinery.
+# No HTML renderer, no CLI: this crate turns Markdown into styled rows.
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-width = "0.2"
+unicode-segmentation = "1"

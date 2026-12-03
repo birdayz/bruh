@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!Cargo.lock
+!crates/
+!crates/**
+!third_party/
+!third_party/**
+crates/**/node_modules
+crates/**/target
+crates/**/.cache

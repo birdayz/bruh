@@ -1,0 +1,176 @@
+# Lifecycle and teardown
+
+**Status: implemented.** `bruh_core::process` (process groups, scopes, the
+crash reaper), `bruh_core::task::Tasks::shutdown`, `bruh_agents::Agents`
+ownership and `shutdown`, and each frontend's exit path. Tests: core
+`process::tests`, agents `tests::lifecycle`, web `tests::lifecycle`, and
+`crates/cli/tests/lifecycle.rs` (signals and `SIGKILL` against the real binary).
+
+**The agent owns its lifecycle.** Whatever is stopped, closed, deleted, quit,
+fails or panics takes everything it started with it: gracefully where there is
+time, forcibly as a last resort, and never by relying on someone later
+collecting a result.
+
+## The ownership tree
+
+```
+frontend session (TUI, plain, one-shot, a web conversation)
+└─ root Agent
+   ├─ current turn ─ its attached foreground operations
+   ├─ operation table (Tasks) ─ background and foreground operations
+   │    └─ process Scope ─ process groups (bash, local exec, script child processes)
+   ├─ script executions ─ interpreter thread, host-call futures
+   ├─ MCP sessions (frontend resources; the daemon's own, mounted) ─ stdio server process groups
+   └─ agents table (owned through the frontend's `Agents` handle)
+      └─ child Agent (its driver task) ─ the same subtree, recursively
+```
+
+A host supporting [live forks](forks.md) owns multiple such session subtrees.
+Fork provenance is a historical link, not an ownership edge to the source. A
+fork has its own driver, agents, task/process scopes, and frontend resource
+owners. Switching the selected live view does not drop a session's driver or
+reattach the source's agents table. Closing one session ends only its subtree;
+host quit closes all hosted sessions and construction jobs under bounded teardown.
+
+Every edge is ownership: dropping or ending a node ends its subtree. Edges that
+are *not* ownership are explicit and non-owning: `task::Activity` (a weak view
+of an operation table), the `Agents` handles drivers and `agents` tools hold
+(including the root's own tool, which lives in the registry the table holds),
+and a `process::Scope` (a set of pgids; holding it keeps nothing alive).
+
+`Agents::new` returns the owning handle; its clones own too. When the last one
+drops, every agent is stopped and dropped. Without that rule a driver holding
+the table that holds its driver would keep an abandoned tree, its operations and
+its processes running forever.
+
+## Two phases: graceful, then hard
+
+`Drop` is synchronous, so it can only be the safety net:
+
+| Phase | What happens | Where |
+|---|---|---|
+| **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
+| **Graceful** (`async`, bounded) | Close the scope (a process adopted into a closed scope is killed at once), `SIGTERM` every group it owns while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
+
+Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
+switch (`attach_root`), a web conversation's close. Each wait has a deadline;
+after it, the hard phase runs regardless of how the processes, tools, providers
+or MCP servers behave.
+
+A process group is owned only while its leader runs: a leader that exits on its
+own releases the group (`Group::release`). What a command deliberately detached
+and left behind (`nohup … &` with its output redirected) is not owned. A group
+whose leader is signalled is tracked until it is empty, so members that outlive
+a `SIGTERM`ed leader still get the `SIGKILL`.
+
+## Stop is not delete
+
+| Operation | Ends | Keeps |
+|---|---|---|
+| `agents stop`, Esc, web/TUI stop | the current turn, and the foreground operations still attached to it (hard: dropped with the turn) | the agent, its conversation, and every operation explicitly handed off (background tasks) |
+| `tasks cancel` | that operation (hard) | everything else |
+| `agents delete` | the agent and its descendants, their operations and processes (graceful) | their journals |
+| in-place session replacement, session switch, conversation close | every agent of that session and every operation (graceful; 10 s shared deadline for `sessions.switch` with observed countdown and `Esc` kill-now escalation) | journals |
+| select another hosted live view | nothing | all hosted session owners and work |
+| host quit | every hosted session and construction job (graceful) | journals |
+
+## Process groups and scopes
+
+Every command bruh runs locally leads its own process group
+(`process::isolate`, or `process_group(0)`), so one signal to `-pgid` reaches
+the shell and everything it started. `kill(0, …)` and `kill(-1, …)` are refused:
+a pgid of 0 or 1 is never signalled.
+
+A `Group` is adopted into the task-local `Scope::current()`: the operation table
+of the agent whose operation is running (`Tasks` runs every operation inside its
+scope), else the process-wide root scope. Every group is also in the root scope.
+Task-locals are not inherited by `tokio::spawn`/`JoinSet`, so code that spawns
+processes from such tasks captures the scope first (`Scope::current()`,
+`Group::adopt_in`, `Scope::enter`).
+
+Escaping the group — `setsid`, a daemon double-fork, a container started through
+a daemon, `sudo` processes bruh may not signal — is outside this guarantee.
+
+## Signals
+
+TUI, plain, and one-shot modes install handlers for `SIGTERM`, `SIGHUP` (the
+terminal closed), `SIGINT` and `SIGQUIT` when the frontend starts. The first one:
+
+1. runs `process::shutdown(GRACE)` while the frontend keeps running, so turns
+   and operations reap what they started;
+2. drops the frontend (its terminal guards restore the terminal);
+3. runs the normal teardown — agents, the root's operations, compute ports and
+   mounts, computer connections, MCP, configuration — under one 10 s deadline,
+   after which every owned group is `SIGKILL`ed;
+4. skips the resume hint after `SIGHUP` (there is no terminal to print on);
+5. exits with `128 + signal`.
+
+A second signal during teardown kills every owned group and exits at once. The
+runtime is then shut down with a 2 s bound (`shutdown_timeout`), so a blocking
+job that never returns cannot hold the exit; a final `kill_all` runs after it.
+
+`web` and `daemon` treat the same four signals as their normal stop: every
+session closes gracefully (concurrently, so the bound is one grace, not one per
+session), a final `process::shutdown` runs, and the process exits 0. A second
+signal exits at once.
+
+## When bruh dies without running anything
+
+`SIGKILL`, the OOM killer, a crash, or a build with `panic = "abort"` run no
+code at all. For that, every adopted group is reported to a **reaper**: a small
+POSIX `sh` started on the first adoption, in its own process group (so the
+terminal's `SIGINT`/`SIGTSTP`/`SIGHUP` and a `kill` of bruh's group miss it),
+ignoring `HUP INT QUIT TERM PIPE TSTP TTIN TTOU`, with `cwd` `/`. bruh writes
+`+pgid`/`-pgid` lines into a pipe only bruh holds (close-on-exec; children never
+inherit it). When bruh dies the pipe reaches end-of-file, and the reaper sends
+`SIGTERM` to every group still listed, waits up to 2 s, and `SIGKILL`s the rest.
+On a normal exit the list is already empty and it just exits.
+
+The write end is non-blocking: a reaper that stopped reading costs crash
+protection for a group, never a blocked `Drop`. A reaper that died is replaced
+on the next adoption (only on a broken pipe; replacing a live one would make it
+reap owned groups).
+
+Considered and rejected:
+
+- **`PR_SET_PDEATHSIG`** fires when the *thread* that spawned the child exits,
+  not the process. MCP servers are spawned on tokio's blocking pool, whose
+  threads exit after 10 s idle; the signal would kill healthy servers. It also
+  reaches only the direct child — `bash`, not the `cargo` and `rustc` it
+  started — and is Linux-only.
+- **A durable registry swept on the next start** (`~/.bruh/run/<pid>.json`)
+  leaves orphans running until bruh is next started, possibly never, and needs
+  process identity checks against pid reuse. The reaper acts immediately.
+
+Limits: a reaper killed together with bruh (`kill -9` of both, a cgroup-wide
+kill) cannot help — though a cgroup-wide kill takes the orphans too. Between a
+leader being reaped and its `-pgid` line, a bruh killed in that instant leaves a
+stale entry; the reaper would signal a pgid only if it had been reused within
+that window. MCP stdio servers are not yet reported to the reaper; they end on
+stdin end-of-file, which bruh's death causes.
+
+## Panics
+
+The release profile does not set `panic = "abort"`, so a panic unwinds: a
+panicking operation is caught (`catch_unwind`) and recorded as a failed task, and
+its future — with every `Group` it holds — is dropped; a panicking driver's task
+is dropped by tokio with its `Agent`; a panic in `main` drops the runtime and
+every task in it. With `panic = "abort"` nothing unwinds and the reaper is what
+remains.
+
+## What each frontend guarantees
+
+| Frontend | Normal end | Signal | `SIGKILL`/crash |
+|---|---|---|---|
+| in-process TUI, plain, one-shot | graceful teardown, bounded | graceful teardown, bounded; exit `128+n` | reaper |
+| web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0 | reaper |
+| attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
+
+Attachment is explicit (`bruh --attach`); ordinary `bruh` retains in-process
+ownership. Browser and attached terminal watch the same daemon-owned conversation
+through `BruhService.Watch`; neither connection owns its work. Replacing the
+binary does not transfer that work, and restarting the daemon still closes its
+conversations; attached terminals reconnect and reopen them from their journals
+([daemon](daemon.md#losing-the-daemon)). Graceful drain and successor handoff
+are not implemented; the absence of an exact-build handshake is not a hot-upgrade
+guarantee.

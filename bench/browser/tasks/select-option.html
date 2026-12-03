@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>select-option</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}select{font-size:18px;padding:8px}button{padding:10px 18px;margin-left:10px}</style>
+<h2>Shipping country</h2>
+<select id=s>
+  <option>Austria</option><option>Belgium</option><option>Croatia</option>
+  <option>Denmark</option><option>Estonia</option>
+</select>
+<button onclick="done(s.value==='Belgium' ? 'ok' : 'wrong:'+s.value)">Continue</button>

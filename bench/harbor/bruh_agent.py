@@ -1,0 +1,450 @@
+"""Harbor adapter: bruh as an agent under Terminal-Bench.
+
+Harbor brings up a task container, hands the agent an instruction, then throws
+the agent away and scores what is left on disk with the task's own verifier.
+This class is the whole seam between that and bruh: put a binary in the
+container, run it once, report what the run cost.
+
+    PYTHONPATH=. uvx --from harbor==0.27.0 harbor run \\
+        --dataset terminal-bench/terminal-bench-2-1 \\
+        --agent bench.harbor.bruh_agent:Bruh \\
+        --model anthropic/claude-sonnet-5-5
+
+`bench/tbench.py` is the usual way in: it pins the dataset, the model, the
+effort and both harnesses' versions in one job, and reads the results back.
+
+The binary comes from `bench/build.sh` — statically linked against musl, so it
+runs in whatever base image a task happens to ship, with no toolchain, no
+package manager, and no per-trial build.
+
+The point of the exercise is a *harness* comparison, so the model has to be
+held fixed on both sides. Anything else is a comparison of model choice
+wearing a benchmark as a disguise.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Any, Literal, override
+
+import yaml
+from pydantic import Field
+
+from harbor.agents.capabilities import AgentCapabilities
+from harbor.agents.installed.base import (
+    AgentAuthenticationError,
+    BaseInstalledAgent,
+    ContextWindowExceededError,
+    ErrorPattern,
+    with_prompt_template,
+)
+from harbor.agents.options import Cli, InstalledAgentOptions
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+
+from bench.harbor.journal import session_stats, trajectory
+from bench.provider import ProviderId, parse_provider, provider_selector
+
+# Harbor names a model `<vendor>/<model>`; use each bruh provider type's default
+# instance unless BRUH_PROVIDER selects an explicit type/name pair.
+_PROVIDERS: dict[str, ProviderId] = {
+    "anthropic": {"type": "anthropic", "name": "default"},
+    "openai": {"type": "openai-compat", "name": "default"},
+    "moonshot": {"type": "kimi-code", "name": "default"},
+}
+
+# The environment variable each provider type reads its API key from. The key is
+# passed into the trial's environment from Harbor's; nothing on the host is read.
+_API_KEY_ENV = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai-compat": "OPENAI_API_KEY",
+    "kimi-code": "KIMI_CODE_API_KEY",
+}
+
+# What each `toolchain` option puts into the task container (see install).
+_TOOLCHAINS: dict[str, tuple[str, ...]] = {
+    "claude-code": ("curl", "bash", "nodejs", "npm", "procps", "ripgrep", "python3", "coreutils"),
+    "minimal": ("ripgrep", "python3", "coreutils"),
+    "none": ("coreutils",),
+}
+# Harbor dependency name -> the command that proves it is there.
+_COMMANDS = {"nodejs": "node", "ripgrep": "rg", "procps": "pgrep", "coreutils": "stdbuf"}
+# Recorded per trial: the tools whose presence changes how a task goes.
+_PROBED = ("gcc", "make", "xz", "python3", "node", "npm", "rg", "git", "curl", "bash",
+           "pgrep", "stdbuf", "dpkg-source")
+_UNPROBED: set[str] = set()
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_DEFAULT_BINARY = _REPO_ROOT / "bench" / "dist" / "bruh"
+
+
+class BruhOptions(InstalledAgentOptions):
+    # No default on purpose. bruh thinks adaptively unless an effort is named,
+    # so defaulting this would quietly pin every run to a budget nobody chose.
+    # bench/tbench.py always names one, the same one for every arm.
+    reasoning_effort: Annotated[
+        Literal["minimal", "low", "medium", "high", "xhigh", "max"] | None,
+        Cli("--effort", fallback="BRUH_EFFORT"),
+    ] = Field(default=None, description="Model reasoning effort.")
+    tool_mode: Literal["standard", "minimal", "script"] | None = Field(
+        default=None,
+        description="tools.mode in the guest config; unset keeps bruh's default.",
+    )
+    only: Annotated[str | None, Cli("--only")] = Field(
+        default=None, description="Comma-separated tool allow-list (--only)."
+    )
+    binary: str | None = Field(
+        default=None,
+        description="Host path of the static bruh binary (default bench/dist/bruh).",
+    )
+    goal: Annotated[bool, Cli("--goal")] = Field(
+        default=False,
+        description="Check the task as a session goal before stopping (bruh --goal).",
+    )
+    toolchain: Literal["claude-code", "minimal", "none"] = Field(
+        default="claude-code",
+        description="Packages installed before bruh: claude-code matches what Harbor's "
+        "Claude Code adapter installs into the same image.",
+    )
+
+
+class Bruh(BaseInstalledAgent):
+    """bruh, installed by upload rather than by package manager."""
+
+    capabilities = AgentCapabilities(reasoning_effort=True, native_config=True)
+    options_model = BruhOptions
+    options: BruhOptions
+
+    _REMOTE_BIN = "/usr/local/bin/bruh"
+    _SESSION_DIR = "bruh"
+    _OUTPUT_FILENAME = "bruh.txt"
+    _EXIT_FILENAME = "bruh.exit"
+
+    # The inherited defaults already catch "too many requests" and friends.
+    # These are the shapes only bruh produces: `{provider}: {status}: {detail}`
+    # out of the request path, and the login errors from the auth modules.
+    ERROR_PATTERNS = BaseInstalledAgent.ERROR_PATTERNS + [
+        ErrorPattern(r"prompt is too long", ContextWindowExceededError),
+        ErrorPattern(
+            r"(ANTHROPIC|OPENAI|KIMI_CODE)_API_KEY", AgentAuthenticationError
+        ),
+    ]
+
+    def __init__(self, logs_dir: Path, *args: Any, **kwargs: Any) -> None:
+        super().__init__(logs_dir, *args, **kwargs)
+        self._toolchain = True
+        self._present: list[str] = []
+        self._binary = Path(
+            self.options.binary or self._get_env("BRUH_BINARY") or _DEFAULT_BINARY
+        ).expanduser()
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "bruh"
+
+    @override
+    def get_version_command(self) -> str | None:
+        # bruh has no --version. The binary's own digest is the honest
+        # identifier and the thing that actually varies between sweeps; the
+        # commit it was built from is in the trial metadata (`build`).
+        return f"sha256sum {self._REMOTE_BIN} | cut -c1-12"
+
+    @override
+    def parse_version(self, stdout: str) -> str:
+        # No digest means sha256sum found no binary, which is the install
+        # having failed. Say that, rather than raising IndexError from a
+        # traceback that names neither the binary nor the step.
+        lines = stdout.strip().splitlines()
+        if not lines:
+            raise RuntimeError(
+                f"no digest for {self._REMOTE_BIN}: the upload did not land"
+            )
+        return lines[-1].strip()
+
+    @property
+    def _provider(self) -> ProviderId:
+        """bruh's exact provider identity for the model Harbor was given."""
+        if override_ := self._get_env("BRUH_PROVIDER"):
+            return parse_provider(override_)
+        vendor = (self.model_name or "").split("/", 1)[0]
+        if vendor not in _PROVIDERS:
+            raise ValueError(
+                f"--model must be <vendor>/<model> with vendor in "
+                f"{sorted(_PROVIDERS)}; got {self.model_name!r}"
+            )
+        return _PROVIDERS[vendor].copy()
+
+    @property
+    def _model(self) -> str:
+        if "/" not in (self.model_name or ""):
+            raise ValueError(
+                f"--model must be <vendor>/<model>; got {self.model_name!r}"
+            )
+        return self.model_name.split("/", 1)[1]
+
+    def _build_info(self) -> dict[str, Any] | None:
+        """What bench/build.sh recorded next to the binary: commit, dirty, image."""
+        info = self._binary.with_name(self._binary.name + ".json")
+        try:
+            return json.loads(info.read_text())
+        except (OSError, ValueError):
+            return None
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        if not self._binary.is_file():
+            raise FileNotFoundError(
+                f"no bruh binary at {self._binary}. Run bench/build.sh, or point "
+                f"the `binary` agent kwarg (or BRUH_BINARY) at one. It has to be statically linked: a task image "
+                f"is not obliged to carry a libc bruh was built against."
+            )
+
+        # The container every agent in a comparison is entitled to: the same one.
+        #
+        # Harbor's Claude Code adapter installs `curl bash nodejs npm procps`
+        # into the task image before Claude Code, and on Debian that npm brings
+        # a whole build toolchain with it: gcc, make, python3, xz, dpkg-dev.
+        # bruh, one static binary, needs none of it, so left alone the two
+        # agents would work in different machines from the same image. On
+        # `build-pmars` that was the whole gap: Claude Code's `apt-get source`
+        # unpacked and built at once, bruh spent its first two minutes
+        # installing a compiler. Neither harness's doing.
+        #
+        # So by default bruh gets exactly that package list too, plus ripgrep
+        # (its search is `bash` running rg; Claude Code bundles its own) and
+        # coreutils (the run command pipes through `stdbuf`). That erases a real
+        # bruh advantage, running in a bare container, which is not what these
+        # tasks measure. `toolchain = "minimal"` or `"none"` measures it.
+        #
+        # Best effort on purpose: a task may run under a network policy with no
+        # route to a package mirror, and losing a whole trial over this is
+        # worse than running without it. What was actually there is probed and
+        # recorded either way, so a degraded run can be told apart afterwards.
+        self._toolchain = True
+        try:
+            await self.ensure_system_dependencies(
+                environment, _TOOLCHAINS[self.options.toolchain]
+            )
+        except Exception as exc:
+            self._toolchain = False
+            self.logger.warning("toolchain unavailable, run degrades: %s", exc)
+
+        # Harbor's helper logs and returns when a task image has no package
+        # manager it recognises, so the absence of an exception is not evidence
+        # that anything got installed. Ask the container instead.
+        #
+        # `|| true` and a `try` because this probe must not be able to fail the
+        # install: `exec_as_agent` raises on a nonzero exit.
+        self._present = []
+        try:
+            probe = await self.exec_as_agent(
+                environment,
+                command="for c in " + " ".join(_PROBED) + "; do "
+                'command -v "$c" >/dev/null 2>&1 && echo "$c"; done; true',
+            )
+            self._present = [c for c in probe.stdout.split() if c in _PROBED]
+        except Exception as exc:
+            self.logger.warning("toolchain probe failed: %s", exc)
+        wanted = {_COMMANDS.get(d, d) for d in _TOOLCHAINS[self.options.toolchain]}
+        if not wanted <= set(self._present) | _UNPROBED:
+            self._toolchain = False
+            self.logger.warning("toolchain incomplete after setup: %s", sorted(self._present))
+
+        await environment.upload_file(self._binary, "/tmp/bruh.bin")
+        await self.exec_as_root(
+            environment,
+            command=(
+                f"cp /tmp/bruh.bin {self._REMOTE_BIN} && "
+                f"chmod 0755 {self._REMOTE_BIN} && "
+                f"rm -f /tmp/bruh.bin && "
+                f"{self._REMOTE_BIN} --help > /dev/null"
+            ),
+        )
+
+    async def _guest_home(self, environment: BaseEnvironment) -> str:
+        # The agent user's home is the container's business, not ours, so ask
+        # it rather than assuming /root or /home/agent. An empty answer has to
+        # stop the run: `f"{home}/{relative}"` would quietly resolve to an
+        # absolute path at the filesystem root and write files there.
+        result = await self.exec_as_agent(environment, command='printf "%s" "$HOME"')
+        lines = result.stdout.strip().splitlines()
+        home = lines[-1].strip() if lines else ""
+        if not home.startswith("/"):
+            raise RuntimeError(
+                f"container reported no usable $HOME (got {home!r}); "
+                f"refusing to guess where bruh's files belong"
+            )
+        return home
+
+    async def _upload_home_file(
+        self, environment: BaseEnvironment, home: str, relative: str, content: str
+    ) -> None:
+        remote = f"{home}/{relative}"
+        await self.exec_as_agent(
+            environment,
+            command=f"mkdir -p {shlex.quote(str(PurePosixPath(remote).parent))}",
+        )
+        await self._upload_config_text(
+            environment,
+            content=content,
+            remote_path=remote,
+            filename=PurePosixPath(relative).name,
+        )
+
+    def _credential_env(self) -> dict[str, str]:
+        """The trial's environment: the selected provider type's API key.
+
+        Taken from Harbor's environment (`--ae` or the arm's `env`), never
+        from files on the host.
+        """
+        provider = self._provider
+        variable = _API_KEY_ENV.get(provider["type"])
+        if variable is None:
+            raise ValueError(
+                f"{provider_selector(provider)} has no API key variable; add its type to _API_KEY_ENV"
+            )
+        if not (key := self._get_env(variable)):
+            raise ValueError(f"{provider_selector(provider)} needs {variable} in the trial environment")
+        return {variable: key}
+
+    def guest_config(self) -> dict[str, Any] | None:
+        """The guest's ~/.bruh/config.yaml, or None to leave bruh on its defaults.
+
+        Built from what this trial was asked for and nothing else: host-side
+        settings never leak in, so a run measures the configuration its job
+        file names. Layers, later winning: the `config` kwarg (a YAML/JSON file
+        or an inline object), then the selected non-default provider instance,
+        then `tool_mode`. YAML is a superset of JSON, so it is written as JSON.
+        """
+        source = self.config_source
+        if isinstance(source, Path):
+            config = yaml.safe_load(source.read_text()) or {}
+        else:
+            config = dict(source or {})
+        if not isinstance(config, dict):
+            raise ValueError("bruh config must be a mapping")
+
+        provider = self._provider
+        if provider["name"] != "default":
+            # Keep the omitted kind's built-in default available alongside.
+            instances = config.setdefault("providers", {}).setdefault(provider["type"], {})
+            instances.setdefault("default", {})
+            instances.setdefault(provider["name"], {})
+        if self.options.tool_mode is not None:
+            config.setdefault("tools", {})["mode"] = self.options.tool_mode
+        if not config:
+            return None
+        config.setdefault("version", 1)
+        return config
+
+    async def _install_config(
+        self, environment: BaseEnvironment, home: str, config: dict[str, Any]
+    ) -> None:
+        """Write the guest config, unless the guest already has one.
+
+        An existing config is never read, merged or replaced: it belongs to the
+        image, and a trial that silently ran on somebody else's settings would
+        report them as this job's. Staged and moved so that check and write
+        are one step in the guest.
+        """
+        target = f"{home}/.bruh/config.yaml"
+        staged = f"{target}.tbench"
+        await self._upload_home_file(
+            environment, home, ".bruh/config.yaml.tbench", json.dumps(config, indent=2) + "\n"
+        )
+        t, s = shlex.quote(target), shlex.quote(staged)
+        result = await self.exec_as_agent(
+            environment,
+            command=(
+                f"if [ -e {t} ] || [ -L {t} ]; then rm -f {s}; echo exists; "
+                f"else mv {s} {t} && echo installed; fi"
+            ),
+        )
+        if "installed" not in result.stdout.splitlines():
+            raise RuntimeError(
+                f"the guest already has {target}; refusing to replace a config "
+                f"this trial did not write"
+            )
+
+    @override
+    @with_prompt_template
+    async def run(
+        self,
+        instruction: str,
+        environment: BaseEnvironment,
+        context: AgentContext,
+    ) -> None:
+        home = await self._guest_home(environment)
+        env = self._credential_env()
+        if (config := self.guest_config()) is not None:
+            await self._install_config(environment, home, config)
+
+        flags = self.build_cli_flags()
+        agent_dir = self.environment_logs_dir
+        session = agent_dir / self._SESSION_DIR / "session.jsonl"
+        log = agent_dir / self._OUTPUT_FILENAME
+        status = agent_dir / self._EXIT_FILENAME
+        bruh = (
+            f"bruh --provider {shlex.quote(provider_selector(self._provider))} "
+            f"--model {shlex.quote(self._model)} "
+            f"{flags + ' ' if flags else ''}"
+            f"--session {session} "
+            f"{shlex.quote(instruction)} </dev/null"
+        )
+        # bruh's own exit status, whatever shell runs this: `pipefail` is not
+        # POSIX, and without it a pipeline reports `tee`'s status, which turns
+        # every failed run into a clean one. A nonzero exit stays an error, so
+        # Harbor can classify it (rate limit, auth, context) and retry it.
+        command = (
+            f"mkdir -p {session.parent} && "
+            f"{{ {bruh} 2>&1; echo $? > {status}; }} | stdbuf -oL tee {log}; "
+            f'exit "$(cat {status} 2>/dev/null || echo 1)"'
+        )
+        await self.exec_as_agent(environment, command=command, env=env)
+
+    @override
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        """Read the session log back and turn it into Harbor's numbers."""
+        session = self.logs_dir / self._SESSION_DIR / "session.jsonl"
+        stats = session_stats(session) if session.exists() else None
+
+        context.cost_usd = None  # tokens are reported; pricing is left to the reader
+        metadata: dict[str, Any] = {
+            "provider": self._provider,
+            "tool_mode": self.options.tool_mode or "standard",
+            "toolchain": self.options.toolchain,
+            "toolchain_complete": self._toolchain,
+            "toolchain_present": self._present,
+            "build": self._build_info(),
+            "session_found": stats is not None,
+        }
+        if stats is not None:
+            context.n_input_tokens = stats["input"] + stats["auxiliary"]["input"]
+            context.n_cache_tokens = stats["cached_input"] + stats["auxiliary"]["cached_input"]
+            context.n_output_tokens = stats["output"] + stats["auxiliary"]["output"]
+            metadata.update(stats)
+            self._write_trajectory(session)
+        context.metadata = metadata
+
+    def _write_trajectory(self, session: Path) -> None:
+        """Best effort: a trajectory that fails validation is logged, not fatal."""
+        try:
+            from harbor.models.trajectories.trajectory import Trajectory
+
+            build = self._build_info() or {}
+            data = trajectory(
+                session,
+                model=self._model,
+                version=self.version() or build.get("commit") or "unknown",
+                extra={"provider": self._provider, "tool_mode": self.options.tool_mode or "standard",
+                       "commit": build.get("commit"), "dirty": build.get("dirty")},
+            )
+            checked = Trajectory.model_validate(data)
+            (self.logs_dir / "trajectory.json").write_text(
+                json.dumps(checked.to_json_dict(), indent=2, ensure_ascii=False)
+            )
+        except Exception as exc:  # noqa: BLE001 - the numbers above already stand
+            self.logger.warning("could not write the ATIF trajectory: %s", exc)

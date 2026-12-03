@@ -1,0 +1,24 @@
+[package]
+name = "bruh-sandbox-guestd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-sandbox-api.workspace = true
+anyhow.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+libc = "0.2"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = { workspace = true, features = ["sink"] }
+# The server half of the generated GuestService. No TLS: `serve` listens on a
+# private Unix socket and `serve-http` on a private TCP address.
+connectrpc = { version = "0.9", default-features = false, features = ["server"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http = "1"

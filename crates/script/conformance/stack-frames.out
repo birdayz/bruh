@@ -1,0 +1,33 @@
+    at new A (F)
+    at A.meth (F)
+    at A.st (F)
+    at get g (F)
+    at Object.run (F)
+    at Object.run (F)
+    at Object.f (F)
+    at Object.inner [as x] (F)
+    at cb (F)
+    at Array.map (<anonymous>)
+    at Object.rev (F)
+    at JSON.parse (<anonymous>)
+    at mf (F)
+    at Map.forEach (<anonymous>)
+    at ra (F)
+    at F
+    at F
+    at Array.from (<anonymous>)
+    at ex (F)
+    at new Promise (<anonymous>)
+91 100
+181
+10
+Object run run false undefined
+Object object
+    at inner (F)
+    at async outer (F)
+    at async af (F)
+    at F
+    at async Promise.all (index 0)
+    at async af (F)
+inner,false,false, outer,true,false, af,true,false,
+[exit 0]

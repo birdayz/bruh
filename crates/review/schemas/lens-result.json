@@ -1,0 +1,134 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lens": {
+      "type": "string",
+      "description": "Your reviewer name exactly as in your prompt."
+    },
+    "reviewed": {
+      "type": "string",
+      "description": "The reviewed commit sha, or worktree:<digest>, exactly as in your prompt."
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reviewed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files in your scope that you reviewed."
+        },
+        "not_reviewed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "A file in your scope."
+              },
+              "reason": {
+                "type": "string",
+                "description": "Why you did not review it."
+              }
+            },
+            "required": [
+              "path",
+              "reason"
+            ]
+          }
+        }
+      },
+      "required": [
+        "reviewed",
+        "not_reviewed"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "description": "Two or three sentences: what you checked and what you found."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "A rule id from your lens, for example correctness/logic."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocker",
+              "high",
+              "medium",
+              "low",
+              "nit"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "Repository-relative path in the reviewed version, or empty when the finding has no file."
+          },
+          "start_line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "First line of a range on the new side of the diff, or null."
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The line on the new side of the diff, or null when the finding has no line."
+          },
+          "title": {
+            "type": "string",
+            "description": "One line naming the defect."
+          },
+          "body": {
+            "type": "string",
+            "description": "What is wrong and why it matters, concretely."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What you read that shows it: file:line in the code, and in a reference when a rule names one."
+          },
+          "fix": {
+            "type": "string",
+            "description": "One line: what would fix it."
+          }
+        },
+        "required": [
+          "rule",
+          "severity",
+          "path",
+          "start_line",
+          "line",
+          "title",
+          "body",
+          "evidence",
+          "fix"
+        ]
+      }
+    }
+  },
+  "required": [
+    "lens",
+    "reviewed",
+    "scope",
+    "summary",
+    "findings"
+  ],
+  "description": "One lens reviewer's result. Every field is required.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bruh code review: lens result"
+}

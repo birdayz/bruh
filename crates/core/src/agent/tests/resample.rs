@@ -1,0 +1,157 @@
+//! A tool call the service rejected (`docs/specs/provider.md`): resampled within
+//! the per-step bound whether or not an answer is owed, then an explicit failure.
+
+use super::*;
+use crate::item::MessageOrigin;
+use crate::mock::Mock;
+use crate::plugin::PluginInput;
+use crate::retry::RetryPolicy;
+
+fn agent(steps: &str) -> (Agent, RecordingSession) {
+    let script = format!(r#"{{"window":200000,"steps":[{steps}]}}"#);
+    let mock = Mock::new(serde_json::from_str(&script).unwrap());
+    let tools = crate::mock::tools();
+    let ping = Arc::new(Ping);
+    tools.register(ping.clone(), ping.definition()).unwrap();
+    let recorded = RecordingSession::default();
+    let agent = Agent::new(
+        Arc::new(mock),
+        tools,
+        ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    )
+    .with_retry_policy(RetryPolicy {
+        max_retries: 5,
+        initial_backoff_ms: 1,
+        max_backoff_ms: 4,
+    })
+    .unwrap()
+    .with_session(Box::new(recorded.clone()));
+    (agent, recorded)
+}
+
+/// Partial prose before the rejected call must not survive the retry.
+const REJECTED: &str = r#"{"text":"Implementing the fix now.","resample":"UNEXPECTED_TOOL_CALL","usage":{"input":528709,"output":489,"reasoning":201}}"#;
+const SILENT: &str = r#"{"usage":{"input":58906,"output":2}}"#;
+
+fn retry_events(events: &[Event]) -> Vec<(u32, u32, bool)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Retry {
+                attempt,
+                max_retries,
+                reset_output,
+                ..
+            } => Some((*attempt, *max_retries, *reset_output)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rejected_call_after_tool_results_is_resampled_without_committing_it() {
+    let (mut a, recorded) = agent(&format!(
+        r#"{{"calls":[{{"id":"grep","name":"ping","args":"{{}}"}}]}},{REJECTED},{{"calls":[{{"id":"fix","name":"ping","args":"{{}}"}}]}},{{"text":"fixed"}}"#
+    ));
+    let (tx, rx) = crate::event::channel();
+
+    a.run("make it exit on I/O errors", &tx).await.unwrap();
+
+    assert_eq!(a.state.phase(), Phase::Idle);
+    assert_eq!(
+        kinds(a.items()),
+        ["user", "call", "result", "call", "result", "assistant"],
+        "neither the rejected call's prose nor the call enters history"
+    );
+    assert_eq!(a.cost().steps, 4, "the rejected attempt is accounted");
+    let usage = recorded.0.lock().unwrap().usage.clone();
+    assert_eq!(usage.len(), 4);
+    assert_eq!(usage[1].input, 528_709);
+    assert_eq!(usage[1].reasoning, 201);
+    assert_eq!(retry_events(&drain(rx)), vec![(1, 2, true)]);
+}
+
+#[tokio::test]
+async fn rejected_call_is_resampled_even_when_no_answer_is_owed() {
+    let (mut a, recorded) = agent(&format!(
+        r#"{{"text":"both are running"}},{REJECTED},{{"text":"both replied"}}"#
+    ));
+    let (tx, _rx) = crate::event::channel();
+    a.run("delegate to two agents", &tx).await.unwrap();
+
+    let (tx, rx) = crate::event::channel();
+    let mut reply = PluginInput::new("[reply from fast]\nfast verdict", Vec::new());
+    reply.origin = Some(MessageOrigin::Agent);
+    reply.answer_optional = true;
+    a.inbox().push_plugin(reply);
+    assert!(a.run_pending(&tx).await.unwrap());
+
+    assert_eq!(a.state.phase(), Phase::Idle);
+    assert_eq!(kinds(a.items()), ["user", "assistant", "user", "assistant"]);
+    assert_eq!(recorded.0.lock().unwrap().usage.len(), 3);
+    assert_eq!(retry_events(&drain(rx)), vec![(1, 2, true)]);
+}
+
+#[tokio::test]
+async fn exhausted_rejected_calls_surface_explicit_failure() {
+    let (mut a, recorded) = agent(&format!("{REJECTED},{REJECTED},{REJECTED}"));
+    let (tx, rx) = crate::event::channel();
+
+    let error = a.run("a question", &tx).await.unwrap_err();
+
+    let failure = error.downcast_ref::<ResponseFailure>().unwrap();
+    assert!(failure.is_resample() && !failure.is_silent());
+    let formatted = crate::diagnostics::diagnostic_error(&error);
+    assert!(
+        formatted.contains("model returned a rejected tool call after 2 retries"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("UNEXPECTED_TOOL_CALL"), "{formatted}");
+    assert_eq!(kinds(a.items()), ["user"]);
+    assert_eq!(a.state.phase(), Phase::Idle);
+    assert_eq!(a.cost().steps, 3);
+    assert_eq!(recorded.0.lock().unwrap().usage.len(), 3);
+    let events = drain(rx);
+    assert_eq!(retry_events(&events), vec![(1, 2, true), (2, 2, true)]);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::FinalResponse { .. }))
+    );
+}
+
+#[tokio::test]
+async fn silence_and_rejected_calls_share_one_step_budget() {
+    let (mut a, recorded) = agent(&format!("{SILENT},{REJECTED},{SILENT}"));
+    let (tx, rx) = crate::event::channel();
+
+    let error = a.run("a question", &tx).await.unwrap_err();
+
+    assert!(
+        crate::diagnostics::diagnostic_error(&error)
+            .contains("model returned an empty response after 2 retries"),
+        "{error:#}"
+    );
+    assert_eq!(kinds(a.items()), ["user"]);
+    assert_eq!(recorded.0.lock().unwrap().usage.len(), 3);
+    assert_eq!(retry_events(&drain(rx)), vec![(1, 2, true), (2, 2, true)]);
+}
+
+#[tokio::test]
+async fn a_successful_step_resets_the_budget() {
+    let (mut a, recorded) = agent(&format!(
+        r#"{REJECTED},{REJECTED},{{"calls":[{{"id":"p","name":"ping","args":"{{}}"}}]}},{REJECTED},{REJECTED},{{"text":"done"}}"#
+    ));
+    let (tx, rx) = crate::event::channel();
+
+    a.run("work", &tx).await.unwrap();
+
+    assert_eq!(kinds(a.items()), ["user", "call", "result", "assistant"]);
+    assert_eq!(recorded.0.lock().unwrap().usage.len(), 6);
+    assert_eq!(
+        retry_events(&drain(rx)),
+        vec![(1, 2, true), (2, 2, true), (1, 2, true), (2, 2, true)]
+    );
+}

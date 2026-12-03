@@ -1,0 +1,430 @@
+# Sessions
+
+## Backend selection
+
+`--storage jsonl|sqlite-jsonl` selects the implementation at the CLI boundary.
+`sqlite-jsonl` is the default, including when no flag is passed; `--storage jsonl`
+selects journals without a metadata database. The SQLite catalog remains
+experimental. Core and TUI
+receive the same storage traits regardless of the choice. Both backends use the
+current version-3 journal codec, private files, durable appends, and the same
+per-journal writer lease. Backend selection never enables a historical reader.
+The printed resume command includes the selected backend. `--no-session` overrides
+persistence for either backend and read-only resume does not initialize a catalog.
+
+The JSONL-only backend never opens, creates, or modifies `state.sqlite` or mutable
+catalog metadata sidecars. Immutable fork provenance/settings use the shared fork
+sidecar under either backend; they are not a naming/activity catalog. It scans
+journal headers for listing/filtering, sorts by activity/path,
+and returns bounded keyset pages; unlike SQLite, each page requires a filesystem
+scan. Explicit external paths opened/created in this process are included in that
+process's picker, not durably registered. Its metadata has no names/revisions;
+rename and clear fail explicitly with instructions to use `sqlite-jsonl`.
+SQLite names are left untouched and become visible again when that backend is
+selected. Switching backends needs no journal conversion; SQLite reconciliation
+catches up appends made by JSONL-only writers without overwriting names.
+
+`--storage` also applies to `storage migrate`: JSONL-only migration converts files
+without touching a database. With no explicit paths, it scans default journals;
+SQLite migration also includes catalog-registered external paths and updates the
+catalog. Both retain the same backup/retry safety guarantees.
+
+## Provider instances
+
+Session metadata retains the selected provider as the structured pair
+`{"type":"anthropic","name":"default"}`. The type identifies its adapter and the
+name identifies one configured instance of that adapter. Bare strings are not
+accepted in session metadata. Resume requires that exact pair to be available;
+it does not choose a different instance or silently fall back to another type.
+Saved settings, fork snapshots, and auxiliary diagnostics preserve the same pair.
+Provider-owned opaque wire tags remain adapter-defined strings, not instance IDs.
+
+Frontends restore selection before readiness checks or the first model request.
+CLI `--resume` uses the loaded journal's exact provider and model rather than the
+global picker selection. Explicit `--provider` intentionally chooses that
+provider's defaults instead; explicit `--model` overrides the saved model without
+replacing the saved provider. Explicit effort wins, fork provenance otherwise
+restores its captured effort, and ordinary journals use the restored model's
+own effort default rather than an unrelated global selection's effort. Reopening
+a daemon conversation always restores its saved provider and model; the daemon's
+startup selection applies only to new conversations. The daemon validates that
+its startup provider identity is configured, but checks readiness only when
+constructing a session for that selected instance. Unused startup-account credentials cannot
+block restoring an available saved account. Missing or unavailable saved instances
+fail instead of choosing another account. Resume selection and replay use the
+same authoritative journal load, with a continued writer's lease held throughout;
+an earlier metadata observation alone cannot authorize a later different journal.
+Core replay remains caller-selected: `Agent::resume` restores records, not a
+provider or model. The frontend must resolve and install the saved selection
+before handing it those records.
+
+## Provider routing identity
+
+**implemented.** Saved conversations derive an opaque provider-routing identity as
+SHA-256 of the writer's canonical journal path. Paths already define local
+session identity; this needs no new journal record or migration and also works
+for existing journals. Reopening the same path, switching away and back, or
+changing storage backends preserves affinity. A fork at a different path gets a
+different identity. Changing a catalog display name does not change the path;
+moving/copying the journal to a different path does change identity. The path
+itself is not sent to the provider.
+
+Without a writer, conversation state owns a random identity: stable across
+steps, retries and compaction, distinct for independent conversations even when
+they share a provider client. Loading history without attaching a writer creates
+a new in-memory identity; persistence-free replay cannot promise restart affinity.
+The identity is request metadata, never a system instruction or history Item.
+
+## SQLite catalog
+
+**Experimental local backend.** SQLite + JSONL is an experiment, not a promise of
+format/API stability. The core storage boundary is not experimental: only neutral
+contracts and data cross it. SQLite permits concurrent readers but serializes
+writers across processes, even for different sessions/rows. Transactions must stay
+short and never encompass model/tool execution or filesystem discovery. This
+backend is for local filesystems, not a database shared over a network filesystem.
+
+A session's conversation is an append-only JSONL journal (the application WAL)
+under `~/.bruh/sessions`. With `sqlite-jsonl`, mutable session metadata lives in one
+`~/.bruh/state.sqlite` database. These are separate authorities: the journal owns
+conversation records; SQLite owns manual names and metadata revisions. These
+mutable catalog facts have no per-session sidecars. A fork also retains its
+immutable provenance/settings sidecar, independently of the selected backend.
+Deleting the database loses names, even though catalog facts can be rediscovered
+from the journals. Back up the journals, fork sidecars, and database.
+
+Core contains only the `SessionStore`/`SessionWriter` contracts and their neutral
+request/result types. The agent holds a boxed writer trait. No storage codec,
+format version, file constructor, recovery policy, or migration lives in core,
+even in its tests: agent tests use an in-memory recording writer. SQLite and all
+journal I/O live in `bruh-session-store`, including read-only replay. FTS, vector
+search and indexed checkpoint replay remain separate follow-up work.
+
+SQLite uses WAL mode, FULL synchronous commits, a bounded busy timeout and
+versioned schema migrations. Its `-wal`/`-shm` companions are SQLite bookkeeping,
+not replacements for the JSONL journal. New database and journal files are private
+(0600 on Unix); new storage directories are private (0700).
+
+A local writer exclusively locks its journal before opening it. A journal another
+writer holds fails to open with core's `session::InUse` in the error chain, so a
+frontend can say the session is open elsewhere rather than report a broken
+journal; reading it with `load` takes no lease. A lease ends when its owner
+lets go, not when the last copy of its descriptor closes: a child forked to run a
+command holds a copy of every descriptor until it execs, and that must not refuse
+the next writer. These leases are
+cooperative; older binaries and external editors do not participate. Writers check
+file identity before and after appends and reject a detected path replacement
+rather than silently recording into an unlinked journal. Creation refuses
+to overwrite an existing journal. Records are flushed and synced before updating
+catalog activity. A catalog failure after a journal write reports that partial
+success explicitly; it never undoes or repeats a committed record. Startup
+reconciliation repairs derived catalog facts, discovers current-format journals
+without rewriting them, and marks missing or unsupported files unavailable without
+discarding names. Historical files are never automatically converted.
+Only changed/new files need their headers read; imports commit in 500-row batches,
+without holding a write transaction during filesystem discovery. Patches compare
+the observed fingerprint so delayed reconciliation cannot overwrite newer writer
+observations. Files with malformed or missing headers are skipped, not imported
+as empty conversations. Reconciliation does not overwrite
+manual metadata. External changes are discovered on the next startup or explicit
+catalog refresh; normal keyset pages do not crawl the filesystem.
+
+Catalog order is `(activity DESC, path DESC)` with global and project indexes.
+Paths remain the local stable identity in this initial interface. A cursor binds
+the key to its filters. Pages are bounded; no OFFSET and no transcript reads.
+Live activity can move entries ahead of an existing cursor; refresh starts a new
+traversal. Rename does not change conversation activity.
+
+**implemented.** Interactive startup presents a welcome block with a highlighted
+`bruh` heading and version, the selected model and working directory, the session
+path, and loaded instruction paths under a single `instructions` label. A light
+left-hand border groups the rows without imposing a fixed width on paths. Labels
+are dim; paths remain readable. The footer points to `:help` and Ctrl-D to quit.
+Blank rows separate the block from the shell and conversation. Provider metadata
+is not a first-paint barrier: the initial status shows the selected effort (or
+`default`) and unknown context capacity. A frontend-owned background lookup fills
+in capacity and default effort without changing the selection. Its results are
+bound to the starting session generation and provider/model; stale results cannot
+overwrite a resumed session or a different model, and a later explicit effort
+selection wins. Panels continue consuming metadata updates, and quitting cancels
+the lookup without waiting for the network. Plain and one-shot startup retain the
+simple `session` line. Startup and in-process session boundaries abbreviate paths
+beneath the user's home directory with `~/`, like context-file paths. Other paths
+are displayed unchanged; the stored session path is unchanged.
+
+**implemented.** Interceptor-owned model calls are logged as `auxiliary` records.
+The record names the call's purpose, provider instance and model, measures the system prompt and
+provider-neutral request/response shapes, and records either usage or the full
+error chain. It deliberately stores counts and byte sizes rather than another
+copy of conversation text. Failed calls are recorded too; otherwise a failed
+compaction leaves no durable evidence beyond what happened to be visible in the
+frontend. Provider errors may add bounded wire-shape diagnostics, but never raw
+SSE payloads.
+
+`usage` records remain the sole input to resumed cost accounting. Usage repeated
+inside a successful `auxiliary` record is diagnostic context and is not counted
+a second time. A failed auxiliary response that was measurable still appends one
+`usage` record; failure must not make spent tokens disappear.
+
+## Creation
+
+**implemented.** A fresh default session (no `--session`, no `--resume`) creates
+its journal lazily, at its first conversation record (an item or a compaction).
+Launching and quitting, or only opening panels, leaves nothing on disk and in the
+catalog. Records that arrive earlier (plugin facts, say) are held in memory and
+committed in the same group as that first conversation record, so the journal
+reads exactly as if it had been created at startup. The startup `session` line
+already names the path the journal will have.
+
+An explicit `--session` path and a startup fork are created at startup, so an
+existing path is refused before anything runs. Interactive live forks are also
+deliberate persistent sessions: construction stages a complete independent prefix
+and publishes it without overwriting an existing destination.
+
+Until it exists, the session is not in the picker, and metadata for it reads as
+unnamed. Naming it (`:name <text>`, or `:name -`) is a deliberate request to keep
+it: the journal is created first, then renamed. On the JSONL-only backend the
+journal is still created before the rename is refused. Switching away from a
+session that was never created discards nothing.
+
+## Live forks
+
+[Live session forks](forks.md) capture one accepted publication and reconstruct a
+new independently owned root while the source keeps running. Fork is not an
+idle-only session switch: it never enqueues Resume, transfers the source writer,
+or cancels the source turn. The first slice opens a separate composer; subsequent
+human input belongs only to the fork. Snapshot/persistence/handle-isolation and
+frontend lifetime requirements are specified in the linked contract.
+
+## Switching
+
+**implemented.** In the terminal UI, Ctrl-S opens the session picker. The picker
+lists metadata newest first in bounded keyset pages, showing a manual name when
+present and the filename otherwise. In an in-process terminal, Enter unloads the
+current session and resumes the selected one in the same process; Escape or
+Ctrl-S dismisses the picker. `/` fuzzy-searches manual names in the frontend;
+the store gains no search query.
+The responsive table, current-session marker, metadata preview and shared panel
+styles are specified in [Terminal panels](panels.md).
+
+An [attached terminal](daemon.md#the-attached-terminal) instead joins the selected
+conversation on its daemon immediately. Its agents, queued input and running work
+are not reopened or replaced, and the previous session continues unchanged.
+Selecting the current session is a no-op.
+
+An in-process resume installs the session only while the agent is idle. The
+selected log's provider and model metadata are restored before its items. A
+backend may also supply saved explicit effort through `SessionStore::saved_effort`;
+ordinary journals return
+`None`, while fork metadata retains the captured effort. This optional metadata
+is read before the atomic session installation; a failed read leaves the current
+session unchanged. Provider/model identity remains in the journal header, not
+this optional hook. `SessionStore::context_measurement_start` optionally marks a
+logical-record prefix as inherited: only main usage after that prefix can restore
+a current prompt measurement. Ordinary journals start at zero. All usage records
+still seed historical accounting. Unanswered tool calls are repaired and appended
+to that same log, and future items continue there. Existing terminal scrollback is not erased: it is terminal
+history, not agent state. The resumed transcript is emitted below a session
+boundary while the agent itself retains only the selected conversation.
+
+Ctrl-S during a running turn does not interrupt that turn.
+
+### Agent-initiated switching
+
+`sessions.switch` (see [Scripting](scripting.md#switching-sessions)) replaces
+the active session cleanly at the end of the issuing turn without exiting the
+host process or restarting shared services (`ConfigHub`, `Providers`,
+`SessionStore`, `VaultHub`, shared `HostMcp`):
+
+1. **Prepare target (non-destructive on source):** acquire and pin the target
+   session (or reuse it if already live in the same in-process live host or
+   daemon `Hub`), validate its effective saved `{provider, model, effort}`,
+   and verify its saved working directory exists. Do not start the target's
+   driver, browser, or handoff turn yet. If preparation fails, the outgoing
+   session remains intact and receives the failure notice/feedback.
+2. **Point of no return and bounded 10 s teardown:** reject new input on the
+   outgoing session, flush usage and settled facts strictly to its own journal,
+   revoke its messaging endpoint, and gracefully terminate its session-owned
+   process groups (`SIGTERM`) and active child agents under one shared 10 s
+   deadline before escalating to `SIGKILL` and aborting remaining operations.
+   Once teardown outlasts 300 ms, interactive frontends show a live reverse
+   countdown (`10s → 0s`) with active process/agent counts; after `0s`, show
+   `finishing…` while final handles drop. Pressing `Esc` (or triggering the
+   web force-switch action) during teardown skips the remaining wait and
+   escalates immediately to `SIGKILL`, never leaking into the destination.
+3. **Activate target and close source:** in process, build/activate a fresh
+   `HostedSession` adopting the target's saved `cwd` and context files (or
+   focus the already-live view), enqueue any provenance-wrapped `handoff` as
+   agent-origin input, and release the outgoing session's resources and writer
+   lease (its `.jsonl` journal stays preserved on disk). On exit, the printed
+   resume hint names the final active session. In the daemon, see
+   [Daemon](daemon.md#agent-initiated-switching).
+
+## Resume cost
+
+**implemented.** Resuming touches each journal byte about once. Continuing a
+journal is one `SessionStore::open_and_load`: the local backends replay while
+taking the writer lease rather than reading the file once to open it and again
+to load it, and refuse a malformed journal before truncating a torn tail. Other
+backends inherit an open-then-load default. Reloading the current session reads
+only its header metadata; its records are already in memory.
+
+The journal reader decodes shares of the file on several threads and visits the
+records in file order, so its records, its torn-tail handling and the first
+failure it reports (with that record's byte offset) are those of a
+line-at-a-time reader. Each thread holds about one read block of raw bytes
+besides the record in hand. Records written in this codec's own field order
+decode without serde's intermediate buffering; any other spelling falls back to
+the derived decoders, whose answer is authoritative.
+
+Replay hands the loaded records to the session without copying them. Commands'
+published snapshot shares that log until the session next appends, which copies
+it once. A replaying record handler gets the base conversation built only if it
+asks for it. Switching frees the session left behind off the switch's path.
+
+The terminal UI starts compiling the syntax grammars a restored transcript's
+presentations need, including languages fenced inside Markdown, while it sets up
+the terminal, and encodes transcript rows for the terminal on several threads.
+
+## Naming
+
+### Automatic names
+
+Persistent root sessions on a name-capable backend are named automatically.
+Application root wiring enables this policy; child agents do not opt in.
+Naming is preemptible idle maintenance after conversational work, not an inbox
+action, assistant turn, or reason to delay new human input. It uses the current
+provider/model/effort in an auxiliary request with the ordinary cached prefix and
+one appended instruction. The model may return `{"name":null}` when the task is
+still vague or the current title is already appropriate. A non-null name should
+be concise, specific, in the conversation's language, and materially better than
+the current automatic title. No proposed tool call is executed.
+
+Try after the first completed human turn. While unnamed, another human turn may
+justify another attempt; after a name exists, reassess after three additional
+human turns. The backend persists the last attempted human-turn cursor, including
+deferrals, errors, and cancellations, so reopening or auxiliary work cannot spin
+another naming loop. Count original human inputs in the logical journal, not
+compacted text or background/task messages. A fork counts only human inputs after
+its inherited prefix; it does not acquire a title from the source before the new
+conversation begins.
+
+SQLite stores automatic eligibility and the attempt cursor alongside names.
+Existing named sessions migrate as manually pinned; existing unnamed sessions
+and new sessions are eligible. An explicit rename, clear, or generated `:name`
+pins the manual choice and disables automatic replacement. Automatic metadata
+operations are best-effort: they do not wait for the shared catalog mutex or
+SQLite busy timeout, so cancelling background naming cannot leave new input queued
+behind a five-second title write. Busy storage skips that attempt.
+Automatic claims do not change the public name revision. Saving an automatic
+result atomically checks that revision, eligibility, and its claimed cursor, so a
+late result cannot replace a newer manual name or a newer automatic attempt.
+Unsupported backends, JSONL-only, sessionless, and empty sessions issue no naming
+model requests and
+automatic maintenance never creates an otherwise empty deferred journal.
+
+New input/actions, Stop, and shutdown cancel a naming request immediately. Its
+private deltas never become assistant output; auxiliary diagnostics and measurable
+usage are still journaled/accounted on completion or cancellation. Naming has a
+bounded timeout, creates no Started/TurnEnd/stop-check cycle, and emits a typed
+session-name event only after a successful metadata update. Frontends check its
+session identity/revision and preserve pending optimistic manual edits. Names
+update the TUI status/window title and web conversation title without polling or
+rewriting the conversation. A truncated first-message preview is only a display
+fallback, never a persisted manual name.
+
+### Explicit names
+
+The TUI status bar shows the current session name immediately before the
+working directory (`name · ~/project`), only when a name is set. While the root
+is attached to a remote computer, that computer and its directory take the
+directory's place ([computers](computers.md#indicator)). Unnamed sessions
+have no placeholder or extra separator. The frontend reads metadata at startup,
+after a name command, and when switching sessions; it caches the label rather
+than querying storage during rendering. Name and directory share the existing
+bounded status-bar space and are clipped on narrow terminals.
+
+The TUI also sets the terminal window/tab title to `<session name> - bruh`, or
+`bruh` when unnamed. It follows the same immediate updates and failed-save
+rollback as the status bar, including on startup and session switches. Control
+characters are stripped before writing the title, and unchanged titles are not
+resent on repaint. The previous title is saved and restored on exit where the
+terminal supports the title stack. Plain output does not change the title.
+
+At an idle prompt, `:name <text>` sets the current session's name and `:name -`
+clears it. Names are manual only, trimmed, nonempty, at most 256 Unicode scalar
+values, and contain no control characters. Renames use a metadata revision check
+so a stale edit cannot silently overwrite a concurrent rename. They update only
+SQLite, never rewrite the journal or call a model. A sessionless run reports that
+there is no session to name. JSONL-only sessions are shown as unnamed and refuse
+name changes. Both terminal and plain frontends support the command.
+
+**implemented.** Bare `:name` asks the current provider/model to name the
+session (core `Action::GenerateName`). It is an idle-only queued action like
+`:compact`, cancellable with Escape, and requires at least one human input. The
+request is the main request's prefix unchanged — model, effort, system prompt,
+tool definitions, tool choice and generated context — with one user instruction
+appended, so it reuses the provider's prompt cache. It deliberately sends no
+response schema: a schema changes the cached prefix on OpenAI (`text.format`)
+and invalidates the conversation's cache on Anthropic (`output_config.format`),
+and `tool_choice: none` invalidates Anthropic's cached messages. Instead the
+instruction asks for exactly `{"name": "..."}`, which core parses strictly (one
+optional Markdown code fence; unknown fields, tool calls or other items are
+rejected) and passes through the ordinary name validation. The reply never enters
+conversation history; its call is journaled as an `auxiliary` record with purpose
+`session_name` and its usage is accounted. A failure saves nothing. The name is
+saved with the same revision-checked rename as a manual name.
+
+## Journal format and explicit migration
+
+The sole runtime format is version 3. Its first line is
+`{"format":"bruh-session","version":3,"meta":{"provider":{"type":"anthropic","name":"default"},"model":"…","cwd":"…"}}`.
+Subsequent records use an envelope `{"kind":"item","data":{…}}`; the other kinds
+are `usage`, `auxiliary_usage`, `auxiliary`, and `compacted` (whose data is an array of replacement
+items). A neutral plugin fact is an item envelope with data
+`{"type":"plugin","plugin":"skills","version":1,"payload":{…}}`; it is never
+a provider-facing Item. An atomic `batch` envelope groups related records, such as
+a successful tool result and its plugin facts. Replay returns the complete flattened
+logical log as well as its current projections; see [plugins](plugins.md).
+The neutral metadata type has no format version. Provider-owned opaque
+values survive unchanged; transient images and tool presentations are not stored.
+
+Replay requires a valid header and recognizes only current record kinds. Malformed
+complete records are errors, not silently skipped history. An incomplete JSON
+record at EOF without a terminating newline is the one recoverable case: reads
+ignore it and a leased writer truncates that fragment before appending. A complete
+record without a final newline is retained and terminated on open. After a failed
+record write, the handle refuses further appends until reopened; it cannot append
+another record onto an uncertain fragment. Usage and auxiliary records remain
+separate from the latest conversation projection.
+
+`bruh storage migrate [path ...]` is the one-shot, offline historical converter.
+With no paths it visits the selected backend's known journals: default journals,
+plus catalog-registered external paths when using `sqlite-jsonl`. Explicit paths select files, not directories. It runs before provider,
+configuration, browser, or agent initialization. Stop old bruh processes first:
+old writers do not participate in the new leases.
+
+The converter changes journal codec versions, not provider identities. It requires
+structured provider pairs in the source header and in auxiliary-call diagnostics;
+historical bare-provider headers and diagnostics missing their provider identity
+are unsupported and leave the source unchanged. No identity-aware migration is
+provided: retain a backup for use with the older binary, or explicitly prepare
+identities with knowledge of the original account before attempting conversion.
+Neither runtime replay nor migration guesses an account from a provider type.
+
+For supported identities, only the migration module understands version-1 flattened
+records, untagged reasoning `raw` values, and version-2 envelopes. It preserves
+record order, every compaction, usage and diagnostics, and tags old opaque reasoning
+using the source header, including reasoning inside compactions. Unknown versions or malformed complete
+records fail that file without replacing it; an incomplete final record is omitted
+with an explicit diagnostic. Other files can still migrate; any failure makes the
+command exit unsuccessfully.
+
+Migration locks the source, writes and syncs a private replacement in the same
+directory, saves an exact `<journal>.v1.bak` or `<journal>.v2.bak` backup without overwriting anything,
+and atomically replaces the original path. An existing backup must be byte-for-byte
+identical to the source to continue an interrupted conversion. The replacement
+stays locked through catalog registration. Names and metadata revisions are
+preserved. File replacement and SQLite are not one transaction: after a crash or
+catalog failure, rerunning registers the already-current journal without converting
+or appending again. Backups are never deleted automatically.

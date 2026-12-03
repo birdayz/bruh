@@ -1,0 +1,152 @@
+{
+  "cache": "best-effort advised-cold replay data pages; directory caches remain warm; not global cold cache",
+  "manifest": {
+    "version": 1,
+    "sessions": 10000,
+    "turns": 2,
+    "tool_bytes": 2048,
+    "cases": [
+      {
+        "id": 10001,
+        "label": "small"
+      },
+      {
+        "id": 10002,
+        "label": "large-uncompacted"
+      },
+      {
+        "id": 10003,
+        "label": "compacted"
+      },
+      {
+        "id": 10004,
+        "label": "compacted-old-opaque"
+      }
+    ],
+    "jsonl_seed_seconds": 32.679388476,
+    "sqlite_index_seconds": 4.034489780999992,
+    "offset_index_seconds": 2.9302723920000084
+  },
+  "sqlite_version": "3.50.2",
+  "sqlite_pragmas": "WAL; synchronous=FULL; cache_size=-32768 (32 MiB per connection); foreign_keys=ON; busy_timeout=5000ms",
+  "system": "Linux x86_64",
+  "rust": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "rg": "ripgrep 15.2.0\n\nfeatures:+pcre2\nsimd(compile):+SSE2,-SSSE3,-AVX2\nsimd(runtime):+SSE2,+SSSE3,+AVX2\n\nPCRE2 10.45 is available (JIT is available)",
+  "filesystem": "xfs",
+  "sizes": {
+    "jsonl": 122906941,
+    "metadata": 1632156,
+    "offset-index-with-fts": 14516224,
+    "sqlite-with-fts": 187281408
+  },
+  "timings": [
+    {
+      "operation": "replay/small",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 0.265032,
+      "p95_ms": 0.29382699999999995,
+      "min_ms": 0.260283,
+      "max_ms": 0.307382
+    },
+    {
+      "operation": "replay/small",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 2.157368,
+      "p95_ms": 2.212652,
+      "min_ms": 2.0581300000000002,
+      "max_ms": 2.311861
+    },
+    {
+      "operation": "replay/small",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 0.7810900000000001,
+      "p95_ms": 0.880067,
+      "min_ms": 0.773486,
+      "max_ms": 0.900717
+    },
+    {
+      "operation": "replay/large-uncompacted",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 34.617897,
+      "p95_ms": 35.893043,
+      "min_ms": 34.130804,
+      "max_ms": 36.157895
+    },
+    {
+      "operation": "replay/large-uncompacted",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 35.442068,
+      "p95_ms": 36.225423,
+      "min_ms": 34.929908000000005,
+      "max_ms": 36.263946
+    },
+    {
+      "operation": "replay/large-uncompacted",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 36.383533,
+      "p95_ms": 36.91424799999999,
+      "min_ms": 36.17096,
+      "max_ms": 37.137401
+    },
+    {
+      "operation": "replay/compacted",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 13.178382000000001,
+      "p95_ms": 13.460676,
+      "min_ms": 13.063203000000001,
+      "max_ms": 13.694579000000001
+    },
+    {
+      "operation": "replay/compacted",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 2.212342,
+      "p95_ms": 2.2426690000000002,
+      "min_ms": 2.187295,
+      "max_ms": 2.246798
+    },
+    {
+      "operation": "replay/compacted",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 0.9474060000000001,
+      "p95_ms": 0.9886940000000001,
+      "min_ms": 0.929071,
+      "max_ms": 1.005845
+    },
+    {
+      "operation": "replay/compacted-old-opaque",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 22.815742999999998,
+      "p95_ms": 23.500742000000002,
+      "min_ms": 22.484925999999998,
+      "max_ms": 23.523064
+    },
+    {
+      "operation": "replay/compacted-old-opaque",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 1.8368410000000002,
+      "p95_ms": 1.851568,
+      "min_ms": 1.737452,
+      "max_ms": 1.854824
+    },
+    {
+      "operation": "replay/compacted-old-opaque",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 0.94463,
+      "p95_ms": 0.9814400000000001,
+      "min_ms": 0.854159,
+      "max_ms": 1.0383980000000002
+    }
+  ]
+}

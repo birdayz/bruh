@@ -1,0 +1,22 @@
+1 4 -1 10 4 -1
+6 6 6 9 0 14 14
+2 7 -1 true 0
+1 -1 12 3 0 9
+4 12 8 4 3
+-1 1 0
+1 0 0
+5 2e2e68656c6c6f2e 1 ..hellox 2 bchellox
+bbchellx 0 0
+abababa e282ace282 61ac61ac61
+abcdabcdab ababa 610062006100
+ffffffff ffffffff xyzx 00000000
+000078780000 010101 610062
+ERR_INVALID_ARG_VALUE The argument 'value' is invalid. Received 'zz'
+ERR_OUT_OF_RANGE The value of "end" is out of range. It must be >= 0 && <= 4. Received 5
+1032547698badcfe 32107654ba98fedc 76543210fedcba98
+ERR_INVALID_BUFFER_SIZE Buffer size must be a multiple of 16-bits
+yxyxyx 1022 1000
+abc true
+2 24 1
+true true 3 0
+[exit 0]

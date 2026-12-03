@@ -1,0 +1,18 @@
+claude-haiku-5-5     host concurrency limit     1
+claude-haiku-5-5     missing import             19
+claude-haiku-5-5     tool error (expected)      3
+claude-haiku-5-5     top-level return           3
+claude-haiku-5-5     wrong argument names       2
+claude-opus-5-5      host concurrency limit     2
+claude-opus-5-5      missing import             8
+claude-opus-5-5      non-JSON result            1
+claude-opus-5-5      tool error (expected)      3
+claude-opus-5-5      value shape assumption     2
+
+missing import: tools is not defined
+wrong argument names: invalid host input: validation failed at / (schema /required): "customer_id" is a required property
+tool error (expected): customer 12 is archived; archived customers cannot be read
+top-level return: x TS(1108): A 'return' statement can only be used within a function body.
+host concurrency limit: Error converting from js 'call' into type 'host': more than 16 host calls outstanding; await some before starting more
+non-JSON result: Result must be finite, acyclic JSON data
+value shape assumption: value is not iterable

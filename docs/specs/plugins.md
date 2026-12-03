@@ -1,0 +1,310 @@
+# Native session plugins
+
+The first plugin transport is statically linked Rust. A plugin has one installation
+entry point, identified by a stable namespace. `PluginHost` registers existing
+tools, commands, model interceptors, tool gates, a selected stop policy, and a selected compaction strategy,
+and factories for a session record handler. Registrations are independent objects:
+no mutable handler lock is held while a tool or interceptor awaits `next`.
+This is trusted code, not a sandbox or a dynamic-library ABI.
+
+## Journal authority
+
+`SessionRecord` is the neutral unprojected journal vocabulary: conversation Items,
+plugin records, main/auxiliary usage, auxiliary diagnostics, and core compaction
+replacements. Auxiliary usage contributes to cost but never overwrites the main
+conversation's context measurement, including after replay.
+`PluginRecord` contains a namespace, positive payload schema version, and arbitrary
+JSON payload. It is never a model-facing Item. JSON in ordinary tool output or user
+text cannot manufacture a plugin record. Tools installed under a namespace may
+propose records only for that namespace; commands have the same ownership check.
+
+Related items and plugin facts are accepted in one atomic journal batch. Core
+validates the proposed transition, makes the record durable, then installs the
+new state and notifies handlers. Uncertain writes and callback failures stop
+execution; reopening/replaying, not blind retry, is the recovery boundary. A
+post-commit catalog failure is explicitly distinguishable from an append failure.
+
+Both stores use journal version 3, including an atomic `batch` envelope. The
+`storage migrate` command explicitly converts v1/v2 journals with an exact
+version-named backup. Runtime readers do not silently upgrade journals. `Loaded`
+includes all logical records in order, including items superseded by compaction;
+atomic batches are flattened into that logical sequence for record callbacks.
+
+## One record hook
+
+`SessionPlugin::on_record(record, cx)` runs synchronously, in journal order, on
+live acceptance and replay. Factories create fresh instances on resume/switch.
+A plugin can keep arbitrary state in its own fields. The callback must be replay
+safe: no filesystem reads, model calls, external side effects, or appending more
+source records. Core neither serializes plugin fields nor supplies durable KV.
+
+`SessionCx` exposes read-only logical journal records through the current record,
+the current base conversation, and replacement of the caller's named user-context
+messages. Context changes are scoped to the owner and buffered until the callback
+succeeds. Required handlers must process the committed prefix before another model
+request. A missing handler for a recorded plugin namespace blocks continuation;
+read-only journal inspection still preserves unknown payloads.
+
+A record handler may also replace or clear one owner-scoped `PluginStatus`
+(label, description, semantic state). Like generated context it is buffered until
+the callback succeeds. The shared command/session snapshot publishes these
+statuses only after live commit or installed replay, never during admission
+preflight. Frontends can read them while a run owns the agent, without parsing
+plugin JSON or transient notices. They are presentation projections, not model
+context or a separate source of journal facts.
+
+Plugin-record admission is preflighted using fresh handlers replaying the committed
+prefix and proposed records. Invalid schema/budget data can therefore reject a load
+before publishing a successful result, without requiring cloneable plugin state.
+Regular committed-record callback failure poisons the live session until replay.
+Native panics are reported as failures; this is not confinement of arbitrary Rust.
+
+## Derived context and compaction
+
+Base conversation and generated user context are different projections of the
+same journal. Generated messages are not appended as source records and cannot
+recursively trigger record hooks. Stable owner/key identities preserve their
+positions during normal turns. Changed/removed contributions replace only their
+owner's output. Host-wide context byte limits reject excess, never silently evict.
+
+New context is anchored at its introducing record's base-conversation boundary;
+assembly moves it past any still-open tool exchange. A control committed while a
+request is in flight is journaled before that request's response, which never saw
+it. The work the control wakes therefore re-anchors the owner's context at the
+boundary where it resumes: after that response or tool batch, before newer input.
+A wakeup with no new input then ends in that context, never in an assistant
+message, which models without prefill reject. This placement is live; replay
+anchors at the record boundary, so a resumed session can differ there until the
+owner next changes its contribution. `Compactor::compact` receives
+**base conversation** for retention and replacement. Its context separately exposes
+the materialized request for summarization; generated messages must never become
+replacement base history. On a committed compaction, context anchors move before
+the latest retained user input, after any summary. Record
+callbacks can reassert contributions; unchanged keys do not duplicate them.
+Recent-human-input selection uses base conversation. For tool gates, a record
+handler may project an owner-scoped explicit user request from a user-issued
+control. Its source journal position competes with the latest human message; the
+newer one wins. Resuming a goal retains its original set position rather than
+overriding a later human restriction. Only explicit user intent belongs here,
+never model-produced feedback or arbitrary generated context. Clearing/completing
+a goal removes its contribution.
+
+The built-in compactor preserves the latest human input verbatim, or the latest
+non-checkpoint user-role input when base history contains no human input (as in
+an agent-only child conversation), but not an unbounded tool loop following it.
+Agent/runtime messages never displace a human instruction when one is present;
+current and legacy checkpoints are not retention instructions. It retains a
+recent suffix (target: at most 32 items and 32 KiB of serialized content, including
+image payloads), cutting
+only between complete tool exchanges and never between reasoning and its output.
+The newest exchange is always retained even if it exceeds that target. Short
+latest turns remain intact. Checkpoints can be compacted again within the same
+turn; both current and historical checkpoint markers are recognized on resume.
+Core validates the latest user input and the newest complete exchange, rather
+than requiring the entire latest turn to survive every replacement.
+
+Core has one compaction dispatch and commit path through the selected `Compactor`
+trait implementation. `compaction.engine` selects `default` (the default) or
+`chunked`; engines never silently switch to one another on failure. Native plugins
+can supply other implementations of the same trait.
+
+Application compactor instances are managed by the shared
+[configuration runtime](configuration.md), not by a compactor-specific watcher.
+Automatic and manual compaction pin the same managed handle for the entire
+operation. Engine/output-mode changes build a replacement for subsequent work;
+in-flight fragments continue unchanged. Unrelated settings retain the existing
+instance and its resumable checkpoints. Each session owns its own generations.
+
+The `default` engine makes **one logical auxiliary generation request**, subject
+to core's ordinary same-request retry policy. It uses the
+current model, unchanged system prompt, tool definitions, and full materialized
+conversation (including generated context and provider-native replay data), then
+appends a user instruction to summarize rather than continue the task. Tools stay
+advertised to preserve the prompt prefix, but tool use is disabled. The response
+is private auxiliary work; neither its instruction nor its raw output becomes a
+conversation item. Only the validated checkpoint is committed. This preserves
+prefix-cache eligibility, not a guarantee of a cache hit or generation speed.
+Auxiliary reasoning effort remains the provider default, not the main turn's
+possibly expensive effort override.
+
+The `chunked` engine is an explicit alternative for already oversized sessions.
+Its requests preview old tool output and omit native replay data; they are bounded
+to 64 KiB of serialized Items after repairing old exchanges, including repair and
+JSON-escaping bytes. Oversized prefixes become successive transcript fragments
+with a rolling checkpoint. Neither a huge tool argument nor an already oversized
+session requires an oversized chunked-engine request. The default engine has no
+64 KiB input cap: a rejected request leaves history unchanged and reports the
+error, without launching a second strategy.
+The chunked engine caches completed fragments by exact transcript prefix for the
+life of the compactor: failure or cancellation can resume that work, including
+when new input has arrived. Changed prefixes invalidate the cache; process restart
+recomputes it.
+
+Both engines report completed/total transcript bytes for automatic and manual
+compaction. Each summarizer request has a five-minute deadline; cancellation
+still drops it immediately. Failure or an oversized checkpoint aborts the
+operation without replacing history. Completed auxiliary work remains accounted
+when a later request is cancelled; incomplete summaries never enter history.
+
+Automatic compaction runs when any level reaches the trigger percentage (80 by
+default) of its limit: the last measured input against the model's window, the
+images in history against the provider's image count, or the request's size
+against its byte limit (both from `Provider::request_limits`). The size is what
+history serializes to plus its image data — each image as fitted for that
+provider ([core tools](core-tools.md#images)), not as history holds it — the
+system prompt and the tool definitions, leaving out provider-native payloads minted for another model,
+which are never replayed. Counting another provider's encrypted reasoning made
+a session switched mid-way measure half again its real size; without it, every
+session in the lab, up to 220 MB, came within 2.1% of the body the provider
+actually built, and never under it. These request levels are counted from the call
+about to be sent, not measured after the fact, so they are never stale. The
+percentage matters for them as much as for tokens: the default engine resends
+the conversation, images included, so it has to run while that request still
+fits. Its recent suffix counts image bytes, so the images that survive are the
+newest exchange's. Automatic compaction that cannot reduce history stops with
+an actionable error when a level has reached its full limit — the window, the
+image count or the request size — instead of sending another known-over-limit
+request.
+
+One step can still carry history past a limit — a model reading two dozen large
+images at once — and a summary request that resends it would break the same
+limit on every retry: a session that can neither continue nor compact. So every
+auxiliary request, automatic or manual compaction alike, is fitted to 95% of the
+provider's request limits before it is sent, by leaving out its oldest images
+and putting a sentence where each was. The conversation never loses an image to
+a limit; a summary request is a one-off view, and the summarizer still reads
+every word that came with the images it does not see.
+
+Seen live on a model limited to 100 images and 32 MiB: reading 90 small images
+ten at a time compacted after exactly 80; reading 60 images of just under 500 KB
+five at a time compacted after 45, the byte level, with a 30.2 MB summary
+request; reading them 25 at a time took history to 33.5 MB, over the cap, and
+every fitted summary request completed. All three answered questions about
+images read before the compaction correctly.
+Below that limit, a short irreducible turn may continue. Auxiliary usage never resets the main context
+measurement. Original journal records remain available after every checkpoint.
+
+All concrete main-provider invocations, including middleware retries, commit any
+history replacement and process its record before assembling generated context.
+Manual compaction and script-requested `context.compact` use that same
+commit/projection path. Script requests wait for complete tool exchanges, not
+for the assistant turn to end; they never replace history inside a tool call.
+Auxiliary completions remain separate work with their own recorded
+diagnostics/usage; they do not
+recursively compact or implicitly acquire session plugin context. A compactor may
+explicitly supply the current materialized snapshot to its auxiliary request.
+Provider encoding receives
+ordinary Items only. Measured main-provider attempts are accounted separately,
+including attempts a middleware retries or discards. Their usage is committed
+before a subsequent provider leaf, or with the final accepted result; an error
+after a completed attempt does not erase its usage. Completed main attempts also
+survive cancellation while middleware awaits a retry or auxiliary check. Their
+usage is committed when interrupting, before another session or request can begin;
+unaccepted response items remain absent from history. Cancellation never reruns
+prior skill invocations.
+
+## Commands and lifetime
+
+In addition to queued `PluginInput`, commands may return a `PluginControl`:
+owner-scoped facts, an acceptance message, and a request/withdrawal of work. Unlike `PluginInput`, it uses the
+[immediate control path](input.md#immediate-plugin-controls), not the conversation
+FIFO. No user Item is appended. Admission is preflighted against the live journal,
+and all callbacks/status publication still follow the same durable commit path.
+
+Commands receive a coherent read-only journal snapshot and prepare a response and
+optionally structured queued input carrying plugin records. `Agent::snapshots` also
+exposes a read-only committed-session capture handle without borrowing a running
+agent. A capture contains one immutable logical record prefix together with its
+effective provider/model/explicit effort, working directory, optional writer path,
+session generation, globally unique runtime-log incarnation, and publication
+number. Initial empty, deferred-unsaved, and persistence-free sessions are valid.
+Queued input, desired settings, unfinished streamed deltas, and in-flight work are
+not records and are excluded.
+
+Publication advances only after a complete group has been durably accepted and
+all record callbacks have succeeded, never during admission preflight. Replay or
+session installation publishes identity, records, and effective metadata together;
+effective settings, directory, and writer changes also publish even without new
+records. Failed acceptance does not advance the snapshot. Captured data remains
+unchanged after later appends, replacement, or owner shutdown and retains no live
+execution authority. Capture clones shared immutable data under a short lock;
+whole-log copy-on-write and preparation happen outside that lock. Publication
+retains the ordinary two-log copy-on-write discipline rather than copying the
+whole log on every commit. Serialization, replay, and filesystem work belong to
+the capture's consumer, after the lock is released.
+
+Only single-line colon commands are recognized. The core-owned inbox
+preserves delivery order after the current tool batch; multiline chat remains
+ordinary text. Input is bound to the session generation at preparation, and stale
+entries cannot activate a plugin in another session. Commands and immediate tool
+results propose data, not direct journal writes. Immediate tools called inside a
+coordinator use an acknowledged core-owned settlement channel: the agent commits
+their owner-validated facts and execution trace before the nested call resolves.
+That channel is serviced independently of queued conversation input, survives
+outer execution failure/cancellation once submitted, and never creates a user
+message. See [scripting](scripting.md#native-plugin-facts). Deferred tools may not
+return plugin facts in this slice.
+
+Prepared input may contain records without text; accepting those facts does not
+create a human message or provider request. Text input may explicitly carry
+runtime provenance. `Agent::run` recognizes installed single-line colon commands
+for frontends that do not prepare them themselves. Stop-policy continuations use
+the same runtime provenance and normal request loop. See [goals](goal.md) for the
+single selected native stop policy, atomic acceptance, and recovery contract.
+
+Code installation is startup-only; hot code unloading and WASM are not implemented.
+`PluginHost::tools` supplies owner-scoped reactive tool bindings. Replacement
+publishes the schema and immutable executor together, not a mutable executor
+hidden behind an older model-request schema. Command change notifications wake
+open frontend views after accepted session or tool-source changes. Session switching creates
+fresh record handlers and replays the destination log; plugin state never leaks
+between sessions. Configuration/provider selection keeps its existing process
+lifecycle; this slice does not claim a durable replay of every UI or configuration
+change. External tool execution is not exactly once: unanswered calls retain core's
+`MayHaveRun` recovery semantics.
+
+## Skills reference plugin
+
+`bruh-skills` is a separate native crate. It registers one `skills` list/load tool,
+`:skills` and `:skill <name-or-id> [arguments]` commands, and one record handler.
+Both invocation paths capture the exact prepared instructions/source directory
+in the same versioned `loaded` fact. Ordinary file reads are not activations.
+The handler maintains its loaded map and supplies user context from saved bytes;
+compaction and resume never reread SKILL.md or rerun invocation arguments.
+
+Discovery includes personal `.bruh/skills`, `.agents/skills`, and `.claude/skills`.
+Project `.claude/skills` is discovered by default from the working directory up to
+the repository root. Project `.bruh/skills` and `.agents/skills` remain opt-in;
+extra paths can be supplied explicitly. Discovery is bounded, deterministic, and
+canonical-path deduplicated. YAML frontmatter is optional: missing names use the
+containing folder's name, and missing descriptions use the first body paragraph.
+Documents up to 64 KiB are discoverable; aggregate generated context admission
+still applies and never truncates loaded instructions. If strict YAML parsing
+fails, plain one-line `name`/`description` values can be quoted and parsed again
+for compatibility with Claude skill files containing unquoted colons. Explicit
+YAML strings, collections, tags, aliases, flags, and execution metadata are not
+reinterpreted by that fallback. Same-name sources require disambiguation. YAML
+metadata is parsed without shell preprocessing; runtime features we cannot honor
+are rejected. `allowed-tools` never grants permissions. Hidden automatic skills
+are also rejected by model load. Tool snapshots own advertised document revisions.
+
+Documents and aggregate generated context have explicit byte limits; admission
+failure is an ordinary error result, not truncation. Catalog descriptions are
+bounded, with list/pagination guidance. Skill activation changes neither the system
+prompt nor tool schema. Skill directories are watched for changes. Native file
+notifications are debounced, ignore unrelated files, and trigger bounded reads
+only after relevant changes; platforms without native support check cached file
+and directory metadata periodically, not document contents. Missing roots are
+observed through existing ancestors, and new directories/atomic saves update the
+watch set. One owned worker is stopped and joined when the plugin is dropped.
+Changed files publish a new immutable tool binding for subsequent model requests
+and wake command views. Requests already in flight keep their old advertised
+instructions. Loaded session instructions are never overwritten by file changes.
+
+Ctrl-K opens a table using the same frontend furniture as Ctrl-M. It shows skill
+names, availability/load status, descriptions and paths, with a detail page for
+unclipped text. Paths inside the working directory are relative; other home paths
+use `~/`. Command results may include a frontend-neutral table alongside plain
+text. Views redraw on input or a command-change notification, not a polling loop.
+The panel is read-only; `:skill` loads/unloads and `:skills` also lists the same
+state in plain mode. Ctrl-S and `:sessions` open the session picker.

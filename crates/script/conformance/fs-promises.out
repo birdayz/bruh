@@ -1,0 +1,29 @@
+"alpha\nbeta\ngamma\n"
+17
+300000 7 7
+xyz
+17 true 17n
+EEXIST copyfile
+[ 'c.txt', 'e', 'h', 'l' ] [ 'c.txt', 'e/', 'h', 'l' ]
+c.txt d/c.txt true
+600 2000
+number true
+[Object: null prototype] { bytesWritten: 11, buffer: 'hello world' }
+2
+11 HWllo world
+11
+ 0
+4
+5 [ 'ab', 'cdo' ]
+-1
+line alpha
+line beta
+line gamma
+17
+8
+[ 'c.txt', 'e', 'h', 'l' ]
+[ 'a.txt', 'big.bin', 'fh.txt', 'it.txt' ]
+number
+alp
+AbortError ABORT_ERR
+[exit 0]

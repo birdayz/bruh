@@ -1,0 +1,23 @@
+utf8: "" "" "€a" ""
+utf8: "" "" "😀" ""
+utf8: "" "�a" ""
+utf8: "" "�"
+utf8: "��" "�" "" "�"
+utf8: "" "�A" "€" ""
+utf8: "" "���" ""
+utf8: "a����" ""
+utf16le: "" "a" "😀" "" ""
+utf16le: "" "\ud83d"
+utf16le: "a" ""
+base64: "" "YWJj" "" "ZGU="
+base64url: "" "__79" "_A"
+hex: "ab" "cd" ""
+latin1: "éÿ" ""
+ascii: "iA" ""
+"" 1 3 e282
+"€" "" utf8 utf16le utf8
+"already a string" "€a"
+ERR_UNKNOWN_ENCODING Unknown encoding: nope
+ERR_INVALID_ARG_TYPE
+true ""
+[exit 0]

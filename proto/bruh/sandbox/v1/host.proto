@@ -1,0 +1,658 @@
+syntax = "proto3";
+
+package bruh.sandbox.v1;
+
+// Services of a sandbox host, bruh-sandbox-hostd, on its Unix socket (default
+// /run/bruh-sandbox/hostd.sock). The host also serves GuestService as a proxy;
+// see guest.proto.
+//
+// Lifecycle mutations durably accept desired intent and return its operation;
+// transport success is not convergence. Inspect Operation.outcome and current
+// Sandbox.status (Ready is distinct from observed_generation). Other mutations
+// complete before returning. Errors use Connect codes:
+// not_found, already_exists, failed_precondition (wrong state, fenced),
+// aborted (revision mismatch, a request_id reused with another intent),
+// unavailable (busy: active calls, or the guest has not drained),
+// resource_exhausted (limits, pool space), invalid_argument, unimplemented,
+// internal. A timed-out caller looks the outcome up with GetOperation; a
+// timeout does not mean the mutation did not happen.
+//
+// Fields named `sandbox` or `snapshot` accept an ID or a name.
+// Times are RFC 3339 strings.
+
+service HostService {
+  rpc GetHost(GetHostRequest) returns (GetHostResponse);
+  // Host-side cgroup, pool and VMM observations for one sandbox or all of
+  // them. Never contacts a guest: a stalled or paused guest is still reported.
+  rpc Top(TopRequest) returns (TopResponse);
+}
+
+service SandboxService {
+  // Resolve the image to a digest, check it, and reserve the sandbox ID and
+  // name, pinning a source snapshot, without provisioning anything. Optional:
+  // CreateSandbox reserves implicitly. Idempotent by sandbox_id.
+  rpc ReserveSandbox(ReserveSandboxRequest) returns (ReserveSandboxResponse);
+
+  // Persist desired Running and enqueue reconciliation. The response may be
+  // accepted, not ready: inspect operation.outcome and current status. Creates
+  // a reservation first unless sandbox_id names one. Idempotent by sandbox_id.
+  rpc CreateSandbox(CreateSandboxRequest) returns (CreateSandboxResponse);
+
+  rpc GetSandbox(GetSandboxRequest) returns (GetSandboxResponse);
+
+  rpc ListSandboxes(ListSandboxesRequest) returns (ListSandboxesResponse);
+
+  // Persist desired Deleted; reconciliation kills processes and reclaims the
+  // working set. Acceptance is not completed reclamation. Named snapshots are
+  // kept. A deleted ID is never reused. Idempotent.
+  rpc DeleteSandbox(DeleteSandboxRequest) returns (DeleteSandboxResponse);
+
+  // Persist desired Paused. Reconciliation freezes the exact running runtime
+  // after guest drain. Lost RAM is unsatisfied, not permission to boot a new
+  // paused runtime. Inspect operation.outcome rather than transport success.
+  rpc PauseSandbox(PauseSandboxRequest) returns (PauseSandboxResponse);
+
+  // Persist desired Running. Reconciliation thaws a paused runtime or starts
+  // retained working files/a selected suspended checkpoint. Does not activate
+  // tools; reads, attachment and guest calls never implicitly start.
+  rpc StartSandbox(StartSandboxRequest) returns (StartSandboxResponse);
+
+  // Persist desired Suspended. Reconciliation stops the runtime and seals its
+  // checkpoint. FILESYSTEM mode cold-starts later; MEMORY, where supported,
+  // saves guest memory/processes for a warm start. Confirmed-dead filesystem
+  // suspension preserves current working files and does not require guest Hold.
+  rpc SuspendSandbox(SuspendSandboxRequest) returns (SuspendSandboxResponse);
+}
+
+service SnapshotService {
+  // Capture a sandbox's filesystem under a new name. A suspended sandbox's
+  // current checkpoint is named as it is. A running or paused sandbox is
+  // captured live and keeps running: it is frozen for the instant of a Btrfs
+  // snapshot of its root filesystem, then thawed. A live snapshot contains every
+  // write that completed before this call started; writes concurrent with it
+  // are included or not, as after a crash. Live snapshots do not capture
+  // memory, processes or ephemeral mounts. Naming an already suspended MEMORY
+  // checkpoint retains its saved guest memory and processes.
+  // A disk-backed nested Docker store is included,
+  // but its running containers are not resumed. Repeating a name with the same
+  // source returns the original snapshot.
+  rpc CreateSnapshot(CreateSnapshotRequest) returns (CreateSnapshotResponse);
+
+  rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
+
+  rpc ListSnapshots(ListSnapshotsRequest) returns (ListSnapshotsResponse);
+
+  // Fails with failed_precondition while a sandbox or reservation references
+  // the snapshot. Idempotent.
+  rpc DeleteSnapshot(DeleteSnapshotRequest) returns (DeleteSnapshotResponse);
+}
+
+service OperationService {
+  // The recorded outcome of a mutation, by its request_id or operation ID.
+  rpc GetOperation(GetOperationRequest) returns (GetOperationResponse);
+}
+
+message GetHostRequest {
+  // Also run the full readiness probe: filesystem profile, image tooling,
+  // runtime. Slow.
+  bool check = 1;
+}
+
+message GetHostResponse {
+  Host host = 1;
+}
+
+message Host {
+  // Persistent identity of this host's catalog. Saved references to sandboxes
+  // are only valid against the same host ID.
+  string id = 1;
+  string version = 2;
+  // The default runtime's implementation and version, e.g. "runsc
+  // release-20261026.0" or "firecracker v1.17.0".
+  string runtime = 3;
+  string filesystem_profile = 4;
+  HostCapabilities capabilities = 5;
+  uint32 sandboxes = 6;
+  uint32 max_sandboxes = 7;
+  uint64 free_bytes = 8;
+  // Set when `check` was requested and a probe failed.
+  string check_error = 9;
+  // Present only when bounded resource-request admission is enabled.
+  ResourcePoolStatus resource_pool = 10;
+}
+
+// Active baseline and hard-limit sums include runtime memory overhead.
+// Reserved, cleanly suspended and deleted sandboxes do not contribute.
+message ResourcePoolStatus {
+  uint32 cpu_millis = 1;
+  uint64 memory_bytes = 2;
+  uint64 minimum_available_bytes = 3;
+  uint64 cpu_request_millis = 4;
+  uint64 memory_request_bytes = 5;
+  uint64 cpu_limit_millis = 6;
+  uint64 memory_limit_bytes = 7;
+}
+
+message HostCapabilities {
+  bool pause = 1;
+  bool suspend_filesystem = 2;
+  bool suspend_memory = 3;
+  bool snapshots = 4;
+  bool archive = 5;
+  bool interactive_exec = 6;
+  repeated NetworkMode network_modes = 7;
+  // SandboxSpec.docker is accepted.
+  bool docker = 8;
+  // CreateSnapshot captures running and paused sandboxes.
+  bool live_snapshots = 9;
+  // The runtimes SandboxSpec.runtime accepts, the host's default first.
+  repeated Runtime runtimes = 10;
+  // Explicit resource requests are accepted under a bounded host pool.
+  bool resource_requests = 11;
+  // Explicit root disk capacity is accepted for supported runtimes.
+  // Currently Firecracker only; this is not a host filesystem quota.
+  bool disk_size = 12;
+}
+
+// What a sandbox runs on. A host may offer several (HostCapabilities.runtimes).
+enum Runtime {
+  // The host's default (HostCapabilities.runtimes[0]).
+  RUNTIME_UNSPECIFIED = 0;
+  // gVisor: a user-space kernel. Light and fast to start; Docker inside, but
+  // not Kubernetes, nested cgroup limits or the full netfilter.
+  RUNTIME_GVISOR = 1;
+  // A Firecracker microVM with its own Linux kernel: Kubernetes, kernel
+  // features, full netfilter, real cgroups, heavy builds. Slower to create (its
+  // root disk is built from the image once) and costs a VM.
+  RUNTIME_FIRECRACKER = 2;
+}
+
+enum NetworkMode {
+  NETWORK_MODE_UNSPECIFIED = 0;
+  // Loopback only.
+  NETWORK_MODE_NONE = 1;
+  // Outbound IPv4 through NAT to destinations routed via the host's uplinks
+  // (the interfaces it routes the internet through, a full-tunnel VPN
+  // included: the internet and the LAN on them), with those of the host's
+  // upstream DNS servers that the sandbox reaches through them (a launch
+  // fails with failed_precondition when there is none). The sandbox gets its own
+  // address on a host-private bridge; it cannot reach other sandboxes, the
+  // host's own addresses (nor ports DNATed on them), or other local networks
+  // such as container bridges and VPN peers, and nothing can connect in. Only
+  // on hosts whose operator enabled it; see HostCapabilities.network_modes.
+  NETWORK_MODE_FULL = 2;
+}
+
+message SandboxSpec {
+  // An OCI image reference, resolved to a digest when reserved; pin by digest
+  // (repo@sha256:...) to avoid a registry lookup. `docker-daemon:NAME[:TAG]`
+  // takes an image from the host's local Docker engine instead, pinned by its
+  // image ID, only where the operator allows it (failed_precondition
+  // otherwise): it gives the client every image in that engine. The image's
+  // USER is ignored: commands run as UID 1000. At most 1024 bytes, not
+  // starting with '-', without whitespace or control characters.
+  string image = 1;
+  // Empty: linux/amd64.
+  string platform = 2;
+  Resources resources = 3;
+  // Start from this snapshot's checkpoint instead of the image. A MEMORY
+  // checkpoint resumes warm and inherits all source limits and requests;
+  // explicit different resources are refused.
+  string snapshot = 4;
+  // Empty: NETWORK_MODE_NONE. A mode the host does not offer fails with
+  // failed_precondition.
+  NetworkMode network = 5;
+  // Run a Docker engine inside the sandbox.
+  DockerEngine docker = 6;
+  // Unspecified: the host's default. A runtime the host does not offer fails
+  // with failed_precondition, an unknown value with invalid_argument. A
+  // snapshot taken from a firecracker sandbox starts only under firecracker
+  // (failed_precondition otherwise); a gvisor one under either.
+  Runtime runtime = 7;
+  // Durable desired execution. On reserve/create requests, unspecified uses
+  // the RPC's target (reserved/running); any explicit value must match it.
+  // Later target changes use the lifecycle RPCs. Reads, attachment and guest
+  // calls never change this target or implicitly start a sandbox.
+  SandboxExecution execution = 8;
+}
+
+// Durable targets, not transient observed runtime states.
+enum SandboxExecution {
+  SANDBOX_EXECUTION_UNSPECIFIED = 0;
+  SANDBOX_EXECUTION_RESERVED = 1;
+  SANDBOX_EXECUTION_RUNNING = 2;
+  SANDBOX_EXECUTION_PAUSED = 3;
+  SANDBOX_EXECUTION_SUSPENDED = 4;
+  SANDBOX_EXECUTION_DELETED = 5;
+}
+
+message DockerEngine {
+  // Start dockerd from the image inside the sandbox, as root with Docker's
+  // capabilities inside gVisor, and give the workload user its socket
+  // (DOCKER_HOST is set). Requires NETWORK_MODE_FULL, a host offering it
+  // (HostCapabilities.docker) and an image containing dockerd and iptables.
+  // The sandbox is ready only once the engine answers.
+  bool enabled = 1;
+  // 0: disk-backed /var/lib/docker in the sandbox's root filesystem; retained
+  // across cold starts and included in filesystem snapshots (crash-consistent,
+  // not nested process continuation). No per-sandbox disk quota is enforced.
+  // Nonzero explicitly selects an ephemeral tmpfs store of this size, counted
+  // against sandbox memory, excluded from snapshots and empty on cold start;
+  // it must be at least 64 MiB and at most the memory limit.
+  uint64 storage_bytes = 2;
+}
+
+message Resources {
+  // Hard CPU limit. 1000 = one CPU. 0: the host default. At most 1000000.
+  uint32 cpu_millis = 1;
+  // Hard memory limit. 0: the host default; otherwise at least 128 MiB.
+  uint64 memory_bytes = 2;
+  // 0: the host default. At most 1000000.
+  uint32 pids_limit = 3;
+  // Baseline admission and proportional CPU share, not guaranteed cores.
+  // 0: the effective CPU limit; otherwise positive and at most that limit.
+  // Explicit requests require HostCapabilities.resource_requests.
+  uint32 cpu_request_millis = 4;
+  // Baseline admission and memory.low protection, not a second hard cap.
+  // 0: the effective memory limit; otherwise positive and at most that limit.
+  uint64 memory_request_bytes = 5;
+  // Guest root disk capacity. 0: the host default for an image, or the source
+  // disk capacity for a snapshot. Explicit values require disk_size capability
+  // and runtime Firecracker; at least 1 GiB, 4 KiB aligned, at most INT64_MAX.
+  // Filesystem clones may grow, never shrink; memory clones preserve exactly.
+  // Frozen at reservation; reported in effective_resources. Legacy unknown or
+  // unsupported capacities remain 0. Sparse capacity is not reserved host space.
+  uint64 disk_bytes = 6;
+}
+
+message ResolvedImage {
+  // The pinned reference: repo@sha256:... for a registry image, or
+  // docker-daemon:sha256:<id> for a local Docker engine image.
+  string reference = 1;
+  string digest = 2;
+  string platform = 3;
+  repeated string environment = 4;
+  string working_directory = 5;
+  string user = 6;
+}
+
+enum SandboxState {
+  SANDBOX_STATE_UNSPECIFIED = 0;
+  // Reserved; nothing provisioned.
+  SANDBOX_STATE_RESERVED = 1;
+  SANDBOX_STATE_CREATING = 2;
+  SANDBOX_STATE_RUNNING = 3;
+  // Frozen; memory retained.
+  SANDBOX_STATE_PAUSED = 4;
+  // No runtime; a sealed local checkpoint is selected.
+  SANDBOX_STATE_SUSPENDED = 5;
+  // Reconciliation cannot currently establish a safe runtime/storage state;
+  // see status conditions and error. Not permission for a caller to silently
+  // rewrite desired intent, reuse a stale checkpoint or assume lost memory.
+  SANDBOX_STATE_RECOVERY_REQUIRED = 6;
+  SANDBOX_STATE_DELETING = 7;
+  SANDBOX_STATE_DELETED = 8;
+  // Runtime ownership/liveness is uncertain; never proof that replacement is safe.
+  SANDBOX_STATE_UNKNOWN = 9;
+  // The desired target cannot be met, for example Paused after loss of RAM.
+  SANDBOX_STATE_UNSATISFIED = 10;
+}
+
+enum ConditionStatus {
+  CONDITION_STATUS_UNSPECIFIED = 0;
+  CONDITION_STATUS_TRUE = 1;
+  CONDITION_STATUS_FALSE = 2;
+  CONDITION_STATUS_UNKNOWN = 3;
+}
+
+message SandboxCondition {
+  // "Ready" describes workload admission, not merely desired-spec convergence.
+  string type = 1;
+  ConditionStatus status = 2;
+  string reason = 3;
+  string message = 4;
+  uint64 observed_generation = 5;
+  string incarnation_id = 6;
+  string last_transition_time = 7;
+}
+
+message SandboxStatus {
+  // The spec generation evaluated. Equality with generation alone is NOT Ready.
+  uint64 observed_generation = 1;
+  SandboxState phase = 2;
+  repeated SandboxCondition conditions = 3;
+  // RFC 3339 time of the observation, not the time of the desired-spec change.
+  string observed_at = 4;
+  string incarnation_id = 5;
+  // Advances on status publication without changing generation or revision CAS.
+  uint64 status_version = 6;
+}
+
+enum Residency {
+  RESIDENCY_UNSPECIFIED = 0;
+  RESIDENCY_LOCAL = 1;
+  RESIDENCY_LOCAL_REMOTE = 2;
+  RESIDENCY_REMOTE = 3;
+}
+
+message Sandbox {
+  string id = 1;
+  string name = 2;
+  map<string, string> labels = 3;
+  // Frozen creation fields and the current durable execution target.
+  SandboxSpec spec = 4;
+  ResolvedImage image = 5;
+  // Legacy observed phase projection. Desired running is never proof of Ready.
+  SandboxState state = 6;
+  // Command compare-and-swap epoch. Every accepted command advances it, even
+  // a no-op fresh verification. Status updates change neither it nor generation.
+  uint64 revision = 7;
+  // The selected checkpoint while suspended.
+  string checkpoint_id = 8;
+  Residency checkpoint_residency = 9;
+  // The current runtime incarnation while running or paused.
+  string incarnation_id = 10;
+  // The operation in progress or left unfinished.
+  string operation_id = 11;
+  string error = 12;
+  string host_id = 13;
+  string create_time = 14;
+  string update_time = 15;
+  // The runtime it runs on, fixed at reservation (spec.runtime, or the
+  // host's default then).
+  Runtime runtime = 16;
+  // What the selected checkpoint holds while one is selected (suspended, or
+  // recovery_required after a suspension): SUSPEND_MODE_FILESYSTEM (a start
+  // boots) or SUSPEND_MODE_MEMORY (a start resumes its processes).
+  // Unspecified otherwise.
+  SuspendMode suspend_mode = 17;
+  // Limits and requests fixed at reservation, with defaults filled in.
+  Resources effective_resources = 18;
+  // Desired-spec generation: changes only when execution or suspension mode
+  // changes, not for no-op commands or observed status publication.
+  uint64 generation = 19;
+  SandboxStatus status = 20;
+}
+
+message ReserveSandboxRequest {
+  // A canonical UUID; empty: chosen by the host.
+  string sandbox_id = 1;
+  // Required for a new sandbox, even with an explicit sandbox_id; may be empty
+  // on an existing ID's replay. Immutable and unique until deletion completes.
+  // Lowercase letters, digits and '-', starting with a letter, at most 63
+  // characters, not UUID-shaped. A name alone never adopts an existing sandbox.
+  string name = 2;
+  // At most 64; keys 1-128 bytes (UTF-8) without whitespace, control
+  // characters or '='; values at most 1024 bytes without control characters.
+  map<string, string> labels = 3;
+  SandboxSpec spec = 4;
+}
+
+message ReserveSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+message CreateSandboxRequest {
+  // A canonical UUID; empty: chosen by the host. When it names a reservation,
+  // name, labels and spec must be empty or equal to the reserved ones.
+  string sandbox_id = 1;
+  // Required for a new sandbox; same name rules as ReserveSandboxRequest.
+  // May be empty for an existing ID, including legacy unnamed reservations.
+  string name = 2;
+  // At most 64; keys 1-128 bytes (UTF-8) without whitespace, control
+  // characters or '='; values at most 1024 bytes without control characters.
+  map<string, string> labels = 3;
+  SandboxSpec spec = 4;
+}
+
+message CreateSandboxResponse {
+  Sandbox sandbox = 1;
+  // Accepted does not mean converged; inspect outcome or GetOperation.
+  Operation operation = 2;
+}
+
+message GetSandboxRequest {
+  string sandbox = 1;
+}
+
+message GetSandboxResponse {
+  Sandbox sandbox = 1;
+}
+
+message ListSandboxesRequest {
+  // Only sandboxes carrying all of these labels.
+  map<string, string> labels = 1;
+  // Include deleted sandboxes.
+  bool show_deleted = 2;
+}
+
+message ListSandboxesResponse {
+  repeated Sandbox sandboxes = 1;
+}
+
+message DeleteSandboxRequest {
+  string sandbox = 1;
+}
+
+message DeleteSandboxResponse {
+  Operation operation = 1;
+}
+
+message PauseSandboxRequest {
+  string sandbox = 1;
+  // The operation ID, a canonical UUID; empty: generated, and the call cannot
+  // be retried safely.
+  string request_id = 2;
+  // Fail with `aborted` unless the sandbox is at this revision.
+  optional uint64 expected_revision = 3;
+}
+
+message PauseSandboxResponse {
+  Sandbox sandbox = 1;
+  Operation operation = 2;
+}
+
+message StartSandboxRequest {
+  string sandbox = 1;
+  string request_id = 2;
+  optional uint64 expected_revision = 3;
+}
+
+message StartSandboxResponse {
+  Sandbox sandbox = 1;
+  Operation operation = 2;
+}
+
+message SuspendSandboxRequest {
+  string sandbox = 1;
+  string request_id = 2;
+  optional uint64 expected_revision = 3;
+  // Empty: SUSPEND_MODE_FILESYSTEM.
+  SuspendMode mode = 4;
+}
+
+enum SuspendMode {
+  SUSPEND_MODE_UNSPECIFIED = 0;
+  // Stop the processes and seal the filesystem.
+  SUSPEND_MODE_FILESYSTEM = 1;
+  // Also save memory, so processes resume: start and snapshots of it resume
+  // warm. Runtimes that can (HostCapabilities.suspend_memory; firecracker
+  // only): unimplemented for a gvisor sandbox.
+  SUSPEND_MODE_MEMORY = 2;
+}
+
+message SuspendSandboxResponse {
+  Sandbox sandbox = 1;
+  Operation operation = 2;
+}
+
+message Snapshot {
+  string id = 1;
+  string name = 2;
+  string source_sandbox_id = 3;
+  // The sealed checkpoint generation it names; generations are shared.
+  string generation_id = 4;
+  Residency residency = 5;
+  ResolvedImage image = 6;
+  // Sandboxes and reservations created from it.
+  repeated string referenced_by = 7;
+  string create_time = 8;
+  // The runtime of the sandbox it was taken from. A firecracker snapshot
+  // starts only firecracker sandboxes.
+  Runtime runtime = 9;
+  // SUSPEND_MODE_MEMORY when it holds memory (a snapshot of a
+  // memory-suspended sandbox): sandboxes created from it resume its
+  // processes, with its source's resources, network mode and Docker engine.
+  // SUSPEND_MODE_FILESYSTEM otherwise.
+  SuspendMode mode = 10;
+}
+
+message CreateSnapshotRequest {
+  string sandbox = 1;
+  // Unique on the host; the same pattern as sandbox names.
+  string name = 2;
+}
+
+message CreateSnapshotResponse {
+  Snapshot snapshot = 1;
+}
+
+message GetSnapshotRequest {
+  string snapshot = 1;
+}
+
+message GetSnapshotResponse {
+  Snapshot snapshot = 1;
+}
+
+message ListSnapshotsRequest {}
+
+message ListSnapshotsResponse {
+  repeated Snapshot snapshots = 1;
+}
+
+message DeleteSnapshotRequest {
+  string snapshot = 1;
+}
+
+message DeleteSnapshotResponse {}
+
+enum OperationState {
+  OPERATION_STATE_UNSPECIFIED = 0;
+  OPERATION_STATE_PENDING = 1;
+  OPERATION_STATE_COMPLETED = 2;
+  OPERATION_STATE_FAILED = 3;
+  // Interrupted with uncertain effects; its sandbox is fenced.
+  OPERATION_STATE_RECOVERY_REQUIRED = 4;
+}
+
+// Lifecycle convergence disposition, independent of transport success. Legacy
+// state projects accepted to pending, converged to completed, and failed or
+// superseded to failed (superseded uses error_code "aborted").
+enum OperationOutcome {
+  OPERATION_OUTCOME_UNSPECIFIED = 0;
+  OPERATION_OUTCOME_ACCEPTED = 1;
+  OPERATION_OUTCOME_CONVERGED = 2;
+  OPERATION_OUTCOME_FAILED = 3;
+  OPERATION_OUTCOME_SUPERSEDED = 4;
+}
+
+message Operation {
+  string id = 1;
+  // pause, start, suspend, create, reserve, delete, create_snapshot, ...
+  string action = 2;
+  // The sandbox or snapshot it acted on.
+  string target = 3;
+  OperationState state = 4;
+  // The Connect error code and message of a failed operation.
+  string error_code = 5;
+  string error_message = 6;
+  oneof result {
+    Sandbox sandbox = 7;
+    Snapshot snapshot = 8;
+  }
+  OperationOutcome outcome = 9;
+  // Desired generation accepted by this operation, never refreshed by replay.
+  uint64 generation = 10;
+}
+
+message GetOperationRequest {
+  string operation_id = 1;
+}
+
+message GetOperationResponse {
+  Operation operation = 1;
+}
+
+message TopRequest {
+  // Optional sandbox ID or name. Empty: every live sandbox.
+  string sandbox = 1;
+}
+
+message TopResponse {
+  // Monotonic host timestamp in nanoseconds, for computing rates between calls.
+  uint64 monotonic_ns = 1;
+  uint64 host_available_memory_bytes = 2;
+  uint64 host_free_disk_bytes = 3;
+  // Present when a resource pool is configured.
+  PoolTop pool = 4;
+  repeated SandboxTop sandboxes = 5;
+}
+
+message PoolTop {
+  uint32 cpu_millis = 1;
+  uint64 memory_bytes = 2;
+  uint64 memory_high_bytes = 3;
+  uint64 minimum_available_bytes = 4;
+  uint64 cpu_request_millis = 5;
+  uint64 memory_request_bytes = 6;
+  uint64 cpu_limit_millis = 7;
+  uint64 memory_limit_bytes = 8;
+  CgroupSample cgroup = 9;
+}
+
+message SandboxTop {
+  Sandbox sandbox = 1;
+  // Admitted proxied guest calls, from the host gate.
+  uint32 active_calls = 2;
+  // Present while an incarnation cgroup exists (running, paused, or uncertain).
+  CgroupSample cgroup = 3;
+  // Firecracker VMM state, when a Firecracker incarnation is present.
+  FirecrackerTop firecracker = 4;
+}
+
+// One reading of a cgroup v2 subtree's counters.
+message CgroupSample {
+  uint64 cpu_usage_usec = 1;
+  uint64 cpu_user_usec = 2;
+  uint64 cpu_system_usec = 3;
+  uint64 cpu_nr_periods = 4;
+  uint64 cpu_nr_throttled = 5;
+  uint64 cpu_throttled_usec = 6;
+  uint64 memory_current_bytes = 7;
+  uint64 memory_peak_bytes = 8;
+  uint64 memory_anon_bytes = 9;
+  uint64 memory_file_bytes = 10;
+  uint64 memory_high_events = 11;
+  uint64 memory_max_events = 12;
+  uint64 memory_oom_events = 13;
+  uint64 memory_oom_kill_events = 14;
+  // 10-second PSI averages, in basis points (100 = 1.00%).
+  uint32 cpu_some_avg10_bp = 15;
+  uint32 memory_some_avg10_bp = 16;
+  uint32 memory_full_avg10_bp = 17;
+  uint32 io_some_avg10_bp = 18;
+  uint32 io_full_avg10_bp = 19;
+  uint64 io_read_bytes = 20;
+  uint64 io_write_bytes = 21;
+  uint32 pids_current = 22;
+}
+
+message FirecrackerTop {
+  // Single-character /proc/<vmm>/stat state ('R', 'S', 'D', ...).
+  string vmm_state = 1;
+  uint64 vmm_rss_bytes = 2;
+  bool balloon_managed = 3;
+  uint64 balloon_actual_bytes = 4;
+  uint64 balloon_target_bytes = 5;
+}

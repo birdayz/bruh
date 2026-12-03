@@ -1,0 +1,8 @@
+vendor/
+.venv/
+vms/
+runs/
+dist/
+.cache/
+docker_vm_data/
+__pycache__/

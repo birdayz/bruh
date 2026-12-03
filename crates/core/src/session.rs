@@ -1,0 +1,214 @@
+//! Storage contracts and neutral replay/diagnostic data. No storage implementation.
+
+use crate::item::{Item, Usage};
+use crate::plugin::PluginRecord;
+use crate::provider::ProviderId;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Content-free shape of an auxiliary model request or response.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemShape {
+    pub items: usize,
+    pub messages: usize,
+    pub reasoning: usize,
+    pub tool_calls: usize,
+    pub tool_results: usize,
+    pub serialized_bytes: usize,
+}
+
+impl ItemShape {
+    pub fn of(items: &[Item]) -> Self {
+        let mut shape = ItemShape {
+            items: items.len(),
+            serialized_bytes: serde_json::to_vec(items).map_or(0, |bytes| bytes.len()),
+            ..Default::default()
+        };
+        for item in items {
+            match item {
+                Item::Message { .. } => shape.messages += 1,
+                Item::Reasoning { .. } => shape.reasoning += 1,
+                Item::ToolCall { .. } => shape.tool_calls += 1,
+                Item::ToolResult { .. } => shape.tool_results += 1,
+            }
+        }
+        shape
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AuxiliaryOutcome {
+    Completed { response: ItemShape, usage: Usage },
+    Failed { error: String },
+}
+
+/// Durable diagnostics for an interceptor-owned provider call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuxiliaryCall {
+    pub purpose: String,
+    pub provider: ProviderId,
+    pub model: String,
+    pub system_bytes: usize,
+    pub request: ItemShape,
+    pub elapsed_ms: u64,
+    pub outcome: AuxiliaryOutcome,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Meta {
+    pub provider: ProviderId,
+    pub model: String,
+    pub cwd: String,
+}
+
+/// Host-observed nested operations, associated with their outer tool call.
+/// This audit is replayed as data only: it is never provider-facing conversation
+/// and loading it must not execute the source or repeat any nested operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionTrace {
+    pub call_id: String,
+    pub calls: Vec<crate::tool::ExecutionCall>,
+    /// Calls after the itemized prefix, counted but not recorded.
+    #[serde(default, skip_serializing_if = "crate::tool::OmittedCalls::is_empty")]
+    pub omitted: crate::tool::OmittedCalls,
+    /// Completed presentation, including source, retained when the outer result
+    /// is observed through a task collector rather than its original tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::tool::ToolPresentation>,
+}
+
+/// One measured provider round trip as journaled: the provider's counts, and
+/// our own observation of the request around them.
+///
+/// Timing rides beside [`Usage`] rather than inside it for the reason
+/// `Event::Usage` gives: `Usage` is what the provider measured and nothing else.
+/// Both are `None` in journals written before timing was recorded, which is
+/// not the same fact as a fast request.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UsageSample {
+    pub usage: Usage,
+    /// Client-observed request time, the scope of `Event::Usage::elapsed`, to
+    /// the millisecond.
+    pub elapsed: Option<Duration>,
+    /// Time to first nonempty generated output, when the provider reported any.
+    pub ttft: Option<Duration>,
+}
+
+impl UsageSample {
+    /// To the millisecond: the precision the journal keeps, so a sample reads
+    /// back exactly as it was recorded.
+    pub fn timed(usage: Usage, elapsed: Duration, ttft: Option<Duration>) -> Self {
+        let whole_ms = |d: Duration| {
+            Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        };
+        Self {
+            usage,
+            elapsed: Some(whole_ms(elapsed)),
+            ttft: ttft.map(whole_ms),
+        }
+    }
+}
+
+impl From<Usage> for UsageSample {
+    /// A sample with no timing: restored, migrated or synthesized usage.
+    fn from(usage: Usage) -> Self {
+        Self {
+            usage,
+            elapsed: None,
+            ttft: None,
+        }
+    }
+}
+
+/// Logical journal facts. Storage owns their codec and atomic batch envelopes.
+/// Plugin and execution facts are deliberately not provider-facing `Item`s.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionRecord {
+    Item(Item),
+    Plugin(PluginRecord),
+    Usage(UsageSample),
+    AuxiliaryUsage(UsageSample),
+    Auxiliary(AuxiliaryCall),
+    Execution(ExecutionTrace),
+    Compacted(Vec<Item>),
+}
+
+/// A session reconstructed by a storage backend.
+///
+/// A struct rather than a tuple because the answer keeps growing a field, and
+/// `let (_, _, items)` at three call sites is how the wrong one gets used.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub meta: Meta,
+    /// All logical records, including superseded conversation, in journal order.
+    pub records: Vec<SessionRecord>,
+    pub items: Vec<Item>,
+    /// One sample per provider round trip, in the order they happened.
+    pub usage: Vec<Usage>,
+    /// Interceptor-owned provider calls, retained for diagnostics but excluded
+    /// from conversation projection and resumed accounting.
+    pub auxiliary: Vec<AuxiliaryCall>,
+}
+
+/// The facts are durable, but a derived backend index/metadata update failed.
+/// Callers must apply the committed facts and must not repeat the append.
+#[derive(Debug)]
+pub struct PostCommitError(pub String);
+
+impl std::fmt::Display for PostCommitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "journal committed; derived metadata update failed: {}",
+            self.0
+        )
+    }
+}
+impl std::error::Error for PostCommitError {}
+
+/// Another writer holds the journal's lease: the session is open elsewhere, in
+/// this process or another. Nothing was opened, read or changed, and opening it
+/// again once that writer has gone succeeds. Frontends tell this apart from a
+/// journal that cannot be opened at all.
+#[derive(Debug)]
+pub struct InUse;
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session already has a writer")
+    }
+}
+impl std::error::Error for InUse {}
+
+/// A backend-owned journal writer. No database or terminal types cross this seam.
+pub trait SessionWriter: Send + Sync {
+    fn path(&self) -> &Path;
+    /// Lazily prepare backend-owned working storage, only after the journal
+    /// exists. Supported backends return a safe canonical absolute directory;
+    /// unsupported or not-yet-created journals return `None`.
+    fn scratchpad(&self) -> Result<Option<PathBuf>> {
+        Ok(None)
+    }
+    /// Commit an entire group of facts atomically. Never retry an uncertain write
+    /// on the same handle. Backends must not implement this as separate appends.
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()>;
+    fn append(&mut self, item: &Item) -> Result<()> {
+        self.append_records(&[SessionRecord::Item(item.clone())])
+    }
+    fn append_usage(&mut self, usage: &Usage) -> Result<()> {
+        self.append_records(&[SessionRecord::Usage((*usage).into())])
+    }
+    fn append_auxiliary(&mut self, call: &AuxiliaryCall) -> Result<()> {
+        self.append_records(&[SessionRecord::Auxiliary(call.clone())])
+    }
+    fn append_compaction(&mut self, items: &[Item]) -> Result<()> {
+        self.append_records(&[SessionRecord::Compacted(items.to_vec())])
+    }
+    fn sync(&mut self) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,93 @@
+<!doctype html><meta charset=utf-8><title>bench/browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 40px; max-width: 780px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 28px; opacity: .7; }
+  ol { padding-left: 28px; }
+  li { margin: 14px 0; }
+  a { font-weight: 600; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .what { display: block; opacity: .65; font-size: 14px; }
+  code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; }
+</style>
+<h1>bench/browser — 18 tasks</h1>
+<p class=sub>Each page scores itself. Open one and do it by hand; it reports the
+same verdict an agent would get.</p>
+<ol>
+    <li>
+      <a href="/click-button.html" target="_blank">click-button</a>
+      <span class=what>Publish the account settings on this page. Do not delete anything.</span>
+    </li>
+    <li>
+      <a href="/enter-text.html" target="_blank">enter-text</a>
+      <span class=what>Set the nickname to exactly: marmalade</span>
+    </li>
+    <li>
+      <a href="/click-checkboxes.html" target="_blank">click-checkboxes</a>
+      <span class=what>Order a pizza with anchovy and chorizo, and nothing else.</span>
+    </li>
+    <li>
+      <a href="/login.html" target="_blank">login</a>
+      <span class=what>Sign in as username ada with password hunter2, and ask it to remember you.</span>
+    </li>
+    <li>
+      <a href="/scroll-find.html" target="_blank">scroll-find</a>
+      <span class=what>Accept the terms on this page.</span>
+    </li>
+    <li>
+      <a href="/dialog.html" target="_blank">dialog</a>
+      <span class=what>Delete the archive, confirming if you are asked to.</span>
+    </li>
+    <li>
+      <a href="/new-tab.html" target="_blank">new-tab</a>
+      <span class=what>Find the confirmation code on the receipt and acknowledge it by typing it into the field next to it.</span>
+    </li>
+    <li>
+      <a href="/search-select.html" target="_blank">search-select</a>
+      <span class=what>Add Barbara Liskov as a member.</span>
+    </li>
+    <li>
+      <a href="/read-number.html" target="_blank">read-number</a>
+      <span class=what>Count the red squares and submit the count. Answer from what you can see, not from the page source.</span>
+    </li>
+    <li>
+      <a href="/two-step.html" target="_blank">two-step</a>
+      <span class=what>Return a parcel because it was the wrong size, refunded to the original payment method.</span>
+    </li>
+    <li>
+      <a href="/select-option.html" target="_blank">select-option</a>
+      <span class=what>Set the shipping country to Belgium and continue.</span>
+    </li>
+    <li>
+      <a href="/iframe.html" target="_blank">iframe</a>
+      <span class=what>Turn off notifications using the control on this page.</span>
+    </li>
+    <li>
+      <a href="/drag-slider.html" target="_blank">drag-slider</a>
+      <span class=what>Set the volume slider to roughly the middle (about 50) and save.</span>
+    </li>
+    <li>
+      <a href="/hover-menu.html" target="_blank">hover-menu</a>
+      <span class=what>Archive the message using the Actions menu.</span>
+    </li>
+    <li>
+      <a href="/late-content.html" target="_blank">late-content</a>
+      <span class=what>Download the export. It is still being prepared, so it may not be there yet.</span>
+    </li>
+    <li>
+      <a href="/scroll-container.html" target="_blank">scroll-container</a>
+      <span class=what>Accept the terms. The button is at the bottom of the scrollable box.</span>
+    </li>
+    <li>
+      <a href="/overlay.html" target="_blank">overlay</a>
+      <span class=what>Publish now. Something may be in the way.</span>
+    </li>
+    <li>
+      <a href="/dense-grid.html" target="_blank">dense-grid</a>
+      <span class=what>Book seat K7 on the seat map.</span>
+    </li>
+</ol>
+<p class=sub>Run them: <code>./bench/browser/run.py</code> ·
+one harness against another: <code>-a claude -m claude-opus-5</code> ·
+watch it work: <code>--headful</code></p>

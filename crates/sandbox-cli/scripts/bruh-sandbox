@@ -1,0 +1,4 @@
+#!/bin/sh
+# Temporary compatibility for frozen remote_command values and old SSH hosts.
+# User commands belong under `bruh sandbox`; forward argv, signals and exit code.
+exec "$(dirname "$0")/bruh" sandbox "$@"

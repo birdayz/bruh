@@ -1,0 +1,51 @@
+isAnyArrayBuffer isArgumentsObject isArrayBuffer isArrayBufferView isAsyncFunction isBigInt64Array isBigIntObject isBigUint64Array isBooleanObject isBoxedPrimitive isCryptoKey isDataView isDate isExternal isFloat16Array isFloat32Array isFloat64Array isGeneratorFunction isGeneratorObject isInt16Array isInt32Array isInt8Array isKeyObject isMap isMapIterator isModuleNamespaceObject isNativeError isNumberObject isPromise isProxy isRegExp isSet isSetIterator isSharedArrayBuffer isStringObject isSymbolObject isTypedArray isUint16Array isUint32Array isUint8Array isUint8ClampedArray isWeakMap isWeakSet
+object: 
+array: 
+map: isMap
+set: isSet
+mapIterator: isMapIterator
+setIterator: isSetIterator
+weakMap: isWeakMap
+weakSet: isWeakSet
+promise: isPromise
+proxy: isProxy
+proxyOfMap: isProxy
+error: isNativeError
+typeError: isNativeError
+errorSubclass: isNativeError
+fakeError: 
+date: isDate
+fakeDate: 
+regexp: isRegExp
+fakeRegexp: 
+mapSubclass: isMap
+fakeMap: 
+fakePromise: 
+thenable: 
+taggedMap: 
+numberObject: isBoxedPrimitive isNumberObject
+stringObject: isBoxedPrimitive isStringObject
+booleanObject: isBooleanObject isBoxedPrimitive
+symbolObject: isBoxedPrimitive isSymbolObject
+bigintObject: isBigIntObject isBoxedPrimitive
+arrayBuffer: isAnyArrayBuffer isArrayBuffer
+sharedArrayBuffer: isAnyArrayBuffer isSharedArrayBuffer
+uint8Array: isArrayBufferView isTypedArray isUint8Array
+float64Array: isArrayBufferView isFloat64Array isTypedArray
+dataView: isArrayBufferView isDataView
+arguments: isArgumentsObject
+strictArguments: isArgumentsObject
+function: 
+arrow: 
+asyncFunction: isAsyncFunction
+asyncMethod: isAsyncFunction
+boundAsync: 
+generatorFunction: isGeneratorFunction
+asyncGeneratorFunction: isAsyncFunction isGeneratorFunction
+generator: isGeneratorObject
+asyncGenerator: isGeneratorObject
+class: 
+null: 
+number: 
+string: 
+[exit 0]

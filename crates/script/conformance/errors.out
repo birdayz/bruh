@@ -1,0 +1,60 @@
+Error: after
+Named: custom
+TypeError
+RangeError: range Error "Error"
+get=fn,set=fn,enumerable=false,configurable=true undefined
+value=10,writable=true,enumerable=true,configurable=true value=fn,writable=true,enumerable=false,configurable=true function
+stack,message stack,message,cause
+true "" undefined
+42 Error: proto
+inner,outer
+make
+inner at Array.map (<anonymous>)
+at new Thing
+Error: r
+3 deep,deep,deep
+"Error: none"
+undefined get=fn,set=fn,enumerable=false,configurable=true
+true undefined
+undefined
+Captured: here callsCapture
+"Error"
+TypeError: invalid_argument
+TypeError: Cannot define property stack, object is not extensible
+0 prepared lazy true 1 prepared lazy true 1
+constructor,getColumnNumber,getEnclosingColumnNumber,getEnclosingLineNumber,getEvalOrigin,getFileName,getFunction,getFunctionName,getLineNumber,getMethodName,getPosition,getPromiseIndex,getScriptHash,getScriptNameOrSourceURL,getThis,getTypeName,isAsync,isConstructor,isEval,isNative,isPromiseAll,isToplevel,toString
+site null null false true false false false false null undefined undefined undefined number number [object Object] site
+map Array map null null false false Array.map (<anonymous>)
+eval undefined true eval
+true Thing false new Thing
+Error: recursive
+in prepare
+Error: restored true
+TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1)
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1) true
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1) code
+TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('x')
+TypeError [ERR_INVALID_ARG_TYPE]: The "size" argument must be of type number. Received type string ('x') true
+TypeError [ERR_INVALID_ARG_TYPE]: The "size" argument must be of type number. Received type string ('x') code
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: nope true
+TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: nope code
+Error undefined unhandled
+Error: unhandled true
+Error: unhandled 
+Error ERR_UNHANDLED_ERROR Unhandled error. ('text')
+Error [ERR_UNHANDLED_ERROR]: Unhandled error. ('text') true
+Error [ERR_UNHANDLED_ERROR]: Unhandled error. ('text') code,context
+RangeError ERR_OUT_OF_RANGE The value of "setMaxListeners" is out of range. It must be >= 0. Received -1
+RangeError [ERR_OUT_OF_RANGE]: The value of "setMaxListeners" is out of range. It must be >= 0. Received -1 true
+RangeError [ERR_OUT_OF_RANGE]: The value of "setMaxListeners" is out of range. It must be >= 0. Received -1 code
+TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received type number (1)
+TypeError [ERR_INVALID_ARG_TYPE]: The "listener" argument must be of type function. Received type number (1) true
+TypeError [ERR_INVALID_ARG_TYPE]: The "listener" argument must be of type function. Received type number (1) code
+TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Object
+TypeError [ERR_INVALID_ARG_TYPE]: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Object true
+TypeError [ERR_INVALID_ARG_TYPE]: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Object code
+join code,message,stack
+AggregateError: many 2 stack,message,errors
+why false Error: outer
+[exit 0]

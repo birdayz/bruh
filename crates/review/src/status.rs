@@ -1,0 +1,649 @@
+//! The live checklist: while a run works, the PR's summary comment (RFC 0023) shows its
+//! progress, drawn from the run directory's state. Whoever drives the review updates it
+//! after each step; the first update sets the `bruh/review` commit status to `pending`, and
+//! [`post`](crate::post) replaces the checklist with the outcome.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::github::{
+    GitHub, env_repository, fenced_text, github, markdown_details, neutralize, repo_for,
+};
+use crate::gofmt;
+use crate::lens::{Config, load_config, load_lenses};
+use crate::model::{Report, Run, SEVERITY_NAMES, short};
+use crate::outcome::load_outcome;
+use crate::pr::{
+    Hold, SUMMARY_MARKER, await_summary, history, history_section, live_marker, put_summary,
+    set_status,
+};
+use crate::report::{assign_run_reviewers, lens_base};
+use crate::spend::{Spend, Usage};
+use crate::validate::validate_lens_result;
+use crate::{Error, Result, Tooling, read_json, write_json};
+
+/// Go's zero time, which a status.json without a start time reads as.
+const ZERO_TIME: &str = "0001-01-01T00:00:00Z";
+
+/// `status.json`: the summary the run holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct StatusFile {
+    pub comment_id: i64,
+    pub url: String,
+    pub repo: String,
+    /// RFC 3339 with nanoseconds, as Go writes a time. Missing or null reads as Go's zero
+    /// time; anything else that is not a time makes the whole file unreadable, as in Go.
+    pub started: Option<String>,
+    /// The `pending` commit status is set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+    /// The run posted (or failed): the summary shows its outcome, not the checklist.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
+/// Which run's checklist to show in the summary.
+#[derive(Clone, Debug, Default)]
+pub struct StatusOptions {
+    pub run_dir: PathBuf,
+    /// owner/name; else the run's, CI's (`GITHUB_REPOSITORY`) or the origin remote's.
+    pub repo: Option<String>,
+    /// The repository whose origin remote names it; the current directory's when `None`.
+    pub repo_root: Option<PathBuf>,
+    /// Who runs each reviewer, recorded in run.json first: reviewer or agent name, or all,
+    /// to `<provider/model effort>`.
+    pub reviewers: BTreeMap<String, String>,
+    /// GitHub's address and token; [`GitHub::from_env`] when `None`.
+    pub github: Option<GitHub>,
+    /// GitLab's address and token; [`crate::GitLab::resolve`] when `None`.
+    pub gitlab: Option<crate::GitLab>,
+    /// The review's token accounting so far.
+    pub usage: Option<Usage>,
+    /// How long another run's summary holds this one off.
+    pub hold: Hold,
+}
+
+/// One lens's reviewers, including explicitly requested replicas.
+struct LensProgress {
+    name: String,
+    reviewers: Vec<String>,
+    files: usize,
+    done: usize,
+    failed: usize,
+    total: usize,
+    problems: Vec<String>,
+    rules: Vec<String>,
+    /// rule -> severity -> open findings
+    counts: HashMap<String, HashMap<String, i64>>,
+    refuted: HashMap<String, i64>,
+}
+
+fn severity_counts(m: Option<&HashMap<String, i64>>) -> String {
+    let mut parts = Vec::new();
+    for name in SEVERITY_NAMES.iter().rev() {
+        if let Some(&n) = m.and_then(|m| m.get(*name)).filter(|&&n| n > 0) {
+            parts.push(format!("{n} {name}"));
+        }
+    }
+    parts.join(", ")
+}
+
+fn lens_progress_of(dir: &Path, run: &Run, rep: Option<&Report>) -> Vec<LensProgress> {
+    let mut order: Vec<LensProgress> = Vec::new();
+    for a in &run.reviewers {
+        let i = match order.iter().position(|p| p.name == a.lens) {
+            Some(i) => i,
+            None => {
+                order.push(LensProgress {
+                    name: a.lens.clone(),
+                    reviewers: Vec::new(),
+                    files: 0,
+                    done: 0,
+                    failed: 0,
+                    total: 0,
+                    problems: Vec::new(),
+                    rules: a.rules.clone(),
+                    counts: HashMap::new(),
+                    refuted: HashMap::new(),
+                });
+                order.len() - 1
+            }
+        };
+        let p = &mut order[i];
+        p.total += 1;
+        p.files += a.scope.len();
+        if !a.reviewer.is_empty() && !p.reviewers.contains(&a.reviewer) {
+            p.reviewers.push(a.reviewer.clone());
+        }
+        let completed = match load_outcome(dir, &a.name) {
+            Ok(Some(outcome)) if outcome.agent != a.agent || !outcome.valid => {
+                p.failed += 1;
+                let why = if outcome.agent != a.agent {
+                    format!(
+                        "execution outcome belongs to {}, not {}",
+                        outcome.agent, a.agent
+                    )
+                } else {
+                    outcome.failure()
+                };
+                p.problems.push(format!("{}: {why}", a.name));
+                continue;
+            }
+            Ok(outcome) => outcome.is_some(),
+            Err(error) => {
+                p.failed += 1;
+                p.problems
+                    .push(format!("{}: invalid execution outcome: {error}", a.name));
+                continue;
+            }
+        };
+        let Ok(data) = std::fs::read(gofmt::join_path(dir, &a.result)) else {
+            if completed {
+                p.failed += 1;
+                p.problems
+                    .push(format!("{}: result file missing after completion", a.name));
+            }
+            continue;
+        };
+        let Ok(res) = validate_lens_result(&data, run, a) else {
+            if completed {
+                p.failed += 1;
+            }
+            p.problems.push(format!(
+                "{}: {}",
+                a.name,
+                if completed {
+                    "invalid result after completion"
+                } else {
+                    "result being corrected"
+                }
+            ));
+            continue;
+        };
+        p.done += 1;
+        if rep.is_none() {
+            for f in res.findings {
+                *p.counts
+                    .entry(f.rule)
+                    .or_default()
+                    .entry(f.severity.to_lowercase())
+                    .or_default() += 1;
+            }
+        }
+    }
+    if let Some(rep) = rep {
+        for l in &rep.lenses {
+            if let Some(p) = order.iter_mut().find(|p| p.name == lens_base(&l.name))
+                && !l.error.is_empty()
+            {
+                let problem = format!("{}: {}", l.name, l.error);
+                if !p.problems.contains(&problem) {
+                    p.problems.push(problem);
+                }
+            }
+        }
+        for f in &rep.findings {
+            for lens in &f.lenses {
+                let Some(p) = order.iter_mut().find(|p| &p.name == lens) else {
+                    continue;
+                };
+                if f.open() {
+                    *p.counts
+                        .entry(f.rule.clone())
+                        .or_default()
+                        .entry(f.severity.clone())
+                        .or_default() += 1;
+                } else if f.status == "refuted" {
+                    *p.refuted.entry(f.rule.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    order
+}
+
+fn check(done: bool) -> &'static str {
+    if done { "- [x] " } else { "- [ ] " }
+}
+
+/// The summary while the run works: its checklist from the run directory as it is now, the
+/// history, and the run's hold. `step` names what it is doing when it is past the verdict.
+pub(crate) fn live_body(
+    dir: &Path,
+    run: &Run,
+    usage: Option<Usage>,
+    history: &[String],
+    step: &str,
+) -> String {
+    let st: StatusFile = read_json(&dir.join("status.json")).unwrap_or_default();
+    let mut b = render_status(dir, run, &st, usage, step);
+    b += &history_section(history);
+    b += &live_marker(&run.id);
+    b += "\n";
+    b += SUMMARY_MARKER;
+    neutralize(&b)
+}
+
+/// The checklist, drawn from the run directory as it is now.
+fn render_status(
+    dir: &Path,
+    run: &Run,
+    st: &StatusFile,
+    usage: Option<Usage>,
+    step: &str,
+) -> String {
+    let rep: Option<Report> = read_json(&dir.join("report.json")).ok();
+    let lenses = lens_progress_of(dir, run, rep.as_ref());
+    let reviewers_done: usize = lenses.iter().map(|l| l.done).sum();
+    let reviewers_failed: usize = lenses.iter().map(|l| l.failed).sum();
+    let reviewers_total: usize = lenses.iter().map(|l| l.total).sum();
+    let verified = rep.as_ref().is_some_and(|r| r.verified);
+    let posting = !step.is_empty();
+    let started = st
+        .started
+        .as_deref()
+        .and_then(gofmt::parse_rfc3339)
+        .unwrap_or(0);
+
+    let mut b = String::new();
+    match &rep {
+        Some(r) if verified || !r.verifier_error.is_empty() => {
+            b += &format!("### bruh code review: {}\n\n", r.verdict)
+        }
+        Some(_) => b += "### bruh code review: verifying\n\n",
+        None => b += "### bruh code review: reviewing\n\n",
+    }
+    b += &format!(
+        "`{}` · {} files, {} changed lines · blocks at {} and above · started {}",
+        short(&run.target.head),
+        run.changed.len() as i64 - run.ignored.len() as i64,
+        run.diff_lines,
+        run.blocking,
+        gofmt::hh_mm_utc(started)
+    );
+    b += &format!(" · updated {}", gofmt::hh_mm_utc(gofmt::now().0));
+    b += "\n\n";
+    match &rep {
+        Some(r) if verified => {
+            if let Some(spend) = &r.spend {
+                b += &format!("Spend: {spend}\n\n");
+            }
+        }
+        _ => b += &format!("Spend so far: {}\n\n", Spend::measure(run, usage)),
+    }
+    b += &format!(
+        "{}Plan: {} lenses, {reviewers_total} reviewers\n",
+        check(true),
+        lenses.len()
+    );
+    b += &format!(
+        "{}Review: {reviewers_done} of {reviewers_total} reviewers done{}\n",
+        check(reviewers_done == reviewers_total),
+        if reviewers_failed == 0 {
+            String::new()
+        } else {
+            format!("; {reviewers_failed} failed")
+        }
+    );
+    match &rep {
+        Some(r) if !r.verifier_error.is_empty() => {
+            b += &format!("{}Verify: **failed** (details below)\n", check(false));
+        }
+        Some(r) if verified => {
+            let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
+            b += &format!(
+                "{}Verify: {} confirmed, {} refuted, {} duplicates\n",
+                check(true),
+                count("confirmed"),
+                count("refuted"),
+                count("duplicate")
+            );
+        }
+        Some(r) => {
+            b += &format!(
+                "{}Verify: checking {} findings against the code\n",
+                check(false),
+                r.findings.len()
+            )
+        }
+        None => b += &format!("{}Verify findings against the code\n", check(false)),
+    }
+    match &rep {
+        Some(r) if verified => b += &format!("{}Verdict: **{}**\n", check(true), r.verdict),
+        _ => b += &format!("{}Verdict\n", check(false)),
+    }
+    if posting {
+        b += &format!("{}Post: {step}\n\n", check(false));
+    } else {
+        b += &format!("{}Post the review\n\n", check(false));
+    }
+
+    for l in &lenses {
+        let state = if l.done == l.total && l.problems.is_empty() {
+            let mut all: HashMap<String, i64> = HashMap::new();
+            for c in l.counts.values() {
+                for (s, k) in c {
+                    *all.entry(s.clone()).or_default() += k;
+                }
+            }
+            if all.values().sum::<i64>() == 0 {
+                "no findings".to_string()
+            } else {
+                severity_counts(Some(&all))
+            }
+        } else if !l.problems.is_empty() {
+            format!("{} reviewer issues", l.problems.len())
+        } else if l.done > 0 {
+            format!("reviewing, {} of {} reviewers done", l.done, l.total)
+        } else {
+            "reviewing".to_string()
+        };
+        let mut who = l.reviewers.join(", ");
+        if !who.is_empty() {
+            who = format!(" · {who}");
+        }
+        let summary = format!("{}{who} · {} files · {state}", l.name, l.files);
+        let mut notes = String::new();
+        let mut rules = l.rules.clone();
+        rules.sort();
+        let titles = run.rule_titles.as_ref();
+        for id in &rules {
+            let mut line = format!("{}`{id}`", check(l.done == l.total));
+            if let Some(t) = titles.and_then(|t| t.get(id)).filter(|t| !t.is_empty()) {
+                line += &format!(" {t}");
+            }
+            let c = severity_counts(l.counts.get(id));
+            if !c.is_empty() {
+                line += &format!(": **{c}**");
+            }
+            if let Some(&n) = l.refuted.get(id).filter(|&&n| n > 0) {
+                line += &format!(" ({n} refuted)");
+            }
+            notes += &line;
+            notes += "\n";
+        }
+        if !l.problems.is_empty() {
+            notes += "\n";
+            notes += &fenced_text(&l.problems.join("\n\n"));
+        }
+        b += &markdown_details(&summary, notes.trim_end_matches('\n'));
+        b += "\n\n";
+    }
+    if let Some(rep) = &rep
+        && !rep.verifier_error.is_empty()
+    {
+        b += &markdown_details("Failed verifier", &fenced_text(&rep.verifier_error));
+        b += "\n\n";
+    }
+    b
+}
+
+/// Serializes status updates of one run: concurrent edits must not let an older rendering
+/// overwrite a newer one.
+pub(crate) async fn lock(dir: &Path) -> Result<Lock> {
+    let lock = dir.join(".status.lock");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o644);
+        if o.open(&lock).is_ok() {
+            return Ok(Lock(lock));
+        }
+        let stale = std::fs::metadata(&lock)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(120)));
+        if stale {
+            let _ = std::fs::remove_file(&lock); // a crashed holder
+            continue;
+        }
+        if Instant::now() > deadline {
+            return Err(Error::from(format!(
+                "timed out waiting for {}",
+                lock.display()
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Shows the run's checklist in the PR's summary comment, creating the summary when there is
+/// none, and returns its URL; `status: <url>` goes to `out`. While another run's live
+/// checklist holds the summary it waits (see [`Hold`]). A finished run's summary is left
+/// as it is.
+pub async fn status(opts: &StatusOptions, out: &mut String) -> Result<String> {
+    // Waiting for another run happens before the run's own lock, which a long wait would
+    // otherwise make look abandoned.
+    let run: Run = read_json(&opts.run_dir.join("run.json"))?;
+    if run.target.kind == "pr" {
+        if is_gitlab_status(opts, &run) {
+            let (g, project) = gitlab_client_for(opts, &run)?;
+            let mr_info = crate::gitlab::get_mr(&g, &project, run.target.pr)
+                .await
+                .unwrap_or_default();
+            crate::pr::await_summary_gitlab(
+                &g,
+                &project,
+                run.target.pr,
+                &mr_info.web_url,
+                &run.id,
+                opts.hold,
+                out,
+            )
+            .await?;
+        } else {
+            let (g, repo) = client_for(opts, &run)?;
+            await_summary(&g, &repo, run.target.pr, &run.id, opts.hold, out).await?;
+        }
+    }
+    let _lock = lock(&opts.run_dir).await?;
+    update(opts, out).await
+}
+
+fn is_gitlab_status(o: &StatusOptions, run: &Run) -> bool {
+    o.gitlab.is_some()
+        || (o.github.is_none()
+            && crate::gitlab::is_gitlab_repo_or_remote(
+                o.repo.as_deref().or(Some(run.target.repo.as_str())),
+                o.repo_root.as_deref(),
+            ))
+}
+
+fn gitlab_client_for(
+    o: &StatusOptions,
+    run: &Run,
+) -> Result<(crate::gitlab::GitLabClient, String)> {
+    let loc = crate::gitlab::locator_for(
+        o.repo.as_deref(),
+        Some(run.target.repo.as_str()),
+        o.gitlab.as_ref(),
+        o.repo_root.as_deref(),
+    )?;
+    let g = crate::gitlab::gitlab_client(o.gitlab.as_ref(), &loc)?;
+    Ok((g, loc.project))
+}
+
+fn client_for(o: &StatusOptions, run: &Run) -> Result<(crate::github::Client, String)> {
+    let rep = Report {
+        target: run.target.clone(),
+        ..Report::default()
+    };
+    let repo = repo_for(
+        o.repo.as_deref(),
+        &rep,
+        env_repository(o.github.as_ref()).as_deref(),
+        o.repo_root.as_deref(),
+    )?;
+    Ok((github(o.github.as_ref())?, repo))
+}
+
+/// The held lock, released however its holder ends: returned, cancelled or panicked.
+pub(crate) struct Lock(PathBuf);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn update(o: &StatusOptions, out: &mut String) -> Result<String> {
+    let dir = &o.run_dir;
+    let mut run: Run = read_json(&dir.join("run.json"))?;
+    if run.target.kind != "pr" {
+        return Err(Error::from(format!(
+            "a PR summary needs a PR; this run reviews {}",
+            run.target.describe()
+        )));
+    }
+    if !o.reviewers.is_empty() {
+        assign_run_reviewers(&mut run, &o.reviewers)?;
+        write_json(&dir.join("run.json"), &run)?;
+    }
+    if run.rule_titles.as_ref().is_none_or(BTreeMap::is_empty) {
+        fill_rule_titles(&mut run);
+    }
+    let path = dir.join("status.json");
+    let (now_secs, now_nanos) = gofmt::now();
+    let fresh = || StatusFile {
+        started: Some(gofmt::rfc3339_nano(now_secs, now_nanos)),
+        ..StatusFile::default()
+    };
+    let mut st = match read_json::<StatusFile>(&path) {
+        Ok(mut st) if st.started.is_none() => {
+            st.started = Some(ZERO_TIME.to_string());
+            st
+        }
+        Ok(st)
+            if st
+                .started
+                .as_deref()
+                .and_then(gofmt::parse_rfc3339)
+                .is_some() =>
+        {
+            st
+        }
+        _ => fresh(),
+    };
+    if st.done {
+        *out += &format!("status: {}\n", st.url);
+        return Ok(st.url);
+    }
+    if is_gitlab_status(o, &run) {
+        let (g, project) = gitlab_client_for(o, &run)?;
+        st.repo = project.clone();
+        let pr = run.target.pr;
+        let mr_info = crate::gitlab::get_mr(&g, &project, pr).await?;
+        let comments = crate::pr::await_summary_gitlab(
+            &g,
+            &project,
+            pr,
+            &mr_info.web_url,
+            &run.id,
+            o.hold,
+            out,
+        )
+        .await?;
+        let summary = comments
+            .iter()
+            .filter(|c| crate::pr::is_summary(&c.body))
+            .min_by_key(|c| c.id);
+        let lines = summary.map(|c| history(&c.body)).unwrap_or_default();
+        write_json(&path, &st)?;
+        let body = live_body(dir, &run, o.usage, &lines, "");
+        let comment = crate::gitlab::put_mr_summary(
+            &g,
+            &project,
+            pr,
+            summary.map_or(0, |c| c.id),
+            &body,
+            &mr_info.web_url,
+        )
+        .await?;
+        st.comment_id = comment.id;
+        st.url = comment.html_url;
+        if !st.pending {
+            crate::gitlab::set_mr_status(
+                &g,
+                &project,
+                &run.target.head,
+                "pending",
+                "reviewing",
+                &st.url,
+            )
+            .await?;
+            st.pending = true;
+        }
+        write_json(&path, &st)?;
+        *out += &format!("status: {}\n", st.url);
+        return Ok(st.url);
+    }
+    let (g, repo) = client_for(o, &run)?;
+    st.repo = repo.clone();
+    let pr = run.target.pr;
+    let comments = await_summary(&g, &repo, pr, &run.id, o.hold, out).await?;
+    let summary = comments
+        .iter()
+        .filter(|c| crate::pr::is_summary(&c.body))
+        .min_by_key(|c| c.id);
+    let lines = summary.map(|c| history(&c.body)).unwrap_or_default();
+    write_json(&path, &st)?; // the start time the checklist shows
+    let body = live_body(dir, &run, o.usage, &lines, "");
+    let comment = put_summary(&g, &repo, pr, summary.map_or(0, |c| c.id), &body).await?;
+    st.comment_id = comment.id;
+    st.url = comment.html_url;
+    if !st.pending {
+        set_status(&g, &repo, &run.target.head, "pending", "reviewing", &st.url).await?;
+        st.pending = true;
+    }
+    write_json(&path, &st)?;
+    *out += &format!("status: {}\n", st.url);
+    Ok(st.url)
+}
+
+/// For run directories made before run.json recorded rule titles.
+fn fill_rule_titles(run: &mut Run) {
+    let root = Path::new(&run.repo_root);
+    let cfg = load_config(root).unwrap_or_else(|_| Config::default());
+    let tooling = Tooling {
+        skill_dir: PathBuf::new(),
+        launcher: String::new(),
+    };
+    let mut titles = BTreeMap::new();
+    if let Ok((core, repo)) = load_lenses(&tooling, root, &cfg) {
+        for l in core.iter().chain(&repo) {
+            for r in &l.rules {
+                titles.insert(r.id.clone(), r.title.clone());
+            }
+        }
+    }
+    run.rule_titles = Some(titles);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The lock goes however its holder ends, a cancelled update included.
+    #[tokio::test]
+    async fn lock_is_released_when_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock(dir.path()).await.unwrap();
+        assert!(dir.path().join(".status.lock").exists());
+        drop(held);
+        assert!(!dir.path().join(".status.lock").exists());
+        let cancelled = tokio::time::timeout(Duration::from_millis(1), async {
+            let _held = lock(dir.path()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        assert!(cancelled.await.is_err());
+        assert!(
+            !dir.path().join(".status.lock").exists(),
+            "a cancelled holder left its lock"
+        );
+    }
+}

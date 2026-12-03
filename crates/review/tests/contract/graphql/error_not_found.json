@@ -1,0 +1,39 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "threads_query",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    reviewThreads(first: 100, after: $after) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id databaseId body url pullRequestReview { body } } } }\n    } } } }",
+    "variables": {
+      "owner": "octo-org",
+      "name": "example",
+      "pr": 999999999
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "repository": {
+        "pullRequest": null
+      }
+    },
+    "errors": [
+      {
+        "type": "NOT_FOUND",
+        "path": [
+          "repository",
+          "pullRequest"
+        ],
+        "locations": [
+          {
+            "line": 2,
+            "column": 44
+          }
+        ],
+        "message": "Could not resolve to a PullRequest with the number of 999999999."
+      }
+    ]
+  }
+}

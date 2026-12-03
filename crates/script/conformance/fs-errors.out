@@ -1,0 +1,60 @@
+readFile missing Error | ENOENT | -2 | open | <root>/missing |  | ENOENT: no such file or directory, open '<root>/missing'
+readFile utf8 missing Error | ENOENT | -2 | open | <root>/missing |  | ENOENT: no such file or directory, open '<root>/missing'
+readFile dir Error | EISDIR | -21 | read |  |  | EISDIR: illegal operation on a directory, read
+readFile dir utf8 Error | EISDIR | -21 | read |  |  | EISDIR: illegal operation on a directory, read
+open missing Error | ENOENT | -2 | open | <root>/missing/x |  | ENOENT: no such file or directory, open '<root>/missing/x'
+open notdir Error | ENOTDIR | -20 | open | <root>/file/x |  | ENOTDIR: not a directory, open '<root>/file/x'
+open excl Error | EEXIST | -17 | open | <root>/file |  | EEXIST: file already exists, open '<root>/file'
+mkdir exists Error | EEXIST | -17 | mkdir | <root>/dir |  | EEXIST: file already exists, mkdir '<root>/dir'
+mkdir -p over file Error | EEXIST | -17 | mkdir | <root>/file |  | EEXIST: file already exists, mkdir '<root>/file'
+mkdir -p under file Error | ENOTDIR | -20 | mkdir | <root>/file/sub |  | ENOTDIR: not a directory, mkdir '<root>/file/sub'
+rmdir notempty Error | ENOTEMPTY | -39 | rmdir | <root>/dir |  | ENOTEMPTY: directory not empty, rmdir '<root>/dir'
+rmdir file Error | ENOTDIR | -20 | rmdir | <root>/file |  | ENOTDIR: not a directory, rmdir '<root>/file'
+unlink dir Error | EISDIR | -21 | unlink | <root>/dir |  | EISDIR: illegal operation on a directory, unlink '<root>/dir'
+unlink missing Error | ENOENT | -2 | unlink | <root>/missing |  | ENOENT: no such file or directory, unlink '<root>/missing'
+readdir file Error | ENOTDIR | -20 | scandir | <root>/file |  | ENOTDIR: not a directory, scandir '<root>/file'
+readdir missing Error | ENOENT | -2 | scandir | <root>/missing |  | ENOENT: no such file or directory, scandir '<root>/missing'
+rename missing Error | ENOENT | -2 | rename | <root>/missing | <root>/other | ENOENT: no such file or directory, rename '<root>/missing' -> '<root>/other'
+rename dir over file Error | ENOTDIR | -20 | rename | <root>/dir | <root>/file | ENOTDIR: not a directory, rename '<root>/dir' -> '<root>/file'
+link exists Error | EEXIST | -17 | link | <root>/file | <root>/dir/inner | EEXIST: file already exists, link '<root>/file' -> '<root>/dir/inner'
+symlink exists Error | EEXIST | -17 | symlink | file | <root>/dir | EEXIST: file already exists, symlink 'file' -> '<root>/dir'
+copyFile missing Error | ENOENT | -2 | copyfile | <root>/missing | <root>/copy | ENOENT: no such file or directory, copyfile '<root>/missing' -> '<root>/copy'
+copyFile excl Error | EEXIST | -17 | copyfile | <root>/file | <root>/dir/inner | EEXIST: file already exists, copyfile '<root>/file' -> '<root>/dir/inner'
+readlink not link Error | EINVAL | -22 | readlink | <root>/file |  | EINVAL: invalid argument, readlink '<root>/file'
+realpath missing Error | ENOENT | -2 | lstat | <root>/missing |  | ENOENT: no such file or directory, lstat '<root>/missing'
+realpath native missing Error | ENOENT | -2 | realpath | <root>/missing |  | ENOENT: no such file or directory, realpath '<root>/missing'
+stat missing Error | ENOENT | -2 | stat | <root>/missing |  | ENOENT: no such file or directory, stat '<root>/missing'
+lstat missing Error | ENOENT | -2 | lstat | <root>/missing |  | ENOENT: no such file or directory, lstat '<root>/missing'
+access missing Error | ENOENT | -2 | access | <root>/missing |  | ENOENT: no such file or directory, access '<root>/missing'
+chmod missing Error | ENOENT | -2 | chmod | <root>/missing |  | ENOENT: no such file or directory, chmod '<root>/missing'
+utimes missing Error | ENOENT | -2 | utime | <root>/missing |  | ENOENT: no such file or directory, utime '<root>/missing'
+truncate dir Error | EISDIR | -21 | open | <root>/dir |  | EISDIR: illegal operation on a directory, open '<root>/dir'
+mkdtemp missing Error | ENOENT | -2 | mkdtemp | <root>/missing/x-XXXXXX |  | ENOENT: no such file or directory, mkdtemp '<root>/missing/x-XXXXXX'
+rm dir SystemError | ERR_FS_EISDIR | 21 | rm | <root>/dir |  | Path is a directory: rm returned EISDIR (is a directory) <root>/dir
+rm missing Error | ENOENT | -2 | lstat | <root>/missing |  | ENOENT: no such file or directory, lstat '<root>/missing'
+rm missing force ok
+opendir file Error | ENOTDIR | -20 | opendir |  |  | ENOTDIR: not a directory, opendir
+close bad fd Error | EBADF | -9 | close |  |  | EBADF: bad file descriptor, close
+fstat bad fd Error | EBADF | -9 | fstat |  |  | EBADF: bad file descriptor, fstat
+read bad fd Error | EBADF | -9 | read |  |  | EBADF: bad file descriptor, read
+write bad fd Error | EBADF | -9 | write |  |  | EBADF: bad file descriptor, write
+write readonly fd Error | EBADF | -9 | write |  |  | EBADF: bad file descriptor, write
+read dir fd Error | EISDIR | -21 | read |  |  | EISDIR: illegal operation on a directory, read
+null byte TypeError | ERR_INVALID_ARG_VALUE |  |  |  |  | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received '<root>/a\x00b'
+bad type TypeError | ERR_INVALID_ARG_TYPE |  |  |  |  | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (42.5)
+bad flag TypeError | ERR_INVALID_ARG_VALUE |  |  |  |  | The argument 'flags' is invalid. Received 'bogus'
+cb open missing Error | ENOENT | -2 | open | <root>/missing |  | ENOENT: no such file or directory, open '<root>/missing'
+cb readFile dir Error | EISDIR | -21 | read | <root>/dir |  | EISDIR: illegal operation on a directory, read '<root>/dir'
+cb mkdir exists Error | EEXIST | -17 | mkdir | <root>/dir |  | EEXIST: file already exists, mkdir '<root>/dir'
+cb rename missing Error | ENOENT | -2 | rename | <root>/missing | <root>/x | ENOENT: no such file or directory, rename '<root>/missing' -> '<root>/x'
+cb readdir file Error | ENOTDIR | -20 | scandir | <root>/file |  | ENOTDIR: not a directory, scandir '<root>/file'
+cb close bad Error | EBADF | -9 | close |  |  | EBADF: bad file descriptor, close
+promise readFile missing Error | ENOENT | -2 | open | <root>/missing |  | ENOENT: no such file or directory, open '<root>/missing'
+promise writeFile into missing dir Error | ENOENT | -2 | open | <root>/missing/f |  | ENOENT: no such file or directory, open '<root>/missing/f'
+promise open missing Error | ENOENT | -2 | open | <root>/missing |  | ENOENT: no such file or directory, open '<root>/missing'
+promise stat missing Error | ENOENT | -2 | stat | <root>/missing |  | ENOENT: no such file or directory, stat '<root>/missing'
+promise rmdir file Error | ENOTDIR | -20 | rmdir | <root>/file |  | ENOTDIR: not a directory, rmdir '<root>/file'
+promise rm dir SystemError | ERR_FS_EISDIR | 21 | rm | <root>/dir |  | Path is a directory: rm returned EISDIR (is a directory) <root>/dir
+promise copyFile missing Error | ENOENT | -2 | copyfile | <root>/missing | <root>/c | ENOENT: no such file or directory, copyfile '<root>/missing' -> '<root>/c'
+promise symlink exists Error | EEXIST | -17 | symlink | x | <root>/file | EEXIST: file already exists, symlink 'x' -> '<root>/file'
+[exit 0]

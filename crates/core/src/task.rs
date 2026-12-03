@@ -1,0 +1,2214 @@
+//! Tools the runtime is still finishing.
+//!
+//! A tool that hands back a future stops being the tool's problem here: the
+//! runtime mints the id, holds the handle, and owns polling and cancellation.
+//! A tool never keeps a table of its own, which is the point — otherwise every
+//! tool that wants to run in the background reimplements this badly.
+
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
+
+use futures_util::FutureExt;
+use std::time::Duration;
+use tokio::time::Instant;
+
+use crate::event::{Event, EventTx};
+use crate::inbox::Inbox;
+use crate::tool::Done;
+
+/// How many may be *executing* at once per execution pool (foreground or
+/// background), per agent.
+///
+/// Each agent gives foreground work (`slots`) and background work
+/// (`background_slots`) separate pools of this size so long-running background
+/// services cannot starve foreground calls, allowing up to `2 * MAX_RUNNING`
+/// total concurrent operations per agent.
+///
+/// This is not how many may be accepted. A model that can defer can defer
+/// fifty, and fifty compilers at once helps nobody — but refusing the
+/// fifty-first, or running it inline, would make `background: true` mean
+/// something different depending on how busy the agent happened to be. So the
+/// cap queues within each pool rather than rejects: every call is taken, and
+/// the ones past the limit start as slots free.
+pub const MAX_RUNNING: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Accepted, waiting for a slot.
+    Queued,
+    Running,
+    Finished,
+    Failed,
+    Cancelled,
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            State::Queued => "queued",
+            State::Running => "running",
+            State::Finished => "finished",
+            State::Failed => "failed",
+            State::Cancelled => "cancelled",
+        };
+        f.write_str(s)
+    }
+}
+
+pub struct Task {
+    pub id: u64,
+    /// Owner-qualified identity exposed to the model, never a table-local index.
+    pub public_id: String,
+    pub tool: String,
+    /// What the model asked for, verbatim, so `tasks list` can say which build.
+    pub args: String,
+    pub started: Instant,
+    /// Frozen at completion or cancellation, retained after collection.
+    pub elapsed: Option<Duration>,
+    pub state: State,
+    /// Present once it has finished, until collected.
+    pub result: Option<Done>,
+    /// A visible task's result after it was collected, for a repeated collect.
+    collected: Option<Done>,
+    /// Whether core already turned this completion into a model-visible message.
+    notified: bool,
+    /// Foreground operations are owned here but do not become background UI.
+    visible: bool,
+    observers: usize,
+    handle: Option<tokio::task::JoinHandle<TrackedOutput<()>>>,
+}
+
+impl Task {
+    /// A one-line summary for `tasks list` and for the view.
+    pub fn summary(&self) -> String {
+        let age = crate::fmt::tool_duration(self.elapsed.unwrap_or_else(|| self.started.elapsed()));
+        format!("{} {} {} — {}", self.public_id, self.state, age, {
+            let a: String = self.args.chars().filter(|c| *c != '\n').take(60).collect();
+            a
+        })
+    }
+
+    fn listing(&self) -> Listing {
+        Listing {
+            id: self.id,
+            tool: self.tool.clone(),
+            args: self.args.clone(),
+            state: self.state,
+            elapsed: self.elapsed.unwrap_or_else(|| self.started.elapsed()),
+            ready: self.result.is_some(),
+        }
+    }
+
+    pub(crate) fn entry(&self) -> serde_json::Value {
+        let elapsed_ms = u64::try_from(
+            self.elapsed
+                .unwrap_or_else(|| self.started.elapsed())
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        let args = serde_json::from_str::<serde_json::Value>(&self.args)
+            .unwrap_or_else(|_| serde_json::Value::String(self.args.clone()));
+        let finished = !is_open(self.state);
+        serde_json::json!({
+            "id": self.public_id,
+            "tool": self.tool,
+            "state": self.state.to_string(),
+            "ready": self.result.is_some(),
+            "collected": finished && self.state != State::Cancelled && self.result.is_none(),
+            "elapsed_ms": elapsed_ms,
+            "args": args,
+        })
+    }
+}
+
+/// One visible task as a frontend lists it: what was started, and how it is
+/// doing now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub id: u64,
+    pub tool: String,
+    /// What the model asked for, verbatim.
+    pub args: String,
+    pub state: State,
+    /// Since it was accepted: as of the listing while it is open, frozen once
+    /// it ended.
+    pub elapsed: Duration,
+    /// Finished, with a result nobody has collected.
+    pub ready: bool,
+}
+
+/// A count of what is outstanding, for display.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub running: usize,
+    /// Finished, with a result nobody has collected.
+    pub ready: usize,
+}
+
+/// One finished result the model has not collected or been told about yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notification {
+    pub id: String,
+    pub tool: String,
+    pub state: State,
+}
+
+fn tally(inner: &Inner) -> Tally {
+    Tally {
+        running: inner
+            .tasks
+            .values()
+            .filter(|t| t.visible && is_open(t.state))
+            .count(),
+        ready: inner
+            .tasks
+            .values()
+            .filter(|t| t.visible && t.result.is_some())
+            .count(),
+    }
+}
+
+fn listing(inner: &Inner) -> Vec<Listing> {
+    inner
+        .tasks
+        .values()
+        .filter(|t| t.visible)
+        .map(Task::listing)
+        .collect()
+}
+
+impl Tally {
+    pub fn is_empty(&self) -> bool {
+        self.running == 0 && self.ready == 0
+    }
+}
+
+struct Inner {
+    next: u64,
+    tasks: BTreeMap<u64, Task>,
+    closed: bool,
+    inbox: Inbox,
+    tx: Arc<Mutex<Option<EventTx>>>,
+    changes: tokio::sync::watch::Sender<()>,
+    scope: crate::process::Scope,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.scope.close();
+        for task in self.tasks.values_mut() {
+            if let Some(handle) = task.handle.take() {
+                handle.abort();
+            }
+        }
+    }
+}
+
+/// Non-owning view of an operation table's activity and teardown state.
+/// Frontends and agent tables may inspect work, close admission, and await
+/// worker cleanup without retaining the table past shutdown.
+#[derive(Clone)]
+pub struct Activity {
+    inner: std::sync::Weak<Mutex<Inner>>,
+    workers: tokio::sync::watch::Receiver<usize>,
+}
+
+impl Activity {
+    /// Whether the owning table or any of its worker futures still exists:
+    /// false once its agent has been dropped and with it every operation it
+    /// owned.
+    pub fn alive(&self) -> bool {
+        self.inner.strong_count() > 0 || *self.workers.borrow() > 0
+    }
+
+    /// Close the owner without retaining it while cancellation finishes.
+    pub fn close(&self) {
+        if let Some(inner) = self.inner.upgrade() {
+            close_inner(&inner);
+        }
+    }
+
+    /// Wait until every tracked worker has finished dropping its future.
+    pub async fn settled(&self) {
+        let mut workers = self.workers.clone();
+        while *workers.borrow_and_update() != 0 {
+            if workers.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    /// [`Tasks::tally`], or nothing once the table is gone.
+    pub fn tally(&self) -> Tally {
+        self.inner
+            .upgrade()
+            .map(|inner| tally(&inner.lock().unwrap()))
+            .unwrap_or_default()
+    }
+
+    /// [`Tasks::listing`], or nothing once the table is gone.
+    pub fn listing(&self) -> Vec<Listing> {
+        self.inner
+            .upgrade()
+            .map(|inner| listing(&inner.lock().unwrap()))
+            .unwrap_or_default()
+    }
+
+    /// [`Tasks::elapsed`], or `None` once the table is gone.
+    pub fn elapsed(&self, id: u64) -> Option<std::time::Duration> {
+        self.inner
+            .upgrade()?
+            .lock()
+            .unwrap()
+            .tasks
+            .get(&id)?
+            .elapsed
+    }
+
+    /// Executing/queued work or a result which has not been collected. Hidden
+    /// foreground operations count too; task visibility is not ownership.
+    pub fn has_work(&self) -> bool {
+        self.inner.upgrade().is_some_and(|inner| {
+            inner
+                .lock()
+                .unwrap()
+                .tasks
+                .values()
+                .any(|task| is_open(task.state) || task.result.is_some())
+        })
+    }
+}
+
+/// Close admission and cancel all owned operations under the same lock.
+fn close_inner(inner: &Mutex<Inner>) {
+    let (scope, tx, changes, inbox, cancelled) = {
+        let mut g = inner.lock().unwrap();
+        g.closed = true;
+        let mut cancelled = Vec::new();
+        for task in g.tasks.values_mut() {
+            if let Some(handle) = task.handle.take() {
+                handle.abort();
+            }
+            if is_open(task.state) {
+                task.elapsed = Some(task.started.elapsed());
+                task.state = State::Cancelled;
+                if task.visible {
+                    cancelled.push((task.id, task.tool.clone()));
+                }
+            }
+        }
+        (
+            g.scope.clone(),
+            g.tx.clone(),
+            g.changes.clone(),
+            g.inbox.clone(),
+            cancelled,
+        )
+    };
+    scope.close();
+    for (id, tool) in cancelled {
+        Tasks::announce(&tx, id, &tool, State::Cancelled, None);
+    }
+    changes.send_replace(());
+    inbox.wake_observers();
+}
+
+struct WorkerGuard(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl WorkerGuard {
+    fn new(workers: &Arc<tokio::sync::watch::Sender<usize>>) -> Self {
+        workers.send_modify(|n| *n += 1);
+        Self(workers.clone())
+    }
+}
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
+/// Drop the future and all its captures before publishing worker completion.
+/// Field order also enforces that ordering when Tokio cancels the worker.
+pub(crate) struct Tracked<F> {
+    future: Option<std::pin::Pin<Box<F>>>,
+    guard: Option<WorkerGuard>,
+}
+
+/// A completed output may itself retain resources until its join is consumed.
+/// Drop the value before publishing completion, including an abandoned output.
+pub(crate) struct TrackedOutput<T> {
+    pub(crate) value: T,
+    _guard: WorkerGuard,
+}
+
+impl<F: std::future::Future> std::future::Future for Tracked<F> {
+    type Output = TrackedOutput<F::Output>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.get_mut();
+        struct ClearOnDrop<'a, F>(&'a mut Option<std::pin::Pin<Box<F>>>);
+        impl<F> Drop for ClearOnDrop<'_, F> {
+            fn drop(&mut self) {
+                *self.0 = None;
+            }
+        }
+        let poll = {
+            let clear = ClearOnDrop(&mut this.future);
+            let poll = clear
+                .0
+                .as_mut()
+                .expect("worker polled after completion")
+                .as_mut()
+                .poll(cx);
+            if poll.is_pending() {
+                std::mem::forget(clear);
+            }
+            poll
+        };
+        match poll {
+            std::task::Poll::Ready(value) => std::task::Poll::Ready(TrackedOutput {
+                value,
+                _guard: this.guard.take().expect("worker guard taken once"),
+            }),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+/// An active foreground observer suppresses its own redundant completion marker.
+/// Dropping observation does not cancel the operation.
+pub(crate) struct Observation {
+    tasks: Tasks,
+    id: Option<u64>,
+}
+
+impl Drop for Observation {
+    fn drop(&mut self) {
+        {
+            let mut inner = self.tasks.inner.lock().unwrap();
+            if let Some(task) = self.id.and_then(|id| inner.tasks.get_mut(&id)) {
+                task.observers -= 1;
+            }
+        }
+        self.tasks.changed();
+    }
+}
+
+/// Outstanding work, whether or not it has started.
+fn is_open(s: State) -> bool {
+    matches!(s, State::Queued | State::Running)
+}
+
+/// The owned operations for one agent, including its foreground work.
+///
+/// Cloneable because the spawned future needs to write its result back, and
+/// because `Drop` on the last handle is what stops everything.
+#[derive(Clone)]
+pub struct Tasks {
+    inner: Arc<Mutex<Inner>>,
+    /// A runtime incarnation, shared by table clones but never copied on replay.
+    owner: uuid::Uuid,
+    /// The same input path used by human messages. Completion enqueues only an
+    /// id; the agent claims and formats it at a safe delivery boundary.
+    inbox: Inbox,
+    /// Where state changes go. A background task is the one thing that moves
+    /// without a turn driving it, so without this a frontend has no way to
+    /// learn that anything happened.
+    tx: Arc<Mutex<Option<EventTx>>>,
+    /// One permit per foreground execution slot. Foreground calls (direct or
+    /// nested) contend here rather than behind long-running background tasks.
+    slots: Arc<tokio::sync::Semaphore>,
+    /// One permit per background execution slot. Background tasks share this
+    /// pool so long-running services cannot starve foreground tool calls.
+    background_slots: Arc<tokio::sync::Semaphore>,
+    /// Versioned notifications, so subscribing before inspecting cannot miss a
+    /// completion, cancellation, collection or change in observation.
+    changes: tokio::sync::watch::Sender<()>,
+    /// The process groups this table's work started. Its operations run with
+    /// it as their task-local scope, so a graceful shutdown reaches them.
+    scope: crate::process::Scope,
+    /// Live futures, including cancelled work whose handle was already removed.
+    workers: Arc<tokio::sync::watch::Sender<usize>>,
+}
+
+impl Default for Tasks {
+    fn default() -> Self {
+        Self::with_inbox(Inbox::new())
+    }
+}
+
+impl Tasks {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The model-visible handle for a table-local operation. A fresh table has
+    /// a fresh UUID even after process restart or replay of another table's log.
+    pub fn public_id(&self, id: u64) -> String {
+        format!("{}:{id}", self.owner)
+    }
+
+    /// Resolve only this live table's handles. Historic bare numeric receipts
+    /// have no provable owner and must never alias new work with the same index.
+    pub fn parse_public_id(&self, handle: &str) -> Result<u64, String> {
+        let Some((owner, local)) = handle.split_once(':') else {
+            return Err("task id must be an owner-qualified future_id string; legacy numeric IDs cannot identify their owner".into());
+        };
+        let owner =
+            uuid::Uuid::parse_str(owner).map_err(|_| "invalid task future_id owner".to_string())?;
+        if owner != self.owner {
+            return Err("task future_id belongs to a different or expired task owner".into());
+        }
+        let id = local
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0 && id.to_string() == local)
+            .ok_or_else(|| "invalid task future_id local ID".to_string())?;
+        Ok(id)
+    }
+
+    pub(crate) fn with_inbox(inbox: Inbox) -> Self {
+        let tx = Arc::new(Mutex::new(None));
+        let changes = tokio::sync::watch::channel(()).0;
+        let scope = crate::process::Scope::new();
+        Tasks {
+            inner: Arc::new(Mutex::new(Inner {
+                next: 0,
+                tasks: BTreeMap::new(),
+                closed: false,
+                inbox: inbox.clone(),
+                tx: tx.clone(),
+                changes: changes.clone(),
+                scope: scope.clone(),
+            })),
+            owner: uuid::Uuid::new_v4(),
+            inbox,
+            tx,
+            slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
+            background_slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
+            changes,
+            scope,
+            workers: Arc::new(tokio::sync::watch::channel(0).0),
+        }
+    }
+
+    /// Send state changes here for as long as the channel lives.
+    ///
+    /// Set once per session rather than per turn: a task outlives the turn that
+    /// started it, and its result is most likely to land when nothing is
+    /// running.
+    pub fn report_to(&self, tx: EventTx) {
+        *self.tx.lock().unwrap() = Some(tx);
+    }
+
+    fn announce(
+        tx: &Mutex<Option<EventTx>>,
+        id: u64,
+        tool: &str,
+        state: State,
+        out: Option<&Done>,
+    ) {
+        let Some(tx) = tx.lock().unwrap().clone() else {
+            return;
+        };
+        let _ = tx.send(Event::Task {
+            id,
+            tool: tool.to_string(),
+            state,
+            result: out.cloned().map(Box::new),
+        });
+    }
+
+    pub fn activity(&self) -> Activity {
+        Activity {
+            inner: Arc::downgrade(&self.inner),
+            workers: self.workers.subscribe(),
+        }
+    }
+
+    /// What a status line needs: what is happening, and what is waiting to be
+    /// picked up.
+    ///
+    /// `ready` is the actionable half — a finished task nobody collected is a
+    /// result going to waste, and the model cannot see a status bar.
+    pub fn tally(&self) -> Tally {
+        tally(&self.inner.lock().unwrap())
+    }
+
+    /// Accepted and not yet finished, queued or running.
+    pub fn running(&self) -> usize {
+        let g = self.inner.lock().unwrap();
+        g.tasks
+            .values()
+            .filter(|t| t.visible && is_open(t.state))
+            .count()
+    }
+
+    /// Take ownership of a tool's unfinished work and return its id.
+    pub fn spawn(
+        &self,
+        tool: impl Into<String>,
+        args: impl Into<String>,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+    ) -> u64 {
+        self.spawn_with(tool, args, fut, Instant::now())
+    }
+
+    /// Own background work, retaining its original acceptance time.
+    pub(crate) fn spawn_with(
+        &self,
+        tool: impl Into<String>,
+        args: impl Into<String>,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+        started: Instant,
+    ) -> u64 {
+        self.spawn_owned(
+            tool.into(),
+            args.into(),
+            fut,
+            started,
+            true,
+            Some(self.background_slots.clone()),
+        )
+    }
+
+    /// Own foreground work without announcing it as a background task. A later
+    /// promotion only changes visibility; it never queues or polls work again.
+    pub(crate) fn spawn_foreground(
+        &self,
+        tool: impl Into<String>,
+        args: impl Into<String>,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+        started: Instant,
+    ) -> u64 {
+        self.spawn_owned(
+            tool.into(),
+            args.into(),
+            fut,
+            started,
+            false,
+            Some(self.slots.clone()),
+        )
+    }
+
+    pub(crate) fn spawn_coordinator(
+        &self,
+        tool: &str,
+        args: &str,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+        started: Instant,
+    ) -> u64 {
+        self.spawn_owned(tool.into(), args.into(), fut, started, false, None)
+    }
+
+    fn spawn_owned(
+        &self,
+        tool: String,
+        args: String,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+        started: Instant,
+        visible: bool,
+        slots: Option<Arc<tokio::sync::Semaphore>>,
+    ) -> u64 {
+        // Reserve the entry before polling, including its foreground ownership.
+        let (id, guard) = {
+            let mut g = self.inner.lock().unwrap();
+            g.next += 1;
+            let id = g.next;
+            let closed = g.closed;
+            let guard = (!closed).then(|| WorkerGuard::new(&self.workers));
+            g.tasks.insert(
+                id,
+                Task {
+                    id,
+                    public_id: self.public_id(id),
+                    tool: tool.clone(),
+                    args,
+                    started,
+                    elapsed: closed.then(|| started.elapsed()),
+                    state: if closed {
+                        State::Cancelled
+                    } else {
+                        State::Queued
+                    },
+                    result: None,
+                    collected: None,
+                    notified: false,
+                    visible,
+                    observers: 0,
+                    handle: None,
+                },
+            );
+            if visible && !closed {
+                Self::announce(&self.tx, id, &tool, State::Queued, None);
+            }
+            (id, guard)
+        };
+        let Some(guard) = guard else {
+            if visible {
+                Self::announce(&self.tx, id, &tool, State::Cancelled, None);
+            }
+            drop(fut);
+            self.changed();
+            return id;
+        };
+        // A worker must not keep its own owner alive: the final Tasks handle's
+        // drop aborts outstanding work, including futures which never resolve.
+        let inner = Arc::downgrade(&self.inner);
+        let tx = self.tx.clone();
+        let inbox = self.inbox.clone();
+        let changes = self.changes.clone();
+        // Processes the operation starts belong to this table, wherever in
+        // the operation they are spawned, and are told the journal of the
+        // agent whose call admitted it.
+        let fut = self
+            .scope
+            .clone()
+            .enter(crate::process::Journal::current().enter(fut));
+        let public_id = self.public_id(id);
+        let future = async move {
+            let _slot = match slots {
+                Some(slots) => Some(slots.acquire_owned().await.expect("task slots stay open")),
+                None => None,
+            };
+            {
+                let Some(inner) = inner.upgrade() else { return };
+                let mut g = inner.lock().unwrap();
+                let Some(t) = g.tasks.get_mut(&id) else {
+                    return;
+                };
+                if t.state != State::Queued {
+                    return;
+                }
+                t.state = State::Running;
+                if t.visible {
+                    Self::announce(&tx, id, &t.tool, State::Running, None);
+                }
+            }
+            changes.send_replace(());
+
+            let mut done = match AssertUnwindSafe(fut).catch_unwind().await {
+                Ok(done) => done,
+                Err(panic) => {
+                    let message = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("unknown panic");
+                    Done::err(format!("task {public_id} panicked: {message}"))
+                }
+            };
+            let visible = {
+                let Some(inner) = inner.upgrade() else { return };
+                let mut g = inner.lock().unwrap();
+                let Some(t) = g.tasks.get_mut(&id) else {
+                    return;
+                };
+                // Cancellation has already settled this operation.
+                if t.state != State::Running {
+                    return;
+                }
+                t.elapsed = Some(t.started.elapsed());
+                done.elapsed = t.elapsed;
+                t.state = if done.is_error {
+                    State::Failed
+                } else {
+                    State::Finished
+                };
+                t.result = Some(done.clone());
+                t.handle = None;
+                if t.visible {
+                    Self::announce(&tx, id, &t.tool, t.state, Some(&done));
+                }
+                t.visible
+            };
+            changes.send_replace(());
+            // Never acquire the inbox lock while holding the Tasks lock: inbox
+            // eligibility checks call back into this table in the other order.
+            if visible {
+                inbox.push_task_finished(id);
+            }
+        };
+        let handle = tokio::spawn(Tracked {
+            future: Some(Box::pin(future)),
+            guard: Some(guard),
+        });
+
+        let mut g = self.inner.lock().unwrap();
+        if !g.closed
+            && let Some(t) = g.tasks.get_mut(&id)
+            && is_open(t.state)
+        {
+            t.handle = Some(handle);
+        } else {
+            // Cancellation can win before the handle is installed.
+            handle.abort();
+        }
+        id
+    }
+
+    /// Publish only after releasing the task lock. Inbox observers also need
+    /// to wake when an existing marker becomes eligible or stale.
+    fn changed(&self) {
+        self.changes.send_replace(());
+        self.inbox.wake_observers();
+    }
+
+    /// Subscribe before checking ready results and input eligibility so a
+    /// hidden foreground completion cannot be lost between inspection and wait.
+    ///
+    /// Also how a frontend learns that [`Tasks::tally`] may have changed when
+    /// no task transitioned: a result collected, or delivered to the model.
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    pub(crate) fn observe(&self, id: u64) -> Observation {
+        let id = self.inner.lock().unwrap().tasks.get_mut(&id).map(|task| {
+            task.observers += 1;
+            id
+        });
+        Observation {
+            tasks: self.clone(),
+            id,
+        }
+    }
+
+    pub fn state(&self, id: u64) -> Option<State> {
+        self.inner.lock().unwrap().tasks.get(&id).map(|t| t.state)
+    }
+
+    /// Time until completion or cancellation. It does not grow while a result
+    /// waits to be collected, and remains available after it has been taken.
+    pub fn elapsed(&self, id: u64) -> Option<Duration> {
+        self.inner.lock().unwrap().tasks.get(&id)?.elapsed
+    }
+
+    /// Take the result, leaving the task listed as collected.
+    pub fn take(&self, id: u64) -> Option<Done> {
+        let done = {
+            let mut g = self.inner.lock().unwrap();
+            let task = g.tasks.get_mut(&id)?;
+            let done = task.result.take();
+            if task.visible && done.is_some() {
+                task.collected = done.clone();
+            }
+            done
+        };
+        if done.is_some() {
+            self.changed();
+        }
+        done
+    }
+
+    /// What collecting a task whose result is gone returns: a background
+    /// task's collected result again, said to be so, or why there is none.
+    fn collected_again(task: &Task) -> Done {
+        if let Some(before) = &task.collected {
+            let mut again = before.clone();
+            again.text = format!(
+                "(task {} was collected before; this is its result again)\n{}",
+                task.public_id, before.text
+            );
+            return again;
+        }
+        Self::unavailable(task)
+    }
+
+    fn unavailable(task: &Task) -> Done {
+        let mut done = if task.state == State::Cancelled {
+            Done::err(format!("task {} was cancelled", task.public_id))
+        } else {
+            Done::err(format!(
+                "task {} has already been collected",
+                task.public_id
+            ))
+        };
+        done.elapsed = task.elapsed;
+        done
+    }
+
+    /// Atomically consume a ready outcome, including lookup/cancellation errors.
+    /// `None` means the existing operation is still queued or executing.
+    pub(crate) fn try_result(&self, id: u64) -> Option<Done> {
+        let done = {
+            let mut g = self.inner.lock().unwrap();
+            let Some(task) = g.tasks.get_mut(&id) else {
+                return Some(Done::err(format!("no task {}", self.public_id(id))));
+            };
+            if is_open(task.state) {
+                return None;
+            }
+            let done = match task.result.take() {
+                Some(done) => {
+                    if task.visible {
+                        task.collected = Some(done.clone());
+                    }
+                    done
+                }
+                None => Self::collected_again(task),
+            };
+            if !task.visible {
+                // Inline completion has no public task receipt to look up later.
+                // Do not retain every foreground command's arguments forever.
+                g.tasks.remove(&id);
+            }
+            done
+        };
+        self.changed();
+        Some(done)
+    }
+
+    /// Wait without polling, and consume the final result exactly once. The
+    /// subscription precedes inspection so a completion cannot fall between
+    /// the check and registration of a wakeup.
+    pub(crate) async fn wait_result(&self, id: u64) -> Done {
+        let mut changes = self.subscribe_changes();
+        loop {
+            if let Some(done) = self.try_result(id) {
+                return done;
+            }
+            if changes.changed().await.is_err() {
+                return Done::err(format!("task {} owner was dropped", self.public_id(id)));
+            }
+        }
+    }
+
+    fn pending_receipt(task: &Task) -> Done {
+        Done::ok(
+            serde_json::json!({
+                "future_id": task.public_id,
+                "status": task.state.to_string(),
+                "reason": "background",
+                "notification": "You will receive a user message when this task finishes.",
+                "hint": format!("No polling is needed. Use `tasks collect {}` only to wait for the result now.", task.public_id),
+            })
+            .to_string(),
+        )
+    }
+
+    /// Make explicitly backgrounded work visible, without a second admission or
+    /// execution. Even an already-ready background invocation receives a
+    /// receipt, leaving its outcome for a new collection invocation.
+    pub(crate) fn promote(&self, id: u64) -> Done {
+        let (done, notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let Some(task) = g.tasks.get_mut(&id) else {
+                return Done::err(format!("no task {}", self.public_id(id)));
+            };
+            if !is_open(task.state) && task.result.is_none() {
+                return Self::unavailable(task);
+            }
+            let notify = !task.visible && task.result.is_some();
+            if !task.visible {
+                task.visible = true;
+                Self::announce(&self.tx, id, &task.tool, task.state, task.result.as_ref());
+            }
+            (Self::pending_receipt(task), notify)
+        };
+        if notify {
+            self.inbox.push_task_finished(id);
+        }
+        self.changed();
+        done
+    }
+
+    fn eligible(task: &Task) -> bool {
+        task.visible && task.result.is_some() && !task.notified && task.observers == 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn notification_eligible(&self, id: u64) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .get(&id)
+            .is_some_and(Self::eligible)
+    }
+
+    /// Claim one queued completion without consuming its result.
+    ///
+    /// The inbox preserves ordering, so it names the id to claim rather than
+    /// asking this table for every ready task. A result collected before this
+    /// boundary is already model-visible and makes the marker stale.
+    pub(crate) fn take_notification(&self, id: u64) -> Option<Notification> {
+        let mut g = self.inner.lock().unwrap();
+        let task = g.tasks.get_mut(&id)?;
+        if !Self::eligible(task) {
+            return None;
+        }
+        task.notified = true;
+        Some(Notification {
+            id: task.public_id.clone(),
+            tool: task.tool.clone(),
+            state: task.state,
+        })
+    }
+
+    /// The agent is the owner even when an operation captures a pinned catalog
+    /// containing a task-control executor. Break that ownership cycle explicitly.
+    pub(crate) fn cancel_all(&self) {
+        close_inner(&self.inner);
+    }
+
+    pub fn cancel(&self, id: u64) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let Some(t) = g.tasks.get_mut(&id) else {
+            return false;
+        };
+        if !is_open(t.state) {
+            return false;
+        }
+        // Dropping the future is what runs the tool's own cleanup — for
+        // anything holding a process, its `Drop` reaps the group. `abort`
+        // returns before that has finished, so the state is set here rather
+        // than waited for.
+        if let Some(h) = t.handle.take() {
+            h.abort();
+        }
+        t.elapsed = Some(t.started.elapsed());
+        t.state = State::Cancelled;
+        if t.visible {
+            Self::announce(&self.tx, id, &t.tool, State::Cancelled, None);
+        }
+        drop(g);
+        self.changed();
+        true
+    }
+
+    /// End the invocation's ownership before handoff. No receipt named hidden
+    /// work, so retain neither its arguments nor a result the cancelled call
+    /// cannot consume. Visible operations keep the normal cancellation record.
+    pub(crate) fn cancel_attached(&self, id: u64) {
+        self.cancel(id);
+        let mut g = self.inner.lock().unwrap();
+        if g.tasks.get(&id).is_some_and(|task| !task.visible) {
+            g.tasks.remove(&id);
+        }
+    }
+
+    /// Every task, newest last.
+    pub fn list(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .filter(|t| t.visible)
+            .map(Task::summary)
+            .collect()
+    }
+
+    /// Every visible task, newest last, for a frontend's list of them.
+    pub fn listing(&self) -> Vec<Listing> {
+        listing(&self.inner.lock().unwrap())
+    }
+
+    /// Structured snapshots of every visible task, newest last, for code.
+    pub fn entries(&self) -> Vec<serde_json::Value> {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .filter(|t| t.visible)
+            .map(Task::entry)
+            .collect()
+    }
+
+    /// Non-consuming structured snapshot of one task.
+    pub fn inspect(&self, id: u64) -> Option<serde_json::Value> {
+        self.inner.lock().unwrap().tasks.get(&id).map(Task::entry)
+    }
+
+    /// Those still running or holding an uncollected result, for the view.
+    pub fn open(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .filter(|t| t.visible && (is_open(t.state) || t.result.is_some()))
+            .map(Task::summary)
+            .collect()
+    }
+
+    /// The process groups this table's operations own.
+    pub fn scope(&self) -> &crate::process::Scope {
+        &self.scope
+    }
+
+    /// Number of process groups currently owned by this table's operations.
+    pub fn active_process_count(&self) -> usize {
+        self.scope.group_count()
+    }
+
+    /// Cancel all operations and await worker drop under `settle_grace`,
+    /// assuming the table's process scope was already terminated.
+    pub async fn finish_shutdown(&self, settle_grace: std::time::Duration) {
+        self.cancel_all();
+        let _ = tokio::time::timeout(settle_grace, self.settled()).await;
+    }
+
+    /// End every operation, gracefully: `SIGTERM` the process groups they
+    /// own while they still run (so each sees its command end and reaps it),
+    /// wait up to `grace`, `SIGKILL` the rest, then close admission, abort
+    /// what is left, and wait up to `grace` for every worker future to finish
+    /// dropping. The table admits no new work or process afterwards.
+    /// [`Self::abort_all`] is the immediate form; dropping the last handle is
+    /// the safety net.
+    pub async fn shutdown(&self, grace: std::time::Duration) {
+        self.scope.terminate(grace).await;
+        self.cancel_all();
+        let _ = tokio::time::timeout(grace, self.settled()).await;
+    }
+
+    /// Wait until every tracked worker has finished dropping its future.
+    pub async fn settled(&self) {
+        let mut workers = self.workers.subscribe();
+        while *workers.borrow_and_update() != 0 {
+            if workers.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn track<F: std::future::Future>(&self, future: F) -> Option<Tracked<F>> {
+        let guard = {
+            let g = self.inner.lock().unwrap();
+            (!g.closed).then(|| WorkerGuard::new(&self.workers))
+        };
+        let Some(guard) = guard else {
+            drop(future);
+            return None;
+        };
+        Some(Tracked {
+            future: Some(Box::pin(future)),
+            guard: Some(guard),
+        })
+    }
+
+    /// Stop everything. Called when the agent goes away.
+    pub fn abort_all(&self) {
+        let mut g = self.inner.lock().unwrap();
+        for t in g.tasks.values_mut() {
+            if let Some(h) = t.handle.take() {
+                h.abort();
+            }
+            if is_open(t.state) {
+                t.elapsed = Some(t.started.elapsed());
+                t.state = State::Cancelled;
+            }
+        }
+        drop(g);
+        self.changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    async fn state_is(tasks: &Tasks, id: u64, state: State) {
+        let mut changes = tasks.changes.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while tasks.state(id) != Some(state) {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("task did not reach expected state");
+    }
+
+    /// Hold a cancelled future inside Drop, retaining its catalog-like Tasks
+    /// capture until the test explicitly releases cancellation cleanup.
+    struct HeldWorker {
+        _tasks: Tasks,
+        entered: Option<tokio::sync::oneshot::Sender<()>>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    struct ReleaseWorker(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl ReleaseWorker {
+        fn release(&self) {
+            *self.0.0.lock().unwrap() = true;
+            self.0.1.notify_all();
+        }
+    }
+
+    impl Drop for ReleaseWorker {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    impl Drop for HeldWorker {
+        fn drop(&mut self) {
+            let _ = self.entered.take().unwrap().send(());
+            let (released, wake) = &*self.gate;
+            let mut released = released.lock().unwrap();
+            while !*released {
+                released = wake.wait(released).unwrap();
+            }
+        }
+    }
+
+    fn held_worker(
+        tasks: &Tasks,
+    ) -> (
+        HeldWorker,
+        ReleaseWorker,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let (entered, wait) = tokio::sync::oneshot::channel();
+        (
+            HeldWorker {
+                _tasks: tasks.clone(),
+                entered: Some(entered),
+                gate: gate.clone(),
+            },
+            ReleaseWorker(gate),
+            wait,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tracked_workers_drop_resources_before_settling_in_every_exit_path() {
+        for exit in ["unpolled cancellation", "completed output", "poll panic"] {
+            let tasks = Tasks::new();
+            let activity = tasks.activity();
+            let (held, release, entered) = held_worker(&tasks);
+            let tracked_tasks = tasks.clone();
+            let thread = std::thread::spawn(move || {
+                // A separate current-thread runtime makes abort-before-first-
+                // poll and abort-after-completion deterministic, not races.
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                match exit {
+                    "unpolled cancellation" => {
+                        let tracked = tracked_tasks
+                            .track(async move {
+                                let _held = held;
+                                std::future::pending::<()>().await;
+                            })
+                            .unwrap();
+                        let handle = runtime.spawn(tracked);
+                        handle.abort();
+                        assert!(runtime.block_on(handle).err().unwrap().is_cancelled());
+                    }
+                    "completed output" => {
+                        let (completed, wait) = tokio::sync::oneshot::channel();
+                        let tracked = tracked_tasks
+                            .track(async move {
+                                completed.send(()).unwrap();
+                                held
+                            })
+                            .unwrap();
+                        let handle = runtime.spawn(tracked);
+                        runtime.block_on(wait).unwrap();
+                        // This runtime polled the worker to completion before
+                        // it could observe the signal sent by that worker.
+                        assert!(handle.is_finished());
+                        handle.abort();
+                        drop(handle);
+                    }
+                    "poll panic" => {
+                        struct Panics {
+                            _held: HeldWorker,
+                        }
+                        impl std::future::Future for Panics {
+                            type Output = ();
+                            fn poll(
+                                self: std::pin::Pin<&mut Self>,
+                                _: &mut std::task::Context<'_>,
+                            ) -> std::task::Poll<()> {
+                                panic!("worker poll panicked");
+                            }
+                        }
+                        let handle =
+                            runtime.spawn(tracked_tasks.track(Panics { _held: held }).unwrap());
+                        assert!(runtime.block_on(handle).err().unwrap().is_panic());
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(2), entered)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(tasks.settled().now_or_never().is_none(), "{exit}");
+            release.release();
+            thread.join().unwrap();
+            tasks.settled().await;
+            drop(tasks);
+            assert!(!activity.alive(), "{exit}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn shutdown_waits_for_open_previously_cancelled_and_removed_worker_drops() {
+        let tasks = Tasks::new();
+        let activity = tasks.activity();
+        let mut workers = Vec::new();
+        for hidden in [false, false, true] {
+            let (held, release, entered) = held_worker(&tasks);
+            let future = async move {
+                let _held = held;
+                std::future::pending::<Done>().await
+            };
+            let id = if hidden {
+                tasks.spawn_foreground("held", "hidden", future, Instant::now())
+            } else {
+                tasks.spawn("held", "visible", future)
+            };
+            state_is(&tasks, id, State::Running).await;
+            workers.push((id, release, entered));
+        }
+        // These calls must return before their futures finish dropping, even
+        // though they remove the handles shutdown used to rely on.
+        assert!(tasks.cancel(workers[1].0));
+        tasks.cancel_attached(workers[2].0);
+        assert_eq!(tasks.state(workers[1].0), Some(State::Cancelled));
+        assert_eq!(tasks.state(workers[2].0), None);
+        for (_, _, entered) in &mut workers[1..] {
+            tokio::time::timeout(Duration::from_secs(2), entered)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let shutdown = async move {
+            tasks.shutdown(crate::process::GRACE).await;
+            drop(tasks);
+        };
+        tokio::pin!(shutdown);
+        assert!(shutdown.as_mut().now_or_never().is_none());
+        tokio::time::timeout(Duration::from_secs(2), &mut workers[0].2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(activity.alive());
+        assert!(shutdown.as_mut().now_or_never().is_none());
+        // Release one at a time: every worker, not only the open entry, counts.
+        for (_, release, _) in &workers[..2] {
+            release.release();
+            assert!(shutdown.as_mut().now_or_never().is_none());
+        }
+        workers[2].1.release();
+        tokio::time::timeout(Duration::from_secs(2), shutdown)
+            .await
+            .unwrap();
+        assert!(!activity.alive());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_bounds_drop_cleanup_and_closed_tables_drop_new_work_inline() {
+        let tasks = Tasks::new();
+        let activity = tasks.activity();
+        let (held, release, entered) = held_worker(&tasks);
+        let id = tasks.spawn("held", "cancelled", async move {
+            let _held = held;
+            std::future::pending::<Done>().await
+        });
+        state_is(&tasks, id, State::Running).await;
+        assert!(tasks.cancel(id));
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        let grace = Duration::from_millis(80);
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), tasks.shutdown(grace))
+            .await
+            .expect("shutdown exceeded its cancellation grace");
+        assert!(started.elapsed() >= grace);
+        assert!(activity.alive(), "held cancellation was reported settled");
+        assert!(tasks.scope().is_closed());
+
+        struct NeverPolled(Arc<std::sync::atomic::AtomicBool>);
+        impl std::future::Future for NeverPolled {
+            type Output = Done;
+            fn poll(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Done> {
+                panic!("closed table spawned a worker");
+            }
+        }
+        impl Drop for NeverPolled {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let id = tasks.spawn("late", "closed", NeverPolled(dropped.clone()));
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(tasks.state(id), Some(State::Cancelled));
+        assert!(tasks.elapsed(id).is_some());
+        assert!(tasks.inner.lock().unwrap().tasks[&id].handle.is_none());
+        assert_eq!(*tasks.workers.borrow(), 1, "closed spawn added a worker");
+        release.release();
+        tokio::time::timeout(Duration::from_secs(2), tasks.settled())
+            .await
+            .unwrap();
+        dropped.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(tasks.track(NeverPolled(dropped.clone())).is_none());
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            *tasks.workers.borrow(),
+            0,
+            "closed admission added a worker"
+        );
+        drop(tasks);
+        assert!(!activity.alive());
+    }
+
+    #[test]
+    fn public_handles_bind_one_runtime_owner_not_a_local_counter() {
+        let source = Tasks::new();
+        let source_handle = source.public_id(1);
+        assert_eq!(source.clone().parse_public_id(&source_handle), Ok(1));
+        let fork = Tasks::new();
+        assert_ne!(source_handle, fork.public_id(1));
+        assert!(
+            fork.parse_public_id(&source_handle)
+                .unwrap_err()
+                .contains("different or expired")
+        );
+        drop(source);
+        let restarted = Tasks::new();
+        assert!(restarted.parse_public_id(&source_handle).is_err());
+        for legacy in ["1", "01", ""] {
+            assert!(
+                restarted
+                    .parse_public_id(legacy)
+                    .unwrap_err()
+                    .contains("owner-qualified")
+            );
+        }
+        for local in ["0", "01", "+1", "1:2", "18446744073709551616"] {
+            let invalid = format!("{}:{local}", restarted.owner);
+            assert!(
+                restarted.parse_public_id(&invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn foreground_work_is_owned_but_hidden_even_after_completion() {
+        let tasks = Tasks::new();
+        let (tx, mut events) = crate::event::channel();
+        tasks.report_to(tx);
+        let accepted = Instant::now();
+        tokio::time::advance(Duration::from_secs(12)).await;
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let id = tasks.spawn_foreground(
+            "bash",
+            "build",
+            async {
+                wait.await.unwrap();
+                Done::ok("built")
+            },
+            accepted,
+        );
+        state_is(&tasks, id, State::Running).await;
+        assert!(tasks.list().is_empty());
+        assert!(tasks.open().is_empty());
+        assert_eq!(tasks.tally(), Tally::default());
+        tokio::time::advance(Duration::from_secs(8)).await;
+        release.send(()).unwrap();
+        state_is(&tasks, id, State::Finished).await;
+        assert!(tasks.list().is_empty());
+        assert!(tasks.open().is_empty());
+        assert_eq!(tasks.tally(), Tally::default());
+        assert!(!tasks.notification_eligible(id));
+        assert!(tasks.take_notification(id).is_none());
+        assert!(events.try_recv().is_err(), "foreground duplicated ToolEnd");
+        let done = tasks.wait_result(id).await;
+        assert_eq!(done.text, "built");
+        assert_eq!(done.elapsed, Some(Duration::from_secs(20)));
+    }
+
+    #[tokio::test]
+    async fn activity_tracks_ownership_not_visibility_and_does_not_extend_its_lifetime() {
+        let tasks = Tasks::new();
+        let activity = tasks.activity();
+        assert!(!activity.has_work());
+        let id = tasks.spawn_foreground(
+            "bash",
+            "hidden command",
+            async { Done::ok("uncollected") },
+            Instant::now(),
+        );
+        assert!(activity.has_work());
+        state_is(&tasks, id, State::Finished).await;
+        assert!(activity.has_work());
+        tasks.wait_result(id).await;
+        assert!(!activity.has_work());
+        let id = tasks.spawn("bash", "cancelled", std::future::pending());
+        assert!(activity.has_work());
+        tasks.cancel(id);
+        assert!(!activity.has_work());
+        tasks.spawn("bash", "outlives model turn", std::future::pending());
+        assert!(activity.has_work());
+        drop(tasks);
+        assert!(
+            !activity.has_work(),
+            "activity retained its operation owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_listing_shows_visible_tasks_with_their_arguments_and_readiness() {
+        let tasks = Tasks::new();
+        let activity = tasks.activity();
+        tasks.spawn_foreground(
+            "bash",
+            "{\"command\":\"hidden\"}",
+            std::future::pending(),
+            Instant::now(),
+        );
+        let server = tasks.spawn(
+            "bash",
+            "{\"command\":\"npm run dev\"}",
+            std::future::pending(),
+        );
+        let build = tasks.spawn("bash", "{\"command\":\"make\"}", async {
+            Done::ok("built")
+        });
+        state_is(&tasks, server, State::Running).await;
+        state_is(&tasks, build, State::Finished).await;
+        let listed = tasks.listing();
+        let through_activity = activity.listing();
+        assert_eq!(through_activity.len(), 2);
+        assert_eq!(through_activity[1], listed[1]);
+        let [running, finished] = listed.as_slice() else {
+            panic!("hidden work listed: {listed:?}");
+        };
+        assert_eq!(
+            (running.id, running.tool.as_str(), running.args.as_str()),
+            (server, "bash", "{\"command\":\"npm run dev\"}")
+        );
+        assert_eq!((running.state, running.ready), (State::Running, false));
+        assert_eq!((finished.state, finished.ready), (State::Finished, true));
+        let elapsed = finished.elapsed;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(
+            tasks.listing()[1].elapsed,
+            elapsed,
+            "an ended task's time grew"
+        );
+        assert!(tasks.listing()[0].elapsed >= running.elapsed + Duration::from_millis(5));
+        tasks.take(build);
+        tasks.cancel(server);
+        let listed = tasks.listing();
+        assert_eq!(
+            (listed[0].state, listed[0].ready),
+            (State::Cancelled, false)
+        );
+        assert_eq!((listed[1].state, listed[1].ready), (State::Finished, false));
+        drop(tasks);
+        assert!(activity.listing().is_empty());
+    }
+
+    #[tokio::test]
+    async fn abandoned_foreground_entries_are_retired_before_or_after_completion() {
+        let tasks = Tasks::new();
+        let slots = tasks
+            .slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let queued = tasks.spawn_foreground(
+            "bash",
+            "queued command",
+            std::future::pending(),
+            Instant::now(),
+        );
+        tasks.cancel_attached(queued);
+        assert_eq!(tasks.state(queued), None);
+        drop(slots);
+
+        let running = tasks.spawn_foreground(
+            "bash",
+            "running command",
+            std::future::pending(),
+            Instant::now(),
+        );
+        state_is(&tasks, running, State::Running).await;
+        tasks.cancel_attached(running);
+        assert_eq!(tasks.state(running), None);
+
+        let finished = tasks.spawn_foreground(
+            "bash",
+            "finished command",
+            async { Done::ok("unconsumed result") },
+            Instant::now(),
+        );
+        state_is(&tasks, finished, State::Finished).await;
+        tasks.cancel_attached(finished);
+        assert_eq!(tasks.state(finished), None);
+        assert!(tasks.inner.lock().unwrap().tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn promotion_never_requeues_execution_or_acquires_another_permit() {
+        let tasks = Tasks::new();
+        let slots = tasks
+            .slots
+            .clone()
+            .acquire_many_owned((MAX_RUNNING - 1) as u32)
+            .await
+            .unwrap();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let executions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = executions.clone();
+        let id = tasks.spawn_foreground(
+            "bash",
+            "build",
+            async move {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                wait.await.unwrap();
+                Done::ok("built")
+            },
+            Instant::now(),
+        );
+        state_is(&tasks, id, State::Running).await;
+        assert_eq!(tasks.slots.available_permits(), 0);
+        for _ in 0..3 {
+            let receipt = tasks.promote(id);
+            let value: serde_json::Value = serde_json::from_str(&receipt.text).unwrap();
+            assert_eq!(value["future_id"], tasks.public_id(id));
+            assert_eq!(value["status"], "running");
+            assert_eq!(value["reason"], "background");
+            assert!(!receipt.is_error);
+        }
+        assert_eq!(tasks.list().len(), 1);
+        release.send(()).unwrap();
+        assert_eq!(tasks.wait_result(id).await.text, "built");
+        assert_eq!(executions.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(tasks.slots.available_permits(), 1);
+        drop(slots);
+    }
+
+    #[tokio::test]
+    async fn explicit_background_gets_a_receipt_even_if_already_ready() {
+        let tasks = Tasks::new();
+        let (tx, mut events) = crate::event::channel();
+        tasks.report_to(tx);
+        let id =
+            tasks.spawn_foreground("bash", "build", async { Done::ok("built") }, Instant::now());
+        state_is(&tasks, id, State::Finished).await;
+        for _ in 0..2 {
+            let receipt = tasks.promote(id);
+            let value: serde_json::Value = serde_json::from_str(&receipt.text).unwrap();
+            assert_eq!(value["future_id"], tasks.public_id(id));
+            assert_eq!(value["status"], "finished");
+            assert!(!receipt.is_error);
+        }
+        assert!(tasks.notification_eligible(id));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Task {
+                state: State::Finished,
+                ..
+            })
+        ));
+        assert!(events.try_recv().is_err(), "promotion announced twice");
+        assert_eq!(tasks.wait_result(id).await.text, "built");
+        assert!(tasks.promote(id).is_error);
+        assert!(tasks.promote(999).is_error);
+    }
+
+    #[tokio::test]
+    async fn foreground_results_are_consumed_once_without_becoming_visible() {
+        let tasks = Tasks::new();
+        let ready = tasks.spawn_foreground(
+            "bash",
+            "build",
+            async { Done::err("failed") },
+            Instant::now(),
+        );
+        state_is(&tasks, ready, State::Failed).await;
+        assert_eq!(tasks.try_result(ready).unwrap().text, "failed");
+        assert!(tasks.list().is_empty());
+        assert_eq!(tasks.state(ready), None);
+        assert!(tasks.wait_result(ready).await.is_error);
+
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let pending = tasks.spawn_foreground(
+            "bash",
+            "build",
+            async {
+                wait.await.unwrap();
+                Done::ok("built")
+            },
+            Instant::now(),
+        );
+        assert!(tasks.try_result(pending).is_none());
+        assert!(tasks.list().is_empty());
+        release.send(()).unwrap();
+        assert_eq!(tasks.wait_result(pending).await.text, "built");
+        assert_eq!(tasks.state(pending), None);
+    }
+
+    #[tokio::test]
+    async fn active_observers_suppress_markers_and_last_drop_wakes_inbox() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", async { Done::ok("built") });
+        let first = tasks.observe(id);
+        let second = tasks.observe(id);
+        state_is(&tasks, id, State::Finished).await;
+        assert!(!tasks.notification_eligible(id));
+        assert!(tasks.take_notification(id).is_none());
+        drop(first);
+        assert!(!tasks.notification_eligible(id));
+        let mut changes = tasks.inbox.subscribe_changes();
+        drop(second);
+        assert!(changes.changed().now_or_never().unwrap().is_ok());
+        assert!(tasks.take_notification(id).is_some());
+        assert!(!tasks.notification_eligible(id));
+        assert!(tasks.take_notification(id).is_none());
+        assert_eq!(tasks.wait_result(id).await.text, "built");
+    }
+
+    #[tokio::test]
+    async fn collecting_before_observer_drop_leaves_a_stale_marker() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", async { Done::ok("built") });
+        let observation = tasks.observe(id);
+        assert_eq!(tasks.wait_result(id).await.text, "built");
+        drop(observation);
+        assert!(!tasks.notification_eligible(id));
+        // Observing an unknown future id cannot underflow a later task's count.
+        let unknown = tasks.observe(id + 1);
+        tasks.spawn("bash", "build", async { Done::ok("next") });
+        drop(unknown);
+    }
+
+    #[tokio::test]
+    async fn foreground_work_requires_an_execution_slot() {
+        let tasks = Tasks::new();
+        let _slots = tasks
+            .slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let blocked =
+            tasks.spawn_foreground("bash", "build", async { Done::ok("built") }, Instant::now());
+        tokio::task::yield_now().await;
+        assert_eq!(tasks.state(blocked), Some(State::Queued));
+        assert!(tasks.cancel(blocked));
+    }
+
+    #[tokio::test]
+    async fn concurrent_collectors_consume_the_result_only_once() {
+        let tasks = Tasks::new();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let id = tasks.spawn("bash", "build", async {
+            wait.await.unwrap();
+            Done::ok("built")
+        });
+        let results = async { tokio::join!(tasks.wait_result(id), tasks.wait_result(id)) };
+        let (a, b) = tokio::join!(results, async {
+            tokio::task::yield_now().await;
+            release.send(()).unwrap();
+        })
+        .0;
+        // Consumed once; the second collector is told so, and still gets it.
+        assert_eq!(
+            [&a, &b].iter().filter(|done| done.text == "built").count(),
+            1
+        );
+        let again = if a.text == "built" { b } else { a };
+        assert!(!again.is_error, "{}", again.text);
+        assert!(
+            again.text.contains("was collected before"),
+            "{}",
+            again.text
+        );
+        assert!(again.text.ends_with("\nbuilt"), "{}", again.text);
+    }
+
+    #[tokio::test]
+    async fn a_failed_result_collected_again_is_the_same_failure() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "q", async {
+            Done::err("timed out after 5ms and was stopped")
+        });
+        let first = tasks.wait_result(id).await;
+        let second = tasks.wait_result(id).await;
+        assert!(first.is_error && second.is_error);
+        assert!(second.text.ends_with(&first.text), "{}", second.text);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_wakes_waiters() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", std::future::pending());
+        let waiting = tasks.wait_result(id);
+        tokio::pin!(waiting);
+        assert!(waiting.as_mut().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(tasks.cancel(id));
+        let done = waiting.await;
+        assert!(done.is_error);
+        assert_eq!(
+            done.text,
+            format!("task {} was cancelled", tasks.public_id(id))
+        );
+        assert_eq!(done.elapsed, Some(Duration::from_secs(10)));
+        assert!(tasks.take(id).is_none());
+        assert!(tasks.wait_result(999).await.is_error);
+
+        let id = tasks.spawn("bash", "build", std::future::pending());
+        let waiting = tasks.wait_result(id);
+        tokio::pin!(waiting);
+        assert!(waiting.as_mut().now_or_never().is_none());
+        tasks.abort_all();
+        assert!(waiting.await.text.contains("was cancelled"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_future_becomes_a_failed_result_and_releases_capacity() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("bash", "build", async { panic!("broken worker") });
+        let done = tasks.wait_result(id).await;
+        assert!(done.is_error);
+        assert!(done.text.contains("panicked: broken worker"));
+        assert_eq!(tasks.state(id), Some(State::Failed));
+        assert_eq!(tasks.background_slots.available_permits(), MAX_RUNNING);
+
+        let fg =
+            tasks.spawn_foreground("bash", "fg", async { panic!("broken fg") }, Instant::now());
+        let done = tasks.wait_result(fg).await;
+        assert!(done.is_error);
+        assert!(done.text.contains("panicked: broken fg"));
+        assert_eq!(tasks.slots.available_permits(), MAX_RUNNING);
+    }
+
+    #[tokio::test]
+    async fn dropping_the_last_owner_aborts_pending_futures() {
+        struct Dropped(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                let _ = self.0.take().unwrap().send(());
+            }
+        }
+        let tasks = Tasks::new();
+        let (dropped, wait) = tokio::sync::oneshot::channel();
+        let guard = Dropped(Some(dropped));
+        let id = tasks.spawn("bash", "build", async move {
+            let _guard = guard;
+            std::future::pending::<Done>().await
+        });
+        state_is(&tasks, id, State::Running).await;
+        drop(tasks);
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_finished_task_keeps_its_result_until_collected() {
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", async { Done::ok("built") });
+        settle().await;
+
+        assert_eq!(t.state(id), Some(State::Finished));
+        assert_eq!(
+            t.take(id),
+            Some(Done {
+                elapsed: t.elapsed(id),
+                ..Done::ok("built")
+            })
+        );
+        // Collected once. A second collect has nothing left to give.
+        assert_eq!(t.take(id), None);
+    }
+
+    #[tokio::test]
+    async fn a_failing_task_is_failed_rather_than_finished() {
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", async { Done::err("exit 1") });
+        settle().await;
+
+        assert_eq!(t.state(id), Some(State::Failed));
+        assert_eq!(
+            t.take_notification(id),
+            Some(Notification {
+                id: t.public_id(id),
+                tool: "bash".into(),
+                state: State::Failed,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn completion_is_notified_once_without_consuming_its_result() {
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", async { Done::ok("built") });
+        settle().await;
+
+        assert_eq!(
+            t.take_notification(id),
+            Some(Notification {
+                id: t.public_id(id),
+                tool: "bash".into(),
+                state: State::Finished,
+            })
+        );
+        assert_eq!(t.take_notification(id), None, "completion woke twice");
+        assert_eq!(
+            t.take(id),
+            Some(Done {
+                elapsed: t.elapsed(id),
+                ..Done::ok("built")
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_result_collected_before_the_boundary_needs_no_notification() {
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", async { Done::ok("built") });
+        settle().await;
+
+        assert_eq!(
+            t.take(id),
+            Some(Done {
+                elapsed: t.elapsed(id),
+                ..Done::ok("built")
+            })
+        );
+        assert_eq!(t.take_notification(id), None);
+    }
+
+    /// Cancelling has to stop the work, and a task cancelled mid-flight must
+    /// not later report itself finished when its future unwinds.
+    #[tokio::test]
+    async fn cancelling_stops_it_and_it_stays_cancelled() {
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Done::ok("should never be seen")
+        });
+
+        assert!(t.cancel(id));
+        settle().await;
+
+        assert_eq!(t.state(id), Some(State::Cancelled));
+        assert_eq!(t.take(id), None);
+        // Already stopped; cancelling again is not an error, it is a no-op.
+        assert!(!t.cancel(id));
+    }
+
+    #[tokio::test]
+    async fn running_counts_only_the_unfinished() {
+        let t = Tasks::new();
+        t.spawn("bash", "{}", async { Done::ok("fast") });
+        let slow = t.spawn("bash", "{}", async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Done::ok("")
+        });
+        settle().await;
+
+        assert_eq!(t.running(), 1);
+        t.cancel(slow);
+        assert_eq!(t.running(), 0);
+    }
+
+    /// The two numbers a status line shows mean different things: one is
+    /// happening, the other is waiting to be picked up.
+    #[tokio::test]
+    async fn the_tally_separates_running_from_collectable() {
+        let t = Tasks::new();
+        t.spawn("bash", "{}", async { Done::ok("finished") });
+        t.spawn("bash", "{}", async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Done::ok("")
+        });
+        settle().await;
+
+        assert_eq!(
+            t.tally(),
+            Tally {
+                running: 1,
+                ready: 1
+            }
+        );
+
+        // Collecting clears the actionable half and leaves the other alone.
+        let done = t.list().len();
+        assert_eq!(done, 2);
+        for id in 1..=2 {
+            t.take(id);
+        }
+        assert_eq!(
+            t.tally(),
+            Tally {
+                running: 1,
+                ready: 0
+            }
+        );
+    }
+
+    /// The architecture in one test: core emits, a listener hears.
+    ///
+    /// A background task finishing is the only thing in the system that happens
+    /// without a turn driving it, so a frontend blocked on the keyboard has no
+    /// other way to learn about it. Without this it showed a stale count until
+    /// the user pressed a key.
+    #[tokio::test]
+    async fn a_task_reports_its_whole_life_to_a_listener() {
+        let (tx, mut rx) = crate::event::channel();
+        let t = Tasks::new();
+        t.report_to(tx);
+
+        let id = t.spawn("sleep", "{}", async { Done::ok("slept") });
+        settle().await;
+
+        let mut seen = Vec::new();
+        while let Ok(crate::event::Event::Task {
+            id: got,
+            state,
+            result,
+            ..
+        }) = rx.try_recv()
+        {
+            assert_eq!(got, id);
+            seen.push((state, result));
+        }
+
+        let states: Vec<State> = seen.iter().map(|(s, _)| *s).collect();
+        assert_eq!(states, vec![State::Queued, State::Running, State::Finished]);
+        // And the result rides the ending, so a listener need not go and ask.
+        assert_eq!(
+            seen.last().unwrap().1,
+            Some(Box::new(Done {
+                elapsed: t.elapsed(id),
+                ..Done::ok("slept")
+            }))
+        );
+    }
+
+    /// A cancelled task is an ending too: something was outstanding and now is
+    /// not, which is exactly what a status bar has to stop showing.
+    #[tokio::test]
+    async fn cancelling_is_reported() {
+        let (tx, mut rx) = crate::event::channel();
+        let t = Tasks::new();
+        t.report_to(tx);
+
+        let id = t.spawn("sleep", "{}", async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Done::ok("")
+        });
+        t.cancel(id);
+        settle().await;
+
+        let mut states = Vec::new();
+        while let Ok(crate::event::Event::Task { state, .. }) = rx.try_recv() {
+            states.push(state);
+        }
+        assert!(
+            states.contains(&State::Cancelled),
+            "no cancellation reported: {states:?}"
+        );
+    }
+
+    /// Fifty background tasks asked for, fifty accepted, and only `MAX_RUNNING`
+    /// executing in the background pool.
+    ///
+    /// The cap used to refuse: past the limit a call ran in the foreground
+    /// instead, so `background: true` meant something different depending on
+    /// how busy the agent happened to be, and the caller was handed a finished
+    /// result where it had asked for a handle.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn everything_is_accepted_and_only_the_cap_runs_at_once() {
+        let t = Tasks::new();
+        let ids: Vec<u64> = (0..50)
+            .map(|_| {
+                t.spawn("sleep", "{}", async {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    Done::ok("done")
+                })
+            })
+            .collect();
+
+        assert_eq!(ids.len(), 50);
+        assert_eq!(t.running(), 50, "some were turned away");
+
+        // Let the slots fill.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let started = t.list().iter().filter(|l| l.contains("running")).count();
+        assert_eq!(started, MAX_RUNNING, "the cap did not bound execution");
+
+        let queued = t.list().iter().filter(|l| l.contains("queued")).count();
+        assert_eq!(queued, 50 - MAX_RUNNING);
+    }
+
+    /// A task cancelled before a slot came free must never start.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_queued_task_stops_it_before_it_runs() {
+        let t = Tasks::new();
+        let long: Vec<u64> = (0..MAX_RUNNING)
+            .map(|_| {
+                t.spawn("sleep", "{}", async {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    Done::ok("")
+                })
+            })
+            .collect();
+        // This one cannot have a slot: they are all taken.
+        let waiting = t.spawn("sleep", "{}", async { Done::ok("should never run") });
+
+        assert_eq!(t.state(waiting), Some(State::Queued));
+        assert!(t.cancel(waiting));
+
+        // Free every slot and give the queue a chance to drain.
+        for id in long {
+            t.cancel(id);
+        }
+        settle().await;
+
+        assert_eq!(t.state(waiting), Some(State::Cancelled));
+        assert_eq!(t.take(waiting), None, "a cancelled task produced a result");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn task_duration_includes_queue_time_and_freezes_before_collection() {
+        let t = Tasks::new();
+        let (events, mut rx) = crate::event::channel();
+        t.report_to(events);
+        let slots = t
+            .background_slots
+            .clone()
+            .acquire_many_owned(MAX_RUNNING as u32)
+            .await
+            .unwrap();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let id = t.spawn("bash", "build", async {
+            wait.await.unwrap();
+            Done::ok("built")
+        });
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(t.state(id), Some(State::Queued));
+        assert_eq!(t.elapsed(id), None);
+        drop(slots);
+        tokio::task::yield_now().await;
+        assert_eq!(t.state(id), Some(State::Running));
+        tokio::time::advance(Duration::from_secs(30)).await;
+        release.send(()).unwrap();
+        tokio::task::yield_now().await;
+
+        let expected = Duration::from_secs(90);
+        assert_eq!(t.elapsed(id), Some(expected));
+        let summary = format!("{} finished 1m30s — build", t.public_id(id));
+        assert_eq!(t.list().as_slice(), std::slice::from_ref(&summary));
+        let completed = std::iter::from_fn(|| rx.try_recv().ok())
+            .find_map(|event| match event {
+                Event::Task {
+                    state: State::Finished,
+                    result,
+                    ..
+                } => result,
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(completed.elapsed, Some(expected));
+
+        tokio::time::advance(Duration::from_secs(600)).await;
+        assert_eq!(t.take(id), Some(*completed));
+        assert_eq!(t.elapsed(id), Some(expected));
+        assert_eq!(t.list(), [summary]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_and_cancelled_tasks_keep_their_duration() {
+        let t = Tasks::new();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let failed = t.spawn("bash", "false", async {
+            wait.await.unwrap();
+            Done::err("exit 1")
+        });
+        let cancelled = t.spawn("sleep", "{}", std::future::pending());
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(30)).await;
+        release.send(()).unwrap();
+        assert!(t.cancel(cancelled));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(300)).await;
+
+        let result = t.take(failed).unwrap();
+        assert!(result.is_error);
+        assert_eq!(result.elapsed, Some(Duration::from_secs(30)));
+        assert_eq!(t.elapsed(cancelled), Some(Duration::from_secs(30)));
+        assert!(t.take(cancelled).is_none());
+        assert!(t.list().iter().all(|line| line.contains("30s —")));
+    }
+
+    #[tokio::test]
+    async fn abort_all_stops_everything() {
+        let t = Tasks::new();
+        for _ in 0..3 {
+            t.spawn("bash", "{}", async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Done::ok("")
+            });
+        }
+        assert_eq!(t.running(), 3);
+
+        t.abort_all();
+
+        assert_eq!(t.running(), 0);
+        assert!(!t.scope().is_closed(), "turn cancellation closed its owner");
+        let next = t.spawn("bash", "next turn", async { Done::ok("still admitted") });
+        assert_eq!(t.wait_result(next).await.text, "still admitted");
+    }
+
+    #[tokio::test]
+    async fn background_tasks_do_not_starve_foreground_calls() {
+        let tasks = Tasks::new();
+        let mut bg = Vec::new();
+        for i in 0..MAX_RUNNING {
+            let id = tasks.spawn("bash", format!("service {i}"), std::future::pending());
+            state_is(&tasks, id, State::Running).await;
+            bg.push(id);
+        }
+        assert_eq!(tasks.background_slots.available_permits(), 0);
+
+        let fg = tasks.spawn_foreground(
+            "bash",
+            "curl localhost:3000",
+            async { Done::ok("healthy") },
+            Instant::now(),
+        );
+        let done = tokio::time::timeout(Duration::from_secs(2), tasks.wait_result(fg))
+            .await
+            .expect("foreground work must not queue behind full background slots");
+        assert_eq!(done.text, "healthy");
+
+        for id in bg {
+            assert!(tasks.cancel(id));
+        }
+    }
+}

@@ -1,0 +1,13 @@
+{"event":"start","sdk":"github.com/modelcontextprotocol/go-sdk@v1.7.0"}
+{"direction":"receive","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"bruh","version":"0.1.0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}
+{"event":"negotiated","method":"server/discover","result":{"ttlMs":0,"cacheScope":"public","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"capabilities":{"logging":{},"tools":{"listChanged":true}}}}
+{"direction":"receive","method":"subscriptions/listen","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"bruh","version":"0.1.0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":0},"notifications":{"toolsListChanged":true}}}
+{"direction":"send","method":"notifications/subscriptions/acknowledged","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":1},"notifications":{"toolsListChanged":true}}}
+{"direction":"receive","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"bruh","version":"0.1.0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":1}}}
+{"event":"expanded"}
+{"direction":"send","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":1}}}
+{"direction":"receive","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"bruh","version":"0.1.0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":2}}}
+{"direction":"receive","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"bruh","version":"0.1.0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":3},"name":"device_query","arguments":{}}}
+{"event":"retracted"}
+{"direction":"send","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":1}}}
+{"direction":"receive","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"bruh","version":"0.1.0"},"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":4}}}

@@ -1,0 +1,2813 @@
+//! Agents: several conversations in one session, talking by message.
+//!
+//! The agent the user talks to is the root. Every other agent is an ordinary
+//! [`Agent`] kept in a table instead of dropped after one answer: idle between
+//! turns, woken by a message in its inbox, with its own model, tools, working
+//! directory and journal. See `docs/rfcs/0016-agents.md`.
+//!
+//! A **request** goes to one of the sender's descendants. Its final turn reply
+//! arrives directly in each requester's inbox, once per requester per turn.
+//! Sending never waits. A **note** goes anywhere else and is answered by nothing;
+//! a **reply** likewise never creates another request.
+//!
+//! Native code and scripts may instead await a request's answer as an
+//! [`Answer`] ([`Agents::ask`], [`Agents::create_with_task`]); see `answer`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail};
+use async_trait::async_trait;
+use bruh_core::diagnostics::{diagnostic_error, model_error};
+use bruh_core::event::Event;
+use bruh_core::inbox::Inbox;
+use bruh_core::item::{Cost, Item, MessageOrigin, Role};
+use bruh_core::managed::Managed;
+use bruh_core::plugin::PluginInput;
+use bruh_core::provider::ProviderId;
+use bruh_core::session::{Meta, SessionRecord, SessionWriter};
+use bruh_core::{Agent, Registry};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Notify, watch};
+
+mod answer;
+mod caller;
+mod script;
+mod tool;
+pub use answer::{Answer, Owned, Started, Unanswered};
+pub use caller::{AgentTools, Caller};
+pub use tool::AgentsTool;
+
+/// The agent the session started with.
+pub const ROOT: &str = "root";
+
+/// What an agent is, as recorded in its session's manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spec {
+    pub name: String,
+    pub parent: String,
+    pub provider: ProviderId,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub cwd: PathBuf,
+    /// Pinned execution target; absent in legacy manifests and unpinned agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    /// The tools it may use; `None` is everything its creator had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal: Option<PathBuf>,
+    #[serde(default)]
+    pub deleted: bool,
+    /// Milliseconds since the epoch.
+    pub created: u64,
+}
+
+/// An execution location, distinct from controller-side storage and context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    pub computer: Option<String>,
+    pub cwd: PathBuf,
+}
+impl Location {
+    /// Resolve an unpinned/local location for hosts without computer routing.
+    pub fn resolve_local(
+        computer: Option<&str>,
+        cwd: Option<&Path>,
+        creator: &Self,
+    ) -> Result<Self> {
+        let computer = computer
+            .map(str::to_owned)
+            .or_else(|| creator.computer.clone());
+        if let Some(id) = computer.as_deref()
+            && id != "local"
+        {
+            bail!("computer `{id}` is unavailable; this host only supports local agents");
+        }
+        let cwd = cwd.map_or_else(
+            || creator.cwd.clone(),
+            |cwd| tool::resolve(&creator.cwd, cwd),
+        );
+        anyhow::ensure!(cwd.is_dir(), "{} is not a directory", cwd.display());
+        Ok(Self { computer, cwd })
+    }
+}
+
+/// Everything a host needs to build an agent the way it built the root.
+pub struct Build {
+    pub spec: Spec,
+    /// Appended to the ordinary system prompt: who this agent is and how its
+    /// messages work.
+    pub preamble: String,
+    /// The tools it gets, `tasks` aside, which every agent registers itself.
+    pub tools: Registry,
+}
+
+/// Implemented by the frontend that built the root: providers, plugins,
+/// context files and storage are its business, not this crate's.
+#[async_trait]
+pub trait Factory: Send + Sync {
+    /// An idle agent, ready to run, with no session. Fails when the provider
+    /// is not ready or does not offer the model.
+    async fn build(&self, build: Build) -> Result<Agent>;
+    /// Resolve a spawn location on the selected target. Hosts with a computer
+    /// catalog override this; the default retains local directory validation.
+    /// Resolution must never stat remote paths on the controller.
+    fn resolve_location(
+        &self,
+        computer: Option<&str>,
+        cwd: Option<&Path>,
+        creator: &Location,
+    ) -> Result<Location> {
+        Location::resolve_local(computer, cwd, creator)
+    }
+    /// A journal no session picker lists.
+    fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>>;
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)>;
+    /// The providers an agent can be built on, for the `models` action. A
+    /// host without a catalogue to offer leaves agents on their creator's.
+    fn providers(&self) -> Option<bruh_core::provider::Providers> {
+        None
+    }
+}
+
+/// Models shown per provider when no provider is named; naming it shows all.
+const MODELS_SHOWN: usize = 40;
+
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// Live agents besides the root.
+    pub agents: usize,
+    /// How deep the tree may grow: 2 lets the root's children create agents
+    /// and stops their children.
+    pub depth: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            agents: 50,
+            depth: 2,
+        }
+    }
+}
+
+impl Limits {
+    fn check_capacity(&self, live: usize) -> Result<()> {
+        if live >= self.agents {
+            bail!(
+                "{live} agents already exist (session limit: {}); \
+                 delete one you no longer need first",
+                self.agents
+            );
+        }
+        Ok(())
+    }
+}
+
+/// An agent's state, as a frontend shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Running,
+    /// Not running until the human speaks again, and why.
+    Paused(String),
+}
+
+/// What a running agent's current step is doing right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveStep {
+    /// Waiting on the provider request before tokens arrive.
+    AwaitingProvider,
+    /// Retrying a transient provider failure after backoff.
+    Retry {
+        attempt: u32,
+        max_retries: u32,
+        delay: Duration,
+        error: String,
+    },
+    /// Actively streaming reasoning tokens (bytes received in this response).
+    Reasoning { bytes: usize },
+    /// Actively streaming response text (bytes received in this response).
+    Responding { bytes: usize },
+    /// Running one or more tool calls (`total` active right now).
+    RunningTools { total: usize },
+    /// Auxiliary progress (e.g. context compaction).
+    Progress {
+        purpose: String,
+        completed: usize,
+        total: usize,
+    },
+    /// Evaluating stop policy / hooks after a candidate response.
+    CheckingStop,
+}
+
+/// One row of [`Agents::entries`].
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub name: String,
+    pub parent: String,
+    pub depth: usize,
+    pub state: State,
+    pub provider: ProviderId,
+    pub model: String,
+    pub effort: Option<String>,
+    pub cwd: PathBuf,
+    pub computer: Option<String>,
+    pub tools: Option<Vec<String>>,
+    /// The call it is running now: tool name and arguments, for a frontend to
+    /// draw with its own tool renderer.
+    pub activity: Option<(String, String)>,
+    /// Current live step of a running turn and when this step began.
+    pub step: Option<(LiveStep, Instant)>,
+    /// When the current turn started, and how many tool calls it has made.
+    pub turn: Option<(Instant, usize)>,
+    /// Running background tasks owned by this agent.
+    pub bg_tasks: usize,
+    /// Why its last turn failed, cleared once a turn succeeds.
+    pub last_error: Option<String>,
+    pub last_reply: Option<String>,
+    pub turns: u32,
+    pub cost: Cost,
+    /// Distinct requesters owed a reply, not suspended tool calls.
+    pub waiting: Vec<String>,
+    /// Stable for the agent's life: an index into a frontend's palette.
+    pub colour: usize,
+    pub journal: Option<PathBuf>,
+}
+
+/// The session's agents. Cheap to clone; every clone is the same table.
+///
+/// The handle [`Agents::new`] returns, and its clones, *own* the table: when
+/// the last of them is dropped every agent in it is stopped and dropped, and
+/// with them their operations and processes. Handles made inside this crate —
+/// the one each driver runs with and the one in every agent's `agents` tool,
+/// the root's included — do not own it. Otherwise a driver holding the table
+/// that holds its driver would keep an abandoned tree running forever.
+/// [`Agents::shutdown`] is the graceful form of that drop.
+#[derive(Clone)]
+pub struct Agents {
+    shared: Arc<Shared>,
+    _owner: Option<Arc<Owner>>,
+}
+
+/// Dropped with the last owning handle: the hard teardown of every agent.
+struct Owner(Arc<Shared>);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let slots = self.0.close();
+        // Each slot's driver aborts as it drops; their agents' operations,
+        // and the process groups those own, go with them.
+        drop(slots);
+    }
+}
+
+struct Shared {
+    factory: Arc<dyn Factory>,
+    /// The root's tools, from which every other agent's are taken.
+    base: Registry,
+    /// Tool names never copied to another agent: those each agent registers
+    /// for itself, and those plugins the factory installs provide.
+    exclude: Vec<String>,
+    limits: Managed<Limits>,
+    table: Mutex<Table>,
+    /// Serializes manifest writes: concurrent saves share one temporary file, and the
+    /// last write must reflect the latest table.
+    save: Mutex<()>,
+    changed: watch::Sender<u64>,
+    /// Every event of every agent's turns, by agent name.
+    events: tokio::sync::broadcast::Sender<(String, Event)>,
+    /// Shut down: nothing more is installed.
+    closed: std::sync::atomic::AtomicBool,
+    /// Native tools each agent gets for itself ([`Agents::add_agent_tools`]).
+    agent_tools: Mutex<Vec<Arc<dyn AgentTools>>>,
+}
+
+impl Shared {
+    /// Admit no new agent and hand back every slot, for its owner to retire.
+    fn close(&self) -> Vec<Slot> {
+        let _saving = self.save.lock().unwrap();
+        if self.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let mut table = self.table.lock().unwrap();
+        let manifest = snapshot_manifest(&table);
+        let slots = std::mem::take(&mut table.slots);
+        drop(table);
+        save_manifest(&self.events, ROOT, manifest);
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        slots
+    }
+}
+
+/// A running agent's driver. Dropping it — with its slot, or with the whole
+/// table — aborts it, which drops the agent and everything the agent owns.
+struct Driver(tokio::task::JoinHandle<()>);
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// End removed agents gracefully: `SIGTERM` the process groups their
+/// operations own while those operations (and the turns that started them)
+/// still run to reap them, wait up to `grace`, `SIGKILL` the rest, then close
+/// their operation tables, abort their drivers, and wait — under one shared
+/// `grace` deadline — for the drivers and operation futures to finish dropping.
+async fn retire(mut slots: Vec<Slot>, grace: Duration) {
+    if slots.is_empty() {
+        return;
+    }
+    let mut terminating = tokio::task::JoinSet::new();
+    for slot in &slots {
+        let scope = slot.scope.clone();
+        terminating.spawn(async move { scope.terminate(grace).await });
+    }
+    while terminating.join_next().await.is_some() {}
+    for slot in &slots {
+        slot.operations.close();
+        if let Some(driver) = &slot.driver {
+            driver.0.abort();
+        }
+    }
+    // One deadline for all of them, not one each.
+    let deadline = tokio::time::Instant::now() + grace;
+    for slot in &mut slots {
+        if let Some(driver) = &mut slot.driver {
+            let _ = tokio::time::timeout_at(deadline, &mut driver.0).await;
+        }
+        let _ = tokio::time::timeout_at(deadline, slot.operations.settled()).await;
+    }
+}
+
+/// Retire `slots` in the background when a runtime is available; dropping
+/// them is the immediate fallback.
+fn retire_later(slots: Vec<Slot>) {
+    if slots.is_empty() {
+        return;
+    }
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(retire(slots, bruh_core::process::GRACE));
+        }
+        Err(_) => drop(slots),
+    }
+}
+
+#[derive(Default)]
+struct Table {
+    /// Bumped whenever the root changes session; drivers of an older
+    /// generation are already aborted, and their late writes are ignored.
+    generation: u64,
+    root: Option<Inbox>,
+    root_generation: u64,
+    /// Where this session's agents keep their journals and manifest.
+    dir: Option<PathBuf>,
+    slots: Vec<Slot>,
+    /// Saved agents that could not be reopened. Keep their exact selection in
+    /// the manifest rather than dropping unavailable instances during a save.
+    unopened: Vec<Spec>,
+    /// Why each of `unopened` failed to reopen, last attempt.
+    unopened_errors: std::collections::BTreeMap<String, String>,
+    /// Names reserved by a creation or reopen still building its agent, with
+    /// the reserving token: no other creation may take one meanwhile.
+    building: Vec<(String, u64)>,
+    /// Deleted this session, for the record and the panel.
+    gone: Vec<Spec>,
+    /// True when `read_manifest` failed on restore; later saves refuse to
+    /// overwrite the unreadable manifest on disk.
+    manifest_unreadable: bool,
+    next_request: u64,
+    next_colour: usize,
+    /// Never reused, across sessions too: zero belongs to no agent.
+    next_life: u64,
+}
+
+/// One agent's incarnation within one session table. A tool outliving either
+/// can no longer act, even if a new agent takes the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Life {
+    generation: u64,
+    serial: u64,
+}
+
+/// How an agent comes to be installed.
+enum Origin<'a> {
+    /// Reopened from its journal; a lower cap must not discard it.
+    Restored,
+    /// New, through `creator`'s tool, which must still be live.
+    Created {
+        creator: &'a str,
+        life: Option<Life>,
+    },
+}
+
+/// Refuse an action by `me` unless that exact agent is still live. The root
+/// (no life) always is. Called under the table lock, in the same critical
+/// section as the action it guards.
+fn check_life(table: &Table, me: &str, life: Option<Life>) -> Result<()> {
+    let Some(life) = life else {
+        return Ok(());
+    };
+    if life.generation != table.generation {
+        bail!("refused: the sender's conversation was replaced");
+    }
+    if !table
+        .slots
+        .iter()
+        .any(|slot| slot.spec.name == me && slot.life == life.serial)
+    {
+        bail!("refused: `{me}` was deleted");
+    }
+    Ok(())
+}
+
+/// Static live-agent metadata. Selection lives only in the agent's inbox;
+/// a full persisted `Spec` is projected from that effective selection.
+struct SlotSpec {
+    name: String,
+    parent: String,
+    cwd: PathBuf,
+    computer: Option<String>,
+    tools: Option<Vec<String>>,
+    journal: Option<PathBuf>,
+    created: u64,
+}
+
+impl From<Spec> for SlotSpec {
+    fn from(spec: Spec) -> Self {
+        Self {
+            name: spec.name,
+            parent: spec.parent,
+            cwd: spec.cwd,
+            computer: spec.computer,
+            tools: spec.tools,
+            journal: spec.journal,
+            created: spec.created,
+        }
+    }
+}
+
+struct ActiveTool {
+    id: String,
+    name: String,
+    args: String,
+    started: Instant,
+}
+
+struct Slot {
+    spec: SlotSpec,
+    life: u64,
+    depth: usize,
+    inbox: Inbox,
+    operations: bruh_core::task::Activity,
+    state: State,
+    activity: Option<(String, String)>,
+    active_tools: Vec<ActiveTool>,
+    step: Option<(LiveStep, Instant)>,
+    last_delta_touch: Option<Instant>,
+    turn: Option<(Instant, usize)>,
+    last_error: Option<String>,
+    last_reply: Option<String>,
+    turns: u32,
+    cost: Cost,
+    pending: Vec<Request>,
+    stop: Arc<Notify>,
+    /// Woken when a pause ends.
+    resume: Arc<Notify>,
+    driver: Option<Driver>,
+    /// The process groups its operations own, for a graceful retirement.
+    scope: bruh_core::process::Scope,
+    colour: usize,
+}
+
+impl Slot {
+    fn current_spec(&self) -> Spec {
+        let settings = self
+            .inbox
+            .snapshot()
+            .settings
+            .expect("installed agents publish effective settings");
+        Spec {
+            name: self.spec.name.clone(),
+            parent: self.spec.parent.clone(),
+            provider: settings.provider,
+            model: settings.model,
+            effort: settings.effort,
+            cwd: self.spec.cwd.clone(),
+            computer: self.spec.computer.clone(),
+            tools: self.spec.tools.clone(),
+            journal: self.spec.journal.clone(),
+            deleted: false,
+            created: self.spec.created,
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.scope.kill();
+        self.operations.close();
+    }
+}
+
+struct Request {
+    id: u64,
+    from: String,
+    /// The queued envelope, withdrawn if the request is answered unread.
+    input: Option<u64>,
+    /// An [`Answer`] awaiting this request's answer instead of the inbox.
+    waiter: Option<answer::Waiter>,
+}
+
+/// What a sender gets back from [`Agents::send`].
+pub enum Sent {
+    /// Queued, not necessarily submitted to the recipient model; no reply.
+    Note,
+    /// Queued; the target's final turn reply will arrive in the sender's inbox.
+    Request { id: u64 },
+}
+
+impl Agents {
+    pub fn new(
+        factory: Arc<dyn Factory>,
+        base: Registry,
+        exclude: Vec<String>,
+        limits: Limits,
+    ) -> Self {
+        Self::with_managed_limits(factory, base, exclude, Managed::fixed(limits))
+    }
+
+    /// Each creation pins the current limits. Reloads affect later creations,
+    /// without deleting existing agents or replacing the session's table.
+    pub fn with_managed_limits(
+        factory: Arc<dyn Factory>,
+        base: Registry,
+        exclude: Vec<String>,
+        limits: Managed<Limits>,
+    ) -> Self {
+        let (changed, _) = watch::channel(0);
+        let (events, _) = tokio::sync::broadcast::channel(4096);
+        let shared = Arc::new(Shared {
+            factory,
+            base,
+            exclude,
+            limits,
+            table: Mutex::new(Table::default()),
+            save: Mutex::new(()),
+            changed,
+            events,
+            closed: std::sync::atomic::AtomicBool::new(false),
+            agent_tools: Mutex::new(Vec::new()),
+        });
+        Agents {
+            _owner: Some(Arc::new(Owner(shared.clone()))),
+            shared,
+        }
+    }
+
+    /// The same table, without owning it: for drivers and tools.
+    fn handle(&self) -> Agents {
+        Agents {
+            shared: self.shared.clone(),
+            _owner: None,
+        }
+    }
+
+    /// Count of child agents currently running a turn or owning open background tasks.
+    /// Idle persisted agents are excluded.
+    pub fn active_count(&self) -> usize {
+        let table = self.shared.table.lock().unwrap();
+        table
+            .slots
+            .iter()
+            .filter(|slot| slot.state == State::Running || slot.operations.tally().running > 0)
+            .count()
+    }
+
+    /// Total owned process groups across all child agents.
+    pub fn active_process_count(&self) -> usize {
+        let table = self.shared.table.lock().unwrap();
+        table
+            .slots
+            .iter()
+            .map(|slot| slot.scope.group_count())
+            .sum()
+    }
+
+    /// End every agent gracefully (see [`retire`]) and admit no new one. The
+    /// table stays usable for reading; its owner calls this before dropping
+    /// it on a normal close, quit or session end. Bounded by about `grace`
+    /// twice over, however the agents behave.
+    pub async fn shutdown(&self, grace: Duration) {
+        retire(self.shared.close(), grace).await;
+    }
+
+    /// Gracefully shut down every child agent and all process scopes (including
+    /// an optional `root_scope`) under ONE shared `timeout` deadline, reporting
+    /// `(remaining_processes, active_agents, remaining_duration)` on change and
+    /// escalating immediately to `SIGKILL` when `kill_now` becomes `true`.
+    pub async fn shutdown_observed<F>(
+        &self,
+        timeout: Duration,
+        kill_now: watch::Receiver<bool>,
+        root_scope: Option<bruh_core::process::Scope>,
+        mut on_progress: F,
+    ) where
+        F: FnMut(usize, usize, Duration),
+    {
+        let mut slots = self.shared.close();
+        let active_agents = slots
+            .iter()
+            .filter(|slot| slot.state == State::Running || slot.operations.tally().running > 0)
+            .count();
+        for slot in &slots {
+            slot.stop.notify_one();
+        }
+        let mut scopes: Vec<bruh_core::process::Scope> = root_scope.into_iter().collect();
+        for slot in &slots {
+            scopes.push(slot.scope.clone());
+        }
+        bruh_core::process::terminate_scopes_observed(
+            &scopes,
+            timeout,
+            kill_now,
+            |processes, remaining| {
+                on_progress(
+                    processes,
+                    if processes > 0 { active_agents } else { 0 },
+                    remaining,
+                );
+            },
+        )
+        .await;
+        for slot in &slots {
+            slot.operations.close();
+            if let Some(driver) = &slot.driver {
+                driver.0.abort();
+            }
+        }
+        let settle = tokio::time::Instant::now() + bruh_core::process::GRACE;
+        for slot in &mut slots {
+            if let Some(driver) = &mut slot.driver {
+                let _ = tokio::time::timeout_at(settle, &mut driver.0).await;
+            }
+            let _ = tokio::time::timeout_at(settle, slot.operations.settled()).await;
+        }
+    }
+
+    /// Changes whenever anything in [`entries`](Self::entries) does.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.shared.changed.subscribe()
+    }
+
+    /// Every event of every agent's turns, named, as its turn emits them: for
+    /// a frontend that shows agents live. The root's are not here; its
+    /// frontend already has them. A receiver that falls more than 4096 events
+    /// behind is told it lagged, and should rebuild from the journals.
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<(String, Event)> {
+        self.shared.events.subscribe()
+    }
+
+    /// The tool every agent, the root included, uses to reach the others.
+    /// A child's tool acts only while that agent, as it is now, is live.
+    pub fn tool(&self, me: &str) -> AgentsTool {
+        let life = (me != ROOT).then(|| {
+            let table = self.shared.table.lock().unwrap();
+            Life {
+                generation: table.generation,
+                serial: table
+                    .slots
+                    .iter()
+                    .find(|slot| slot.spec.name == me)
+                    .map_or(0, |slot| slot.life),
+            }
+        });
+        AgentsTool::new(self.handle(), me, life)
+    }
+
+    /// Register `me`'s `agents.*` nested operations in `registry` when
+    /// `registry` has a coordinator to call them from. Created agents get
+    /// theirs from this table; this is for the root, after its coordinator is
+    /// registered.
+    pub fn register_tools(
+        &self,
+        registry: &Registry,
+        me: &str,
+    ) -> std::result::Result<(), bruh_core::tool::Rejected> {
+        let life = self.tool(me).life();
+        script::register(registry, &self.handle(), me, life)
+    }
+
+    /// A serial for an agent about to be built, and its life in this table.
+    fn new_life(&self) -> Life {
+        let mut table = self.shared.table.lock().unwrap();
+        table.next_life += 1;
+        Life {
+            generation: table.generation,
+            serial: table.next_life,
+        }
+    }
+
+    /// Start (or restart, after the root changed session) with an empty table
+    /// for this root. Agents of the previous root are stopped; their journals
+    /// stay where they are.
+    pub fn attach_root(&self, inbox: Inbox, journal: Option<&Path>) {
+        let saving = self.shared.save.lock().unwrap();
+        let mut table = self.shared.table.lock().unwrap();
+        let manifest = if self
+            .shared
+            .closed
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            None
+        } else {
+            snapshot_manifest(&table)
+        };
+        retire_later(std::mem::take(&mut table.slots));
+        table.generation += 1;
+        table.manifest_unreadable = false;
+        table.unopened.clear();
+        table.unopened_errors.clear();
+        table.building.clear();
+        table.gone.clear();
+        table.root_generation = inbox.snapshot().generation;
+        table.root = Some(inbox);
+        table.dir = journal.map(agents_dir);
+        table.next_colour = 0;
+        drop(table);
+        save_manifest(&self.shared.events, ROOT, manifest);
+        drop(saving);
+        self.touch();
+    }
+
+    /// Reopen every agent the root's manifest lists, idle, from its journal.
+    /// Returns the names restored and, separately, what could not be.
+    pub async fn restore(&self) -> (Vec<String>, Vec<String>) {
+        let (dir, generation) = {
+            let table = self.shared.table.lock().unwrap();
+            (table.dir.clone(), table.generation)
+        };
+        let Some(dir) = dir else {
+            return (Vec::new(), Vec::new());
+        };
+        let specs = match read_manifest(&dir) {
+            Ok(specs) => specs,
+            Err(error) => {
+                let mut table = self.shared.table.lock().unwrap();
+                if table.generation == generation {
+                    table.manifest_unreadable = true;
+                }
+                return (Vec::new(), vec![diagnostic_error(&error)]);
+            }
+        };
+        {
+            let mut table = self.shared.table.lock().unwrap();
+            if table.generation != generation {
+                return (
+                    Vec::new(),
+                    vec!["the session changed while agents were being restored".into()],
+                );
+            }
+            table.unopened = specs
+                .iter()
+                .filter(|spec| {
+                    !spec.deleted && !table.slots.iter().any(|slot| slot.spec.name == spec.name)
+                })
+                .cloned()
+                .collect();
+        }
+        let mut restored = Vec::new();
+        let mut failed = Vec::new();
+        // Parents first: the manifest is in creation order.
+        for spec in specs {
+            if spec.deleted {
+                self.shared.table.lock().unwrap().gone.push(spec);
+                continue;
+            }
+            match self.reopen(&spec, generation).await {
+                Ok(()) => restored.push(spec.name.clone()),
+                Err(error) => {
+                    let reason = diagnostic_error(&error);
+                    let mut table = self.shared.table.lock().unwrap();
+                    if table.generation == generation {
+                        table
+                            .unopened_errors
+                            .insert(spec.name.clone(), reason.clone());
+                    }
+                    drop(table);
+                    failed.push(format!("{}: {reason}", spec.name));
+                }
+            }
+        }
+        self.touch();
+        (restored, failed)
+    }
+
+    /// Try again to reopen `name` when it is a saved agent that could not be
+    /// reopened (its computer was unavailable, say), so a message reaches it
+    /// rather than failing. Nothing for any other name; a failure keeps it
+    /// saved and returns why.
+    pub async fn revive(&self, name: &str) -> Result<()> {
+        let (spec, generation, life) = {
+            let mut table = self.shared.table.lock().unwrap();
+            if table.building.iter().any(|(building, _)| building == name) {
+                return Ok(());
+            }
+            let Some(spec) = table
+                .unopened
+                .iter()
+                .find(|spec| spec.name == name)
+                .cloned()
+            else {
+                return Ok(());
+            };
+            let life = reserve(&mut table, name);
+            (spec, table.generation, life)
+        };
+        let _reserved = Reservation {
+            agents: self.handle(),
+            name: name.to_string(),
+            life,
+        };
+        match self.reopen(&spec, generation).await {
+            Ok(()) => {
+                self.save();
+                self.touch();
+                Ok(())
+            }
+            Err(error) => {
+                let reason = diagnostic_error(&error);
+                let mut table = self.shared.table.lock().unwrap();
+                if table.generation == generation
+                    && table.unopened.iter().any(|spec| spec.name == name)
+                {
+                    table
+                        .unopened_errors
+                        .insert(name.to_string(), reason.clone());
+                }
+                drop(table);
+                self.touch();
+                bail!(
+                    "`{name}` is a saved agent that could not be reopened: {reason}. Retry \
+                     later, or delete it to reuse the name"
+                )
+            }
+        }
+    }
+
+    async fn reopen(&self, spec: &Spec, generation: u64) -> Result<()> {
+        let limits = self.shared.limits.pin()?;
+        let depth = {
+            let table = self.shared.table.lock().unwrap();
+            depth_of(&table, &spec.parent).context("its parent is gone")? + 1
+        };
+        let life = self.new_life();
+        if life.generation != generation {
+            bail!("the session changed while the agent was being restored");
+        }
+        let tools = self.tools_for(spec, life)?;
+        let mut agent = self
+            .shared
+            .factory
+            .build(Build {
+                spec: spec.clone(),
+                preamble: preamble(&spec.name, &spec.parent),
+                tools,
+            })
+            .await?;
+        anyhow::ensure!(
+            agent.provider_id() == spec.provider,
+            "saved provider `{}` is unavailable; the factory selected `{}` instead",
+            spec.provider,
+            agent.provider_id(),
+        );
+        if let Some(path) = &spec.journal {
+            let path = path.clone();
+            let factory = self.shared.factory.clone();
+            let (writer, records) =
+                tokio::task::spawn_blocking(move || factory.open_journal(&path)).await??;
+            agent = agent.with_session(writer);
+            agent.resume(records)?;
+        }
+        // Request numbers continue from the highest this agent has seen, so
+        // a new request can never be mistaken for one answered in a past life.
+        // Compaction rewrites the projection, not the durable append records.
+        let mut consumed = TurnReply::default();
+        for record in agent.records() {
+            if let SessionRecord::Item(item) = record {
+                consumed.record(item);
+            }
+        }
+        let seen = consumed.ids.last().copied().unwrap_or(0);
+        let turns = history(agent.items());
+        let last_reply = agent.last_final_response().map(str::to_owned);
+        {
+            let mut table = self.shared.table.lock().unwrap();
+            table.next_request = table.next_request.max(seen);
+        }
+        // A lower configured cap must not discard agents from a saved session.
+        self.install(spec.clone(), life, depth, agent, &limits, Origin::Restored)?;
+        let mut table = self.shared.table.lock().unwrap();
+        if let Some(slot) = slot_mut(&mut table, &spec.name) {
+            slot.turns = turns;
+            slot.last_reply = last_reply;
+        }
+        Ok(())
+    }
+
+    /// Resolve a script/tool spawn against its creator without confusing a
+    /// remote path with the controller's filesystem. Authority is checked before
+    /// resolution and again when creation installs the child.
+    pub(crate) fn resolve_location_as(
+        &self,
+        creator: &str,
+        life: Option<Life>,
+        computer: Option<&str>,
+        cwd: Option<&Path>,
+        ctx: &bruh_core::tool::ToolCtx,
+    ) -> Result<Location> {
+        let creator = {
+            let table = self.shared.table.lock().unwrap();
+            check_life(&table, creator, life)?;
+            let computer = table
+                .slots
+                .iter()
+                .find(|slot| slot.spec.name == creator)
+                .and_then(|slot| slot.spec.computer.clone());
+            Location {
+                computer,
+                cwd: ctx.cwd.clone(),
+            }
+        };
+        self.shared
+            .factory
+            .resolve_location(computer, cwd, &creator)
+    }
+
+    /// Create an agent for `creator`. `cwd` is already resolved on its target.
+    pub async fn create(&self, creator: &str, request: Create) -> Result<Entry> {
+        self.create_as(creator, None, request).await
+    }
+
+    /// [`Self::create`] through `creator`'s own tool, which must still be live
+    /// both when it asks and when the new agent is installed.
+    pub(crate) async fn create_as(
+        &self,
+        creator: &str,
+        creator_life: Option<Life>,
+        request: Create,
+    ) -> Result<Entry> {
+        self.build_agent(creator, creator_life, request)
+            .await
+            .map(|(entry, _)| entry)
+    }
+
+    /// Create an agent for `creator` and ask it `task` as its first request,
+    /// in one step: [`Self::create`], then [`Self::ask`]. The new agent comes
+    /// back [`Owned`] by the caller, with the [`Answer`] to its task. When the
+    /// agent is created but the request cannot be queued, the agent stays.
+    pub async fn create_with_task(
+        &self,
+        creator: &str,
+        request: Create,
+        task: &str,
+    ) -> Result<Started> {
+        self.create_with_task_as(creator, None, request, task).await
+    }
+
+    pub(crate) async fn create_with_task_as(
+        &self,
+        creator: &str,
+        creator_life: Option<Life>,
+        request: Create,
+        task: &str,
+    ) -> Result<Started> {
+        let (agent, life) = self.build_agent(creator, creator_life, request).await?;
+        let owned = Owned::new(self.handle(), &agent.name, life);
+        let answer = self.ask_at(creator, &agent.name, task, creator_life)?;
+        Ok(Started {
+            agent,
+            owned,
+            answer,
+        })
+    }
+
+    /// Build, journal and install a new agent; its entry and incarnation.
+    async fn build_agent(
+        &self,
+        creator: &str,
+        creator_life: Option<Life>,
+        request: Create,
+    ) -> Result<(Entry, Life)> {
+        validate_name(&request.name)?;
+        let limits = self.shared.limits.pin()?;
+        let (depth, settings, creator_tools, creator_computer, generation, dir, life) = {
+            let mut table = self.shared.table.lock().unwrap();
+            check_life(&table, creator, creator_life)?;
+            if let Some(taken) = name_taken(&table, &request.name) {
+                return Err(taken);
+            }
+            limits.check_capacity(table.slots.len())?;
+            let depth = depth_of(&table, creator).context("unknown creator")? + 1;
+            if depth > limits.depth {
+                bail!("agents this deep cannot create agents of their own");
+            }
+            let inbox = inbox_of(&table, creator).context("unknown creator")?;
+            let settings = inbox.snapshot().settings;
+            let creator_tools = table
+                .slots
+                .iter()
+                .find(|slot| slot.spec.name == creator)
+                .and_then(|slot| slot.spec.tools.clone());
+            let creator_computer = table
+                .slots
+                .iter()
+                .find(|slot| slot.spec.name == creator)
+                .and_then(|slot| slot.spec.computer.clone());
+            let life = reserve(&mut table, &request.name);
+            (
+                depth,
+                settings,
+                creator_tools,
+                creator_computer,
+                table.generation,
+                table.dir.clone(),
+                life,
+            )
+        };
+        let _reserved = Reservation {
+            agents: self.handle(),
+            name: request.name.clone(),
+            life,
+        };
+        let settings = settings.context("the creator has no model yet")?;
+        let provider = request.provider.unwrap_or(settings.provider.clone());
+        let same_provider = provider == settings.provider;
+        let effort = match (request.effort, &request.model) {
+            (Some(effort), _) => Some(effort),
+            // A different model need not take the creator's effort levels.
+            (None, None) if same_provider => settings.effort.clone(),
+            _ => None,
+        };
+        let model = match request.model {
+            Some(model) => model,
+            None if same_provider => settings.model.clone(),
+            None => String::new(),
+        };
+        if let Some(wanted) = &request.tools {
+            self.known_tools(wanted)?;
+        }
+        let tools = match (request.tools, creator_tools) {
+            (Some(wanted), Some(allowed)) => {
+                let missing: Vec<_> = wanted.iter().filter(|t| !allowed.contains(t)).collect();
+                if !missing.is_empty() {
+                    bail!(
+                        "an agent cannot have tools its creator lacks: {}",
+                        missing
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                Some(wanted)
+            }
+            (Some(wanted), None) => Some(wanted),
+            (None, allowed) => allowed,
+        };
+        let created = now_ms();
+        let journal = dir
+            .as_ref()
+            .map(|dir| dir.join(format!("{}-{created}.jsonl", request.name)));
+        let spec = Spec {
+            name: request.name.clone(),
+            parent: creator.to_string(),
+            provider,
+            model,
+            effort,
+            cwd: request.cwd,
+            computer: request.computer.or(creator_computer),
+            tools,
+            journal: journal.clone(),
+            deleted: false,
+            created,
+        };
+        if life.generation != generation {
+            bail!("the session changed while the agent was being built");
+        }
+        let registry = self.tools_for(&spec, life)?;
+        let mut agent = self
+            .shared
+            .factory
+            .build(Build {
+                spec: spec.clone(),
+                preamble: preamble(&spec.name, &spec.parent),
+                tools: registry,
+            })
+            .await?;
+        // The factory fills in the provider's default model when none was
+        // named; record what the agent actually runs.
+        let mut spec = spec;
+        spec.provider = agent.provider_id();
+        spec.model = agent.model().to_string();
+        spec.effort = agent.effort().map(str::to_owned);
+        if let Some(path) = &journal {
+            let meta = Meta {
+                provider: agent.provider_id(),
+                model: spec.model.clone(),
+                cwd: spec.cwd.display().to_string(),
+            };
+            let factory = self.shared.factory.clone();
+            let path = path.clone();
+            let writer =
+                tokio::task::spawn_blocking(move || factory.create_journal(&path, &meta)).await??;
+            agent = agent.with_session(writer);
+        }
+        let origin = Origin::Created {
+            creator,
+            life: creator_life,
+        };
+        self.install(spec.clone(), life, depth, agent, &limits, origin)?;
+        self.save();
+        Ok((self.entry(&spec.name).expect("just installed"), life))
+    }
+
+    /// Put a built agent in the table and start its driver.
+    fn install(
+        &self,
+        spec: Spec,
+        life: Life,
+        depth: usize,
+        agent: Agent,
+        limits: &Limits,
+        origin: Origin<'_>,
+    ) -> Result<()> {
+        let mut table = self.shared.table.lock().unwrap();
+        if self
+            .shared
+            .closed
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            bail!("the session's agents have been shut down");
+        }
+        if table.generation != life.generation {
+            bail!("the session changed while the agent was being built");
+        }
+        if let Origin::Created { creator, life } = origin {
+            check_life(&table, creator, life)?;
+        }
+        if table.slots.iter().any(|slot| slot.spec.name == spec.name)
+            || (matches!(origin, Origin::Created { .. })
+                && table.unopened.iter().any(|saved| saved.name == spec.name))
+        {
+            bail!("an agent called `{}` already exists", spec.name);
+        }
+        // Builders run concurrently; admission before the await is not enough.
+        if matches!(origin, Origin::Created { .. }) {
+            limits.check_capacity(table.slots.len())?;
+        }
+        let colour = table.next_colour;
+        table.next_colour += 1;
+        let stop = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let inbox = agent.inbox();
+        let operations = agent.tasks().activity();
+        let scope = agent.tasks().scope().clone();
+        let cost = agent.cost();
+        let name = spec.name.clone();
+        let driver = tokio::spawn(drive(
+            self.handle(),
+            life,
+            name,
+            agent,
+            stop.clone(),
+            resume.clone(),
+        ));
+        table.unopened.retain(|saved| saved.name != spec.name);
+        table.unopened_errors.remove(&spec.name);
+        table.building.retain(|(name, _)| *name != spec.name);
+        table.slots.push(Slot {
+            spec: spec.into(),
+            life: life.serial,
+            depth,
+            inbox,
+            operations,
+            state: State::Idle,
+            activity: None,
+            active_tools: Vec::new(),
+            step: None,
+            last_delta_touch: None,
+            turn: None,
+            last_error: None,
+            last_reply: None,
+            turns: 0,
+            cost,
+            pending: Vec::new(),
+            stop,
+            resume,
+            driver: Some(Driver(driver)),
+            scope,
+            colour,
+        });
+        drop(table);
+        self.touch();
+        Ok(())
+    }
+
+    /// Refuse tool names no agent could have, so a typo fails instead of
+    /// building an agent with less than was asked for. Names each agent gets
+    /// regardless (`agents`, and those it registers itself) are accepted.
+    fn known_tools(&self, wanted: &[String]) -> Result<()> {
+        let mut known = self.shared.base.names();
+        known.retain(|name| name != "agents" && !self.shared.exclude.contains(name));
+        let unknown: Vec<&str> = wanted
+            .iter()
+            .map(String::as_str)
+            .filter(|name| {
+                !known.iter().any(|k| k == name)
+                    && *name != "agents"
+                    && !self.shared.exclude.iter().any(|e| e == name)
+            })
+            .collect();
+        if !unknown.is_empty() {
+            bail!(
+                "unknown tools: {}; available: {}",
+                unknown.join(", "),
+                known.join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    /// The tools an agent built from `spec` gets: the root's, less those each
+    /// agent registers itself, narrowed to `spec.tools`, without `sudo`, and
+    /// with its own `agents`.
+    fn tools_for(&self, spec: &Spec, life: Life) -> Result<Registry> {
+        let base = self.shared.base.snapshot();
+        let own = self.own_tool_names();
+        let registry = Registry::new();
+        registry.inherit_exposure_policy(&self.shared.base);
+        // Own definitions and source exposure, not the advertisement or the
+        // current application policy: both are recomposed for the child.
+        for tool in base.all_specs() {
+            if self.shared.exclude.contains(&tool.name)
+                || tool.name == "agents"
+                || script::NAMES.contains(&tool.name.as_str())
+                || own.contains(&tool.name)
+                || spec
+                    .tools
+                    .as_ref()
+                    .is_some_and(|keep| !keep.contains(&tool.name))
+            {
+                continue;
+            }
+            let Some(implementation) = base.get(&tool.name) else {
+                continue;
+            };
+            let implementation = implementation
+                .fork_for_agent(&spec.name)
+                .unwrap_or(implementation);
+            let implementation = match spec.computer.as_deref() {
+                Some(computer) => match implementation.scoped_to_computer(computer, &spec.cwd) {
+                    Some(scoped) => scoped,
+                    None if computer != "local"
+                        && (implementation.process().is_some()
+                            || implementation.files().is_some()) =>
+                    {
+                        bail!(
+                            "tool `{}` cannot be scoped to computer `{computer}`; no local fallback",
+                            tool.name
+                        );
+                    }
+                    None => implementation,
+                },
+                None => implementation,
+            };
+            let exposure = base.source_exposure(&tool.name).unwrap_or_default();
+            let mut def = bruh_core::ToolDef {
+                asyncness: base.asyncness(&tool.name).unwrap_or_default(),
+                concurrency: base.concurrency(&tool.name),
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+            };
+            let implementation: Arc<dyn bruh_core::Tool> =
+                if def.parameters["properties"].get("sudo").is_some() {
+                    if let Some(properties) = def.parameters["properties"].as_object_mut() {
+                        properties.remove("sudo");
+                    }
+                    Arc::new(tool::NoSudo(implementation))
+                } else {
+                    implementation
+                };
+            registry
+                .register(implementation, def)?
+                .set_exposure(exposure)?;
+        }
+        script::register(&registry, &self.handle(), &spec.name, Some(life))?;
+        Ok(registry)
+    }
+
+    /// Send `text` from `from` to `to`: a request when `to` is one of `from`'s
+    /// descendants, a note otherwise.
+    pub fn send(&self, from: &str, to: &str, text: &str) -> Result<Sent> {
+        self.send_at(from, to, text, None)
+    }
+
+    pub(crate) fn send_at(
+        &self,
+        from: &str,
+        to: &str,
+        text: &str,
+        life: Option<Life>,
+    ) -> Result<Sent> {
+        self.queue(from, to, text, life, None).map(|(sent, _)| sent)
+    }
+
+    /// Send `message` from `from` to `to`, one of its descendants, as a
+    /// request whose answer is awaited rather than queued to `from`'s inbox:
+    /// see [`Answer`] for where the answer goes and when it rejects. The
+    /// request is queued, exactly as [`Self::send`] queues one, before this
+    /// returns. Refused, with nothing queued, when `to` is not a descendant (a
+    /// note has no answer) or is paused.
+    pub fn ask(&self, from: &str, to: &str, message: &str) -> Result<Answer> {
+        self.ask_at(from, to, message, None)
+    }
+
+    pub(crate) fn ask_at(
+        &self,
+        from: &str,
+        to: &str,
+        message: &str,
+        life: Option<Life>,
+    ) -> Result<Answer> {
+        let cell = Arc::new(answer::Cell::default());
+        let (sent, generation) = self.queue(from, to, message, life, Some(cell.clone()))?;
+        let Sent::Request { id } = sent else {
+            unreachable!("an awaited message is always a request")
+        };
+        Ok(Answer::new(cell, self.handle(), generation, to, from, id))
+    }
+
+    /// Queue a request or a note; with `awaited`, only a request, answered
+    /// through that cell. Returns the table generation it was queued in.
+    fn queue(
+        &self,
+        from: &str,
+        to: &str,
+        text: &str,
+        life: Option<Life>,
+        awaited: Option<Arc<answer::Cell>>,
+    ) -> Result<(Sent, u64)> {
+        if from == to {
+            bail!("an agent cannot send to itself");
+        }
+        let mut table = self.shared.table.lock().unwrap();
+        check_life(&table, from, life).context("message not queued")?;
+        let Some(inbox) = inbox_of(&table, to) else {
+            return Err(missing(&table, to));
+        };
+        let request = is_descendant(&table, to, from);
+        if awaited.is_some() && !request {
+            bail!(
+                "only an agent below `{from}` answers; `{to}` is not, so a message to it is a \
+                 note, which nothing answers"
+            );
+        }
+        let sent = if request {
+            if let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == to)
+                && let State::Paused(reason) = &slot.state
+            {
+                bail!(
+                    "request not queued: {to} paused after {reason}; it resumes when the user speaks"
+                );
+            }
+            table.next_request += 1;
+            let id = table.next_request;
+            // Under the table lock: a turn cannot settle between these two.
+            let input = deliver(
+                &inbox,
+                format!("[request #{id} from {from}]\n{text}"),
+                None,
+                false,
+            );
+            let slot = slot_mut(&mut table, to).expect("a descendant has a slot");
+            slot.pending.push(Request {
+                id,
+                from: from.to_string(),
+                input,
+                waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
+            });
+            Sent::Request { id }
+        } else {
+            deliver(
+                &inbox,
+                format!("[note from {from}]\n{text}"),
+                (to == ROOT).then_some(table.root_generation),
+                true,
+            );
+            Sent::Note
+        };
+        let generation = table.generation;
+        drop(table);
+        self.touch();
+        Ok((sent, generation))
+    }
+
+    /// Hold the agent `name`, as it is now, for `owner`, one of its ancestors:
+    /// see [`Owned`].
+    pub fn own(&self, owner: &str, name: &str) -> Result<Owned> {
+        self.own_as(owner, None, name)
+    }
+
+    pub(crate) fn own_as(&self, owner: &str, life: Option<Life>, name: &str) -> Result<Owned> {
+        let table = self.shared.table.lock().unwrap();
+        check_life(&table, owner, life)?;
+        let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == name) else {
+            return Err(missing(&table, name));
+        };
+        if !is_descendant(&table, name, owner) {
+            bail!("only `{name}`'s ancestors can own it");
+        }
+        let life = Life {
+            generation: table.generation,
+            serial: slot.life,
+        };
+        drop(table);
+        Ok(Owned::new(self.handle(), name, life))
+    }
+
+    /// Stop one incarnation's current turn, or the turn its queued input is
+    /// about to start; nothing for an idle agent with nothing queued.
+    fn stop_incarnation(&self, name: &str, life: Life) {
+        let table = self.shared.table.lock().unwrap();
+        if table.generation != life.generation {
+            return;
+        }
+        let Some(slot) = table
+            .slots
+            .iter()
+            .find(|slot| slot.spec.name == name && slot.life == life.serial)
+        else {
+            return;
+        };
+        if slot.state == State::Running {
+            slot.stop.notify_waiters();
+        } else if !matches!(slot.state, State::Paused(_))
+            && (!slot.inbox.is_empty() || !slot.pending.is_empty())
+        {
+            // Not registered yet: a permit stops the turn the moment it starts.
+            slot.stop.notify_one();
+        }
+    }
+
+    /// Cancel `name`'s current turn. It stays, idle, with its conversation.
+    pub fn stop(&self, by: Option<&str>, name: &str) -> Result<()> {
+        self.stop_as(by, None, name)
+    }
+
+    pub(crate) fn stop_as(&self, by: Option<&str>, life: Option<Life>, name: &str) -> Result<()> {
+        let table = self.shared.table.lock().unwrap();
+        if let Some(by) = by {
+            check_life(&table, by, life)?;
+        }
+        let Some(slot) = table.slots.iter().find(|slot| slot.spec.name == name) else {
+            // A saved agent that could not reopen has no turn to stop.
+            if table.unopened.iter().any(|spec| spec.name == name)
+                && by.is_none_or(|by| is_descendant(&table, name, by))
+            {
+                return Ok(());
+            }
+            return Err(missing(&table, name));
+        };
+        if let Some(by) = by
+            && !is_descendant(&table, name, by)
+        {
+            bail!("only `{name}`'s ancestors can stop it");
+        }
+        if slot.state == State::Running {
+            slot.stop.notify_waiters();
+        } else if !matches!(slot.state, State::Paused(_))
+            && (!slot.inbox.is_empty() || !slot.pending.is_empty())
+        {
+            slot.stop.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Stop and remove `name` and everything below it. Their journals stay.
+    pub fn delete(&self, by: Option<&str>, name: &str) -> Result<Vec<String>> {
+        self.delete_as(by, None, name)
+    }
+
+    pub(crate) fn delete_as(
+        &self,
+        by: Option<&str>,
+        life: Option<Life>,
+        name: &str,
+    ) -> Result<Vec<String>> {
+        let mut table = self.shared.table.lock().unwrap();
+        if self
+            .shared
+            .closed
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            bail!("the session's agents have been shut down");
+        }
+        if let Some(by) = by {
+            check_life(&table, by, life)?;
+            if by != ROOT && !table.slots.iter().any(|slot| slot.spec.name == by) {
+                bail!("`{by}` is not a live agent");
+            }
+        }
+        if parent_of(&table, name).is_none() {
+            return Err(missing(&table, name));
+        }
+        if let Some(by) = by
+            && !is_descendant(&table, name, by)
+        {
+            bail!("only `{name}`'s ancestors can delete it");
+        }
+        let doomed: Vec<String> = table
+            .slots
+            .iter()
+            .map(|slot| slot.spec.name.clone())
+            .chain(table.unopened.iter().map(|spec| spec.name.clone()))
+            .filter(|candidate| candidate == name || is_descendant(&table, candidate, name))
+            .collect();
+        let mut removed = Vec::new();
+        let mut replies = Vec::new();
+        let (retired, kept): (Vec<Slot>, Vec<Slot>) = std::mem::take(&mut table.slots)
+            .into_iter()
+            .partition(|slot| doomed.contains(&slot.spec.name));
+        table.slots = kept;
+        let mut retired = retired;
+        for slot in &mut retired {
+            replies.push((slot.spec.name.clone(), std::mem::take(&mut slot.pending)));
+            let mut spec = slot.current_spec();
+            spec.deleted = true;
+            removed.push(spec);
+        }
+        let (unopened, kept): (Vec<Spec>, Vec<Spec>) = std::mem::take(&mut table.unopened)
+            .into_iter()
+            .partition(|spec| doomed.contains(&spec.name));
+        table.unopened = kept;
+        for mut spec in unopened {
+            table.unopened_errors.remove(&spec.name);
+            spec.deleted = true;
+            removed.push(spec);
+        }
+        // Gone from the table now; their processes get their grace, then
+        // their drivers end. Unopened agents own no running resources.
+        retire_later(retired);
+        let names = removed.iter().map(|spec| spec.name.clone()).collect();
+        table.gone.extend(removed);
+        for (name, requests) in replies {
+            reply_to(&table, &name, requests, Err(&format!("{name} was deleted")));
+        }
+        drop(table);
+        self.save();
+        self.touch();
+        Ok(names)
+    }
+
+    /// The human spoke: every paused agent may run again.
+    pub fn human_input(&self) {
+        let mut table = self.shared.table.lock().unwrap();
+        for slot in &mut table.slots {
+            if matches!(slot.state, State::Paused(_)) {
+                slot.state = State::Idle;
+                slot.resume.notify_one();
+            }
+        }
+        drop(table);
+        self.touch();
+    }
+
+    /// The human typing to `name` directly, as to the root: plain input in
+    /// its queue, no header, nobody waiting on the answer. Counts as the
+    /// human speaking, so paused agents resume.
+    pub fn from_human(&self, name: &str, text: &str) -> Result<()> {
+        let inbox = inbox_of(&self.shared.table.lock().unwrap(), name)
+            .with_context(|| format!("no agent called `{name}`"))?;
+        self.human_input();
+        inbox.push_user(text);
+        Ok(())
+    }
+
+    /// What agents can run on: every provider, whether it is ready, and each
+    /// model's context window and effort levels; `provider` narrows it to one.
+    /// Marks `me`'s own selection, the default for what it creates.
+    pub async fn models(&self, me: &str, provider: Option<&ProviderId>) -> Result<String> {
+        let providers = self
+            .shared
+            .factory
+            .providers()
+            .context("this session cannot list models; agents use their creator's")?;
+        let mine = {
+            let table = self.shared.table.lock().unwrap();
+            inbox_of(&table, me).and_then(|inbox| inbox.snapshot().settings)
+        };
+        let narrowed = provider.is_some();
+        let names: Vec<ProviderId> = match provider {
+            Some(name) => {
+                if providers.get(name).is_none() {
+                    bail!(
+                        "unknown provider `{name}` (have: {})",
+                        providers
+                            .names()
+                            .into_iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+                vec![name.clone()]
+            }
+            None => providers.names().into_iter().cloned().collect(),
+        };
+        let mut out = String::new();
+        if let Some(settings) = &mine {
+            out.push_str(&format!(
+                "You run on {}/{}{}; agents you create default to that.\n",
+                settings.provider,
+                settings.model,
+                settings
+                    .effort
+                    .as_ref()
+                    .map(|e| format!(" (effort {e})"))
+                    .unwrap_or_default()
+            ));
+        }
+        out.push_str(
+            "Pass `provider: {type, name}`, `model` and `effort` to create to choose otherwise.\n",
+        );
+        for name in names {
+            let provider = providers.get(&name).expect("listed").clone();
+            out.push('\n');
+            if let Err(why) = provider.ready() {
+                out.push_str(&format!("{name}: not available ({})\n", model_error(&why)));
+                continue;
+            }
+            let mut models = provider.models().await;
+            let mut seen = BTreeSet::new();
+            models.retain(|model| seen.insert(model.clone()));
+            out.push_str(&format!(
+                "{name}: ready, default model {}\n",
+                provider.default_model()
+            ));
+            let shown = if narrowed {
+                models.len()
+            } else {
+                models.len().min(MODELS_SHOWN)
+            };
+            for model in models.iter().take(shown) {
+                let window = provider.context_window(model).await;
+                let effort = provider.effort_options(model).await;
+                let mut line = format!("  {model}");
+                if let Some(window) = window {
+                    line.push_str(&format!(" · {} context", bruh_core::fmt::abbrev(window)));
+                }
+                if !effort.levels.is_empty() {
+                    line.push_str(&format!(" · effort {}", effort.levels.join(", ")));
+                    if let Some(default) = &effort.default {
+                        line.push_str(&format!(" (default {default})"));
+                    }
+                }
+                if mine
+                    .as_ref()
+                    .is_some_and(|s| s.provider == name && &s.model == model)
+                {
+                    line.push_str(" · yours");
+                }
+                out.push_str(&line);
+                out.push('\n');
+            }
+            if shown < models.len() {
+                out.push_str(&format!(
+                    "  … {} more; `models` with provider {} lists them all\n",
+                    models.len() - shown,
+                    serde_json::to_string(&name)?
+                ));
+            }
+            for model in provider.unavailable_models().await {
+                out.push_str(&format!(
+                    "  {} · unavailable, cannot be chosen: {}\n",
+                    model.name, model.reason
+                ));
+            }
+        }
+        Ok(out.trim_end().to_string())
+    }
+
+    /// Accepted agent work that can still produce a turn reply. Paused inboxes
+    /// and independent tool operations do not keep a one-shot frontend open.
+    pub fn has_pending_turns(&self) -> bool {
+        self.shared.table.lock().unwrap().slots.iter().any(|slot| {
+            slot.state == State::Running
+                || !slot.pending.is_empty()
+                || (!matches!(slot.state, State::Paused(_)) && !slot.inbox.is_empty())
+        })
+    }
+
+    /// Authoritative descendant activity, including owned operations after a
+    /// model turn ends. A frontend's last displayed state is not a lifetime gate.
+    pub fn has_work(&self) -> bool {
+        self.shared.table.lock().unwrap().slots.iter().any(|slot| {
+            slot.state == State::Running || !slot.inbox.is_empty() || slot.operations.has_work()
+        })
+    }
+
+    /// Delivery diagnostics from the owning inbox, not the last display event.
+    pub fn delivery(&self, name: &str) -> Option<bruh_core::delivery::Snapshot> {
+        let table = self.shared.table.lock().unwrap();
+        Some(inbox_of(&table, name)?.delivery())
+    }
+
+    /// Live agents, in tree order: each followed by its descendants.
+    pub fn entries(&self) -> Vec<Entry> {
+        let table = self.shared.table.lock().unwrap();
+        let mut out = Vec::new();
+        fn walk(table: &Table, parent: &str, out: &mut Vec<Entry>) {
+            for slot in table.slots.iter().filter(|slot| slot.spec.parent == parent) {
+                out.push(entry(slot));
+                walk(table, &slot.spec.name, out);
+            }
+        }
+        walk(&table, ROOT, &mut out);
+        out
+    }
+
+    /// Saved agents that could not be reopened, with why, oldest first. They
+    /// keep their names until reopened or deleted.
+    pub fn unopened(&self) -> Vec<(Spec, Option<String>)> {
+        let table = self.shared.table.lock().unwrap();
+        table
+            .unopened
+            .iter()
+            .map(|spec| (spec.clone(), table.unopened_errors.get(&spec.name).cloned()))
+            .collect()
+    }
+
+    /// Names whose creation or reopening is still building the agent.
+    pub fn building(&self) -> Vec<String> {
+        let table = self.shared.table.lock().unwrap();
+        table
+            .building
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// Agents deleted this session, oldest first.
+    pub fn deleted(&self) -> Vec<Spec> {
+        self.shared.table.lock().unwrap().gone.clone()
+    }
+
+    pub fn entry(&self, name: &str) -> Option<Entry> {
+        let table = self.shared.table.lock().unwrap();
+        table
+            .slots
+            .iter()
+            .find(|slot| slot.spec.name == name)
+            .map(entry)
+    }
+
+    fn touch(&self) {
+        self.shared.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Write the manifest: every agent this root has had, live and deleted.
+    fn save(&self) {
+        self.save_current(None);
+    }
+
+    fn save_current(&self, incarnation: Option<(&str, Life)>) {
+        let _saving = self.shared.save.lock().unwrap();
+        let table = self.shared.table.lock().unwrap();
+        if self
+            .shared
+            .closed
+            .load(std::sync::atomic::Ordering::Acquire)
+            || incarnation.is_some_and(|(name, life)| check_life(&table, name, Some(life)).is_err())
+        {
+            return;
+        }
+        let unreadable = table
+            .manifest_unreadable
+            .then(|| table.dir.clone())
+            .flatten();
+        let manifest = snapshot_manifest(&table);
+        drop(table);
+        let who = incarnation.map_or(ROOT, |(name, _)| name);
+        if let Some(dir) = unreadable {
+            let _ = self.shared.events.send((
+                who.to_string(),
+                Event::Error(format!(
+                    "agents: refused to overwrite unreadable manifest in {}",
+                    dir.display()
+                )),
+            ));
+            return;
+        }
+        save_manifest(&self.shared.events, who, manifest);
+    }
+}
+
+/// What `create` was asked for.
+pub struct Create {
+    pub name: String,
+    pub provider: Option<ProviderId>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Already resolved on `computer` (or the creator's inherited target).
+    pub cwd: PathBuf,
+    pub computer: Option<String>,
+    pub tools: Option<Vec<String>>,
+}
+
+fn snapshot_manifest(table: &Table) -> Option<(PathBuf, Vec<Spec>)> {
+    if table.manifest_unreadable {
+        return None;
+    }
+    let dir = table.dir.clone()?;
+    if table.slots.is_empty() && table.gone.is_empty() && table.unopened.is_empty() {
+        return None;
+    }
+    let mut specs = table.gone.clone();
+    specs.extend(table.unopened.iter().cloned());
+    specs.extend(table.slots.iter().map(Slot::current_spec));
+    specs.sort_by_key(|spec| spec.created);
+    Some((dir, specs))
+}
+
+fn save_manifest(
+    events: &tokio::sync::broadcast::Sender<(String, Event)>,
+    who: &str,
+    manifest: Option<(PathBuf, Vec<Spec>)>,
+) {
+    if let Some((dir, specs)) = manifest
+        && let Err(error) = write_manifest(&dir, &specs)
+    {
+        let _ = events.send((
+            who.to_string(),
+            Event::Error(format!(
+                "agents: could not save {}: {error:#}",
+                dir.display()
+            )),
+        ));
+    }
+}
+
+fn entry(slot: &Slot) -> Entry {
+    let spec = slot.current_spec();
+    Entry {
+        name: spec.name,
+        parent: spec.parent,
+        depth: slot.depth,
+        state: slot.state.clone(),
+        provider: spec.provider,
+        model: spec.model,
+        effort: spec.effort,
+        cwd: spec.cwd,
+        computer: spec.computer,
+        tools: spec.tools,
+        activity: slot.activity.clone(),
+        step: slot.step.clone(),
+        turn: slot.turn,
+        bg_tasks: slot.operations.tally().running,
+        last_error: slot.last_error.clone(),
+        last_reply: slot.last_reply.clone(),
+        turns: slot.turns,
+        cost: slot.cost,
+        waiting: slot
+            .pending
+            .iter()
+            .map(|request| request.from.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        colour: slot.colour,
+        journal: spec.journal,
+    }
+}
+
+/// Deliver directly, never via `send`: a reply must not become a new request.
+/// Called under the table lock after checking the driver's session generation.
+/// An awaited request resolves its [`Answer`] instead, unless that was let go;
+/// every other requester gets one inbox reply.
+fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&str, &str>) {
+    let mut requesters = BTreeSet::new();
+    for mut request in requests {
+        if request
+            .waiter
+            .as_mut()
+            .is_some_and(|waiter| waiter.offer(outcome))
+        {
+            continue;
+        }
+        requesters.insert(request.from);
+    }
+    let text = match outcome {
+        Ok(text) | Err(text) => text,
+    };
+    reply_to_names(table, name, requesters, text);
+}
+
+fn reply_to_names(table: &Table, name: &str, requesters: BTreeSet<String>, text: &str) {
+    for requester in requesters {
+        if let Some(inbox) = inbox_of(table, &requester) {
+            deliver(
+                &inbox,
+                format!("[reply from {name}]\n{text}"),
+                (requester == ROOT).then_some(table.root_generation),
+                true,
+            );
+        }
+    }
+}
+
+/// Only a request asks for an answer; replies and notes do not.
+fn deliver(
+    inbox: &Inbox,
+    text: String,
+    generation: Option<u64>,
+    answer_optional: bool,
+) -> Option<u64> {
+    let mut input = PluginInput::new(text, Vec::new());
+    input.origin = Some(MessageOrigin::Agent);
+    input.answer_optional = answer_optional;
+    match generation {
+        Some(generation) => inbox.push_plugin_for(generation, input),
+        None => inbox.push_plugin(input),
+    }
+}
+
+/// Answer every request this agent holds without running it. Requests it has
+/// not read yet leave its queue, so an answered request can never run later.
+fn cancel_requests(slot: &mut Slot, reason: &str) -> Vec<Request> {
+    let requests = std::mem::take(&mut slot.pending);
+    let queued: Vec<u64> = requests
+        .iter()
+        .filter_map(|request| request.input)
+        .collect();
+    slot.inbox.withdraw(&queued, reason);
+    requests
+}
+
+/// Stop running `name` until the human speaks, answering its requests and
+/// telling its creator. Called under the table lock.
+fn pause(table: &mut Table, name: &str, reason: String) {
+    let Some(slot) = slot_mut(table, name) else {
+        return;
+    };
+    let text = format!("{name} paused after {reason}");
+    let note = format!(
+        "Agent `{name}` paused after {reason}; its pending requests were cancelled. It runs \
+         again when the user next speaks."
+    );
+    slot.state = State::Paused(reason);
+    let requests = cancel_requests(slot, &text);
+    let parent = slot.spec.parent.clone();
+    let parent_answered = requests.iter().any(|request| request.from == parent);
+    reply_to(table, name, requests, Err(&text));
+    if !parent_answered && let Some(inbox) = inbox_of(table, &parent) {
+        let mut note = PluginInput::runtime(note, Vec::new());
+        note.origin = Some(MessageOrigin::Runtime);
+        note.answer_optional = true;
+        if parent == ROOT {
+            inbox.push_plugin_for(table.root_generation, note);
+        } else {
+            inbox.push_plugin(note);
+        }
+    }
+}
+
+fn slot_mut<'a>(table: &'a mut Table, name: &str) -> Option<&'a mut Slot> {
+    table.slots.iter_mut().find(|slot| slot.spec.name == name)
+}
+
+fn inbox_of(table: &Table, name: &str) -> Option<Inbox> {
+    if name == ROOT {
+        return table.root.clone();
+    }
+    table
+        .slots
+        .iter()
+        .find(|slot| slot.spec.name == name)
+        .map(|slot| slot.inbox.clone())
+}
+
+fn depth_of(table: &Table, name: &str) -> Option<usize> {
+    if name == ROOT {
+        return Some(0);
+    }
+    table
+        .slots
+        .iter()
+        .find(|slot| slot.spec.name == name)
+        .map(|slot| slot.depth)
+}
+
+/// Reply provenance can outlive a deleted descendant. Historical relationships
+/// are only for routing already-delivered replies, never send/stop permissions.
+fn was_descendant(table: &Table, name: &str, ancestor: &str) -> bool {
+    let mut pending = vec![name.to_string()];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        for (candidate, parent) in table
+            .slots
+            .iter()
+            .map(|slot| (&slot.spec.name, &slot.spec.parent))
+            .chain(table.gone.iter().map(|spec| (&spec.name, &spec.parent)))
+        {
+            if *candidate == name {
+                if parent == ancestor {
+                    return true;
+                }
+                pending.push(parent.clone());
+            }
+        }
+    }
+    false
+}
+
+fn parent_of<'a>(table: &'a Table, name: &str) -> Option<&'a str> {
+    table
+        .slots
+        .iter()
+        .find(|slot| slot.spec.name == name)
+        .map(|slot| slot.spec.parent.as_str())
+        .or_else(|| {
+            table
+                .unopened
+                .iter()
+                .find(|spec| spec.name == name)
+                .map(|spec| spec.parent.as_str())
+        })
+}
+
+/// Whether `name` is below `ancestor` in the current undeleted tree, including
+/// saved agents that could not reopen. Deleted history grants no authority.
+fn is_descendant(table: &Table, name: &str, ancestor: &str) -> bool {
+    let mut at = name;
+    // Bounded by the table size: a cycle cannot form, but never trust that.
+    for _ in 0..=table.slots.len() + table.unopened.len() {
+        let Some(parent) = parent_of(table, at) else {
+            return false;
+        };
+        if parent == ancestor {
+            return true;
+        }
+        at = parent;
+    }
+    false
+}
+
+/// Why `name` cannot be created now, if it cannot: the same table every
+/// other operation reads, so creation never sees an agent that send, list
+/// and stop do not.
+fn name_taken(table: &Table, name: &str) -> Option<anyhow::Error> {
+    if table.slots.iter().any(|slot| slot.spec.name == name) {
+        return Some(anyhow::anyhow!("an agent called `{name}` already exists"));
+    }
+    if table.building.iter().any(|(building, _)| building == name) {
+        return Some(anyhow::anyhow!(
+            "an agent called `{name}` is still being created; message it once its spawn returns"
+        ));
+    }
+    if table.unopened.iter().any(|spec| spec.name == name) {
+        return Some(unopened_error(table, name));
+    }
+    None
+}
+
+fn unopened_error(table: &Table, name: &str) -> anyhow::Error {
+    let reason = table
+        .unopened_errors
+        .get(name)
+        .map_or(String::new(), |reason| format!(": {reason}"));
+    anyhow::anyhow!(
+        "`{name}` is a saved agent that could not be reopened{reason}. Message it to retry \
+         reopening it, or delete it to reuse the name"
+    )
+}
+
+/// The error for an operation on `name`, which has no live slot.
+fn missing(table: &Table, name: &str) -> anyhow::Error {
+    match name_taken(table, name) {
+        Some(error) => error,
+        None => anyhow::anyhow!("no agent called `{name}`; {}", live_names(table)),
+    }
+}
+
+/// Reserve `name` for an agent about to be built, under the table lock, and
+/// give it its life.
+fn reserve(table: &mut Table, name: &str) -> Life {
+    table.next_life += 1;
+    let life = Life {
+        generation: table.generation,
+        serial: table.next_life,
+    };
+    table.building.push((name.to_string(), life.serial));
+    life
+}
+
+/// Releases a name reserved by [`reserve`] when its build ends, however it
+/// ends: installing the agent releases it first.
+struct Reservation {
+    agents: Agents,
+    name: String,
+    life: Life,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut table = self
+            .agents
+            .shared
+            .table
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if table.generation == self.life.generation {
+            let (name, serial) = (&self.name, self.life.serial);
+            table
+                .building
+                .retain(|(building, token)| !(building == name && *token == serial));
+        }
+    }
+}
+
+fn live_names(table: &Table) -> String {
+    let names: Vec<_> = std::iter::once(ROOT)
+        .chain(table.slots.iter().map(|slot| slot.spec.name.as_str()))
+        .collect();
+    format!("agents: {}", names.join(", "))
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+        && name.as_bytes()[0].is_ascii_lowercase();
+    if !ok {
+        bail!(
+            "an agent name is 1-32 lowercase letters, digits, `-` or `_`, starting with a letter"
+        );
+    }
+    if name == ROOT {
+        bail!("`root` is the agent the user talks to");
+    }
+    Ok(())
+}
+
+fn preamble(name: &str, parent: &str) -> String {
+    format!(
+        "You are the agent `{name}`, created by `{parent}`. Messages to you are headed with \
+         their sender. `[request #N from X]` expects an answer: the final message of your turn \
+         is delivered to X as that answer, so end with what X needs, complete and \
+         self-contained; X has not seen your tool calls. Multiple requests from X consumed \
+         in one turn receive one final reply. `[note from X]` needs no answer. \
+         `[reply from X]` is a result, not a request to answer X. You may end your turn after \
+         delegating; a descendant's reply wakes you to continue. Synthesize its result: if \
+         that turn has no requesters, your final message goes to your creator, not back to \
+         the replying descendant. A message without a header is the user typing to you \
+         directly; answer them. \
+         Message other agents with the `agents` tool or, inside script, \
+         `agents.send({{to, message}})`. You share the machine and its files \
+         with them and with the user."
+    )
+}
+
+/// `~/.bruh/sessions/agents/<root journal stem>/`.
+fn agents_dir(journal: &Path) -> PathBuf {
+    let stem = journal
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "session".into());
+    journal
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("agents")
+        .join(stem)
+}
+
+const MANIFEST: &str = "agents.json";
+
+fn read_manifest(dir: &Path) -> Result<Vec<Spec>> {
+    let path = dir.join(MANIFEST);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).with_context(|| format!("read {}", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+/// Replace the manifest atomically: a crash leaves the old one or the new one.
+fn write_manifest(dir: &Path, specs: &[Spec]) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let tmp = dir.join(format!(".{MANIFEST}.tmp"));
+    let data = serde_json::to_vec_pretty(specs)?;
+    let mut file = std::fs::File::create(&tmp)?;
+    use std::io::Write as _;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, dir.join(MANIFEST))?;
+    if let Ok(dir_file) = std::fs::File::open(dir) {
+        let _ = dir_file.sync_all();
+    }
+    Ok(())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Appended items determine consumed requests and failure diagnostics; committed
+/// final-response events determine successful reply text. Compaction's rewritten
+/// history and summaries never contribute.
+#[derive(Default)]
+struct TurnReply {
+    ids: BTreeSet<u64>,
+    sources: BTreeSet<String>,
+    /// The latest committed assistant message, retained for failure diagnostics.
+    text: Option<String>,
+    final_text: Option<String>,
+    /// Whether the turn committed any input at all.
+    consumed: bool,
+}
+
+impl TurnReply {
+    fn record(&mut self, item: &Item) {
+        if matches!(
+            item,
+            Item::Message {
+                role: Role::User,
+                ..
+            }
+        ) {
+            self.consumed = true;
+        }
+        match item {
+            Item::Message {
+                role: Role::User,
+                origin: Some(MessageOrigin::Agent),
+                text,
+                ..
+            } => {
+                if let Some(id) = request_id(text) {
+                    self.ids.insert(id);
+                    self.final_text = None;
+                }
+                if let Some(source) = text
+                    .strip_prefix("[reply from ")
+                    .and_then(|text| text.split_once("]\n").map(|(source, _)| source))
+                {
+                    self.sources.insert(source.to_string());
+                    self.final_text = None;
+                }
+            }
+            Item::Message {
+                role: Role::Assistant,
+                text,
+                ..
+            } => {
+                self.text = Some(text.clone());
+            }
+            _ => {}
+        }
+    }
+
+    /// The latest assistant message, if it said anything.
+    fn last(&self) -> Option<&str> {
+        self.text.as_deref().filter(|text| !text.trim().is_empty())
+    }
+
+    fn final_reply(&self) -> Option<&str> {
+        self.final_text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+    }
+
+    fn reply(&self) -> String {
+        self.final_reply().unwrap_or("(no reply)").to_owned()
+    }
+}
+
+fn history(items: &[Item]) -> u32 {
+    items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                Item::Message {
+                    role: Role::User,
+                    origin: Some(MessageOrigin::Agent),
+                    ..
+                }
+            )
+        })
+        .count() as u32
+}
+
+/// `N` from a `[request #N from X]` header.
+fn request_id(text: &str) -> Option<u64> {
+    let rest = text.strip_prefix("[request #")?;
+    let end = rest.find(' ')?;
+    rest[..end].parse().ok()
+}
+
+/// A turn's event watcher must not outlive an aborted driver.
+struct Watcher(tokio::task::JoinHandle<TurnReply>);
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Where a driver whose slot was retired waits to be aborted.
+///
+/// Returning would drop the agent, and with it its tasks, whose process groups
+/// get `SIGKILL` on drop — cutting short the `SIGTERM` grace `retire` is
+/// running for them. Every retired slot's [`Driver`] is aborted by `retire` or
+/// on drop, so this never outlives the slot.
+async fn retired() -> ! {
+    std::future::pending::<()>().await;
+    unreachable!("a pending future never completes")
+}
+
+/// One agent's life: wait for input, run a turn, answer what it consumed.
+async fn drive(
+    agents: Agents,
+    life: Life,
+    name: String,
+    mut agent: Agent,
+    stop: Arc<Notify>,
+    resume: Arc<Notify>,
+) {
+    let shared = agents.shared.clone();
+    let generation = life.generation;
+    let inbox = agent.inbox();
+    let owner = inbox.delivery().owner;
+    loop {
+        // Arm the wake before looking, so a push between the look and the
+        // wait is not missed.
+        let notified = inbox.notified();
+        let paused = 'look: {
+            let table = shared.table.lock().unwrap();
+            if table.generation != generation {
+                break 'look None;
+            }
+            Some(matches!(
+                table
+                    .slots
+                    .iter()
+                    .find(|s| s.spec.name == name)
+                    .map(|s| &s.state),
+                Some(State::Paused(_))
+            ))
+        };
+        let Some(paused) = paused else {
+            retired().await
+        };
+        if paused {
+            resume.notified().await;
+            continue;
+        }
+        if inbox.is_empty() {
+            notified.await;
+            continue;
+        }
+        // Register before publishing Running: stop uses notify_waiters, which
+        // must not lose a cancellation between that publication and select.
+        // Dropping this waiter on idle/paused paths cannot stop a future turn.
+        let stopped = stop.notified();
+        tokio::pin!(stopped);
+        stopped.as_mut().enable();
+        // A repair that failed or a poisoned journal cannot be fixed by more
+        // input: pause until the human speaks, answering what it holds.
+        let ready = agent.ensure_ready_for_input();
+        let paused = 'start: {
+            let mut table = shared.table.lock().unwrap();
+            if table.generation != generation {
+                break 'start None;
+            }
+            let Some(slot) = slot_mut(&mut table, &name) else {
+                break 'start None;
+            };
+            if slot.life != life.serial || slot.inbox.delivery().owner != owner {
+                break 'start None;
+            }
+            if let Err(error) = ready {
+                pause(
+                    &mut table,
+                    &name,
+                    format!("a failure: {}", model_error(&error)),
+                );
+                Some(true)
+            } else {
+                let now = Instant::now();
+                slot.state = State::Running;
+                slot.turn = Some((now, 0));
+                slot.step = Some((LiveStep::AwaitingProvider, now));
+                slot.active_tools.clear();
+                slot.activity = None;
+                slot.last_delta_touch = None;
+                Some(false)
+            }
+        };
+        let Some(paused) = paused else {
+            retired().await
+        };
+        agents.touch();
+        if paused {
+            continue;
+        }
+
+        let (tx, mut rx) = bruh_core::event::channel();
+        let (end_turn, mut turn_ended) = tokio::sync::oneshot::channel();
+        let mut watcher = {
+            let agents = agents.clone();
+            let name = name.clone();
+            let owner = owner.clone();
+            Watcher(tokio::spawn(async move {
+                // Compaction can rewrite or remove request headers from history.
+                // Appended-item events preserve exactly what this turn consumed.
+                let mut answer = TurnReply::default();
+                loop {
+                    let event = tokio::select! {
+                        biased;
+                        _ = &mut turn_ended, if !rx.is_closed() => {
+                            // Detached work can retain a sender. Finish this
+                            // turn's stream without waiting for that work;
+                            // recv still drains every event already buffered.
+                            rx.close();
+                            continue;
+                        }
+                        event = rx.recv() => event,
+                    };
+                    let Some(event) = event else { break };
+                    match &event {
+                        Event::Item(item) => answer.record(item),
+                        Event::FinalResponse { text } => answer.final_text = text.clone(),
+                        _ => {}
+                    }
+                    let mut table = agents.shared.table.lock().unwrap();
+                    if table.generation != generation {
+                        break;
+                    }
+                    let Some(slot) = slot_mut(&mut table, &name) else {
+                        break;
+                    };
+                    if slot.life != life.serial || slot.inbox.delivery().owner != owner {
+                        break;
+                    }
+                    let settings_changed = matches!(&event, Event::SettingsChanged(_));
+                    let _ = agents.shared.events.send((name.clone(), event.clone()));
+                    match event {
+                        Event::ToolStart { id, name, args, .. } => {
+                            let now = Instant::now();
+                            slot.active_tools.push(ActiveTool {
+                                id,
+                                name,
+                                args,
+                                started: now,
+                            });
+                            if let Some(first) = slot.active_tools.first() {
+                                slot.activity = Some((first.name.clone(), first.args.clone()));
+                                slot.step = Some((
+                                    LiveStep::RunningTools {
+                                        total: slot.active_tools.len(),
+                                    },
+                                    first.started,
+                                ));
+                            }
+                            if let Some((_, calls)) = &mut slot.turn {
+                                *calls += 1;
+                            }
+                            slot.last_delta_touch = None;
+                        }
+                        Event::ToolEnd { id, .. } => {
+                            slot.active_tools.retain(|tool| tool.id != id);
+                            if let Some(first) = slot.active_tools.first() {
+                                slot.activity = Some((first.name.clone(), first.args.clone()));
+                                slot.step = Some((
+                                    LiveStep::RunningTools {
+                                        total: slot.active_tools.len(),
+                                    },
+                                    first.started,
+                                ));
+                            } else {
+                                slot.activity = None;
+                                slot.step = Some((LiveStep::AwaitingProvider, Instant::now()));
+                            }
+                            slot.last_delta_touch = None;
+                        }
+                        Event::Phase(phase) => {
+                            use bruh_core::state::Phase;
+                            let changed = match phase {
+                                Phase::AwaitingProvider => {
+                                    if slot.active_tools.is_empty()
+                                        && !matches!(
+                                            slot.step,
+                                            Some((
+                                                LiveStep::AwaitingProvider
+                                                    | LiveStep::Retry { .. }
+                                                    | LiveStep::Progress { .. }
+                                                    | LiveStep::Reasoning { .. }
+                                                    | LiveStep::Responding { .. },
+                                                _
+                                            ))
+                                        )
+                                    {
+                                        slot.step =
+                                            Some((LiveStep::AwaitingProvider, Instant::now()));
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Phase::RunningTools => {
+                                    if slot.active_tools.is_empty()
+                                        && !matches!(
+                                            slot.step,
+                                            Some((LiveStep::RunningTools { .. }, _))
+                                        )
+                                    {
+                                        slot.step = Some((
+                                            LiveStep::RunningTools { total: 0 },
+                                            Instant::now(),
+                                        ));
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Phase::CheckingStop => {
+                                    if !matches!(slot.step, Some((LiveStep::CheckingStop, _))) {
+                                        slot.step = Some((LiveStep::CheckingStop, Instant::now()));
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                Phase::Idle => false,
+                            };
+                            if !changed {
+                                continue;
+                            }
+                        }
+                        Event::Retry {
+                            attempt,
+                            max_retries,
+                            delay,
+                            error,
+                            ..
+                        } => {
+                            slot.step = Some((
+                                LiveStep::Retry {
+                                    attempt,
+                                    max_retries,
+                                    delay,
+                                    error,
+                                },
+                                Instant::now(),
+                            ));
+                            slot.last_delta_touch = None;
+                        }
+                        Event::SessionSwitch(_) => {}
+                        Event::Progress {
+                            purpose,
+                            completed,
+                            total,
+                        } => {
+                            if completed < total {
+                                let since = match &slot.step {
+                                    Some((LiveStep::Progress { purpose: p, .. }, s))
+                                        if p == &purpose =>
+                                    {
+                                        *s
+                                    }
+                                    _ => Instant::now(),
+                                };
+                                slot.step = Some((
+                                    LiveStep::Progress {
+                                        purpose,
+                                        completed,
+                                        total,
+                                    },
+                                    since,
+                                ));
+                            } else {
+                                slot.step = Some((LiveStep::AwaitingProvider, Instant::now()));
+                            }
+                        }
+                        Event::ReasoningDelta(delta) => {
+                            let now = Instant::now();
+                            let touch = match &mut slot.step {
+                                Some((LiveStep::Reasoning { bytes }, _)) => {
+                                    *bytes += delta.len();
+                                    slot.last_delta_touch.is_none_or(|t| {
+                                        now.duration_since(t) >= Duration::from_secs(2)
+                                    })
+                                }
+                                _ => {
+                                    slot.step =
+                                        Some((LiveStep::Reasoning { bytes: delta.len() }, now));
+                                    true
+                                }
+                            };
+                            if !touch {
+                                continue;
+                            }
+                            slot.last_delta_touch = Some(now);
+                        }
+                        Event::TextDelta(delta) => {
+                            let now = Instant::now();
+                            let touch = match &mut slot.step {
+                                Some((LiveStep::Responding { bytes }, _)) => {
+                                    *bytes += delta.len();
+                                    slot.last_delta_touch.is_none_or(|t| {
+                                        now.duration_since(t) >= Duration::from_secs(2)
+                                    })
+                                }
+                                _ => {
+                                    slot.step =
+                                        Some((LiveStep::Responding { bytes: delta.len() }, now));
+                                    true
+                                }
+                            };
+                            if !touch {
+                                continue;
+                            }
+                            slot.last_delta_touch = Some(now);
+                        }
+                        Event::Usage { usage, .. } => {
+                            slot.cost.record(usage);
+                            slot.last_error = None;
+                            slot.last_delta_touch = None;
+                        }
+                        Event::Error(err) => {
+                            slot.last_error =
+                                Some(err.lines().next().unwrap_or_default().to_string());
+                        }
+                        // Wake views which read the authoritative inbox ledger or tasks.
+                        Event::Delivery(_) | Event::SettingsChanged(_) | Event::Task { .. } => {}
+                        _ => continue,
+                    }
+                    drop(table);
+                    if settings_changed {
+                        // Read the latest effective inbox settings, never this
+                        // event's possibly superseded selection payload.
+                        agents.save_current(Some((&name, life)));
+                    }
+                    agents.touch();
+                }
+                answer
+            }))
+        };
+        let outcome = tokio::select! {
+            biased;
+            _ = &mut stopped => None,
+            result = agent.run_pending(&tx) => Some(result),
+        };
+        if let Some(Err(error)) = &outcome {
+            let _ = tx.send(Event::Error(diagnostic_error(error)));
+        }
+        let _ = end_turn.send(());
+        drop(tx);
+        let mut turn_reply = (&mut watcher.0)
+            .await
+            .expect("agent event watcher panicked");
+        let consumed = turn_reply.consumed;
+        let ids = std::mem::take(&mut turn_reply.ids);
+        let sources = std::mem::take(&mut turn_reply.sources);
+        // Work done before a stop or failure still reaches the requester.
+        let partial = |outcome: String| match turn_reply.last() {
+            Some(last) => format!("{outcome}\n\nIts last message before that:\n{last}"),
+            None => outcome,
+        };
+        // A failed repair is caught by the readiness check before the next turn.
+        let (reply, failure) = match outcome {
+            Some(Ok(_)) => (Ok(turn_reply.reply()), None),
+            Some(Err(error)) => {
+                let _ = agent.interrupt("the turn failed");
+                let error = model_error(&error);
+                (Err(partial(format!("{name} failed: {error}"))), Some(error))
+            }
+            None => {
+                let _ = agent.interrupt("stopped");
+                (Err(partial(format!("{name} was stopped"))), None)
+            }
+        };
+        let current = 'answer: {
+            let mut table = shared.table.lock().unwrap();
+            if table.generation != generation {
+                break 'answer false;
+            }
+            let Some(slot) = slot_mut(&mut table, &name) else {
+                break 'answer false;
+            };
+            if slot.life != life.serial || slot.inbox.delivery().owner != owner {
+                break 'answer false;
+            }
+            // A finished turn answers what it consumed; anything that arrived
+            // after its last step waits for the next turn. A stopped or failed
+            // turn answers everything it was asked, and what it had not read
+            // yet leaves its queue: an answered request never runs later.
+            let answer = match &reply {
+                Ok(_) => {
+                    let (answer, keep): (Vec<_>, Vec<_>) = slot
+                        .pending
+                        .drain(..)
+                        .partition(|request| ids.contains(&request.id));
+                    slot.pending = keep;
+                    answer
+                }
+                Err(text) => cancel_requests(slot, text),
+            };
+            // Silence answers a reply or note; there is nothing to show or pass on.
+            let said_nothing = reply.is_ok() && turn_reply.final_reply().is_none();
+            if let Ok(text) = &reply
+                && !said_nothing
+            {
+                slot.last_reply = Some(text.clone());
+            }
+            slot.cost = agent.cost();
+            slot.turns += 1;
+            slot.activity = None;
+            slot.active_tools.clear();
+            slot.step = None;
+            slot.last_delta_touch = None;
+            slot.turn = None;
+            if reply.is_ok() {
+                slot.last_error = None;
+            } else if let Some(err) = &failure {
+                slot.last_error = Some(err.clone());
+            }
+            if slot.state == State::Running {
+                slot.state = State::Idle;
+            }
+            let text = match &reply {
+                Ok(text) | Err(text) => text,
+            };
+            let outcome = reply.as_deref().map_err(String::as_str);
+            let parent = slot.spec.parent.clone();
+            let retry = !slot.inbox.is_empty();
+            if answer.is_empty()
+                && !said_nothing
+                && sources
+                    .iter()
+                    .any(|source| was_descendant(&table, source, &name))
+            {
+                // A descendant's reply resumes an idle delegation chain. Send
+                // only uphill; notes/human turns do not acquire reply ownership.
+                reply_to_names(&table, &name, BTreeSet::from([parent]), text);
+            } else {
+                reply_to(&table, &name, answer, outcome);
+            }
+            // A turn that failed before reading anything would fail the same
+            // way on the input still queued: wait for the human instead.
+            if let Some(error) = failure
+                && !consumed
+                && retry
+            {
+                pause(&mut table, &name, format!("a failure: {error}"));
+            }
+            true
+        };
+        if !current {
+            retired().await;
+        }
+        agents.touch();
+        // Let the frontend and other agents breathe between turns.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests;

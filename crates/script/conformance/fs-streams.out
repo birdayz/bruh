@@ -1,0 +1,12 @@
+[ 'open number', 'ready', 'finish', 'close' ] 40 true
+5 "line 0\nline 1\nline 2\nline 3\nline 4\nlast\n" 40
+"0\nline 1"
+[ 'line 0', 'line 1', 'line 2', 'line 3', 'line 4', 'last' ]
+true
+8
+LINE 0
+lin
+40
+ENOENT open nope
+200000 4
+[exit 0]

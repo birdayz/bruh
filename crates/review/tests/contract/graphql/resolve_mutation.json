@@ -1,0 +1,23 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "resolve_mutation",
+    "query": "mutation($id: ID!) {\n  resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }",
+    "variables": {
+      "id": "PRRT_kwDOKbLx0c5aB1cD"
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "resolveReviewThread": {
+        "thread": {
+          "isResolved": true
+        }
+      }
+    }
+  }
+}

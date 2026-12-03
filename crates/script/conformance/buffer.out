@@ -1,0 +1,17 @@
+17 68c3a96c6c6f2077c3b6726c6420e282ac
+aMOpbGxvIHfDtnJsZCDigqw= aMOpbGxvIHfDtnJsZCDigqw
+hello hello
+3 5
+-1 abcd
+deadbeeffeff0000 deadbeef -2
+7 true c3a9 €
+true true true
+{"type":"Buffer","data":[104,105]}
+1 61006200
+aba xqq
+ERR_OUT_OF_RANGE
+ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 and <= 4. Received 6
+|€|
+ok ✓
+binary
+[exit 0]

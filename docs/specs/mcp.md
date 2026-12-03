@@ -1,0 +1,363 @@
+# MCP lifecycle and transports
+
+`bruh-mcp` owns configured MCP connections and publishes their tools through one
+reactive `Definitions` source per configured server.
+
+## Startup
+
+Each configured stdio `mcp.<name>` generation with `enabled: true` (the default)
+starts its subprocess with piped stdin, stdout, and stderr. `enabled` is
+server-wide. The process-specific `command`, `args`, `cwd`, and `env` fields live
+under `stdio`; they are not transport-neutral MCP server fields. `enabled: false`
+retains the configuration and a DISABLED runtime entry, but no process or tools;
+toggling the field reconciles like removal or addition. A configuration has at most 64 MCP
+server entries, bounding reconciliation and runtime-panel work. On Unix the subprocess is the leader
+of a new process group. The client
+performs `initialize`, sends `notifications/initialized`, fetches every page of
+`tools/list`, and publishes the complete translated catalog. Initialization
+has a 20-second bound. A failed or timed-out initialization publishes no tools
+and reports the generation as degraded.
+
+The CLI starts the config hub and MCP reconciler for every frontend: one-shot,
+plain REPL, and TUI. A command-line one-shot waits for the initially configured
+generations' bounded first setup attempt before its model step. Interactive
+frontends start immediately and show generations as applying while setup runs;
+an unresponsive MCP server never delays the prompt or keyboard handling.
+Subsequent valid config revisions reconcile live.
+
+MCP process I/O, initialization, calls, health checks, config decoding, and
+runtime-view projection run outside the TUI event/render loop. Potentially large
+JSON and YAML decoding uses the blocking pool. The UI reads an immutable,
+precomputed runtime projection and never waits for an MCP process or lock.
+
+## One set of servers per host
+
+MCP servers belong to the process that hosts conversations, not to a
+conversation. The daemon (`bruh web`, `bruh daemon`) starts one reconciler with
+the server, before it accepts a client, and closes it only after every
+conversation it hosts has closed. Each configured server therefore has one
+generation, one connection and, for stdio, one process group, however many
+conversations are open. An in-process terminal is its own host.
+
+A conversation mounts the host's sources into its own registry. The mount
+publishes every server's current catalog at once and follows later
+publications, exposure changes and revocations. Building a conversation
+(create, reopen or fork, any profile) never waits for MCP: a server that is
+still applying publishes when it becomes ready, and an unreachable one costs
+nothing but its own degraded status. Closing a conversation removes its mount,
+so its registry stops offering those tools, and never touches a connection.
+
+What depends on the caller stays per conversation. Each mount wraps the tools
+it publishes with that conversation's secret broker, inside the output cap, so
+handles resolve against the caller's grants and output is inspected before
+anything is saved. A parked script-mediated elicitation belongs to the agent and
+conversation that made the call. Elicitation-capable calls (`elicitation.call` /
+parked elicitations) share the server's single slot and exclude ordinary MCP
+tool calls across all conversations: while an elicitation-capable call is active
+or parked on a server, both further `elicitation.call` requests and ordinary
+tool calls on that server are refused with
+`"an elicitation-capable call is already active for MCP server \`<server>\`"`
+until it completes; while any ordinary tool call is in flight on a server,
+`elicitation.call` is refused with
+`"an ordinary MCP tool call is already in flight for MCP server \`<server>\`"`.
+Unsolicited `elicitation/create` requests outside an active elicitation slot
+are declined immediately. A parked elicitation (and its server reply wait)
+expires after 120 seconds, cancelling the request, aborting the call task,
+freeing the server slot, and causing a later `elicitation.respond` to fail with
+`"unknown or expired elicitation id \`<id>\`"`. Dropping the owning
+conversation's `ElicitationTools` (or dropping an awaiting `elicitation.call` /
+`elicitation.respond` future, or revoking the server peer) immediately cancels
+the parked or active call and frees the slot. If `tools/call` finishes while an
+elicitation is still parked, its result is retained until `elicitation.respond`
+delivers it or the park timeout or owner drop reaps it.
+
+An unspecified stdio `cwd` is the host's working directory (`--cwd`), not a
+conversation's. Management actions (authenticate, reconnect, cancel, enable,
+disable) act on the shared generation, and every conversation sees the result.
+Status changes are logged once by the host, not once per conversation. TTL
+rediscovery is shared: a turn start in any conversation refreshes an expired
+catalog for all of them.
+
+## Calls and names
+
+A remote tool named `x` from configured server `s` is model-visible as `s.x`.
+`--only s.x` is accepted while that configured source is still applying and the
+persistent registry policy filters later publications. Its `inputSchema` is the neutral `ToolDef` parameter schema. Calls use
+`tools/call` on the session that discovered the definition. A result maps onto
+core's [tool contract](tools.md#results): non-null `structuredContent` on a
+success is a declared-JSON result, so the model receives it as compact JSON and
+code receives the object; otherwise text blocks are joined in order as plain
+text. A tool's `outputSchema`, when bruh's validator accepts it, is its declared
+output schema: code gets its type, and core validates structured results
+against it. A schema the validator cannot compile is dropped rather than
+blocking the tool, which then makes no promise about its value. A success
+without structured content from a tool with a schema breaks MCP's contract: it
+fails with a message saying so, followed by the server's text.
+Do not include both representations, the MCP result envelope, or a "structured
+content" label. Empty structured objects are still authoritative. Image blocks
+remain neutral image attachments, and `isError` is preserved independently of
+which textual representation is selected. Stdio and HTTP/SSE share this mapping.
+
+With `featureflags.tools_mcp_only` (default `true`), every MCP source is published
+with [nested exposure](tools.md#exposure): the model reaches MCP tools only from
+`script`, where each published MCP executor carries its `(server, tool)` origin
+and is mounted natively under `mcp[server].tools[tool](args)` (for example
+`mcp.warehouse.tools.list_orders(args)` or `mcp['my-mcp'].tools['my-tool'](args)`),
+discoverable as callable tool handles via `mcp.search(query)`,
+`mcp[server].search(query)`, and `tools.search(query)`. Legacy `<server>.<tool>`
+bindings and `tools.call` remain supported. With `tools.mode: standard`, `false`
+advertises them as ordinary provider tools. Minimal and `script` modes keep them
+nested regardless of this flag while `script` is present; restoring direct MCP
+tools requires standard mode too.
+The flag is live: the reconciler changes the exposure of every running source
+without reconnecting a server, and new generations start with the current value.
+Without a coordinator, the ordinary direct-exposure fallback still applies.
+
+The text is capped at `mcp.max_output_bytes` (default 30,000). A log query or
+trace dump can be megabytes: four Loki queries once took a session past a
+1M-token window, and its compaction with it. Passing that through whole costs
+more context than the answer it contains. The default is below `bash`'s because
+MCP servers often return JSON re-escaped inside a JSON string, which runs near
+1.5 bytes per token. A longer result is written in full to a private (`0600`)
+file under the system temp directory (`$TMPDIR`, usually `/tmp`), named
+`bruh-mcp-<tool>-*.txt`. The model receives the head of the text, cut on a
+character boundary, followed by a notice giving the shown and total byte counts
+and the file's path, so it can `read` or `rg` the rest. The file is not deleted
+when the session ends. If the file cannot be written, the notice says the full
+output was not saved. The cap only shortens the text: it leaves `isError` and
+image attachments alone.
+
+The reconciler applies the cap by wrapping every tool it publishes, whichever
+connector built it, so transports stay a pure protocol mapping. The limit is one
+live value shared by those wrappers. A new limit applies to the next call, and
+changing it reconnects no server, because it is not part of any server's
+configuration.
+
+## Reconciliation and revocation
+
+Adding a server creates a fresh generation and publishes only after complete
+initialization. Removing or changing one aborts any in-progress setup, closes
+its source, and synchronously fences its connection before the closed status is
+visible. An obsolete generation can never publish after that boundary. A
+changed server starts a new generation without disturbing unchanged servers.
+
+Pinned executors from an old catalog are also fenced at removal: invoking one
+returns tool-failure data instead of reaching the removed subprocess. Revocation
+signals the process group immediately, interrupting an in-flight stdio call so
+cleanup never inherits the call timeout.
+
+## Process ownership
+
+Normal close shuts stdin, terminates the whole Unix process group, waits up to
+two seconds, escalates to `SIGKILL`, and reaps the direct child. The stderr
+drain task is joined or aborted. Hot removal and application shutdown cancel
+initialization cooperatively and wait for this teardown. Dropping an
+initialization future remains an emergency path that synchronously kills the
+process group.
+
+A monitor detects an unexpected direct-child exit. It synchronously fences the
+connection, removes that generation's tools, and reports the generation as
+degraded. A transport failure or call timeout does the same. While the exact
+configuration generation remains desired, failed setup and lost connections
+retry with exponential backoff from 250 milliseconds to 30 seconds. Editing the
+entry creates a fresh generation and resets backoff; disabling or removing it
+fences the retry timer. A JSON-RPC error
+returned by an individual tool call is failure data for that call and does not
+close an otherwise healthy session. The monitor task is owned and joined by its
+connection.
+
+Application shutdown first closes the reconciler, which revokes all sources,
+aborts setup and health tasks, and waits for all connection cleanup. It then
+closes the config hub and file loader. No frontend result returns before this
+teardown completes.
+
+## Live tool catalogs
+
+Both transports handle standard `notifications/tools/list_changed` notifications.
+The existing default SDK legacy initialization/version negotiation is unchanged.
+For legacy protocols the SDK client handler receives them: stdio continuously
+reads notifications; HTTP uses the SDK's standalone GET SSE stream when
+supported, including while no request is in flight. If the negotiated protocol
+is 2026-07-28 or newer and the server advertises `tools.listChanged`, the client
+instead opens an SDK `subscriptions/listen` stream requesting only
+`toolsListChanged`. Its acknowledgment must accept that filter within the setup
+deadline. The owned consumer starts before initial discovery and continuously
+drains tagged subscription notifications, including over a long-lived HTTP POST
+SSE response; unexpected stream termination/failure degrades and revokes the
+connection. A rejected filter fails setup rather than silently missing changes.
+This does not change startup to modern `server/discover` negotiation. Production
+connections therefore still negotiate legacy versions with conforming servers;
+the newer subscription path is readiness for a future lifecycle change, tested
+separately through explicit SDK Discover/listen contract checks, not a claim that
+production currently negotiates 2026-07-28.
+
+Discovery and publication run promptly while idle; a catalog change alone does
+not wake an idle model or start a model turn. The handler and subscription
+consumer only signal a bounded, coalescing refresh worker; neither performs
+discovery or waits for a tool call on the SDK reader. Each connection has at most one discovery request in flight, with a
+20-second deadline for the complete refresh. Notifications received during a
+refresh cause another pass, including notifications received during initial
+discovery. There is no background polling; a server that cannot notify is
+rediscovered at turn starts once its [catalog TTL](#catalog-ttl) has expired.
+
+Every pass fetches all pages using the same translation and schema policy as
+initial discovery (at most 100 pages and 2,000 tools, with duplicate names and
+repeated cursors rejected). Only a complete validated catalog is published,
+atomically replacing that server's definitions, including removals and schema
+changes. Core observes it at the next model-step boundary; pinned snapshots keep
+their original executors on the discovering session. Exposure and output caps
+remain live policy on every publication. READY tool counts track replacement
+catalogs.
+
+A failed, malformed, or timed-out refresh degrades and revokes the connection,
+removes its tools, and uses the existing bounded reconnect backoff; it never
+publishes a partial catalog. Removal, reconfiguration, connection loss, and
+shutdown cancel refresh work and fence queued publications by generation and
+source ownership. Old connections cannot republish into a replacement source.
+
+## Catalog TTL
+
+Notifications are not enough: a stateless Streamable HTTP server, a process
+restarted behind the same URL, or a proxy may change its tools without ever
+sending `list_changed`. A long conversation would keep the old catalog, hide new
+tools and reject results against an outdated `outputSchema`. Every discovered
+catalog therefore has a time to live.
+
+Each connection records when its catalog was last fetched. Every successful
+discovery updates it: initial setup, a reconnect, a `list_changed` refresh, and
+a TTL rediscovery. The TTL is `mcp.catalog_ttl_seconds` (default 300), overridden
+per server by `mcp.servers.<name>.catalog_ttl_seconds`. `0` rediscovers at every
+turn start; `never` disables TTL rediscovery for that server (notifications and
+reconnects still refresh it). Both values are read live at each turn start:
+changing them reconnects nothing.
+
+The reconciler registers one [turn-start refresher](tools.md#turn-start-refresh)
+on the registry its sources publish into. When a turn begins, before core takes
+the turn's first catalog snapshot, it rediscovers every server whose catalog is
+due: the server is READY with a live connection (servers that are connecting,
+degraded, awaiting authorization or disabled are left alone), its TTL is not
+`never`, and at least the TTL has elapsed since the later of its last successful
+discovery and its last failed TTL attempt. Due servers are rediscovered in
+parallel, each bounded by 5 seconds, so one slow server cannot stall the turn by
+more than that. Later model steps of the same turn keep their catalog; only a
+`list_changed` refresh can still change it mid-turn, as before.
+
+A TTL rediscovery is a request to the connection's existing refresh worker, not
+a second discovery path. It shares that worker's single in-flight discovery and
+its 100-page/2,000-tool limits; a pending notification and any TTL requests are
+served by one pass. A successful pass publishes through the same bounded,
+acknowledged catalog channel as a notification, so generation and publication
+fences, exposure, output caps and READY counts apply unchanged and publications
+keep discovery order. The refresher returns only after that publication has
+been acknowledged, so the turn's first snapshot already contains the new tools
+and output schemas. Stdio and HTTP share this mechanism.
+
+A failed or timed-out TTL rediscovery keeps the connection and its previously
+published catalog: no tools are dropped and the turn is not failed. It produces
+one human-only diagnostic (a frontend notice naming the server, never model
+context; HTTP details also reach the transport's diagnostic sink) and the next
+attempt waits another TTL. When the 5-second bound elapses, a pass that only TTL
+requests asked for is cancelled rather than published later, which would change
+the catalog in the middle of the turn. A broken transport is still detected by
+the connection's monitors and failing calls, which take the existing
+revoke-and-reconnect path; its fresh setup discovers the current catalog. A pass
+that a notification also triggered keeps the notification's failure semantics.
+
+## Current boundary
+
+The transports implement tools over stdio and Streamable HTTP JSON-RPC. They do
+not yet implement MCP resources, prompts, sampling, elicitation, or task APIs.
+The client advertises no capability for those features.
+
+## Streamable HTTP and authorization
+
+A server has exactly one transport: `stdio: {command, args, cwd, env}` or
+`http: {url, headers}`. Existing stdio YAML remains valid. HTTP URLs must use
+HTTPS (HTTP is allowed only for literal loopback hosts), with no userinfo or
+fragment. Configured headers support pre-provisioned authentication; OAuth never
+overwrites a configured Authorization header. MCP requests, registration and
+token exchanges do not follow redirects: neither bearer tokens nor client
+credentials may leak to a different endpoint.
+
+Both stdio and HTTP use the official `rmcp` SDK. Bruh retains subprocess
+ownership, catalog conversion, generation fencing, and credential persistence.
+HTTP performs the same bounded initialize/initialized/tools-list exchange over
+Streamable HTTP, accepting both JSON and SSE POST responses. Session IDs and the
+negotiated MCP protocol version accompany subsequent requests. SSE events, stdio
+lines, pages, and catalogs are bounded. Removal cancels in-flight HTTP work, fences pinned
+executors, and attempts a bounded session DELETE. HTTP errors revoke discovery;
+individual JSON-RPC tool errors remain call-failure data. Legacy HTTP+SSE transport
+is not supported.
+
+HTTP failures also emit a human-only diagnostic with the configured server name,
+request method (and remote tool name for `tools/call`), and the SDK's underlying
+error, including HTTP status and response body when retained by the SDK. Capture
+send failures before the SDK can replace them with a closed-transport error;
+reconnection and the 512-byte runtime summary must not erase this evidence.
+Frontends route these reports to diagnostics, never model-facing tool results.
+JSON-RPC errors include their code, message and data in diagnostics; tool failure
+text includes only code and message, not the diagnostic data. OAuth failures stay
+classified; transport authorization challenge headers and HTTP 401/403 transport
+error bodies are not logged. The current SDK discards attached-session HTTP 404
+bodies and HTTP 401/403 challenge bodies; diagnostics report those status codes
+but cannot recover their bodies. It also does not retain the HTTP status for a
+response mapped to a JSON-RPC error, so such errors cannot be classified or
+redacted by HTTP status; their protocol error data remains diagnostic-only.
+Reports over 32 KiB show a character-boundary head and save the complete report
+to a private temporary file, with the path in the diagnostic. Frontends render
+remote control characters visibly rather than executing terminal escapes; the
+saved report retains the original text. Diagnostic sinks must be non-blocking and
+installed before starting connections, including the first setup attempt.
+
+A 401 triggers RFC 9728 protected-resource discovery: the Bearer challenge's
+`resource_metadata` URL, or path-specific then origin-root well-known URLs. A
+successful unauthenticated server needs no discovery or authorization state.
+Only discovered OAuth metadata (a matching protected-resource document or
+authorization-server metadata) offers interactive authorization. The SDK's legacy
+synthetic-endpoint fallback is deliberately not treated as authorization support. Missing/broken
+metadata or static credentials that fail are DISCONNECTED with an explanation,
+not an endless request to log in. Authorization metadata uses RFC 8414 / OpenID
+well-known discovery with issuer validation.
+
+Login is explicit, never an automatic browser popup. It uses dynamic client
+registration (RFC 7591), a random-port loopback callback, cryptographically random
+state, authorization code with S256 PKCE, and RFC 8707 `resource` on authorization,
+code exchange, and refresh requests. Callback path/state and OAuth errors are
+validated; cancellation, reconfiguration, and a five-minute deadline close the
+listener. Tokens and the public DCR client identity are stored atomically with private
+permissions beneath `~/.bruh/mcp/auth/`, keyed by the exact resource URL, never in
+config or runtime status. Expiring tokens refresh automatically; invalid grants
+return to AUTHORIZATION_REQUIRED. While authorization is required, watch the
+shared credential file for the exact resource URL using a bounded local content
+check once per second. Snapshot it before each connection/login attempt so a
+concurrent login cannot be missed between failure and watching. A changed file
+triggers one silent connection attempt (including discovery and tool publication),
+not a browser login or an optimistic READY status. Unchanged/rejected credentials
+do not trigger repeated network attempts; unrelated files and identical rewrites
+are ignored. Removal, disabling, reconfiguration, explicit login, and shutdown
+cancel the old generation's wait. Healthy connections and active logins are not
+restarted by another instance's credential writes. Static Authorization headers
+continue to bypass OAuth persistence. OAuth error bodies and credentials never enter
+runtime diagnostics. No tokens are sent to metadata endpoints. The SDK may silently refresh and retry
+a request once after a 401; session-loss (404) replay is disabled. Cleanup makes
+a best-effort session DELETE with a two-second host wait bound.
+
+## MCP management
+
+Ctrl-M and `:mcp` open a navigable list, including disabled entries. Enter opens
+the selected server's details (state, transport/URL, config location and auth
+status). Stable visible states are CONNECTING, READY, DISCONNECTED,
+AUTHORIZATION_REQUIRED, AUTHORIZING, and DISABLED. From details, Enter selects an
+action: Authenticate when required, Reconnect when disconnected/ready, Cancel
+while authorizing, and Disable/Enable. Enable/Disable persist the server-wide
+flag through the frontend's config writer. Escape goes back, then closes the
+list; it does not accidentally submit the chat prompt. A pending login can
+continue while the panel is closed. The browser opens only for a requested
+login, and the URL is also displayed for manual use.
+
+Management actions are generation-checked. Reconnect/login create a fresh
+revocable generation; removal or disabling invalidates stale UI actions and
+late login completions. Auth-required generations do not busy-retry. Runtime
+I/O and login work stay outside the render loop. Tests use recorded HTTP
+responses and in-memory transports, never network access; live interoperability
+checks are explicit manual runs rather than ordinary tests.

@@ -1,0 +1,26 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "request": {
+    "method": "GET",
+    "path": "/repos/{repo}/pulls/{pr}"
+  },
+  "status": 200,
+  "response": {
+    "id": 2100000042,
+    "node_id": "PR_kwDOKbLx0c59Hq2a",
+    "number": 42,
+    "state": "open",
+    "html_url": "https://github.com/octo-org/example/pull/42",
+    "head": {
+      "label": "octo-org:cache/evict-on-put",
+      "ref": "cache/evict-on-put",
+      "sha": "3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2"
+    },
+    "base": {
+      "label": "octo-org:main",
+      "ref": "main",
+      "sha": "9e8d7c6b5a49382716f5e4d3c2b1a09f8e7d6c5b"
+    }
+  }
+}

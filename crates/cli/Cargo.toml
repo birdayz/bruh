@@ -1,0 +1,67 @@
+[package]
+name = "bruh-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bruh"
+path = "src/main.rs"
+
+[dependencies]
+bruh-goal.workspace = true
+bruh-agents.workspace = true
+bruh-script.workspace = true
+bruh-web.workspace = true
+bruh-computers.workspace = true
+bruh-compute.workspace = true
+bruh-compute-docker.workspace = true
+bruh-compute-substrate.workspace = true
+bruh-compute-gce.workspace = true
+bruh-compute-sandbox.workspace = true
+bruh-sandbox-api.workspace = true
+bruh-sandbox-cli.workspace = true
+bruh-core.workspace = true
+bruh-skills.workspace = true
+bruh-session-store.workspace = true
+bruh-config.workspace = true
+bruh-mcp.workspace = true
+bruh-anthropic.workspace = true
+bruh-kimi-code.workspace = true
+bruh-google-ai.workspace = true
+bruh-openai-compat.workspace = true
+bruh-browser.workspace = true
+bruh-desktop.workspace = true
+bruh-tui.workspace = true
+bruh-speech.workspace = true
+bruh-secrets.workspace = true
+bruh-review.workspace = true
+bruh-review-harness.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std", "signal"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+is-terminal = "0.4"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+zeroize = "1.9"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+bruh-core = { workspace = true, features = ["test-support"] }
+connectrpc = { version = "0.9", features = ["server"] }
+buffa = "0.9"
+bruh-sandbox-guestd.workspace = true
+libc = "0.2"
+tokio = { workspace = true, features = ["test-util"] }
+tokio-util = "0.7"
+bruh-md.workspace = true
+bruh-compute-sandbox = { workspace = true, features = ["testing"] }
+unicode-width = "0.2"

@@ -1,0 +1,15 @@
+{
+  "date": "2026-10-16",
+  "git_head": "pre-publication",
+  "binary_sha256": "f50ab75e62b216f554e0c583c36b3c54e0ca6ed9f8d2f0429c38e0c02f6a69bc",
+  "data_sha256": "441bcfcc9b6a1ab6db8263c819b1b725138d87b418d7009d00f8d8f354f54e40",
+  "models": [["claude-opus-5-5", "high"], ["claude-haiku-5-5", null]],
+  "repetitions": 3,
+  "workers": 4,
+  "timeout_seconds": 600,
+  "notes": [
+    "Baseline predates the harness manifest. This records the installed binary identity and known run settings, not a reconstructed manifest.",
+    "All 72 saved sessions and side-effect logs were regraded offline with the committed stricter graders; all pass.",
+    "Prompts and generated data are unchanged between baseline and candidate; grading and failure reporting were tightened."
+  ]
+}

@@ -1,0 +1,1166 @@
+//! The daemon (`bruh web`, `bruh daemon`) and the conversation factory it
+//! shares with live terminal forks; no process-wide chdir.
+use std::{path::PathBuf, sync::Arc};
+
+use anyhow::{Result, bail};
+use async_trait::async_trait;
+use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
+
+use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
+
+/// Owned outside-core resources (e.g. MCP subprocesses), closed after a session.
+#[async_trait]
+pub(crate) trait Resources: Send + Sync {
+    async fn close(self: Box<Self>);
+}
+
+pub(crate) struct SessionAgent {
+    pub agent: Agent,
+    pub resources: Option<Box<dyn Resources>>,
+}
+
+pub async fn run(mut opts: Opts) -> Result<()> {
+    let daemon = matches!(opts.command, Some(crate::Command::Daemon));
+    let listen = opts
+        .listen
+        .unwrap_or_else(|| "127.0.0.1:7777".parse().unwrap());
+    let cwd = opts.server_cwd.clone().unwrap_or(std::env::current_dir()?);
+    let cwd = cwd.canonicalize()?;
+    let token = match crate::secrets::web_token() {
+        Ok(token) => token,
+        Err(std::env::VarError::NotPresent) => {
+            let path = default_sessions_dir()
+                .parent()
+                .expect("session directory parent")
+                .join("web-token");
+            let token = bruh_web::token_from_file(&path)?;
+            eprintln!("Web UI access key: {} (keep private)", path.display());
+            token
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut options = bruh_web::Options::new(listen, cwd, default_sessions_dir(), token)?;
+    options.allowed_hosts.extend(opts.allow_hosts.clone());
+    let config = bruh_config::load(&bruh_config::default_path())?;
+    if let Some(selection) = &config.selection
+        && !opts.provider_explicit
+    {
+        opts.provider = selection.provider.clone();
+        if !opts.model_explicit {
+            opts.model = Some(selection.model.clone());
+            if !opts.effort_explicit {
+                opts.effort = selection.effort.clone();
+            }
+        }
+    }
+    let providers = crate::providers(&config)?;
+    let provider = providers
+        .get(&opts.provider)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("unknown provider `{}`", opts.provider))?;
+    let root = default_sessions_dir()
+        .parent()
+        .expect("sessions has a parent")
+        .to_path_buf();
+    let storage = opts.storage;
+    let store = tokio::task::spawn_blocking(move || storage.open(&root)).await??;
+    // SIGTERM, a closed terminal (SIGHUP), Ctrl-C and SIGQUIT end the server
+    // the same way: every session closes, its work gets its grace. A second
+    // signal while that runs kills what is left and exits at once.
+    let mut signals = crate::lifecycle::Signals::install()?;
+    let shutdown = async move {
+        signals.recv().await;
+        signals.arm_hard_exit();
+        crate::lifecycle::watchdog(crate::lifecycle::EXIT_LIMIT);
+    };
+    let loader = bruh_config::FileLoader::yaml(bruh_config::default_path());
+    let hub = match bruh_config::ConfigHub::start_validated(loader.clone(), bruh_config::validate)
+        .await
+    {
+        Ok(hub) => hub,
+        Err(error) => {
+            loader.close().await;
+            return Err(error.into());
+        }
+    };
+    let opts_http = opts.http || opts.listen.is_some();
+    let socket_path = opts
+        .socket
+        .clone()
+        .unwrap_or_else(bruh_web::socket::default_socket_path);
+    let vault_settings = config.secrets.clone();
+    let vault_hub = crate::secrets::build_vault_hub(&vault_settings, opts.no_secrets);
+    // One set of MCP servers for every conversation, started now and never
+    // waited for (docs/specs/mcp.md).
+    let log: Notice = Arc::new(|message| {
+        eprintln!("{}", crate::render::diagnostic_text(&message));
+    });
+    let host_mcp = match host_mcp::HostMcp::start(&hub.handle(), options.cwd.clone(), log).await {
+        Ok(host) => Arc::new(host),
+        Err(error) => {
+            hub.close().await;
+            loader.close().await;
+            return Err(error);
+        }
+    };
+    let factory = Arc::new(CliFactory {
+        provider,
+        providers,
+        provider_config: Arc::new(config),
+        config: hub.handle(),
+        vault_hub,
+        vault_settings: Arc::new(std::sync::Mutex::new(vault_settings)),
+        opts,
+        host_mcp: Some(host_mcp.clone()),
+        desktop: Arc::default(),
+    });
+    let result = async {
+        // `bruh daemon` serves browsers when asked (`--web`, `--http` or `--listen`).
+        let listener = if !daemon || opts_http {
+            let listener = tokio::net::TcpListener::bind(options.listen).await?;
+            eprintln!(
+                "bruh web: http://{} — workspace {}",
+                listener.local_addr()?,
+                options.cwd.display()
+            );
+            Some(listener)
+        } else {
+            None
+        };
+        // Attached terminals (RFC 0028). The browser server goes on
+        // without them when another daemon already owns the socket.
+        let socket = match bruh_web::socket::bind(&socket_path) {
+            Ok(socket) => {
+                eprintln!("bruh daemon: {}", socket_path.display());
+                Some(socket)
+            }
+            Err(error) if !daemon => {
+                eprintln!("bruh web: no terminal socket: {error:#}");
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let socket_owner = socket.as_ref().and_then(|_| socket_identity(&socket_path));
+        let server = bruh_web::Server::new(factory, store, options);
+        // Browsers and attached terminals dictate through this one engine;
+        // each dictation reads the current `speech` section as it starts.
+        let speech = hub.handle();
+        let engine = SPEECH
+            .get_or_init(|| {
+                Arc::new(bruh_speech::Engine::new(Arc::new(move || {
+                    crate::configuration::speech(&speech.current().value.speech)
+                })))
+            })
+            .clone();
+        server.set_speech(engine);
+        let served = server.serve_all(listener, socket, shutdown).await;
+        remove_owned_socket(&socket_path, socket_owner);
+        served
+    }
+    .await;
+    // Sessions have closed their own; nothing the server started outlives it.
+    host_mcp.close().await;
+    bruh_core::process::shutdown(bruh_core::process::GRACE).await;
+    hub.close().await;
+    loader.close().await;
+    result
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct SocketOwner(std::fs::File);
+
+#[cfg(target_os = "linux")]
+impl SocketOwner {
+    fn id(&self) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = self.0.metadata().ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn socket_identity(path: &std::path::Path) -> Option<SocketOwner> {
+    use std::ffi::CString;
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::FileTypeExt as _;
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // Pin the socket inode with O_PATH while draining so the kernel cannot
+    // free and recycle its inode number to a replacement daemon (e.g. on ext4).
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    let pinned = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    let meta = pinned.metadata().ok()?;
+    if !meta.file_type().is_socket() {
+        return None;
+    }
+    Some(SocketOwner(pinned))
+}
+
+#[cfg(target_os = "linux")]
+fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
+    use std::os::unix::fs::MetadataExt as _;
+    if let Some(owner) = owner
+        && let Some(owner_id) = owner.id()
+        && let Ok(meta) = std::fs::symlink_metadata(path)
+        && (meta.dev(), meta.ino()) == owner_id
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SocketOwner {
+    dev: u64,
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+impl SocketOwner {
+    fn id(&self) -> (u64, u64, i64, i64) {
+        (self.dev, self.ino, self.ctime, self.ctime_nsec)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn socket_identity(path: &std::path::Path) -> Option<SocketOwner> {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_socket() {
+        return None;
+    }
+    Some(SocketOwner {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        ctime: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
+    if let Some(owner) = owner
+        && socket_identity(path) == Some(owner)
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(not(unix))]
+struct SocketOwner;
+
+#[cfg(not(unix))]
+fn socket_identity(_path: &std::path::Path) -> Option<SocketOwner> {
+    Some(SocketOwner)
+}
+
+#[cfg(not(unix))]
+fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
+    if owner.is_some() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The web frontend's browser, in a catalog its live pane can find it and
+/// every agent's fork of it through (RFC 0026).
+#[cfg(test)]
+fn register_web_browser(
+    opts: &Opts,
+    toolbox: &bruh_core::Registry,
+) -> Result<Option<bruh_browser::BrowserCatalog>> {
+    register_web_browser_with_secrets(opts, toolbox, None)
+}
+
+fn register_web_browser_with_secrets(
+    opts: &Opts,
+    toolbox: &bruh_core::Registry,
+    secrets: Option<&Arc<bruh_secrets::SecretBroker>>,
+) -> Result<Option<bruh_browser::BrowserCatalog>> {
+    if let Some(mut browser) = crate::browser(opts)? {
+        let catalog = bruh_browser::BrowserCatalog::new();
+        browser = browser.with_catalog(catalog.clone());
+        if let Some(broker) = secrets {
+            browser = browser.with_secrets(broker.clone());
+        }
+        let browser = Arc::new(browser);
+        catalog.register(bruh_agents::ROOT, &browser);
+        toolbox.register(browser.clone(), browser.definition())?;
+        return Ok(Some(catalog));
+    }
+    Ok(None)
+}
+
+/// The daemon's dictation engine: one per process, shared by the web
+/// server and every conversation's `speech` tool.
+static SPEECH: std::sync::OnceLock<Arc<bruh_speech::Engine>> = std::sync::OnceLock::new();
+
+#[derive(Clone)]
+pub(crate) struct CliFactory {
+    provider: Arc<dyn Provider>,
+    providers: bruh_core::provider::Providers,
+    // Provider clients are restart-only, even for sessions created after reload.
+    provider_config: Arc<bruh_config::Config>,
+    config: bruh_config::ConfigHandle<bruh_config::Config>,
+    vault_hub: Arc<bruh_secrets::VaultHub>,
+    vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
+    opts: Opts,
+    /// The daemon's MCP servers, mounted by every conversation it builds.
+    /// `None` builds each session its own, as an in-process terminal does.
+    host_mcp: Option<Arc<host_mcp::HostMcp>>,
+    /// The desktop once found: finding it asks the compositor for its whole
+    /// tree and runs `grim`, which every new terminal conversation waited on.
+    /// Each conversation forks its own look at the same screen. Not finding
+    /// one is not remembered, so a desktop that appears later is found.
+    desktop: Arc<tokio::sync::Mutex<Option<bruh_desktop::Desktop>>>,
+}
+
+pub(crate) type Notice = Arc<dyn Fn(String) + Send + Sync>;
+
+pub(crate) struct TerminalSession {
+    pub session: SessionAgent,
+    pub agents: Option<bruh_agents::Agents>,
+    /// The browsers a daemon conversation's viewers can watch; `None` in an
+    /// in-process terminal, which nobody else can see.
+    pub browsers: Option<bruh_browser::BrowserCatalog>,
+    pub secrets: Option<Arc<bruh_secrets::SecretBroker>>,
+    pub mcp: bruh_mcp::RuntimeHandle,
+    pub computers: Option<Arc<bruh_computers::Catalog>>,
+    #[cfg(test)]
+    pub tools: bruh_core::Registry,
+}
+
+impl CliFactory {
+    async fn desktop(&self) -> Option<bruh_desktop::Desktop> {
+        let mut found = self.desktop.lock().await;
+        if found.is_none() {
+            *found = bruh_desktop::Desktop::detect().await;
+        }
+        found.as_ref().map(bruh_desktop::Desktop::fork)
+    }
+
+    fn resume_selection(&self, meta: &bruh_core::session::Meta) -> Result<Self> {
+        let mut factory = self.clone();
+        factory.provider = self.providers.get(&meta.provider).cloned().ok_or_else(|| {
+            anyhow::anyhow!("session needs unavailable provider `{}`", meta.provider)
+        })?;
+        factory.opts.provider = meta.provider.clone();
+        factory.opts.provider_explicit = false;
+        factory.opts.model = Some(meta.model.clone());
+        factory.opts.model_explicit = false;
+        factory.opts.effort = None;
+        factory.opts.effort_explicit = false;
+        Ok(factory)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_forks(
+        provider: Arc<dyn Provider>,
+        providers: bruh_core::provider::Providers,
+        provider_config: Arc<bruh_config::Config>,
+        config: bruh_config::ConfigHandle<bruh_config::Config>,
+        opts: Opts,
+    ) -> Self {
+        let vault_settings = config.current().value.secrets.clone();
+        let vault_hub = crate::secrets::build_vault_hub(&vault_settings, opts.no_secrets);
+        Self::for_forks_with_vault_hub(
+            provider,
+            providers,
+            provider_config,
+            config,
+            opts,
+            vault_hub,
+            Arc::new(std::sync::Mutex::new(vault_settings)),
+        )
+    }
+
+    pub(crate) fn for_forks_with_vault_hub(
+        provider: Arc<dyn Provider>,
+        providers: bruh_core::provider::Providers,
+        provider_config: Arc<bruh_config::Config>,
+        config: bruh_config::ConfigHandle<bruh_config::Config>,
+        opts: Opts,
+        vault_hub: Arc<bruh_secrets::VaultHub>,
+        vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
+    ) -> Self {
+        Self {
+            provider,
+            providers,
+            provider_config,
+            config,
+            vault_hub,
+            vault_settings,
+            opts,
+            host_mcp: None,
+            desktop: Arc::default(),
+        }
+    }
+
+    pub(crate) async fn terminal_fork(
+        &self,
+        cwd: PathBuf,
+        notice: Notice,
+    ) -> Result<TerminalSession> {
+        self.build_scoped(cwd, Some(notice), true).await
+    }
+
+    /// A web conversation: its root, the agents it can create, and the
+    /// catalog of their browsers. A fork skips optional readiness waits.
+    async fn web_session(&self, cwd: PathBuf, fork: bool) -> Result<bruh_web::SessionAgent> {
+        let built = self.build_scoped(cwd, None, fork).await?;
+        let mcp = self.mcp_servers(built.mcp.clone());
+        Ok(bruh_web::SessionAgent {
+            mcp: Some(mcp),
+            agent: built.session.agent,
+            resources: built
+                .session
+                .resources
+                .map(|r| Box::new(WebResources(r)) as Box<dyn bruh_web::Resources>),
+            agents: built.agents,
+            browsers: built.browsers,
+            secrets: built.secrets,
+            computers: crate::computers::Execution::of(built.computers),
+        })
+    }
+
+    /// The factory an attached terminal's options describe (RFC 0028): the
+    /// command line's selection and construction flags, over the daemon's.
+    fn for_native(
+        &self,
+        options: &bruh_web::proto::bruh::web::v1::ConversationOptions,
+    ) -> Result<Self> {
+        let mut factory = self.clone();
+        let opts = &mut factory.opts;
+        if let Some(provider) = options.provider.as_option()
+            && !provider.r#type.is_empty()
+            && !provider.name.is_empty()
+        {
+            let id = bruh_core::provider::ProviderId::new(
+                provider.r#type.clone(),
+                provider.name.clone(),
+            );
+            factory.provider = self
+                .providers
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("unknown provider `{id}`"))?;
+            opts.provider = id;
+            opts.provider_explicit = true;
+            // A named provider starts from its own defaults.
+            opts.model = None;
+            opts.model_explicit = false;
+            opts.effort = None;
+            opts.effort_explicit = false;
+        }
+        if !options.model.is_empty() {
+            opts.model = Some(options.model.clone());
+            opts.model_explicit = true;
+        }
+        if !options.effort.is_empty() {
+            opts.effort = Some(options.effort.clone());
+            opts.effort_explicit = true;
+        }
+        opts.no_context_files = options.no_context_files;
+        opts.no_skills = options.no_skills;
+        opts.project_skills = options.project_skills;
+        opts.no_browser = options.no_browser;
+        opts.no_desktop = options.no_desktop;
+        if !options.browser_profile.is_empty() {
+            opts.browser_profile = Some(PathBuf::from(&options.browser_profile));
+        }
+        Ok(factory)
+    }
+
+    /// A conversation for an attached terminal: built as a terminal session
+    /// is, or as the browser's when its profile says so.
+    async fn native_session(
+        &self,
+        cwd: PathBuf,
+        profile: Option<bruh_web::proto::bruh::web::v1::ConversationProfile>,
+    ) -> Result<bruh_web::SessionAgent> {
+        if profile == Some(bruh_web::proto::bruh::web::v1::ConversationProfile::Browser) {
+            return self.web_session(cwd, false).await;
+        }
+        // No terminal is attached while it is built; its diagnostics go to
+        // the daemon's log.
+        let notice: Notice = Arc::new(|message| {
+            eprintln!("{}", crate::render::diagnostic_text(&message));
+        });
+        // The daemon hosts it, so the web UI can watch it like any other of
+        // its conversations: its browser goes in the live pane's catalog.
+        let built = self.build_session(cwd, Some(notice), false, true).await?;
+        let mcp = self.mcp_servers(built.mcp.clone());
+        Ok(bruh_web::SessionAgent {
+            mcp: Some(mcp),
+            agent: built.session.agent,
+            resources: built
+                .session
+                .resources
+                .map(|r| Box::new(WebResources(r)) as Box<dyn bruh_web::Resources>),
+            agents: built.agents,
+            browsers: built.browsers,
+            secrets: built.secrets,
+            computers: crate::computers::Execution::of(built.computers),
+        })
+    }
+
+    /// A conversation's MCP servers as attached terminals see them: the
+    /// in-process Ctrl-M projection, kept current, and its actions.
+    fn mcp_servers(&self, runtime: bruh_mcp::RuntimeHandle) -> Arc<dyn bruh_web::McpServers> {
+        let path = bruh_config::default_path();
+        let config = self.config.clone();
+        let project = {
+            let path = path.clone();
+            move |snapshot: &bruh_mcp::RuntimeSnapshot| -> Arc<[pb::McpServer]> {
+                crate::mcp_runtime_view(snapshot, &config.current().value, &path)
+                    .iter()
+                    .map(mcp_server_to_proto)
+                    .collect::<Vec<_>>()
+                    .into()
+            }
+        };
+        let mut changes = runtime.subscribe();
+        let initial = project(&changes.borrow_and_update());
+        let (tx, servers) = tokio::sync::watch::channel(initial);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = changes.changed() => if changed.is_err() { return },
+                    () = tx.closed() => return,
+                }
+                let snapshot = changes.borrow_and_update().clone();
+                tx.send_replace(project(&snapshot));
+            }
+        });
+        Arc::new(DaemonMcp {
+            servers,
+            control: crate::McpManagement { runtime, path },
+        })
+    }
+
+    /// A terminal's session when `terminal_notice` is given, else a browser
+    /// conversation's. Only the browser's is watchable.
+    async fn build_scoped(
+        &self,
+        cwd: PathBuf,
+        terminal_notice: Option<Notice>,
+        fork: bool,
+    ) -> Result<TerminalSession> {
+        let watchable = terminal_notice.is_none();
+        self.build_session(cwd, terminal_notice, fork, watchable)
+            .await
+    }
+
+    /// `watchable`: a frontend other than the one building it can show its
+    /// browser, so the browser is registered in a catalog the live pane reads
+    /// (RFC 0026). That holds for every conversation the daemon hosts,
+    /// whichever profile built it, and for no in-process terminal's.
+    async fn build_session(
+        &self,
+        cwd: PathBuf,
+        terminal_notice: Option<Notice>,
+        fork: bool,
+        watchable: bool,
+    ) -> Result<TerminalSession> {
+        // Check the selected instance before metadata, tools, or other resources.
+        // A restored session need not authenticate the unused startup account.
+        self.provider.ready()?;
+        let terminal = terminal_notice.is_some();
+        let notice: Notice = terminal_notice.unwrap_or_else(|| {
+            Arc::new(|message| {
+                eprintln!("{}", crate::render::diagnostic_text(&message));
+            })
+        });
+        let opts = &self.opts;
+        let initial = self.config.current();
+        {
+            let mut guard = self.vault_settings.lock().unwrap();
+            if *guard != initial.value.secrets {
+                crate::secrets::reconcile_vault_hub(
+                    &self.vault_hub,
+                    &guard,
+                    &initial.value.secrets,
+                    opts.no_secrets,
+                );
+                *guard = initial.value.secrets.clone();
+            }
+        }
+        let secrets = (!opts.no_secrets
+            && initial.value.secrets.enabled
+            && !self.vault_hub.is_empty())
+        .then(|| {
+            Arc::new(bruh_secrets::SecretBroker::with_default_ttl(
+                self.vault_hub.clone(),
+                std::time::Duration::from_secs(initial.value.secrets.default_ttl_secs),
+            ))
+        });
+
+        let mut config = (*initial.value).clone();
+        config.mcp = session_mcp(&config, &cwd)?;
+        let context = if opts.no_context_files || terminal {
+            bruh_core::context::ContextFiles::default()
+        } else {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+            bruh_core::context::ContextFiles::load(&cwd, home.as_deref().map(std::path::Path::new))?
+        };
+        // Every construction owns a fresh catalog and session-bound executors.
+        // A Registry clone from the source would also share its task controls.
+        let bash = if terminal {
+            crate::elevation().map_or_else(tools::Bash::default, tools::Bash::with_elevation)
+        } else {
+            tools::Bash::default()
+        };
+        let toolbox =
+            crate::secrets::builtin_registry(bash.with_lazy_user_path(), secrets.as_ref());
+        if bruh_core::mock::active() {
+            bruh_core::mock::register_tools(&toolbox)?;
+        }
+        let mut terminal_computers = None;
+        let mut browsers = None;
+        if watchable {
+            browsers = register_web_browser_with_secrets(opts, &toolbox, secrets.as_ref())?;
+        } else if let Some(mut browser) = crate::browser(opts)? {
+            if let Some(broker) = &secrets {
+                browser = browser.with_secrets(broker.clone());
+            }
+            let browser = Arc::new(browser);
+            toolbox.register(browser.clone(), browser.definition())?;
+        }
+        if terminal {
+            if !opts.no_desktop
+                && let Some(desktop) = self.desktop().await
+            {
+                let desktop = Arc::new(desktop);
+                toolbox.register(desktop.clone(), desktop.definition())?;
+            }
+            let routed = bruh_core::Registry::new();
+            let catalog = bruh_computers::Catalog::new(&toolbox, &routed, cwd.clone(), true)?;
+            let compute = Arc::new(crate::computers::ComputeTool {
+                catalog: catalog.clone(),
+                path: bruh_config::default_path(),
+                mounts: Default::default(),
+                ports: Default::default(),
+            });
+            compute.register(&routed)?;
+            terminal_computers = Some((routed, catalog, compute));
+        } else {
+            let widgets = Arc::new(
+                bruh_web::Widgets::new(
+                    default_sessions_dir()
+                        .parent()
+                        .expect("session directory parent")
+                        .join("web-widgets"),
+                )
+                .with_preview_origin(format!(
+                    "http://{}",
+                    opts.listen
+                        .unwrap_or_else(|| "127.0.0.1:7777".parse().expect("default web address"))
+                )),
+            );
+            toolbox.register(widgets.clone(), widgets.definition())?;
+        }
+        let toolbox = terminal_computers
+            .as_ref()
+            .map_or(toolbox, |(tools, _, _)| tools.clone());
+        let mut component_config = (*initial.value).clone();
+        component_config.providers = self.provider_config.providers.clone();
+        let mut components = crate::configuration::Components::new(component_config).await?;
+        toolbox.set_exposure_policy(components.tool_exposure.clone());
+        let mut script =
+            bruh_script::TypeScriptTool::with_managed_limits(components.script_limits.clone());
+        if let Some(broker) = &secrets {
+            let b = broker.clone();
+            script =
+                script.with_secret_guard(Arc::new(move |s: &str| b.contains_active_handle_str(s)));
+        }
+        let script = Arc::new(script);
+        toolbox.register(script.clone(), script.definition())?;
+        if let Some(engine) = SPEECH.get() {
+            let speech = Arc::new(crate::speech_tool::SpeechTool::new(engine.clone()));
+            // Reached from script (`speech.status()`), not a provider tool.
+            toolbox
+                .register(speech.clone(), speech.definition())?
+                .set_exposure(bruh_core::tool::Exposure::Nested)?;
+        }
+        let runtime_tools = toolbox.clone();
+        // Built before the root, whose own `agents` tool they provide. The
+        // skills catalog is handed over once discovered below.
+        let skills_catalog = Arc::new(std::sync::OnceLock::new());
+        let system = if terminal {
+            format!(
+                "{SYSTEM_PROMPT}\n\nMachine tools run on this agent's attached computer: local until you call await compute.attach({{computer}}) inside script, then everything runs there, never locally, until compute.detach({{}}). compute.list({{}}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another."
+            )
+        } else {
+            format!(
+                "{SYSTEM_PROMPT}\n\n{}\n\n{}",
+                bruh_web::CHART_INSTRUCTIONS,
+                bruh_web::WIDGET_INSTRUCTIONS
+            )
+        };
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        let session_agents = crate::agents::agents(
+            crate::agents::Factory {
+                providers: self.providers.clone(),
+                system: system.clone(),
+                retry: components.retry.clone(),
+                compactor: components.compactor.clone(),
+                context: (!opts.no_context_files).then_some(home),
+                skills: skills_catalog.clone(),
+                computers: terminal_computers
+                    .as_ref()
+                    .map(|(_, catalog, _)| catalog.clone()),
+                scratch_home: default_sessions_dir()
+                    .parent()
+                    .map(std::path::Path::to_path_buf),
+            },
+            &toolbox,
+            components.agent_limits.clone(),
+        );
+        let elicitation_router = match &self.host_mcp {
+            Some(host) => host.elicitation(),
+            None => Arc::new(bruh_mcp::ElicitationRouter::new(secrets.clone())),
+        };
+        if let Some(broker) = &secrets {
+            session_agents
+                .add_agent_tools(Arc::new(bruh_secrets::SecretTools::new(broker.clone())));
+            let elicitation = match &self.host_mcp {
+                Some(_) => bruh_mcp::ElicitationTools::for_conversation(
+                    elicitation_router.clone(),
+                    Some(broker.clone()),
+                ),
+                None => bruh_mcp::ElicitationTools::new(elicitation_router.clone()),
+            };
+            session_agents.add_agent_tools(Arc::new(elicitation));
+        }
+        session_agents.register_tools(&toolbox, bruh_agents::ROOT)?;
+        let mut agent = Agent::new(self.provider.clone(), toolbox, ToolCtx { cwd: cwd.clone() })
+            .with_automatic_names(crate::automatic_names::enabled())
+            .with_plugin("goal", bruh_goal::install)?
+            .with_managed_retry(components.retry.clone())?
+            .with_system(system)
+            .with_context_files(&context)
+            .with_plugin("compaction", |host| {
+                host.managed_compactor(components.compactor.clone())
+            })?;
+        if terminal && !opts.no_context_files {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+            agent = agent.with_context_discovery(home.map(PathBuf::from))?;
+        }
+        if let Some(url) = &opts.classifier_model_url {
+            agent = agent.with_plugin("classifier", |host| {
+                host.tool_gate(classifier::ChatClassifier::new(
+                    url,
+                    opts.classifier_model.clone(),
+                )?);
+                Ok(())
+            })?;
+        }
+        if !opts.no_skills {
+            let mut skills = bruh_skills::Config::new(cwd.clone());
+            skills.project = opts.project_skills;
+            skills.extra_roots = opts.skills_dirs.clone();
+            let catalog = bruh_skills::Catalog::discover(&skills);
+            for diagnostic in &catalog.diagnostics {
+                notice(format!("skills: {diagnostic}"));
+            }
+            let _ = skills_catalog.set(catalog.clone());
+            agent = agent.with_plugin("skills", |host| bruh_skills::install(host, catalog))?;
+        }
+        if let Some(only) = &opts.only {
+            let keep: Vec<String> = only
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            if keep.is_empty() {
+                bail!("--only needs at least one tool name");
+            }
+            let unknown: Vec<_> = runtime_tools
+                .retain(&keep)
+                .into_iter()
+                .filter(|name| !configured_mcp_name(&config, name))
+                .collect();
+            if !unknown.is_empty() {
+                bail!("--only names no such tool: {}", unknown.join(", "));
+            }
+        }
+        if !fork && let Some(model) = &opts.model {
+            agent.switch_model(model)?;
+        }
+        if !fork && let Some(effort) = &opts.effort {
+            agent.set_startup_effort(effort.clone(), opts.effort_explicit)?;
+        }
+        let mcp_source = match &self.host_mcp {
+            Some(host) => {
+                // The daemon reconciles `mcp` once for every conversation.
+                components.runtime.project("mcp", |_| (), |()| ())?;
+                McpSource::Host(host.clone())
+            }
+            None => {
+                let mcp_notice = notice.clone();
+                let connector =
+                    Arc::new(
+                        bruh_mcp::HttpConnector::new(
+                            bruh_mcp::HttpConnector::default_auth_directory(),
+                        )?
+                        .with_diagnostics(move |message| mcp_notice(message))
+                        .with_elicitation(elicitation_router.clone()),
+                    );
+                let session_cwd = cwd.clone();
+                let section = components.runtime.try_reconciled(
+                    "mcp",
+                    move |config| session_mcp(config, &session_cwd),
+                    bruh_config::runtime::Retirement::Revoke,
+                )?;
+                McpSource::Own(connector, section)
+            }
+        };
+        let computer_section = terminal.then(|| components.computer_providers.clone());
+        let config_notice = notice.clone();
+        let diagnostics = crate::configuration::diagnostics(&components.runtime, move |message| {
+            config_notice(message);
+        });
+        components.runtime.attach(self.config.clone())?;
+        components.runtime.settle(&self.config).await?;
+        let secrets_reconciler = crate::secrets::spawn_config_reconciler(
+            self.vault_hub.clone(),
+            self.vault_settings.clone(),
+            secrets.clone(),
+            components.secrets,
+            opts.no_secrets,
+        );
+        #[cfg(test)]
+        let test_tools = runtime_tools.clone();
+        let (mcp, mcp_runtime) = match mcp_source {
+            // Never waits: tools arrive as the daemon's servers come up.
+            McpSource::Host(host) => (
+                SessionMcp::Mounted(host.mount(&runtime_tools, secrets.clone())),
+                host.runtime(),
+            ),
+            McpSource::Own(connector, section) => {
+                let mcp = bruh_mcp::Reconciler::start_section_with_elicitation(
+                    section,
+                    runtime_tools,
+                    connector,
+                    components.mcp_exposure.clone(),
+                    secrets.clone(),
+                    elicitation_router,
+                )
+                .await;
+                // An attached terminal is interactive: like the in-process one it
+                // starts at once and its MCP tools arrive as their servers come up.
+                if !fork && !terminal {
+                    mcp.settle().await;
+                }
+                let mcp_runtime = mcp.runtime();
+                for server in mcp_runtime.current().servers.iter() {
+                    if !matches!(
+                        server.state,
+                        bruh_mcp::ApplyState::Ready { .. } | bruh_mcp::ApplyState::Disabled
+                    ) {
+                        notice(format!("MCP {}: {:?}", server.id, server.state));
+                    }
+                }
+                (SessionMcp::Own(mcp), mcp_runtime)
+            }
+        };
+        // A browser's model picker queues a selection the agent applies itself.
+        agent.set_providers(self.providers.clone());
+        let script_host =
+            bruh_script::HarnessHost::new(self.providers.clone(), agent.inbox(), None);
+        agent = agent.with_execution_host(Arc::new(script_host));
+        let (computer_catalog, computer_runtime, compute) =
+            match (terminal_computers, computer_section) {
+                (Some((_, catalog, compute)), Some(section)) => {
+                    let runtime =
+                        crate::computers::Runtime::start_section(catalog.clone(), section);
+                    (Some(catalog), Some(runtime), Some(compute))
+                }
+                _ => (None, None, None),
+            };
+        Ok(TerminalSession {
+            session: SessionAgent {
+                agent,
+                resources: Some(Box::new(SessionResources {
+                    mcp,
+                    components: components.runtime,
+                    diagnostics: Diagnostics(diagnostics),
+                    secrets_reconciler: Diagnostics(secrets_reconciler),
+                    computer_runtime,
+                    compute,
+                    notice,
+                })),
+            },
+            agents: Some(session_agents),
+            browsers,
+            secrets,
+            mcp: mcp_runtime,
+            computers: computer_catalog,
+            #[cfg(test)]
+            tools: test_tools,
+        })
+    }
+}
+
+use bruh_web::proto::bruh::web::v1 as pb;
+
+struct DaemonMcp {
+    servers: tokio::sync::watch::Receiver<Arc<[pb::McpServer]>>,
+    control: crate::McpManagement,
+}
+
+impl bruh_web::McpServers for DaemonMcp {
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<Arc<[pb::McpServer]>> {
+        self.servers.clone()
+    }
+
+    fn action(
+        &self,
+        id: String,
+        generation: u64,
+        action: pb::McpAction,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        use bruh_tui::McpControl;
+        let action = match action {
+            pb::McpAction::MCP_ACTION_AUTHENTICATE => bruh_tui::McpAction::Authenticate,
+            pb::McpAction::MCP_ACTION_RECONNECT => bruh_tui::McpAction::Reconnect,
+            pb::McpAction::MCP_ACTION_CANCEL_AUTHORIZATION => {
+                bruh_tui::McpAction::CancelAuthorization
+            }
+            pb::McpAction::MCP_ACTION_ENABLE => bruh_tui::McpAction::Enable,
+            pb::McpAction::MCP_ACTION_DISABLE => bruh_tui::McpAction::Disable,
+            pb::McpAction::MCP_ACTION_UNSPECIFIED => {
+                return Box::pin(async { bail!("unknown MCP action") });
+            }
+        };
+        self.control.action(id, generation, action)
+    }
+}
+
+fn mcp_server_to_proto(entry: &bruh_tui::McpRuntimeEntry) -> pb::McpServer {
+    use bruh_tui::McpRuntimeState as S;
+    let (state, detail) = match &entry.state {
+        S::Applying => (pb::McpServerState::MCP_SERVER_STATE_APPLYING, String::new()),
+        S::Ready => (pb::McpServerState::MCP_SERVER_STATE_READY, String::new()),
+        S::Degraded(why) => (pb::McpServerState::MCP_SERVER_STATE_DEGRADED, why.clone()),
+        S::AuthorizationRequired(why) => (
+            pb::McpServerState::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED,
+            why.clone(),
+        ),
+        S::Authorizing(url) => (
+            pb::McpServerState::MCP_SERVER_STATE_AUTHORIZING,
+            url.clone().unwrap_or_default(),
+        ),
+        S::Disabled => (pb::McpServerState::MCP_SERVER_STATE_DISABLED, String::new()),
+    };
+    pb::McpServer {
+        id: entry.id.clone(),
+        generation: entry.generation,
+        tools: u32::try_from(entry.tools).unwrap_or(u32::MAX),
+        authenticated: entry.authenticated,
+        state: state.into(),
+        detail,
+        transport: entry.transport.clone(),
+        endpoint: entry.endpoint.clone(),
+        config_location: entry.config_location.clone(),
+        ..Default::default()
+    }
+}
+
+fn session_mcp(config: &bruh_config::Config, cwd: &std::path::Path) -> Result<bruh_config::Mcp> {
+    let mut config = config.clone();
+    // Unspecified MCP cwd follows this session, not the daemon's cwd.
+    for server in config.mcp.servers.values_mut() {
+        if let Some(stdio) = &mut server.stdio {
+            stdio.cwd.get_or_insert_with(|| cwd.to_path_buf());
+        }
+    }
+    Ok(bruh_config::validate(config, &bruh_config::ConfigOrigin::rooted(cwd))?.mcp)
+}
+
+enum McpSource {
+    Host(Arc<host_mcp::HostMcp>),
+    Own(
+        Arc<bruh_mcp::HttpConnector>,
+        bruh_config::runtime::Section<bruh_config::Mcp>,
+    ),
+}
+
+/// A session's MCP servers: its own, or the daemon's mounted into its registry.
+enum SessionMcp {
+    Own(bruh_mcp::Reconciler),
+    /// `None` when the daemon's servers had already closed.
+    Mounted(Option<bruh_mcp::Mount>),
+}
+
+impl SessionMcp {
+    async fn close(self) {
+        match self {
+            SessionMcp::Own(reconciler) => reconciler.close().await,
+            SessionMcp::Mounted(mount) => drop(mount),
+        }
+    }
+}
+
+struct SessionResources {
+    mcp: SessionMcp,
+    components: bruh_config::runtime::Runtime<bruh_config::Config>,
+    diagnostics: Diagnostics,
+    secrets_reconciler: Diagnostics,
+    computer_runtime: Option<crate::computers::Runtime>,
+    compute: Option<Arc<crate::computers::ComputeTool>>,
+    notice: Notice,
+}
+
+/// Runtime diagnostics carry no work authority, but must not detach when a
+/// partially constructed or forcibly closed session drops its resources.
+struct Diagnostics(tokio::task::JoinHandle<()>);
+impl Drop for Diagnostics {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+impl Diagnostics {
+    async fn join(mut self) {
+        let _ = (&mut self.0).await;
+    }
+}
+
+#[async_trait]
+impl Resources for SessionResources {
+    async fn close(self: Box<Self>) {
+        if let Some(compute) = self.compute {
+            compute.ports.close().await;
+            for error in compute.mounts.close().await {
+                (self.notice)(format!("compute mount cleanup: {error}"));
+            }
+        }
+        if let Some(runtime) = self.computer_runtime {
+            runtime.close().await;
+        }
+        self.mcp.close().await;
+        self.components.close().await;
+        self.secrets_reconciler.join().await;
+        self.diagnostics.join().await;
+    }
+}
+
+#[async_trait]
+impl bruh_web::Factory for CliFactory {
+    async fn create(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
+        self.web_session(cwd, false).await
+    }
+    async fn create_for_fork(&self, cwd: PathBuf) -> Result<bruh_web::SessionAgent> {
+        self.web_session(cwd, true).await
+    }
+    async fn create_for_resume(
+        &self,
+        cwd: PathBuf,
+        meta: &bruh_core::session::Meta,
+        fork: bool,
+    ) -> Result<bruh_web::SessionAgent> {
+        let factory = self.resume_selection(meta)?;
+        let mut built = factory.build_scoped(cwd, None, fork).await?;
+        if fork {
+            // Fork construction skips startup selection and catalog waits. This
+            // saved model transition is local and the fresh agent is still idle.
+            built.session.agent.switch_model(meta.model.clone())?;
+        }
+        let mcp = self.mcp_servers(built.mcp.clone());
+        Ok(bruh_web::SessionAgent {
+            mcp: Some(mcp),
+            agent: built.session.agent,
+            resources: built
+                .session
+                .resources
+                .map(|resources| Box::new(WebResources(resources)) as Box<dyn bruh_web::Resources>),
+            agents: built.agents,
+            browsers: built.browsers,
+            secrets: built.secrets,
+            computers: crate::computers::Execution::of(built.computers),
+        })
+    }
+    async fn create_native(
+        &self,
+        cwd: PathBuf,
+        options: &bruh_web::proto::bruh::web::v1::ConversationOptions,
+    ) -> Result<bruh_web::SessionAgent> {
+        self.for_native(options)?
+            .native_session(cwd, options.profile.as_known())
+            .await
+    }
+    async fn create_native_for_resume(
+        &self,
+        cwd: PathBuf,
+        meta: &bruh_core::session::Meta,
+        options: &bruh_web::proto::bruh::web::v1::ConversationOptions,
+    ) -> Result<bruh_web::SessionAgent> {
+        self.for_native(options)?
+            .resume_selection(meta)?
+            .native_session(cwd, options.profile.as_known())
+            .await
+    }
+    fn mcp(&self) -> Option<Arc<dyn bruh_web::McpServers>> {
+        let host = self.host_mcp.as_ref()?;
+        Some(self.mcp_servers(host.runtime()))
+    }
+    fn execution_host(
+        &self,
+        inbox: bruh_core::inbox::Inbox,
+        store: Arc<dyn bruh_core::session_store::SessionStore>,
+        messenger: Option<Arc<dyn bruh_core::messaging::SessionMessenger>>,
+        switcher: Option<Arc<dyn bruh_core::switching::SessionSwitcher>>,
+    ) -> Option<Arc<dyn bruh_core::execution::Host>> {
+        let mut host = bruh_script::HarnessHost::new(self.providers.clone(), inbox, Some(store));
+        if let Some(messenger) = messenger {
+            host = host.with_messenger(messenger);
+        }
+        if let Some(switcher) = switcher {
+            host = host.with_switcher(switcher);
+        }
+        Some(Arc::new(host))
+    }
+    fn provider(&self, id: Option<&bruh_core::provider::ProviderId>) -> Result<Arc<dyn Provider>> {
+        let default = self.provider.id();
+        let id = id.unwrap_or(&default);
+        self.providers
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Unknown provider `{id}`"))
+    }
+    fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
+        self.providers
+            .names()
+            .into_iter()
+            .map(|id| bruh_web::ProviderChoice {
+                id: id.clone(),
+                available: self.providers.get(id).unwrap().ready().is_ok(),
+            })
+            .collect()
+    }
+}
+struct WebResources(Box<dyn Resources>);
+#[async_trait]
+impl bruh_web::Resources for WebResources {
+    async fn close(self: Box<Self>) {
+        self.0.close().await;
+    }
+}
+
+mod host_mcp;
+#[cfg(test)]
+mod tests;

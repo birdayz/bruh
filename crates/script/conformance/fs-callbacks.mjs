@@ -1,0 +1,65 @@
+// Callback fs: completion order relative to the caller, ticks and
+// microtasks; results and errors through the callback.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bruh-fs-cb-'));
+const p = (...parts) => path.join(root, ...parts);
+const step = (f) => new Promise((resolve, reject) => f((err, ...rest) => (err ? reject(err) : resolve(rest))));
+const order = [];
+fs.stat(root, (err, st) => order.push(`stat ${err} ${st.isDirectory()}`));
+process.nextTick(() => order.push('tick'));
+Promise.resolve().then(() => order.push('microtask'));
+order.push('sync');
+try {
+  await step((cb) => fs.writeFile(p('a.txt'), 'one\ntwo\n', cb));
+  console.log(order);
+  const [text] = await step((cb) => fs.readFile(p('a.txt'), 'utf8', cb));
+  console.log(JSON.stringify(text));
+  const [bytes] = await step((cb) => fs.readFile(p('a.txt'), cb));
+  console.log(bytes.length, Buffer.isBuffer(bytes));
+  await step((cb) => fs.appendFile(p('a.txt'), 'three\n', cb));
+  await step((cb) => fs.mkdir(p('d', 'e'), { recursive: true }, cb));
+  const [first] = await step((cb) => fs.mkdir(p('m', 'n'), { recursive: true }, cb));
+  console.log(path.relative(root, first));
+  await step((cb) => fs.copyFile(p('a.txt'), p('d', 'b.txt'), cb));
+  await step((cb) => fs.rename(p('d', 'b.txt'), p('d', 'c.txt'), cb));
+  await step((cb) => fs.symlink('c.txt', p('d', 'l'), cb));
+  const [names] = await step((cb) => fs.readdir(p('d'), cb));
+  const [dirents] = await step((cb) => fs.readdir(p('d'), { withFileTypes: true }, cb));
+  console.log(names, dirents.map((d) => `${d.name}:${d.isFile()}${d.isDirectory()}${d.isSymbolicLink()}`));
+  const [link] = await step((cb) => fs.readlink(p('d', 'l'), cb));
+  const [real] = await step((cb) => fs.realpath(p('d', 'l'), cb));
+  const [lst] = await step((cb) => fs.lstat(p('d', 'l'), cb));
+  console.log(link, path.relative(root, real), lst.isSymbolicLink());
+  const [fd] = await step((cb) => fs.open(p('d', 'c.txt'), 'r+', cb));
+  const buf = Buffer.alloc(8);
+  const [n, same] = await step((cb) => fs.read(fd, buf, 0, 8, 4, cb));
+  console.log(n, same === buf, JSON.stringify(buf.toString('utf8', 0, n)));
+  const [written] = await step((cb) => fs.write(fd, 'ONE', 0, cb));
+  const [w2] = await step((cb) => fs.write(fd, Buffer.from('!'), 0, 1, 3, cb));
+  const [st] = await step((cb) => fs.fstat(fd, cb));
+  const [bst] = await step((cb) => fs.fstat(fd, { bigint: true }, cb));
+  console.log(written, w2, st.size, bst.size);
+  await step((cb) => fs.ftruncate(fd, 5, cb));
+  await step((cb) => fs.fsync(fd, cb));
+  await step((cb) => fs.close(fd, cb));
+  console.log(JSON.stringify(fs.readFileSync(p('d', 'c.txt'), 'utf8')));
+  await step((cb) => fs.access(p('a.txt'), fs.constants.R_OK, cb));
+  await step((cb) => fs.chmod(p('a.txt'), 0o640, cb));
+  await step((cb) => fs.utimes(p('a.txt'), 10, 20, cb));
+  const [ast] = await step((cb) => fs.stat(p('a.txt'), cb));
+  console.log((ast.mode & 0o777).toString(8), ast.atimeMs, ast.mtimeMs);
+  const [tmp] = await step((cb) => fs.mkdtemp(p('t-'), cb));
+  console.log(path.basename(tmp).length);
+  fs.exists(p('a.txt'), (yes) => console.log('exists', yes));
+  await step((cb) => fs.unlink(p('d', 'l'), cb));
+  await step((cb) => fs.rm(p('d'), { recursive: true }, cb));
+  await step((cb) => fs.rmdir(p('m', 'n'), cb));
+  const [sfs] = await step((cb) => fs.statfs(root, cb));
+  console.log(typeof sfs.type, fs.readdirSync(root).length);
+  fs.stat(p('missing'), (err) => console.log('stat missing:', err.code, err.message === `ENOENT: no such file or directory, stat '${p('missing')}'`));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

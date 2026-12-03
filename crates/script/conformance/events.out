@@ -1,0 +1,9 @@
+prepended, on 1 2, once, prepended, on 3 4
+2 x 10
+0
+thrown boom
+thrown ERR_UNHANDLED_ERROR Unhandled error. ('plain')
+newListener y
+true function function
+once resolved ["v"]
+[exit 0]

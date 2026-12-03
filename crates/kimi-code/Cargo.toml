@@ -1,0 +1,26 @@
+[package]
+name = "bruh-kimi-code"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-chat-completions.workspace = true
+bruh-core.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+bytes = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+bruh-core = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

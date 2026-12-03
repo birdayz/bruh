@@ -1,0 +1,56 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42 (per_page=1, for the Link header)",
+  "request": {
+    "method": "GET",
+    "path": "/repos/{repo}/pulls/{pr}/reviews?per_page=1"
+  },
+  "status": 200,
+  "headers": {
+    "link": "<https://api.github.com/repositories/700000001/pulls/42/reviews?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/700000001/pulls/42/reviews?per_page=1&page=2>; rel=\"last\""
+  },
+  "response": [
+    {
+      "id": 3000000001,
+      "node_id": "PRR_kwDOKbLx0c6zQ1aA",
+      "user": {
+        "login": "example-user",
+        "id": 1000001,
+        "node_id": "MDQ6VXNlcjEwMDAwMDE=",
+        "avatar_url": "https://avatars.githubusercontent.com/u/1000001?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/example-user",
+        "html_url": "https://github.com/example-user",
+        "followers_url": "https://api.github.com/users/example-user/followers",
+        "following_url": "https://api.github.com/users/example-user/following{/other_user}",
+        "gists_url": "https://api.github.com/users/example-user/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/example-user/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/example-user/subscriptions",
+        "organizations_url": "https://api.github.com/users/example-user/orgs",
+        "repos_url": "https://api.github.com/users/example-user/repos",
+        "events_url": "https://api.github.com/users/example-user/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/example-user/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "body": "### bruh code review\n\n**ACK** on `a1b2c3d4e5f6` · 2 open findings (2 inline) · blocking severity: medium\n\nSpend: 2 min · 1.2M tokens (1.1M input, 88% cached, 40k output) · 4 agents, 52 model calls\n\n<details><summary>Lenses</summary>\n\n| Lens | Reviewer | Files | Notes |\n|---|---|---|---|\n| correctness | core | 2 | Put can evict on an update of a present key. |\n\n</details>\n\n<!-- bruh-code-review sha=a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 report=6d7e8f9012345678 -->",
+      "state": "COMMENTED",
+      "html_url": "https://github.com/octo-org/example/pull/42#pullrequestreview-3000000001",
+      "pull_request_url": "https://api.github.com/repos/octo-org/example/pulls/42",
+      "author_association": "OWNER",
+      "_links": {
+        "html": {
+          "href": "https://github.com/octo-org/example/pull/42#pullrequestreview-3000000001"
+        },
+        "pull_request": {
+          "href": "https://api.github.com/repos/octo-org/example/pulls/42"
+        }
+      },
+      "is_copilot_code_review": false,
+      "copilot_code_review_effort": null,
+      "submitted_at": "2026-10-23T14:39:26Z",
+      "commit_id": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+[package]
+name = "bruh-sandbox-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "bruh-sandbox: drive a bruh-sandbox-hostd host and its sandboxes' guests (RFC 0026)."
+
+[lib]
+name = "bruh_sandbox_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bruh-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+bruh-sandbox-api.workspace = true
+anyhow.workspace = true
+tokio = { workspace = true, features = ["signal", "io-std"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+crossterm = "0.29"
+connectrpc = { version = "0.9", features = ["client"] }
+buffa = { version = "0.9", features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+futures-util.workspace = true
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+
+[dev-dependencies]
+connectrpc = { version = "0.9", features = ["client", "server"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server", "server-auto", "http1", "http2"] }
+tempfile = "3"

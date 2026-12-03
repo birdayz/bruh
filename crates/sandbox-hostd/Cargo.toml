@@ -1,0 +1,32 @@
+[package]
+name = "bruh-sandbox-hostd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "bruh-sandbox-hostd: a gVisor sandbox host serving the RFC 0026 host API."
+
+[[bin]]
+name = "bruh-sandbox-hostd"
+path = "src/main.rs"
+
+[dependencies]
+bruh-sandbox-api.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+libc = "0.2"
+uuid = { version = "1", features = ["v4", "serde"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+connectrpc = { version = "0.9", default-features = false, features = ["server", "client"] }
+buffa = { version = "0.9", features = ["json"] }
+http = "1"
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+hyper = { version = "1", features = ["client", "http2"] }

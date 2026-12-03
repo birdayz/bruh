@@ -1,0 +1,11 @@
+SystemError ERR_SYSTEM_ERROR A system error occurred: uv_os_getpriority returned ESRCH (no such process) {"errno":-3,"code":"ESRCH","message":"no such process","syscall":"uv_os_getpriority"} -3 uv_os_getpriority
+SystemError ERR_SYSTEM_ERROR A system error occurred: uv_os_getpriority returned ESRCH (no such process) {"errno":-3,"code":"ESRCH","message":"no such process","syscall":"uv_os_getpriority"} -3 uv_os_getpriority
+RangeError ERR_OUT_OF_RANGE The value of "pid" is out of range. It must be an integer. Received 3.14 undefined undefined undefined
+TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received type string ('1') undefined undefined undefined
+ok undefined
+SystemError ERR_SYSTEM_ERROR A system error occurred: uv_os_setpriority returned EACCES (permission denied) {"errno":-13,"code":"EACCES","message":"permission denied","syscall":"uv_os_setpriority"} -13 uv_os_setpriority
+SystemError ERR_SYSTEM_ERROR A system error occurred: uv_os_setpriority returned EPERM (operation not permitted) {"errno":-1,"code":"EPERM","message":"operation not permitted","syscall":"uv_os_setpriority"} -1 uv_os_setpriority
+SystemError ERR_SYSTEM_ERROR A system error occurred: uv_os_setpriority returned ESRCH (no such process) {"errno":-3,"code":"ESRCH","message":"no such process","syscall":"uv_os_setpriority"} -3 uv_os_setpriority
+RangeError ERR_OUT_OF_RANGE The value of "priority" is out of range. It must be >= -20 && <= 19. Received 20 undefined undefined undefined
+Error undefined xyz undefined undefined undefined
+[exit 0]

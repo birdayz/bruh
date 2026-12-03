@@ -1,0 +1,4 @@
+# Snippets whose output in bruh still differs from node's, with the reason.
+# The conformance test fails when a listed snippet starts to match: remove
+# its line then.
+text-decoder-utf16: no ICU (config.hasIntl false): utf-16le decodes through StringDecoder, keeping a lone trailing surrogate

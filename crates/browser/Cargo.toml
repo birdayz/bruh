@@ -1,0 +1,48 @@
+[package]
+name = "bruh-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-core.workspace = true
+bruh-secrets.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+zeroize = "1.9"
+# `preserve_order`: an `eval` answer keeps the page's key order (docs/specs/browser.md).
+# Declared here, not inherited from whatever else the build happens to link, which
+# would make the order depend on the build: sorted in `-p bruh-browser`, the page's
+# in the workspace.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# `net` for the BiDi socket, `io-util` for framing it.
+tokio = { workspace = true, features = ["net"] }
+# Screenshots arrive base64 and go to the model that way. Decoded for the copy
+# written to disk for a human to open, and for live viewer frames.
+base64 = "0.22"
+# Live viewer stream ids.
+uuid = { version = "1", features = ["v4"] }
+# Each browser owns a uniquely allocated, disposable profile clone.
+tempfile = "3"
+# Consolidate committed SQLite WAL state only inside private staging copies.
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+
+# Firefox forks content processes. Reaching them needs the group, not the pid.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+# `testing`: a fake Firefox for tests here and in crates that show a browser.
+test-support = []
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# This crate's own integration tests launch the fake in `testing`.
+bruh-browser = { path = ".", features = ["test-support"] }
+# Runs the two scripts the live viewer installs against stand-ins: the stream
+# manager's cleanup paths, which a real Firefox only takes when something fails,
+# and the page recorder's secret-field rules.
+rquickjs = "0.14"

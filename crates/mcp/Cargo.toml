@@ -1,0 +1,33 @@
+[package]
+name = "bruh-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bruh-agents.workspace = true
+bruh-config.workspace = true
+bruh-core.workspace = true
+bruh-secrets.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+futures-util.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls-no-provider"] }
+rmcp = { version = "3.3", default-features = false, features = ["client", "auth", "transport-streamable-http-client-reqwest", "transport-async-rw", "reqwest-tls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+http = "1"
+tokio = { workspace = true, features = ["net"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+base64.workspace = true
+sse-stream = "0.2"

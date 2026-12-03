@@ -1,0 +1,40 @@
+[Unit]
+Description=bruh sandbox host (gVisor runsc)
+Documentation=file:///usr/local/share/doc/bruh/sandbox-hostd/README.md
+After=local-fs.target network.target
+RequiresMountsFor=/var/lib/bruh-sandbox
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/bruh-sandbox-hostd --config /etc/bruh/sandbox-hostd.json
+# hostd moves itself into a `manager` child of this delegated cgroup and puts
+# every sandbox incarnation in a sibling; runsc needs the subtree.
+Delegate=yes
+# SIGTERM to hostd only: it stops its runtimes itself (bounded), then systemd
+# kills whatever is left in the cgroup.
+KillMode=mixed
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=bruh-sandbox
+RuntimeDirectoryMode=0711
+RuntimeDirectoryPreserve=no
+UMask=0077
+# Hardening that leaves mounts, cgroups and runsc's namespaces working. Do not
+# add ProtectSystem=strict, PrivateTmp, PrivateDevices, ProtectKernel*,
+# RestrictNamespaces or a SystemCallFilter: runsc creates mount, PID and
+# network namespaces, bind-mounts the gofer's files, and hostd creates Btrfs
+# subvolumes and network namespaces (/run/netns bind mounts), which those
+# settings break;
+# image unpacking keeps setuid bits (RestrictSUIDSGID), and skopeo and
+# umoci use /root (ProtectHome).
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+# AF_PACKET: gVisor's netstack drives a FULL sandbox's eth0 (--network=sandbox).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6 AF_PACKET
+Environment=LANG=C.UTF-8
+
+[Install]
+WantedBy=multi-user.target

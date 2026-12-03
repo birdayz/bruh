@@ -1,0 +1,8 @@
+claude-haiku-5-5     tool error (expected)      4
+claude-opus-5-5-effort-high non-JSON result            3
+claude-opus-5-5-effort-high tool error (expected)      2
+claude-opus-5-5-effort-high value shape assumption     1
+
+tool error (expected): customer 12 is archived; archived customers cannot be read
+non-JSON result: Result must be finite, acyclic JSON data
+value shape assumption: value is not iterable

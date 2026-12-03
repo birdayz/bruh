@@ -1,0 +1,152 @@
+{
+  "cache": "best-effort advised-cold replay data pages; directory caches remain warm; not global cold cache",
+  "manifest": {
+    "version": 1,
+    "sessions": 100000,
+    "turns": 2,
+    "tool_bytes": 2048,
+    "cases": [
+      {
+        "id": 100001,
+        "label": "small"
+      },
+      {
+        "id": 100002,
+        "label": "large-uncompacted"
+      },
+      {
+        "id": 100003,
+        "label": "compacted"
+      },
+      {
+        "id": 100004,
+        "label": "compacted-old-opaque"
+      }
+    ],
+    "jsonl_seed_seconds": 271.383574333,
+    "sqlite_index_seconds": 34.3993999739997,
+    "offset_index_seconds": 33.29919202300003
+  },
+  "sqlite_version": "3.50.2",
+  "sqlite_pragmas": "WAL; synchronous=FULL; cache_size=-32768 (32 MiB per connection); foreign_keys=ON; busy_timeout=5000ms",
+  "system": "Linux x86_64",
+  "rust": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "rg": "ripgrep 15.2.0\n\nfeatures:+pcre2\nsimd(compile):+SSE2,-SSSE3,-AVX2\nsimd(runtime):+SSE2,+SSSE3,+AVX2\n\nPCRE2 10.45 is available (JIT is available)",
+  "filesystem": "xfs",
+  "sizes": {
+    "jsonl": 661564575,
+    "metadata": 16482162,
+    "offset-index-with-fts": 127348736,
+    "sqlite-with-fts": 1278054400
+  },
+  "timings": [
+    {
+      "operation": "replay/small",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 0.202334,
+      "p95_ms": 0.282735,
+      "min_ms": 0.199088,
+      "max_ms": 0.299788
+    },
+    {
+      "operation": "replay/small",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 1.500402,
+      "p95_ms": 1.914107,
+      "min_ms": 1.466609,
+      "max_ms": 3.5480519999999998
+    },
+    {
+      "operation": "replay/small",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 0.667114,
+      "p95_ms": 0.9824510000000001,
+      "min_ms": 0.640293,
+      "max_ms": 1.441241
+    },
+    {
+      "operation": "replay/large-uncompacted",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 32.113782,
+      "p95_ms": 35.26925,
+      "min_ms": 30.975285000000003,
+      "max_ms": 36.003522000000004
+    },
+    {
+      "operation": "replay/large-uncompacted",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 35.05907199999999,
+      "p95_ms": 39.874245,
+      "min_ms": 33.741155,
+      "max_ms": 40.249126000000004
+    },
+    {
+      "operation": "replay/large-uncompacted",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 36.184264,
+      "p95_ms": 41.344631,
+      "min_ms": 34.923686000000004,
+      "max_ms": 42.992743
+    },
+    {
+      "operation": "replay/compacted",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 14.341933,
+      "p95_ms": 16.501102,
+      "min_ms": 12.754764999999999,
+      "max_ms": 16.58961
+    },
+    {
+      "operation": "replay/compacted",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 1.535509,
+      "p95_ms": 1.602076,
+      "min_ms": 1.510161,
+      "max_ms": 1.6660970000000002
+    },
+    {
+      "operation": "replay/compacted",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 0.873054,
+      "p95_ms": 0.912058,
+      "min_ms": 0.820985,
+      "max_ms": 0.928408
+    },
+    {
+      "operation": "replay/compacted-old-opaque",
+      "backend": "jsonl",
+      "samples": 24,
+      "median_ms": 22.587113,
+      "p95_ms": 23.57263,
+      "min_ms": 21.028270000000003,
+      "max_ms": 23.695232999999998
+    },
+    {
+      "operation": "replay/compacted-old-opaque",
+      "backend": "sqlite",
+      "samples": 24,
+      "median_ms": 1.411685,
+      "p95_ms": 1.486806,
+      "min_ms": 1.312787,
+      "max_ms": 1.575234
+    },
+    {
+      "operation": "replay/compacted-old-opaque",
+      "backend": "indexed-jsonl",
+      "samples": 24,
+      "median_ms": 0.798883,
+      "p95_ms": 0.845382,
+      "min_ms": 0.71254,
+      "max_ms": 0.845572
+    }
+  ]
+}

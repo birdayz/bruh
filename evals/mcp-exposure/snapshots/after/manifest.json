@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "binary_sha256": "45cca0e66a3c471e1a8ccce89f43970275ada3cd9ca32b4fd18f254a6c236cd6",
+  "files_sha256": {
+    "run.py": "225d233e02820c1ad14398f849913bc8dcef3c1b3645c5e5fa22bc6dec6b35a4",
+    "fake_mcp.py": "9e617353a619db8b8f149964f8a43bd4523543d9e99e2b626079c5fb3f9f2b95",
+    "data.py": "441bcfcc9b6a1ab6db8263c819b1b725138d87b418d7009d00f8d8f354f54e40",
+    "report.py": "a301520fed6173a3b8168f6560df991e754e5268e3d696526129c02d2d64e357",
+    "friction.py": "62f54616dd2e65f27d287d3d6b06b0811bb0f357720f17d8b55c81ad37383ccf"
+  },
+  "models": [
+    [
+      "claude-haiku-5-5",
+      null
+    ],
+    [
+      "claude-opus-5-5",
+      "high"
+    ]
+  ],
+  "modes": [
+    "direct",
+    "script"
+  ],
+  "scenarios": [
+    "deploy_post",
+    "email",
+    "escalations",
+    "overdue_total",
+    "phones",
+    "refunds"
+  ],
+  "timeout": 600,
+  "workers": 4
+}

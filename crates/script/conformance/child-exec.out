@@ -1,0 +1,81 @@
+{ error: null, stdout: 'out', stderr: 'err', exitCode: 0 }
+{
+  error: {
+    name: 'Error',
+    message: 'Command failed: printf out; printf err >&2; exit 2\nerr',
+    keys: [ 'code', 'killed', 'signal', 'cmd' ],
+    code: 2,
+    killed: false,
+    signal: null,
+    cmd: 'printf out; printf err >&2; exit 2'
+  },
+  stdout: 'out',
+  stderr: 'err',
+  exitCode: 2
+}
+{
+  error: {
+    name: 'Error',
+    message: 'Command failed: sleep 10\n',
+    keys: [ 'code', 'killed', 'signal', 'cmd' ],
+    code: null,
+    killed: true,
+    signal: 'SIGTERM',
+    cmd: 'sleep 10'
+  },
+  stdout: '',
+  stderr: '',
+  exitCode: null
+}
+{
+  error: {
+    name: 'Error',
+    message: 'Command failed: sleep 10\n',
+    keys: [ 'code', 'killed', 'signal', 'cmd' ],
+    code: null,
+    killed: true,
+    signal: 'SIGKILL',
+    cmd: 'sleep 10'
+  },
+  stdout: '',
+  stderr: '',
+  exitCode: null
+}
+{
+  error: {
+    name: 'RangeError',
+    message: 'stdout maxBuffer length exceeded',
+    keys: [ 'code', 'cmd' ],
+    code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    killed: undefined,
+    signal: undefined,
+    cmd: 'printf %0200d 0'
+  },
+  stdout: '0000000000',
+  stderr: '',
+  exitCode: 0
+}
+{ error: null, stdout: <Buffer 61 62>, stderr: <Buffer >, exitCode: 0 }
+{ error: null, stdout: '6162', stderr: '', exitCode: 0 }
+{ error: null, stdout: "a b|it's", stderr: '', exitCode: 0 }
+{
+  error: {
+    name: 'Error',
+    message: 'Command failed: sh -c exit 5\n',
+    keys: [ 'code', 'killed', 'signal', 'cmd' ],
+    code: 5,
+    killed: false,
+    signal: null,
+    cmd: 'sh -c exit 5'
+  },
+  stdout: '',
+  stderr: '',
+  exitCode: 5
+}
+ENOENT true spawn bruh-no-such-program bruh-no-such-program [ 'x' ] bruh-no-such-program x  -2
+{ stdout: 'promised\n', stderr: '' }
+[ 'code', 'killed', 'signal', 'cmd', 'stdout', 'stderr' ] 7 partial
+ 
+{ stdout: 'zero one\n', stderr: '' }
+number
+[exit 0]

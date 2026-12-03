@@ -1,0 +1,4 @@
+//! The atomic waker from the futures crate pulled into its own file.
+//! This is done to avoid having to pull in the entire futures crate just for a single struct.
+//!
+//! All copyright of this file belongs to the futures authors.

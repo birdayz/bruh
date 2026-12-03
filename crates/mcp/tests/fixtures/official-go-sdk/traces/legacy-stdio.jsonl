@@ -1,0 +1,12 @@
+{"event":"start","sdk":"github.com/modelcontextprotocol/go-sdk@v1.7.0"}
+{"direction":"receive","method":"initialize","params":{"capabilities":{"roots":{}},"clientInfo":{"name":"bruh","version":"0.1.0"},"protocolVersion":"2025-11-25"}}
+{"event":"negotiated","method":"initialize","result":{"capabilities":{"logging":{},"tools":{"listChanged":true}},"protocolVersion":"2025-11-25","serverInfo":{"name":"bruh-sdk-contract","version":"1.7.0"}}}
+{"direction":"receive","method":"notifications/initialized","params":null}
+{"direction":"receive","method":"tools/list","params":{"_meta":{"progressToken":0}}}
+{"event":"expanded"}
+{"direction":"send","method":"notifications/tools/list_changed","params":{}}
+{"direction":"receive","method":"tools/list","params":{"_meta":{"progressToken":1}}}
+{"direction":"receive","method":"tools/call","params":{"_meta":{"progressToken":2},"name":"device_query","arguments":{}}}
+{"event":"retracted"}
+{"direction":"send","method":"notifications/tools/list_changed","params":{}}
+{"direction":"receive","method":"tools/list","params":{"_meta":{"progressToken":3}}}

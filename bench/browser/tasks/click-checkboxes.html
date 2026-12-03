@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>click-checkboxes</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}label{display:block;margin:10px 0;font-size:18px}button{padding:10px 18px;margin-top:14px}</style>
+<h2>Toppings</h2>
+<label><input type=checkbox id=a> anchovy</label>
+<label><input type=checkbox id=b> basil</label>
+<label><input type=checkbox id=c> chorizo</label>
+<label><input type=checkbox id=d> dill</label>
+<button onclick="
+  var want = a.checked && c.checked && !b.checked && !d.checked;
+  done(want ? 'ok' : 'wrong')">Order</button>

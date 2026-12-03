@@ -1,0 +1,96 @@
+{
+  events: [ 'spawn', 'exit 3 null', 'close 3 null' ],
+  out: 'out\n',
+  err: 'err\n',
+  exitCode: 3,
+  signalCode: null,
+  killed: false,
+  spawnfile: 'sh',
+  spawnargs: [ 'sh', '-c', 'echo out; echo err >&2; exit 3' ],
+  pid: 'number'
+}
+{
+  events: [ 'spawn', 'exit 0 null', 'close 0 null' ],
+  out: 'line one\nline two\ndone\n',
+  err: '',
+  exitCode: 0,
+  signalCode: null,
+  killed: false,
+  spawnfile: 'sh',
+  spawnargs: [ 'sh', '-c', 'cat; echo done' ],
+  pid: 'number'
+}
+{
+  events: [ 'spawn', 'exit 0 null', 'close 0 null' ],
+  out: '[typed]\n',
+  err: '',
+  exitCode: 0,
+  signalCode: null,
+  killed: false,
+  spawnfile: 'sh',
+  spawnargs: [ 'sh', '-c', 'read a; echo "[$a]"' ],
+  pid: 'number'
+}
+kill true
+{
+  events: [ 'spawn', 'exit null SIGTERM', 'close null SIGTERM' ],
+  out: '',
+  err: '',
+  exitCode: null,
+  signalCode: 'SIGTERM',
+  killed: true,
+  spawnfile: 'sleep',
+  spawnargs: [ 'sleep', '10' ],
+  pid: 'number'
+}
+kill SIGKILL true
+{
+  events: [ 'spawn', 'exit null SIGKILL', 'close null SIGKILL' ],
+  out: '',
+  err: '',
+  exitCode: null,
+  signalCode: 'SIGKILL',
+  killed: true,
+  spawnfile: 'sleep',
+  spawnargs: [ 'sleep', '10' ],
+  pid: 'number'
+}
+{
+  events: [
+    'error ENOENT spawn bruh-no-such-program bruh-no-such-program ["a","b"]',
+    'close -2 null'
+  ],
+  out: '',
+  err: '',
+  exitCode: -2,
+  signalCode: null,
+  killed: false,
+  spawnfile: 'bruh-no-such-program',
+  spawnargs: [ 'bruh-no-such-program', 'a', 'b' ],
+  pid: 'undefined'
+}
+{
+  events: [ 'spawn', 'exit 0 null', 'close 0 null' ],
+  out: 'x-y\n',
+  err: '',
+  exitCode: 0,
+  signalCode: null,
+  killed: false,
+  spawnfile: '/bin/sh',
+  spawnargs: [ '/bin/sh', '-c', 'echo $X-$Y' ],
+  pid: 'number'
+}
+{
+  events: [ 'spawn', 'exit 0 null', 'close 0 null' ],
+  out: '/\n',
+  err: '',
+  exitCode: 0,
+  signalCode: null,
+  killed: false,
+  spawnfile: 'pwd',
+  spawnargs: [ 'pwd' ],
+  pid: 'number'
+}
+3 true null true
+[ 'a', 'b', 'c' ]
+[exit 0]

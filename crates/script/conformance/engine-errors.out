@@ -1,0 +1,66 @@
+read null TypeError: Cannot read properties of null (reading 'x')
+read undefined TypeError: Cannot read properties of undefined (reading 'x')
+read nested TypeError: Cannot read properties of null (reading 'c')
+read computed TypeError: Cannot read properties of null (reading '0')
+read symbol TypeError: Cannot read properties of null (reading 'Symbol(s)')
+write null TypeError: Cannot set properties of null (setting 'x')
+write undefined TypeError: Cannot set properties of undefined (setting 'x')
+destructure null TypeError: Cannot destructure property 'x' of 'nil' as it is null.
+destructure undefined TypeError: undef is not iterable
+call undefined var TypeError: undef is not a function
+call number TypeError: obj.num is not a function
+call missing method TypeError: obj.missing is not a function
+call nested missing TypeError: obj.a.missing is not a function
+call computed TypeError: obj.missing is not a function
+call result TypeError: (intermediate value)(...) is not a function
+new non-constructor TypeError: obj.num is not a constructor
+new arrow TypeError: f is not a constructor
+class without new TypeError: Class constructor K cannot be invoked without 'new'
+undefined name ReferenceError: notDefinedAnywhere is not defined
+tdz ReferenceError: Cannot access 'later' before initialization
+assign const TypeError: Assignment to constant variable.
+iterate number TypeError: 5 is not iterable
+iterate object TypeError: {} is not iterable
+spread undefined TypeError: undef is not iterable (cannot read property undefined)
+destructure number TypeError: 1 is not iterable
+symbol to string TypeError: Cannot convert a Symbol value to a string
+symbol concat TypeError: Cannot convert a Symbol value to a string
+symbol to number TypeError: Cannot convert a Symbol value to a number
+bigint mix TypeError: Cannot mix BigInt and other types, use explicit conversions
+bigint to number TypeError: Cannot convert a BigInt value to a number
+bigint from float RangeError: The number 1.5 cannot be converted to a BigInt because it is not an integer
+null to object TypeError: Cannot convert undefined or null to object
+undefined to object TypeError: Cannot convert undefined or null to object
+array length RangeError: Invalid array length
+array length set RangeError: Invalid array length
+string repeat RangeError: Invalid count value: -1
+to fixed RangeError: toFixed() digits argument must be between 0 and 100
+to precision RangeError: toPrecision() argument must be between 1 and 100
+to string radix RangeError: toString() radix argument must be between 2 and 36
+invalid date RangeError: Invalid time value
+normalize RangeError: The normalization form should be one of NFC, NFD, NFKC, NFKD.
+code point RangeError: Invalid code point -1
+typed array length RangeError: Invalid typed array length: -1
+array buffer length RangeError: Invalid array buffer length
+stack overflow RangeError: Maximum call stack size exceeded
+frozen write TypeError: Cannot assign to read only property 'b' of object '#<Object>'
+define on frozen TypeError: Cannot define property x, object is not extensible
+redefine TypeError: Cannot redefine property: x
+delete non-configurable TypeError: Cannot delete property 'prototype' of function Object() { [native code] }
+getter only TypeError: Cannot set property x of #<Object> which has only a getter
+prototype cycle TypeError: Immutable prototype object 'Object.prototype' cannot have their prototype set
+instanceof non-callable TypeError: Right-hand side of 'instanceof' is not callable
+in non-object TypeError: Cannot use 'in' operator to search for 'x' in 1
+reduce empty TypeError: Reduce of empty array with no initial value
+json bigint TypeError: Do not know how to serialize a BigInt
+json parse SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)
+json parse end SyntaxError: Unexpected end of JSON input
+private field TypeError: Cannot read private member #x from an object whose class did not declare it
+super before this ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor
+incompatible receiver TypeError: Method Map.prototype.get called on incompatible receiver #<Object>
+promise resolver TypeError: Promise resolver 1 is not a function
+weakmap key TypeError: Invalid value used as weak map key
+proxy revoked TypeError: Cannot perform 'get' on a proxy that has been revoked
+detached TypeError: Cannot perform Construct on a detached ArrayBuffer
+uri URIError: URI malformed
+[exit 0]

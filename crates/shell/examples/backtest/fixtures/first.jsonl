@@ -1,0 +1,5 @@
+{"format":"bruh-session","version":3,"meta":{"provider":{"type":"openai-compat","name":"first"},"model":"shared-model","cwd":"/tmp"}}
+{"kind":"item","data":{"type":"tool_call","id":"first-read","name":"bash","args":{"command":"cat src/lib.rs"}}}
+{"kind":"item","data":{"type":"tool_result","id":"first-read","output":"line one\nline two"}}
+{"kind":"item","data":{"type":"tool_call","id":"first-write","name":"bash","args":"{\"command\":\"printf ready\"}"}}
+{"kind":"batch","data":[{"kind":"item","data":{"type":"tool_call","id":"first-search","name":"bash","args":{"command":"rg needle src"}}}]}

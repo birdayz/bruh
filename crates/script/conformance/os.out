@@ -1,0 +1,6 @@
+true linux Linux LE x64
+string number true true
+15 2 19
+true true string
+/dev/null number number
+[exit 0]

@@ -1,0 +1,9 @@
+Error: inspected|  code: 'E_CODE',|  extra: { a: 1 }|}
+Error: cause|  [cause]: TypeError: inner|}
+[Error: nostack]
+[custom stack]
+Named: named
+AggregateError: many|  [errors]: [|    Error: one|    TypeError: two|  ]|}
+TypeError [ERR_INVALID_ARG_TYPE]: The "size" argument must be of type number. Received type string ('x')|  code: 'ERR_INVALID_ARG_TYPE'|}
+{|  nested: RangeError: in object|}
+[exit 0]

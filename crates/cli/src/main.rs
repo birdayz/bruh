@@ -1,0 +1,2760 @@
+//! bruh — a coding agent.
+//!
+//! This binary is a frontend, not the program. It parses a handful of flags,
+//! wires a provider to a tool registry, and pumps events to stdout. Everything
+//! that decides anything lives in `bruh-core`.
+
+mod agents;
+mod attach;
+mod automatic_names;
+mod classifier;
+mod computers;
+mod configuration;
+mod daemon;
+mod forks;
+mod lifecycle;
+mod render;
+mod review_cmd;
+mod secrets;
+mod service;
+mod session;
+mod speech_tool;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use bruh_core::event;
+use bruh_core::provider::{ProviderId, Providers};
+use bruh_core::session::Meta;
+use bruh_core::session_store::SessionStore;
+use bruh_core::tool::ToolCtx;
+use bruh_core::{Agent, SYSTEM_PROMPT, tools};
+use is_terminal::IsTerminal;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+const USAGE: &str = "\
+bruh — a coding agent
+
+Usage:
+  bruh [options] [prompt...]
+  bruh web [options]               # embedded browser UI, and the daemon socket
+  bruh daemon [options]            # own conversations for attached terminals
+  bruh --attach [options]          # the terminal on a daemon conversation
+  bruh service install [options]   # run the daemon (browser UI + socket) as a systemd unit
+  bruh licenses                    # embedded license and third-party notices
+  bruh speech status               # dictation: configured server, a live check (JSON)
+  bruh sandbox <command> [options]  # sandbox host, exec, mount/umount, snapshots
+  bruh providers google-ai-ultra/default login   # or logout: revokes at Google
+  bruh storage migrate [path ...]   # experimental; backs up historical journals
+  bruh session list [--json]        # saved sessions and live message owners
+  bruh session send <id-or-name> <message> [--request|--wait] [--json]
+  bruh session wait <request-id> [--json]
+  bruh review [target] [--post]    # code review: report.md on stdout; exit 0 ACK, 4 NAK,
+                                   # 3 the PR moved on (nothing posted), 1 error
+
+With a prompt, runs and drains delegated agent replies before exiting.
+Without, reads turns from stdin; EOF also drains accepted agent work.
+
+Options:
+  -p, --provider <type/name>  Provider instance (default: anthropic/default)
+  -m, --model <name>      Model (default: the provider's)
+      --effort <level>    Reasoning effort (available levels depend on the model)
+      --session <path>    Session file to write (default: ~/.bruh/sessions/<id>.jsonl)
+      --resume <path>     Load a session file and continue it
+      --storage <backend>  sqlite-jsonl (default; experimental catalog + names) | jsonl
+      --no-session        Do not write a session file
+      --think             Show reasoning summaries
+      --plain             Stream to stdout instead of the terminal UI
+      --goal              With a prompt: once it is answered, check it as the
+                          session goal (see :goal) and keep working until
+                          every requirement is shown met, or 5 more rounds
+      --only <tools>      Offer only these tools, comma-separated. For measuring
+                          one tool's contribution, or for an agent that must not
+                          be able to do something
+      --no-context-files  Do not load AGENTS.md or CLAUDE.md instructions
+      --project-skills   Enable .bruh/skills and .agents/skills in this project
+      --skills-dir <dir> Add a trusted skill directory (repeatable)
+      --no-skills        Do not install the skills plugin
+      --no-secrets       Do not offer password-manager secrets integration
+      --classifier-model-url <url>
+                          Gate tool calls through this OpenAI-compatible server
+      --classifier-model <name>
+                          Classifier model name (default: granite-guardian)
+  -h, --help              This
+
+Daemon (RFC 0028; `daemon`, `web` and `--attach`):
+      --attach                    Run the terminal on a conversation the daemon owns: a new
+                                  one here, or --resume's. Quitting stops its turn and
+                                  detaches; a closed terminal only detaches
+      --socket <path>             The daemon's socket (default: $XDG_RUNTIME_DIR/bruh/daemon.sock)
+      --web, --http               Serve the embedded browser UI (default on 127.0.0.1:7777;
+                                  implied by `bruh web` or `--listen`)
+
+Web UI (`web`, or `daemon` with `--web`/`--http`/`--listen`):
+      --listen <IP:port>          Loopback, LAN or Tailscale address (default: 127.0.0.1:7777)
+      --cwd <path>                Host working directory (default: startup directory)
+      --allow-host <host:port>    Additional HTTP Host, e.g. workstation:7777 (repeatable)
+  Uses BRUH_WEB_TOKEN or an owner-only token file at ~/.bruh/web-token.
+
+Browser (the `browser` tool, when a Firefox is found):
+      --browser <path>            Which binary to drive, e.g. firefox-nightly
+      --browser-profile <path>    Base profile to clone (default: ~/.bruh/browser/firefox/default)
+      --browser-viewport <WxH>    Coordinate space and screenshot size (default: 1280x800)
+      --browser-headless          Run it without a window (the default)
+      --no-browser                Do not offer the browser tool at all
+
+Desktop (the `desktop` tool — windows, screenshots, clicking, typing):
+      --no-desktop                Do not offer it, even on a supported session
+
+  Each also reads an environment variable — BRUH_FIREFOX, BRUH_FIREFOX_PROFILE,
+  BRUH_BROWSER_VIEWPORT, BRUH_BROWSER_HEADLESS — and the flag wins over it.
+  bruh never opens the profile you browse with: a Firefox profile is
+  single-writer, and a second Firefox on it refuses to start. `:browser-profile`
+  lets you choose a source once, authorizing fresh snapshots of its cookies,
+  logins and localStorage on every browser launch, including future changes.
+  Each browser gets a private copy; changes are discarded on close and never
+  written back. Selecting or unlinking leaves open browsers unchanged.
+
+Computers (experimental):
+  ~/.bruh/config.yaml holds providers only, under `computer_providers.<name>`:
+  `ssh` (one computer named <name>), `docker`, `substrate` or `sandbox_host`.
+  Inside script, compute.create({...}) saves a sandbox, and compute.attach({computer})
+  runs all of that agent's machine tools on it until compute.detach({}).
+  Ctrl-H or :computers shows what this session uses and disconnects it.
+  SSH uses the SSH agent or standard key files and requires an already trusted host key.
+
+Keys (interactive):
+  enter                 send
+  shift-enter           newline (alt-enter or ctrl-j where the terminal
+                        cannot report shift-enter)
+  enter, mid-turn       queue the message behind the one running
+  ctrl-p                provider/model/effort picker
+  ctrl-f                fork the live session without clearing its draft
+  ctrl-o                switch live sessions without clearing the draft
+  ctrl-k                show available and loaded skills
+  ctrl-s                switch to another saved session (:sessions)
+  ctrl-h                computers in use: disconnect, local on/off (:computers fallback)
+  ctrl-m                manage MCP servers, connections and authorization
+                        (`:mcp` where the terminal cannot distinguish Ctrl-M from Enter)
+  shift-tab             cycle reasoning effort for the current model
+  tab, after :          complete and cycle command names
+  :effort [level]       show available efforts, or select one
+  :goal [text]          inspect or set a checked session goal (clear/resume)
+  :compact              compact old context now
+  :fork                 open an independent live fork; original work continues
+  :live                 switch among this process's live sessions
+  :name [text|-]        name the session; without text the model names it,
+                        `-` clears it
+  :browser-profile [p]  choose a Firefox credential source (plain mode lists
+                        exact selection commands); a name or path selects directly.
+                        Authorizes fresh credential snapshots on every launch.
+  :browser-profile --unlink
+                        stop future source access; retain the original static
+                        import and leave already-open browsers unchanged.
+  :q, :quit             quit
+  esc                   cancel an in-flight turn or compaction
+  ctrl-c                clear the prompt, or quit if it is empty
+  ctrl-d                quit
+";
+
+#[derive(Clone)]
+enum Command {
+    Licenses,
+    /// `bruh speech status`: the speech server as configured, checked live.
+    SpeechStatus,
+    Web,
+    /// `bruh daemon`: the web server's conversations, its native socket, and
+    /// the browser only when asked to listen.
+    Daemon,
+    StorageMigrate {
+        paths: Vec<PathBuf>,
+    },
+    Providers {
+        provider: ProviderId,
+        action: ProviderAction,
+    },
+    Review(review_cmd::ReviewArgs),
+    /// Internal, for reviewers: validate a result file.
+    ReviewValidate {
+        file: PathBuf,
+    },
+}
+
+#[derive(Clone)]
+enum ProviderAction {
+    Login,
+    Logout,
+}
+
+#[derive(Clone, Copy)]
+enum Storage {
+    Jsonl,
+    SqliteJsonl,
+}
+
+impl Storage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Jsonl => "jsonl",
+            Self::SqliteJsonl => "sqlite-jsonl",
+        }
+    }
+
+    fn open(self, root: &Path) -> Result<Arc<dyn SessionStore>> {
+        match self {
+            Self::Jsonl => Ok(Arc::new(bruh_session_store::JsonlStore::new(root)?)),
+            Self::SqliteJsonl => Ok(Arc::new(bruh_session_store::LocalStore::new(root)?)),
+        }
+    }
+
+    fn migrate(
+        self,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Result<bruh_session_store::migration::Report> {
+        match self {
+            Self::Jsonl => bruh_session_store::migration::migrate_jsonl(
+                &bruh_session_store::JsonlStore::new(root)?,
+                paths,
+            ),
+            Self::SqliteJsonl => bruh_session_store::migration::migrate(
+                &bruh_session_store::LocalStore::new(root)?,
+                paths,
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Opts {
+    attach: bool,
+    socket: Option<PathBuf>,
+    http: bool,
+    listen: Option<std::net::SocketAddr>,
+    server_cwd: Option<PathBuf>,
+    allow_hosts: Vec<String>,
+    provider: ProviderId,
+    provider_explicit: bool,
+    model: Option<String>,
+    model_explicit: bool,
+    effort: Option<String>,
+    effort_explicit: bool,
+    session: Option<PathBuf>,
+    resume: Option<PathBuf>,
+    no_session: bool,
+    storage: Storage,
+    think: bool,
+    plain: bool,
+    browser: Option<PathBuf>,
+    browser_profile: Option<PathBuf>,
+    browser_viewport: Option<String>,
+    browser_headless: bool,
+    no_browser: bool,
+    no_desktop: bool,
+    no_secrets: bool,
+    only: Option<String>,
+    goal: bool,
+    no_context_files: bool,
+    project_skills: bool,
+    skills_dirs: Vec<PathBuf>,
+    no_skills: bool,
+    classifier_model_url: Option<String>,
+    classifier_model: String,
+    /// `bruh review --post`.
+    post: bool,
+    command: Option<Command>,
+    prompt: Option<String>,
+}
+
+fn parse() -> Result<Opts> {
+    parse_args(std::env::args().skip(1))
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Opts> {
+    let mut o = Opts {
+        attach: false,
+        socket: None,
+        http: false,
+        listen: None,
+        server_cwd: None,
+        allow_hosts: vec![],
+        provider: ProviderId::default_instance("anthropic"),
+        provider_explicit: false,
+        model: None,
+        model_explicit: false,
+        effort: None,
+        effort_explicit: false,
+        session: None,
+        resume: None,
+        no_session: false,
+        storage: Storage::SqliteJsonl,
+        think: false,
+        plain: false,
+        browser: None,
+        browser_profile: None,
+        browser_viewport: None,
+        browser_headless: false,
+        no_browser: false,
+        no_desktop: false,
+        no_secrets: false,
+        only: None,
+        goal: false,
+        no_context_files: false,
+        project_skills: false,
+        skills_dirs: Vec::new(),
+        no_skills: false,
+        classifier_model_url: None,
+        classifier_model: "granite-guardian".into(),
+        post: false,
+        command: None,
+        prompt: None,
+    };
+    let mut rest: Vec<String> = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        let mut next = |flag: &str| -> Result<String> {
+            args.next()
+                .ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))
+        };
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                std::process::exit(0);
+            }
+            "-p" | "--provider" => {
+                o.provider = next("--provider")?
+                    .parse()
+                    .context("--provider needs type/name")?;
+                o.provider_explicit = true;
+            }
+            "-m" | "--model" => {
+                o.model = Some(next("--model")?);
+                o.model_explicit = true;
+            }
+            // Validated after provider and model selection, against that model's
+            // live catalog rather than a global vocabulary.
+            "--effort" => {
+                o.effort = Some(next("--effort")?);
+                o.effort_explicit = true;
+            }
+            "--listen" => {
+                o.listen = Some(
+                    next("--listen")?
+                        .parse()
+                        .context("--listen needs an IP:port")?,
+                );
+            }
+            "--cwd" => o.server_cwd = Some(next("--cwd")?.into()),
+            "--attach" => o.attach = true,
+            "--socket" => o.socket = Some(next("--socket")?.into()),
+            "--web" | "--http" => o.http = true,
+            "--allow-host" => o.allow_hosts.push(next("--allow-host")?),
+            "--storage" => {
+                o.storage = match next("--storage")?.as_str() {
+                    "jsonl" => Storage::Jsonl,
+                    "sqlite-jsonl" => Storage::SqliteJsonl,
+                    value => {
+                        bail!("unknown storage backend `{value}`; choose jsonl or sqlite-jsonl")
+                    }
+                }
+            }
+            "--session" => o.session = Some(next("--session")?.into()),
+            "--resume" => o.resume = Some(next("--resume")?.into()),
+            "--no-session" => o.no_session = true,
+            "--browser" => o.browser = Some(next("--browser")?.into()),
+            "--browser-profile" => o.browser_profile = Some(next("--browser-profile")?.into()),
+            "--browser-viewport" => o.browser_viewport = Some(next("--browser-viewport")?),
+            "--browser-headless" => o.browser_headless = true,
+            "--no-browser" => o.no_browser = true,
+            "--no-desktop" => o.no_desktop = true,
+            "--no-secrets" => o.no_secrets = true,
+            "--only" => o.only = Some(next("--only")?),
+            "--goal" => o.goal = true,
+            "--no-context-files" => o.no_context_files = true,
+            "--project-skills" => o.project_skills = true,
+            "--skills-dir" => o.skills_dirs.push(next("--skills-dir")?.into()),
+            "--no-skills" => o.no_skills = true,
+            "--classifier-model-url" => {
+                o.classifier_model_url = Some(next("--classifier-model-url")?)
+            }
+            "--classifier-model" => o.classifier_model = next("--classifier-model")?,
+            "--think" => o.think = true,
+            "--post" => o.post = true,
+            "--plain" => o.plain = true,
+            s if s.starts_with('-') && s.len() > 1 => bail!("unknown option `{s}`"),
+            s => rest.push(s.to_string()),
+        }
+    }
+    // An editor still configured for the removed ACP frontend must not start a
+    // one-shot turn whose prompt is "acp stdio".
+    if rest.first().is_some_and(|arg| arg == "acp") {
+        bail!("ACP support was removed; use `bruh web` or `bruh --attach`");
+    }
+    if rest.first().is_some_and(|arg| arg == "licenses") {
+        if rest.len() != 1 {
+            bail!("usage: bruh licenses");
+        }
+        o.command = Some(Command::Licenses);
+    } else if rest.first().is_some_and(|arg| arg == "speech") {
+        if rest.get(1).map(String::as_str) != Some("status") || rest.len() != 2 {
+            bail!("usage: bruh speech status");
+        }
+        o.command = Some(Command::SpeechStatus);
+    } else if rest.first().is_some_and(|arg| arg == "web") {
+        if rest.len() != 1 {
+            bail!("usage: bruh web [options]");
+        }
+        if o.session.is_some() || o.resume.is_some() || o.no_session {
+            bail!("web manages session persistence");
+        }
+        o.command = Some(Command::Web);
+    } else if rest.first().is_some_and(|arg| arg == "daemon") {
+        if rest.len() != 1 {
+            bail!(
+                "usage: bruh daemon [--web|--http] [--listen IP:port] [--cwd path] [--socket path]"
+            );
+        }
+        if o.session.is_some() || o.resume.is_some() || o.no_session || o.attach {
+            bail!("the daemon manages session persistence");
+        }
+        o.command = Some(Command::Daemon);
+    } else if rest.first().is_some_and(|arg| arg == "providers") {
+        if rest.len() != 3 || !matches!(rest[2].as_str(), "login" | "logout") {
+            bail!("usage: bruh providers <type/name> <login|logout>");
+        }
+        o.command = Some(Command::Providers {
+            provider: rest[1]
+                .parse()
+                .context("provider command needs type/name")?,
+            action: match rest[2].as_str() {
+                "logout" => ProviderAction::Logout,
+                _ => ProviderAction::Login,
+            },
+        });
+    } else if rest.first().is_some_and(|arg| arg == "storage") {
+        if rest.get(1).is_none_or(|arg| arg != "migrate") {
+            bail!("usage: bruh storage migrate [path ...]");
+        }
+        o.command = Some(Command::StorageMigrate {
+            paths: rest[2..].iter().map(PathBuf::from).collect(),
+        });
+    } else if rest.first().is_some_and(|arg| arg == "review") {
+        o.command = Some(if rest.get(1).is_some_and(|arg| arg == "validate") {
+            if rest.len() != 3 || o.post {
+                bail!("usage: bruh review validate <file>");
+            }
+            Command::ReviewValidate {
+                file: rest[2].clone().into(),
+            }
+        } else {
+            Command::Review(review_cmd::parse(&rest[1..], o.post)?)
+        });
+    } else if rest.first().is_some_and(|arg| arg == "login") {
+        bail!("commands are resource-first; use `bruh providers <provider> login`");
+    } else if !rest.is_empty() {
+        o.prompt = Some(rest.join(" "));
+    }
+    if !matches!(o.command, Some(Command::Web | Command::Daemon))
+        && (o.http || o.listen.is_some() || o.server_cwd.is_some() || !o.allow_hosts.is_empty())
+    {
+        bail!("--web, --http, --listen, --cwd and --allow-host require `daemon` or `web`");
+    }
+    if o.attach && (o.command.is_some() || o.prompt.is_some() || o.plain) {
+        bail!("--attach runs the terminal UI, with no command or prompt");
+    }
+    if o.post && !matches!(o.command, Some(Command::Review(_))) {
+        bail!("--post requires `review`");
+    }
+    Ok(o)
+}
+
+/// Construct each startup instance from the settings owned by its provider.
+fn providers(config: &bruh_config::Config) -> Result<Providers> {
+    let mut r = configuration::providers::registry(config)?;
+    // Only when a script names it. Registered here rather than behind a build
+    // flag because a frontend tested in a binary that was compiled differently
+    // is a frontend nobody tested — see `bruh_core::mock`.
+    if let Some(mock) = bruh_core::mock::Mock::from_env()? {
+        r.register(Arc::new(mock));
+    }
+    Ok(r)
+}
+
+/// Resume is more specific than the global picker choice. Explicit provider
+/// selection intentionally starts from that provider's defaults instead.
+fn restore_resume_startup(opts: &mut Opts, meta: &Meta) {
+    if !opts.provider_explicit {
+        opts.provider = meta.provider.clone();
+        if !opts.model_explicit {
+            opts.model = Some(meta.model.clone());
+        }
+        if !opts.effort_explicit {
+            opts.effort = None;
+        }
+    }
+}
+
+/// A stale saved choice must not prevent startup and access to the picker.
+/// Explicit flags still fail rather than silently changing what was requested.
+fn startup_effort(
+    effort: &str,
+    explicit: bool,
+    model: &str,
+    available: &[String],
+) -> Result<Option<String>> {
+    startup_effort_with_notice(effort, explicit, model, available, |message| {
+        eprintln!("{message}");
+    })
+}
+
+fn startup_effort_with_notice(
+    effort: &str,
+    explicit: bool,
+    model: &str,
+    available: &[String],
+    notice: impl FnOnce(String),
+) -> Result<Option<String>> {
+    if available.iter().any(|level| level == effort) {
+        return Ok(Some(effort.to_string()));
+    }
+    let message = format!(
+        "effort `{effort}` is not available for {model} (have: {})",
+        if available.is_empty() {
+            "none".into()
+        } else {
+            available.join("|")
+        }
+    );
+    if explicit {
+        bail!("{message}");
+    }
+    notice(format!("warning: saved {message}; using the model default"));
+    Ok(None)
+}
+
+/// Where the conversation went, and the line that picks it up again.
+///
+/// Printed on the way out because that is when it is wanted — the point of
+/// leaving is often that you will come back — and because a path announced at
+/// startup has scrolled out of reach by then.
+///
+/// On stderr, like the line that announced the file in the first place: stdout
+/// may be a pipe carrying the answer, and a command to resume is not part of
+/// that answer.
+fn resume_hint(
+    path: &Path,
+    provider: &ProviderId,
+    model: &str,
+    effort: Option<&str>,
+    steps: u32,
+    storage: Storage,
+) {
+    // A session that never asked anything has nothing in it but a header.
+    // Offering to resume that is worse than saying nothing.
+    if steps == 0 {
+        return;
+    }
+    // Whatever the user typed to get here, so the line works when pasted back:
+    // a development build is not on `PATH` and `bruh --resume` would not find it.
+    let me = std::env::args().next().unwrap_or_else(|| "bruh".into());
+    // The provider and model too, and not because they are hard to retype.
+    // History carries provider-specific blobs — reasoning, thought signatures,
+    // response ids — and a blob belongs to the provider *and model* that made
+    // it. Resume under a different one and every one of them is dropped as
+    // foreign: the session continues, quietly stupider. A resume line that
+    // does not say which model it was is a trap.
+    let effort = effort.map_or_else(String::new, |e| format!(" --effort {e}"));
+    eprintln!(
+        "{me} -p {provider} -m {model}{effort} --storage {} --resume {}",
+        storage.name(),
+        // The whole path, not a `~` abbreviation of it. Tilde expansion only
+        // happens to a literal unquoted word, so the short form works when a
+        // person pastes it and fails everywhere else — in a script, in a
+        // variable, inside quotes. Ten characters are not worth that.
+        path.display()
+    );
+}
+
+/// GUI-native elevation, but only when its static prerequisites are present.
+/// `--disable-internal-agent` is important: if no desktop agent is running,
+/// pkexec fails rather than trying to read a password from bruh's raw terminal.
+/// Do not probe processes or run pkexec here: elevation is rarely used and those
+/// checks put its cost on every startup.
+#[cfg(target_os = "linux")]
+fn elevation() -> Option<bruh_core::tools::Elevation> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn executable(path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    fn set(name: &str) -> bool {
+        std::env::var_os(name).is_some_and(|value| !value.is_empty())
+    }
+    let graphical = set("WAYLAND_DISPLAY") || set("DISPLAY");
+    let session_bus = set("DBUS_SESSION_BUS_ADDRESS");
+    let system_bus =
+        set("DBUS_SYSTEM_BUS_ADDRESS") || Path::new("/run/dbus/system_bus_socket").exists();
+    let program = PathBuf::from("/usr/bin/pkexec");
+    let shell = PathBuf::from("/bin/bash");
+
+    // No `--keep-cwd`: it only exists in polkit 0.118 and later, and an older
+    // pkexec reads it as the program name and fails every elevated command.
+    // The shell is given an explicit `cd` instead, which every version honours.
+    (graphical && session_bus && system_bus && executable(&program) && executable(&shell)).then(
+        || bruh_core::tools::Elevation {
+            program,
+            args: vec!["--disable-internal-agent".into()],
+            shell,
+        },
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn elevation() -> Option<bruh_core::tools::Elevation> {
+    None
+}
+
+/// Human-owned credential source selection. Discovery never imports anything.
+struct BrowserProfiles {
+    home: Option<PathBuf>,
+    base: PathBuf,
+}
+
+impl BrowserProfiles {
+    fn new(base: Option<&Path>) -> Self {
+        Self {
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            base: base
+                .map(Path::to_path_buf)
+                .unwrap_or_else(bruh_browser::profiles::agent_profile),
+        }
+    }
+
+    fn home(&self) -> Result<&Path> {
+        self.home
+            .as_deref()
+            .context("no HOME, so no profile to find")
+    }
+}
+
+fn list_browser_profiles(roots: &[PathBuf]) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+    let mut entries = Vec::new();
+    for profile in roots
+        .iter()
+        .flat_map(|root| bruh_browser::profiles::list(root))
+    {
+        let path = profile
+            .path
+            .canonicalize()
+            .with_context(|| format!("resolve profile {}", profile.path.display()))?;
+        let path = path
+            .to_str()
+            .context("profile path is not UTF-8")?
+            .to_owned();
+        if entries
+            .iter()
+            .any(|entry: &bruh_tui::BrowserProfileEntry| entry.path == path)
+        {
+            continue;
+        }
+        entries.push(bruh_tui::BrowserProfileEntry {
+            name: profile.name,
+            path,
+            in_use: profile.held,
+        });
+    }
+    Ok(entries)
+}
+
+impl bruh_tui::BrowserProfile for BrowserProfiles {
+    fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+        list_browser_profiles(&bruh_browser::profiles::roots(self.home()?))
+    }
+
+    fn select(&self, name_or_path: &str) -> Result<String> {
+        anyhow::ensure!(
+            !name_or_path.trim().is_empty(),
+            "choose a profile name or path"
+        );
+        Ok(
+            bruh_browser::profiles::adopt_into(self.home()?, Some(name_or_path), &self.base)?
+                .to_string(),
+        )
+    }
+
+    fn unlink(&self) -> Result<String> {
+        let removed = bruh_browser::profiles::unlink(&self.base)?;
+        Ok(format!(
+            "{}; future launches use the original static import. Already-open browsers are unchanged.",
+            if removed {
+                "Browser profile source unlinked; future source access revoked"
+            } else {
+                "No browser profile source is linked"
+            }
+        ))
+    }
+}
+
+fn plain_browser_profile(
+    control: &dyn bruh_tui::BrowserProfile,
+    selection: Option<&str>,
+) -> Result<String> {
+    match selection {
+        Some("--unlink") => control.unlink(),
+        Some(source) => control.select(source),
+        None => {
+            let entries = control.list()?;
+            let mut text = String::from(
+                "Choose a Firefox profile with one of the exact commands below.\nSelecting authorizes fresh snapshots of cookies, logins and localStorage on every browser launch, including future changes.\nNothing has been selected or imported.\n",
+            );
+            if entries.is_empty() {
+                text.push_str(
+                    "No profiles found. Use :browser-profile <absolute-path> to select one.\n",
+                );
+            }
+            for entry in entries {
+                text.push_str(&format!(
+                    "\n{} ({})\n:browser-profile {}\n",
+                    entry.name,
+                    if entry.in_use { "in use" } else { "not in use" },
+                    entry.path
+                ));
+            }
+            text.push_str("\n:browser-profile --unlink revokes future source access; the original static import and open browsers are unchanged.");
+            Ok(text)
+        }
+    }
+}
+
+/// The browser tool, configured, or nothing.
+///
+/// `None` when there is no Firefox to drive or the user said not to: a tool the
+/// model can call and never succeed with costs it a round trip to discover
+/// that. Flags win over the environment, because a flag is this run and the
+/// environment is every run.
+fn browser(opts: &Opts) -> Result<Option<bruh_browser::Browser>> {
+    if opts.no_browser {
+        return Ok(None);
+    }
+    let mut browser = match &opts.browser {
+        // Named explicitly, so a missing binary is an error rather than a
+        // silently absent tool — asking for `--browser firefox-nightly` and
+        // getting no browser tool would be a mystery.
+        Some(path) => Some(bruh_browser::Browser::named(path.clone())?),
+        None => bruh_browser::Browser::detect(),
+    };
+    if let Some(browser) = browser.take() {
+        let mut browser = browser;
+        if let Some(profile) = &opts.browser_profile {
+            browser = browser.with_profile(profile.clone());
+        }
+        if let Some(spec) = &opts.browser_viewport {
+            let (w, h) = bruh_browser::viewport(spec)
+                .ok_or_else(|| anyhow::anyhow!("--browser-viewport wants WxH, e.g. 1280x800"))?;
+            anyhow::ensure!(
+                bruh_browser::viewport_in_range((w, h)),
+                "--browser-viewport {w}x{h} is out of range: each side must be 320 to 2000 \
+                 CSS pixels, so the screenshot stays the coordinate space"
+            );
+            browser = browser.with_viewport(w, h);
+        }
+        if opts.browser_headless {
+            browser = browser.with_headless(true);
+        }
+        return Ok(Some(browser));
+    }
+    Ok(None)
+}
+
+fn mcp_runtime_view(
+    snapshot: &bruh_mcp::RuntimeSnapshot,
+    config: &bruh_config::Config,
+    path: &Path,
+) -> Arc<[bruh_tui::McpRuntimeEntry]> {
+    snapshot
+        .servers
+        .iter()
+        .map(|server| bruh_tui::McpRuntimeEntry {
+            id: server.id.clone(),
+            generation: server.generation,
+            tools: match server.state {
+                bruh_mcp::ApplyState::Ready { tools, .. } => tools,
+                _ => 0,
+            },
+            authenticated: matches!(
+                server.state,
+                bruh_mcp::ApplyState::Ready {
+                    authenticated: true,
+                    ..
+                }
+            ),
+            transport: if config
+                .mcp
+                .servers
+                .get(&server.id)
+                .is_some_and(|s| s.http.is_some())
+            {
+                "HTTP"
+            } else {
+                "stdio"
+            }
+            .into(),
+            endpoint: config
+                .mcp
+                .servers
+                .get(&server.id)
+                .and_then(|s| s.http.as_ref())
+                .map(|h| h.url.clone()),
+            config_location: path.display().to_string(),
+            state: match &server.state {
+                bruh_mcp::ApplyState::Applying => bruh_tui::McpRuntimeState::Applying,
+                bruh_mcp::ApplyState::Ready { .. } => bruh_tui::McpRuntimeState::Ready,
+                bruh_mcp::ApplyState::AuthorizationRequired { summary } => {
+                    bruh_tui::McpRuntimeState::AuthorizationRequired(summary.clone())
+                }
+                bruh_mcp::ApplyState::Authorizing { url } => {
+                    bruh_tui::McpRuntimeState::Authorizing(url.clone())
+                }
+                bruh_mcp::ApplyState::Disabled => bruh_tui::McpRuntimeState::Disabled,
+                bruh_mcp::ApplyState::Degraded { summary } => {
+                    bruh_tui::McpRuntimeState::Degraded(summary.clone())
+                }
+                bruh_mcp::ApplyState::Closed => {
+                    bruh_tui::McpRuntimeState::Degraded("closed".into())
+                }
+            },
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+struct McpManagement {
+    runtime: bruh_mcp::RuntimeHandle,
+    path: PathBuf,
+}
+impl bruh_tui::McpControl for McpManagement {
+    fn action(
+        &self,
+        id: String,
+        generation: u64,
+        action: bruh_tui::McpAction,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        let runtime = self.runtime.clone();
+        let path = self.path.clone();
+        Box::pin(async move {
+            use bruh_tui::McpAction;
+            let snapshot = runtime.current();
+            let server = snapshot
+                .servers
+                .iter()
+                .find(|s| s.id == id && s.generation == generation)
+                .ok_or_else(|| anyhow::anyhow!("MCP selection changed; select it again"))?;
+            match action {
+                McpAction::Enable | McpAction::Disable => {
+                    tokio::task::spawn_blocking(move || {
+                        bruh_config::save_mcp_enabled(&path, &id, action == McpAction::Enable)
+                    })
+                    .await??;
+                }
+                McpAction::OpenBrowser(url) => {
+                    if !matches!(&server.state, bruh_mcp::ApplyState::Authorizing { url: Some(current) } if current == &url)
+                    {
+                        bail!("Authorization link is no longer current");
+                    }
+                    tokio::task::spawn_blocking(move || open_browser(&url)).await??;
+                }
+                action => {
+                    let action = match action {
+                        McpAction::Authenticate => bruh_mcp::Action::Authenticate,
+                        McpAction::Reconnect => bruh_mcp::Action::Reconnect,
+                        McpAction::CancelAuthorization => bruh_mcp::Action::CancelAuthorization,
+                        _ => unreachable!(),
+                    };
+                    runtime.request(&id, generation, action)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+fn palette(config: &bruh_config::Palette) -> bruh_tui::Palette {
+    let mut palette = bruh_tui::Palette::default();
+    let configured = &config.status;
+    if let Some(colour) = configured.background {
+        palette.status.background = colour.components();
+    }
+    if let Some(colour) = configured.foreground {
+        palette.status.foreground = colour.components();
+    }
+    if let Some(colour) = configured.model_background {
+        palette.status.model_background = colour.components();
+    }
+    if let Some(colour) = configured.effort_background {
+        palette.status.effort_background = colour.components();
+    }
+    if let Some(colour) = configured.segment_foreground {
+        palette.status.segment_foreground = colour.components();
+    }
+    let configured = &config.state;
+    if let Some(colour) = configured.waiting.background {
+        palette.state.waiting.background = colour.components();
+    }
+    if let Some(colour) = configured.waiting.foreground {
+        palette.state.waiting.foreground = colour.components();
+    }
+    if let Some(colour) = configured.provider.background {
+        palette.state.provider.background = colour.components();
+    }
+    if let Some(colour) = configured.provider.foreground {
+        palette.state.provider.foreground = colour.components();
+    }
+    if let Some(colour) = configured.tool_call.background {
+        palette.state.tool_call.background = colour.components();
+    }
+    if let Some(colour) = configured.tool_call.foreground {
+        palette.state.tool_call.foreground = colour.components();
+    }
+    if let Some(colour) = config.markdown.code {
+        palette.markdown.code = Some(colour.components());
+    }
+    if let Some(pool) = &config.turns.user {
+        palette.turns.user = pool.iter().map(|colour| colour.components()).collect();
+    }
+    if let Some(pool) = &config.turns.bruh {
+        palette.turns.bruh = pool.iter().map(|colour| colour.components()).collect();
+    }
+    palette.markdown.syntax = std::sync::Arc::new(syntax(&config.syntax));
+    // Agents take the scheme's accents, overrides included, unless set here.
+    palette.agents = bruh_tui::AgentPalette::scheme(&palette.markdown.syntax);
+    if let Some(colour) = config.agents.root {
+        palette.agents.set_root(colour.components());
+    }
+    if let Some(pool) = &config.agents.pool {
+        palette
+            .agents
+            .set_pool(pool.iter().map(|colour| colour.components()));
+    }
+    palette
+}
+
+/// `:colorscheme`, then `nvim_set_hl` for each configured group. Config has
+/// already refused a scheme name the TUI does not know.
+fn syntax(config: &bruh_config::SyntaxPalette) -> bruh_tui::SyntaxPalette {
+    let name = config
+        .colorscheme
+        .as_deref()
+        .unwrap_or(bruh_tui::DEFAULT_COLORSCHEME);
+    let mut syntax = bruh_tui::SyntaxPalette::colorscheme(name).unwrap_or_default();
+    for (group, highlight) in &config.highlights {
+        syntax.set(
+            group.clone(),
+            bruh_tui::Highlight {
+                fg: highlight.fg.map(bruh_config::Rgb::components),
+                bg: highlight.bg.map(bruh_config::Rgb::components),
+                bold: highlight.bold,
+                italic: highlight.italic,
+                underline: highlight.underline,
+            },
+        );
+    }
+    syntax
+}
+
+fn configured_mcp_name(config: &bruh_config::Config, name: &str) -> bool {
+    config.mcp.servers.keys().any(|id| {
+        name.strip_prefix(id)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|remote| !remote.is_empty())
+    })
+}
+
+fn default_sessions_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".bruh").join("sessions")
+}
+
+fn default_session_path() -> PathBuf {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    default_sessions_dir().join(format!("{secs}-{}.jsonl", std::process::id()))
+}
+
+#[cfg(test)]
+mod open_browser_tests;
+
+async fn google_ai_ultra_login(config: &bruh_config::Config, id: &ProviderId) -> Result<()> {
+    let settings: bruh_google_ai::Settings = configuration::providers::settings(config, id)?;
+    // Before consent, so a user on confidential code can stop here.
+    eprintln!("{}\n", bruh_google_ai::DATA_USE_NOTICE);
+    let login = bruh_google_ai::begin_login(&settings).await?;
+    eprintln!(
+        "Open this URL to sign in with Google (Google AI Ultra plan):\n{}",
+        login.url()
+    );
+    if let Err(error) = open_browser(login.url()) {
+        eprintln!("Could not open a browser ({error}); open the URL above manually.");
+    }
+    eprintln!(
+        "Waiting for Google. If the browser is on another machine, let its 127.0.0.1 page \
+         fail, then paste the final redirect URL (or authorization code) here:"
+    );
+    let manual = async {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        lines.next_line().await.map_err(Into::into)
+    };
+    let signed_in = login.complete_with_manual(manual).await?;
+    let account = signed_in.email.as_deref().unwrap_or("your Google account");
+    if signed_in.plan_granted {
+        eprintln!("Signed in as {account}; the Google AI Ultra plan permission was granted.");
+        if settings.client_id.is_none() {
+            eprintln!(
+                "Plan requests work once Google has enabled bruh's sign-in client for the plan; \
+                 until then Gemini may refuse them. See crates/google-ai/README.md."
+            );
+        }
+        eprintln!("{}", bruh_google_ai::DATA_USE_NOTICE);
+    } else {
+        eprintln!(
+            "Signed in as {account}, but the Google AI Ultra plan permission was not granted, so this provider is off. \
+             Run `bruh providers {id} login` again and allow it on Google's consent screen."
+        );
+    }
+    Ok(())
+}
+
+fn open_browser(url: &str) -> Result<()> {
+    let command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("open");
+        command.arg(url);
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    } else {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    open_browser_command(command)
+}
+
+fn open_browser_command(mut command: std::process::Command) -> Result<()> {
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not open the URL in a browser")?;
+    // Some openers (such as xdg-open's generic fallback) stay in the
+    // foreground until the browser exits; reap on a detached thread so the
+    // TUI is never stalled.
+    let _ = std::thread::Builder::new()
+        .name("open-browser".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    secrets::strip_startup_env();
+    // Resource commands own their arguments, help and exit codes. Dispatch before
+    // agent parsing/configuration, preserving non-UTF-8 paths and remote argv.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("sandbox")) {
+        bruh_sandbox_cli::entry(args);
+    }
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("compute"))
+        && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("iap-proxy"))
+    {
+        computers::iap_proxy::entry(args);
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return lifecycle::exit_code(Err(error.into())),
+    };
+    let result = runtime.block_on(app());
+    // Whatever is still in the runtime is dropped here, and its guards kill
+    // what it owned; a blocking job that never returns cannot hold the exit.
+    runtime.shutdown_timeout(lifecycle::RUNTIME_SHUTDOWN);
+    // Normally there is nothing left by now. Anything that is, is not
+    // outliving bruh.
+    bruh_core::process::kill_all();
+    lifecycle::exit_code(result)
+}
+
+async fn app() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("session")) {
+        return session::run(args).await;
+    }
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("service")) {
+        return service::run(args).await;
+    }
+    let mut opts = parse()?;
+    if let Some(command) = &opts.command {
+        match command {
+            Command::SpeechStatus => {
+                let config = bruh_config::load(&bruh_config::default_path())?;
+                let settings = crate::configuration::speech(&config.speech);
+                let engine =
+                    bruh_speech::Engine::new(std::sync::Arc::new(move || settings.clone()));
+                let status = engine.status(true).await;
+                println!("{}", serde_json::to_string_pretty(&status)?);
+                if !status.check.as_ref().is_some_and(|check| check.ok) {
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            Command::Licenses => {
+                let mut out = std::io::stdout().lock();
+                for text in [
+                    include_str!("../../../LICENSE"),
+                    "\n",
+                    include_str!("../../../THIRD_PARTY_NOTICES.md"),
+                ] {
+                    std::io::Write::write_all(&mut out, text.as_bytes())?;
+                }
+                return Ok(());
+            }
+            Command::Web | Command::Daemon => return daemon::run(opts).await,
+            Command::Review(args) => {
+                let args = args.clone();
+                return review_cmd::run(opts, args).await;
+            }
+            Command::ReviewValidate { file } => return review_cmd::validate(file),
+            Command::StorageMigrate { paths } => {
+                let root = default_sessions_dir()
+                    .parent()
+                    .expect("sessions has a parent")
+                    .to_path_buf();
+                let paths = paths.clone();
+                let storage = opts.storage;
+                let report =
+                    tokio::task::spawn_blocking(move || storage.migrate(&root, &paths)).await??;
+                for (path, outcome) in &report.completed {
+                    match outcome {
+                        bruh_session_store::migration::Outcome::Current => {
+                            println!("already current: {}", path.display())
+                        }
+                        bruh_session_store::migration::Outcome::Migrated {
+                            backup,
+                            omitted_tail,
+                        } => {
+                            println!(
+                                "migrated: {} (backup: {})",
+                                path.display(),
+                                backup.display()
+                            );
+                            if *omitted_tail {
+                                eprintln!(
+                                    "{}: omitted incomplete final record; original bytes are in the backup",
+                                    path.display()
+                                );
+                            }
+                        }
+                    }
+                }
+                for (path, error) in &report.failed {
+                    eprintln!("{}: {error}", path.display());
+                }
+                if !report.failed.is_empty() {
+                    bail!("{} journal(s) could not be migrated", report.failed.len());
+                }
+                return Ok(());
+            }
+            Command::Providers {
+                provider,
+                action: ProviderAction::Login,
+            } => {
+                let config = bruh_config::load(&bruh_config::default_path())?;
+                let registry = providers(&config)?;
+                anyhow::ensure!(
+                    registry.get(provider).is_some(),
+                    "unknown provider `{provider}`"
+                );
+                if provider.kind == bruh_google_ai::PLAN_PROVIDER {
+                    return google_ai_ultra_login(&config, provider).await;
+                }
+                if provider.kind == bruh_google_ai::API_KEY_PROVIDER {
+                    bail!(
+                        "the gemini provider uses an API key: set GEMINI_API_KEY or providers.gemini.<name>.api_key"
+                    );
+                }
+                bail!("provider `{provider}` does not support login");
+            }
+            Command::Providers {
+                provider,
+                action: ProviderAction::Logout,
+            } => {
+                let config = bruh_config::load(&bruh_config::default_path())?;
+                let registry = providers(&config)?;
+                anyhow::ensure!(
+                    registry.get(provider).is_some(),
+                    "unknown provider `{provider}`"
+                );
+                if provider.kind == bruh_google_ai::PLAN_PROVIDER {
+                    let settings: bruh_google_ai::Settings =
+                        configuration::providers::settings(&config, provider)?;
+                    let signed_out = bruh_google_ai::sign_out(&settings).await?;
+                    match signed_out.email {
+                        Some(email) => eprintln!(
+                            "Signed out of {email}: the grant was revoked at Google and the stored credential deleted."
+                        ),
+                        None => eprintln!(
+                            "Signed out: the grant was revoked at Google and the stored credential deleted."
+                        ),
+                    }
+                    return Ok(());
+                }
+                bail!("provider `{provider}` does not support logout");
+            }
+        }
+    }
+    if opts.attach {
+        anyhow::ensure!(
+            std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+            "--attach needs a terminal"
+        );
+        let socket = opts
+            .socket
+            .clone()
+            .unwrap_or_else(bruh_web::socket::discover_socket_path);
+        // A signal, a hangup included, detaches: the daemon owns the work.
+        let mut signals = lifecycle::Signals::install()?;
+        return tokio::select! {
+            result = attach::run(&opts, &socket) => result,
+            signal = signals.recv() => {
+                lifecycle::record(signal);
+                Ok(())
+            }
+        };
+    }
+    let interactive = opts.prompt.is_none()
+        && !opts.plain
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    if interactive {
+        bruh_tui::prewarm_highlighting();
+    }
+    let (notice_tx, notices) = tokio::sync::mpsc::unbounded_channel();
+    let notice = move |message| {
+        if interactive {
+            let _ = notice_tx.send(message);
+        } else {
+            eprintln!("{message}");
+        }
+    };
+    // Its HTTP clients read the system's TLS roots, which takes long enough to
+    // be worth doing while the session loads rather than before MCP starts.
+    let mcp_notice = notice.clone();
+    let connector = tokio::task::spawn_blocking(move || {
+        bruh_mcp::HttpConnector::new(bruh_mcp::HttpConnector::default_auth_directory()).map(
+            |connector| {
+                connector.with_diagnostics(move |message| {
+                    mcp_notice(render::diagnostic_text(&message));
+                })
+            },
+        )
+    });
+    let config_path = bruh_config::default_path();
+    let config = bruh_config::load(&config_path)?;
+    if let Some(selection) = &config.selection
+        && !opts.provider_explicit
+    {
+        opts.provider = selection.provider.clone();
+        if !opts.model_explicit {
+            opts.model = Some(selection.model.clone());
+            if !opts.effort_explicit {
+                opts.effort = selection.effort.clone();
+            }
+        }
+    }
+
+    let mut session_store: Option<Arc<dyn SessionStore>> = if opts.no_session {
+        None
+    } else {
+        let root = default_sessions_dir()
+            .parent()
+            .expect("sessions has a parent")
+            .to_path_buf();
+        let storage = opts.storage;
+        let store = tokio::task::spawn_blocking(move || -> Result<_> {
+            let store = storage.open(&root)?;
+            let notes = store.reconcile()?;
+            Ok((store, notes))
+        })
+        .await??;
+        for note in store.1 {
+            notice(format!("session catalog: {note}"));
+        }
+        Some(store.0)
+    };
+    let continue_resume = !opts.no_session
+        && opts.resume.as_ref().is_some_and(|resume| {
+            opts.session
+                .as_ref()
+                .is_none_or(|path| path.canonicalize().ok() == resume.canonicalize().ok())
+        });
+    // Selection and replay share this authoritative load. Keep a continued
+    // writer's lease before checking readiness or constructing session resources.
+    let (mut resumed_writer, resumed) = match &opts.resume {
+        Some(path) if continue_resume => {
+            let store = session_store.as_ref().expect("session store").clone();
+            let path = path.clone();
+            let (writer, loaded) =
+                tokio::task::spawn_blocking(move || store.open_and_load(&path)).await??;
+            (Some(writer), Some(loaded))
+        }
+        Some(path) => {
+            let path = path.clone();
+            let store = session_store.clone();
+            let loaded = tokio::task::spawn_blocking(move || match store {
+                Some(store) => store.load(&path),
+                None => bruh_session_store::load(&path),
+            })
+            .await??;
+            (None, Some(loaded))
+        }
+        None => (None, None),
+    };
+    if let Some(loaded) = &resumed {
+        restore_resume_startup(&mut opts, &loaded.meta);
+    }
+    // Fork-local effort and provenance still outrank the global picker default.
+    let resumed_fork = if let Some(path) = opts.resume.clone() {
+        tokio::task::spawn_blocking(move || bruh_session_store::fork_metadata(&path)).await??
+    } else {
+        None
+    };
+    if let Some(metadata) = &resumed_fork {
+        let loaded = resumed.as_ref().expect("resumed fork journal");
+        anyhow::ensure!(
+            metadata.meta.provider == loaded.meta.provider
+                && metadata.meta.model == loaded.meta.model
+                && metadata.meta.cwd == loaded.meta.cwd,
+            "fork metadata does not match the saved session"
+        );
+        forks::restore_startup(&mut opts, metadata);
+    }
+
+    // Fail before the first request rather than after it.
+    let registry = providers(&config)?;
+    let Some(provider) = registry.get(&opts.provider).cloned() else {
+        bail!(
+            "unknown provider `{}` (have: {})",
+            opts.provider,
+            registry
+                .names()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    };
+    // Fail on a missing login before the first request rather than after it.
+    provider.ready()?;
+
+    let cwd = if let Some(metadata) = &resumed_fork {
+        let cwd = PathBuf::from(&metadata.meta.cwd);
+        anyhow::ensure!(
+            cwd.is_dir(),
+            "fork working directory is unavailable: {}",
+            cwd.display()
+        );
+        cwd
+    } else {
+        std::env::current_dir()?
+    };
+    let vault_hub = secrets::build_vault_hub(&config.secrets, opts.no_secrets);
+    let vault_settings = Arc::new(std::sync::Mutex::new(config.secrets.clone()));
+    let secrets_broker = (!opts.no_secrets && config.secrets.enabled && !vault_hub.is_empty())
+        .then(|| {
+            Arc::new(bruh_secrets::SecretBroker::with_default_ttl(
+                vault_hub.clone(),
+                std::time::Duration::from_secs(config.secrets.default_ttl_secs),
+            ))
+        });
+
+    let bash = elevation()
+        .map_or_else(tools::Bash::default, tools::Bash::with_elevation)
+        .with_lazy_user_path();
+    let toolbox = secrets::builtin_registry(bash, secrets_broker.as_ref());
+    if bruh_core::mock::active() {
+        bruh_core::mock::register_tools(&toolbox)?;
+    }
+    if let Some(mut browser) = browser(&opts)? {
+        if let Some(broker) = &secrets_broker {
+            browser = browser.with_secrets(broker.clone());
+        }
+        let browser = Arc::new(browser);
+        toolbox.register(browser.clone(), browser.definition())?;
+    }
+    // Only on a session it can actually see. Detection runs the compositor's
+    // IPC, so a machine with no desktop simply never offers the tool.
+    if !opts.no_desktop
+        && let Some(desktop) = bruh_desktop::Desktop::detect().await
+    {
+        let desktop = Arc::new(desktop);
+        toolbox.register(desktop.clone(), desktop.definition())?;
+    }
+    let routed_tools = bruh_core::Registry::new();
+    let computer_catalog =
+        bruh_computers::Catalog::new(&toolbox, &routed_tools, cwd.clone(), true)?;
+    let compute = Arc::new(computers::ComputeTool {
+        catalog: computer_catalog.clone(),
+        path: config_path.clone(),
+        mounts: Default::default(),
+        ports: Default::default(),
+    });
+    compute.register(&routed_tools)?;
+    let toolbox = routed_tools;
+    let mut components = configuration::Components::new(config.clone()).await?;
+    toolbox.set_exposure_policy(components.tool_exposure.clone());
+    let mut script =
+        bruh_script::TypeScriptTool::with_managed_limits(components.script_limits.clone());
+    if let Some(broker) = &secrets_broker {
+        let b = broker.clone();
+        script = script.with_secret_guard(Arc::new(move |s: &str| b.contains_active_handle_str(s)));
+    }
+    let script = Arc::new(script);
+    toolbox.register(script.clone(), script.definition())?;
+    let speech_engine = crate::configuration::speech_engine(components.speech.clone());
+    {
+        let speech = Arc::new(speech_tool::SpeechTool::new(speech_engine.clone()));
+        // Reached from script (`speech.status()`), not a provider tool.
+        toolbox
+            .register(speech.clone(), speech.definition())?
+            .set_exposure(bruh_core::tool::Exposure::Nested)?;
+    }
+    let runtime_tools = toolbox.clone();
+    let system = format!(
+        "{SYSTEM_PROMPT}\n\nMachine tools run on this agent's attached computer: local until you call await compute.attach({{computer}}) inside script, then everything runs there, never locally, until compute.detach({{}}). compute.list({{}}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another."
+    );
+    let home_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    // Built before the root, whose own `agents` tool it provides. The skills
+    // catalog is discovered below and handed over then.
+    let skills_catalog = Arc::new(std::sync::OnceLock::new());
+    let session_agents = agents::agents(
+        agents::Factory {
+            providers: registry.clone(),
+            system: system.clone(),
+            retry: components.retry.clone(),
+            compactor: components.compactor.clone(),
+            context: (!opts.no_context_files).then(|| home_dir.clone()),
+            skills: skills_catalog.clone(),
+            computers: Some(computer_catalog.clone()),
+            scratch_home: default_sessions_dir().parent().map(Path::to_path_buf),
+        },
+        &toolbox,
+        components.agent_limits.clone(),
+    );
+    let elicitation_router = Arc::new(bruh_mcp::ElicitationRouter::new(secrets_broker.clone()));
+    if let Some(broker) = &secrets_broker {
+        session_agents.add_agent_tools(Arc::new(bruh_secrets::SecretTools::new(broker.clone())));
+        session_agents.add_agent_tools(Arc::new(bruh_mcp::ElicitationTools::new(
+            elicitation_router.clone(),
+        )));
+    }
+    // Its `agents` tool, and the nested operations a script awaits agents with.
+    session_agents.register_tools(&toolbox, bruh_agents::ROOT)?;
+    let mut agent = Agent::new(provider.clone(), toolbox, ToolCtx { cwd: cwd.clone() })
+        .with_automatic_names(automatic_names::enabled())
+        .with_plugin("goal", bruh_goal::install)?
+        .with_managed_retry(components.retry.clone())?
+        .with_system(system.clone())
+        .with_plugin("compaction", |host| {
+            host.managed_compactor(components.compactor.clone())
+        })?;
+    if !opts.no_context_files {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        agent = agent.with_context_discovery(home.map(PathBuf::from))?;
+    }
+    if let Some(url) = &opts.classifier_model_url {
+        agent = agent.with_plugin("classifier", |host| {
+            host.tool_gate(classifier::ChatClassifier::new(
+                url,
+                opts.classifier_model.clone(),
+            )?);
+            Ok(())
+        })?;
+    }
+    if !opts.no_skills {
+        let mut skills = bruh_skills::Config::new(cwd.clone());
+        skills.project = opts.project_skills;
+        skills.extra_roots = opts.skills_dirs.clone();
+        let catalog = bruh_skills::Catalog::discover(&skills);
+        for diagnostic in &catalog.diagnostics {
+            notice(format!("skills: {diagnostic}"));
+        }
+        let _ = skills_catalog.set(catalog.clone());
+        agent = agent.with_plugin("skills", |host| bruh_skills::install(host, catalog))?;
+    }
+    // Apply the process allow-list after native plugins are installed.
+    if let Some(only) = &opts.only {
+        let keep: Vec<String> = only
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if keep.is_empty() {
+            bail!("--only needs at least one tool name");
+        }
+        let unknown = runtime_tools.retain(&keep);
+        let unknown: Vec<_> = unknown
+            .into_iter()
+            .filter(|name| !configured_mcp_name(&config, name))
+            .collect();
+        if !unknown.is_empty() {
+            bail!("--only names no such tool: {}", unknown.join(", "));
+        }
+    }
+
+    // `-m` names a model, not a provider setting: the machine owns the current
+    // model so that a switch mid-session is a transition rather than a rebuild.
+    if let Some(model) = &opts.model {
+        agent.switch_model(model)?;
+    }
+    if !interactive && let Some(effort) = &opts.effort {
+        let available = agent.effort_options().await.levels;
+        agent.set_effort(startup_effort_with_notice(
+            effort,
+            opts.effort_explicit,
+            agent.model(),
+            &available,
+            &notice,
+        )?)?;
+    }
+
+    // Kept so the way out can name it; the session itself is handed to the
+    // agent and is not ours to ask afterwards.
+    let base_session_store = session_store.clone();
+    let mut session_path: Option<PathBuf> = None;
+
+    if !opts.no_session {
+        let path = opts
+            .session
+            .clone()
+            .or_else(|| opts.resume.clone())
+            .unwrap_or_else(default_session_path);
+        let meta = Meta {
+            provider: agent.provider_id(),
+            model: agent.model().to_string(),
+            cwd: cwd.display().to_string(),
+        };
+        let mut session: Box<dyn bruh_core::session::SessionWriter> = if continue_resume {
+            resumed_writer
+                .take()
+                .expect("continued journal is already locked")
+        } else if opts.session.is_none() && resumed.is_none() {
+            // A fresh default session is saved from its first conversation
+            // item. An explicit `--session` path or a fork is created now, so
+            // a path that already exists is refused before anything runs.
+            // Frontends see it through the returned store, so naming it
+            // before anything is said creates it rather than failing.
+            let store = session_store.as_ref().expect("session store").clone();
+            let (writer, store) = bruh_core::session_store::deferred(store, path.clone(), meta);
+            session_store = Some(store);
+            Box::new(writer)
+        } else {
+            let store = session_store.as_ref().expect("session store").clone();
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || store.create(&path, &meta)).await??
+        };
+        // A fork preserves the complete source log, including plugin facts and
+        // superseded conversation, not just today's visible history.
+        if !continue_resume && let Some(back) = &resumed {
+            session.append_records(&back.records)?;
+        }
+        if !interactive {
+            eprintln!("session {}", bruh_tui::display_path(session.path()));
+        }
+        session_path = Some(session.path().to_path_buf());
+        agent = agent.with_session(session);
+    }
+    if let Some(back) = resumed {
+        // The terminal shows what was resumed; so does an attached one.
+        if !interactive {
+            eprintln!("resumed {} items", back.items.len());
+        }
+        if let Some(metadata) = &resumed_fork {
+            anyhow::ensure!(
+                metadata.provenance.record_count <= back.records.len(),
+                "fork cutoff exceeds the saved session history"
+            );
+        }
+        let inherited_context = resumed_fork.as_ref().is_some_and(|metadata| {
+            !back
+                .records
+                .iter()
+                .skip(metadata.provenance.record_count)
+                .any(|record| matches!(record, bruh_core::session::SessionRecord::Usage(_)))
+        });
+        let repairs = agent.resume(back.records)?;
+        if inherited_context {
+            agent.invalidate_context_measurement();
+        }
+        if !repairs.is_empty() {
+            notice(format!(
+                "repaired {} unanswered tool call(s) from an interrupted run",
+                repairs.len()
+            ));
+        }
+    }
+
+    if interactive && let Some(effort) = &opts.effort {
+        agent.set_startup_effort(effort.clone(), opts.effort_explicit)?;
+    }
+
+    agent.set_session_store(session_store.clone());
+    let mut messaging = if opts.prompt.is_none() {
+        match session::Owner::start(agent.inbox(), Arc::new(notice.clone())).await {
+            Ok(owner) => owner,
+            Err(error) => {
+                notice(format!("session messaging unavailable: {error:#}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut script_host =
+        bruh_script::HarnessHost::new(registry.clone(), agent.inbox(), session_store.clone());
+    if let Some(owner) = &messaging {
+        script_host = script_host.with_messenger(owner.messenger());
+    }
+    if opts.prompt.is_none()
+        && let Some(store) = &base_session_store
+    {
+        script_host = script_host.with_switcher(forks::local_switcher(
+            registry.clone(),
+            store.clone(),
+            agent.tasks().scope().clone(),
+            Some(session_agents.clone()),
+        ));
+    }
+    agent = agent.with_execution_host(Arc::new(script_host));
+
+    // The root's agents live beside its journal; bring back the ones it had.
+    session_agents.attach_root(agent.inbox(), agent.session_path());
+    let (restored, failed) = session_agents.restore().await;
+    if !interactive && !restored.is_empty() {
+        eprintln!("agents: restored {}", restored.join(", "));
+    }
+    for failure in failed {
+        notice(format!("agents: could not restore {failure}"));
+    }
+
+    // One live desired-state owner for every frontend. Starting this before the
+    // first turn means one-shot, plain, and TUI requests all pin the same MCP
+    // catalog. Shutdown below always revokes and reaps it before returning.
+    let config_loader = bruh_config::FileLoader::yaml(config_path.clone());
+    let config_hub =
+        match bruh_config::ConfigHub::start_validated(config_loader.clone(), bruh_config::validate)
+            .await
+        {
+            Ok(hub) => hub,
+            Err(error) => {
+                config_loader.close().await;
+                return Err(error.into());
+            }
+        };
+    let config_handle = config_hub.handle();
+    let computers_config = components.computer_providers.clone();
+    let mcp_config = components.runtime.reconciled(
+        "mcp",
+        |c| c.mcp.clone(),
+        bruh_config::runtime::Retirement::Revoke,
+    )?;
+    let config_diagnostics = configuration::diagnostics(&components.runtime, notice);
+    components.runtime.attach(config_handle.clone())?;
+    components.runtime.settle(&config_handle).await?;
+    let connector = Arc::new(
+        connector
+            .await??
+            .with_elicitation(elicitation_router.clone()),
+    );
+    let mut computer_runtime =
+        computers::Runtime::start_section(computer_catalog.clone(), computers_config);
+    let active_palette = components.palette;
+    let secrets_reconciler = secrets::spawn_config_reconciler(
+        vault_hub.clone(),
+        vault_settings.clone(),
+        secrets_broker.clone(),
+        components.secrets,
+        opts.no_secrets,
+    );
+    let mcp = bruh_mcp::Reconciler::start_section_with_elicitation(
+        mcp_config,
+        runtime_tools,
+        connector,
+        components.mcp_exposure.clone(),
+        secrets_broker.clone(),
+        elicitation_router,
+    )
+    .await;
+    // A command-line prompt has no UI in which to show `applying`, so wait for
+    // its bounded initial catalog. Interactive frontends start immediately;
+    // initialization continues in the reconciler while the user can type.
+    if opts.prompt.is_some() {
+        mcp.settle().await;
+        computer_runtime.settle().await;
+    }
+    let mut runtime = mcp.runtime().subscribe();
+    let initial_runtime_view = mcp_runtime_view(
+        &runtime.borrow(),
+        &config_handle.current().value,
+        &config_path,
+    );
+    let (runtime_view_updates, runtime_view) = tokio::sync::watch::channel(initial_runtime_view);
+    let mcp_control: Arc<dyn bruh_tui::McpControl> = Arc::new(McpManagement {
+        runtime: mcp.runtime(),
+        path: config_path.clone(),
+    });
+    let projection_path = config_path.clone();
+    let fork_config = config_handle.clone();
+    let runtime_projection = tokio::spawn(async move {
+        let mut opened = std::collections::BTreeMap::new();
+        while runtime.changed().await.is_ok() {
+            let snapshot = runtime.borrow_and_update().clone();
+            opened.retain(|id, _| snapshot.servers.iter().any(|server| &server.id == id));
+            for server in &snapshot.servers {
+                if let bruh_mcp::ApplyState::Authorizing { url: Some(url) } = &server.state
+                    && opened.get(&server.id) != Some(&server.generation)
+                {
+                    opened.insert(server.id.clone(), server.generation);
+                    let url = url.clone();
+                    // A requested login may outlive the panel. Opening the system
+                    // browser is frontend work, never a connector side effect.
+                    tokio::task::spawn_blocking(move || {
+                        let _ = open_browser(&url);
+                    });
+                }
+            }
+            let config = config_handle.current();
+            let path = projection_path.clone();
+            let Ok(view) = tokio::task::spawn_blocking(move || {
+                mcp_runtime_view(&snapshot, &config.value, &path)
+            })
+            .await
+            else {
+                return;
+            };
+            runtime_view_updates.send_replace(view);
+        }
+    });
+    let mcp_runtime: Arc<bruh_tui::McpRuntime> = Arc::new(move || runtime_view.borrow().clone());
+    let speech: Arc<dyn bruh_speech::Dictate> = speech_engine;
+    let fork_factory = Arc::new(forks::Factory::new(
+        opts.clone(),
+        registry.clone(),
+        Arc::new(config.clone()),
+        fork_config,
+        base_session_store.clone(),
+        forks::Display {
+            config_path: config_path.clone(),
+            palette: active_palette.clone(),
+            scrollback: components.scrollback.clone(),
+            speech: speech.clone(),
+        },
+        vault_hub,
+        vault_settings,
+    ));
+
+    // From here on, a signal ends the session through the same teardown as
+    // quitting does, rather than killing bruh where it stands.
+    let mut signals = lifecycle::Signals::install()?;
+    let prompt = opts.prompt.take();
+    let non_interactive_denier = (!interactive)
+        .then(|| {
+            secrets_broker.as_ref().map(|broker| {
+                secrets::spawn_non_interactive_denier(
+                    broker.clone(),
+                    "cannot request secret approval in non-interactive mode",
+                )
+            })
+        })
+        .flatten();
+    struct PrimaryResources {
+        messaging: Option<session::Owner>,
+        secrets_reconciler: Option<tokio::task::JoinHandle<()>>,
+        secrets_broker: Option<Arc<bruh_secrets::SecretBroker>>,
+        compute: Option<Arc<computers::ComputeTool>>,
+        computer_runtime: Option<computers::Runtime>,
+        mcp: Option<bruh_mcp::Reconciler>,
+        runtime_projection: Option<tokio::task::JoinHandle<()>>,
+        runtime: Option<bruh_config::runtime::Runtime<bruh_config::Config>>,
+        config_diagnostics: Option<tokio::task::JoinHandle<()>>,
+    }
+    impl Drop for PrimaryResources {
+        fn drop(&mut self) {
+            if let Some(h) = self.secrets_reconciler.take() {
+                h.abort();
+            }
+            if let Some(broker) = self.secrets_broker.take() {
+                broker.revoke_by_ref(None);
+            }
+            if let Some(h) = self.runtime_projection.take() {
+                h.abort();
+            }
+            if let Some(h) = self.config_diagnostics.take() {
+                h.abort();
+            }
+        }
+    }
+    impl bruh_tui::SessionResources for PrimaryResources {
+        fn shutdown(
+            mut self: Box<Self>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(async move {
+                drop(self.messaging.take());
+                if let Some(h) = self.secrets_reconciler.take() {
+                    h.abort();
+                }
+                if let Some(broker) = self.secrets_broker.take() {
+                    broker.revoke_by_ref(None);
+                }
+                if let Some(compute) = self.compute.take() {
+                    compute.ports.close().await;
+                    for error in compute.mounts.close().await {
+                        use std::io::Write;
+                        let _ = writeln!(std::io::stderr(), "compute mount cleanup: {error}");
+                    }
+                }
+                if let Some(cr) = self.computer_runtime.take() {
+                    cr.close().await;
+                }
+                if let Some(mcp) = self.mcp.take() {
+                    mcp.close().await;
+                }
+                if let Some(h) = self.runtime_projection.take() {
+                    let _ = h.await;
+                }
+                if let Some(rt) = self.runtime.take() {
+                    rt.close().await;
+                }
+                if let Some(h) = self.config_diagnostics.take() {
+                    let _ = h.await;
+                }
+            })
+        }
+    }
+
+    if prompt.is_none() && interactive {
+        let secret_control = match &secrets_broker {
+            Some(broker) => Some(
+                secrets::LocalSecretControl::new(broker.clone()).await
+                    as Arc<dyn bruh_tui::SecretControl>,
+            ),
+            None => None,
+        };
+        let selection_path = config_path.clone();
+        let browser_profile = BrowserProfiles::new(opts.browser_profile.as_deref());
+        let hosted = bruh_tui::HostedSession {
+            agent,
+            options: bruh_tui::Options {
+                providers: registry.clone(),
+                sessions: session_store.clone(),
+                provider_login: None,
+                browser_profile: Some(Arc::new(browser_profile)),
+                save_selection: Some(Arc::new(move |provider, model, effort| {
+                    bruh_config::save_selection(
+                        &selection_path,
+                        bruh_config::Selection {
+                            provider: provider.clone(),
+                            model: model.to_string(),
+                            effort: effort.map(String::from),
+                        },
+                    )
+                })),
+                show_reasoning: opts.think,
+                palette: active_palette,
+                scrollback: components.scrollback,
+                notices: Some(notices),
+                mcp_runtime: Some(mcp_runtime),
+                mcp_control: Some(mcp_control),
+                computers: Some(Arc::new(computers::Management {
+                    catalog: computer_catalog.clone(),
+                })),
+                agents: Some(Arc::new(session_agents)),
+                secrets: secret_control,
+                forks: Some(fork_factory),
+                speech: Some(speech),
+            },
+            resources: Box::new(PrimaryResources {
+                messaging,
+                secrets_reconciler: Some(secrets_reconciler),
+                secrets_broker,
+                compute: Some(compute),
+                computer_runtime: Some(computer_runtime),
+                mcp: Some(mcp),
+                runtime_projection: Some(runtime_projection),
+                runtime: Some(components.runtime),
+                config_diagnostics: Some(config_diagnostics),
+            }),
+        };
+        let frontend = bruh_tui::run_hosted(hosted);
+        let outcome = {
+            tokio::pin!(frontend);
+            let outcome = tokio::select! {
+                outcome = &mut frontend => outcome.map(Some),
+                signal = signals.recv() => {
+                    lifecycle::record(signal);
+                    tokio::select! {
+                        () = bruh_core::process::shutdown(bruh_core::process::GRACE) => {}
+                        _ = &mut frontend => {}
+                    }
+                    Ok(None)
+                }
+            };
+            lifecycle::watchdog(lifecycle::EXIT_LIMIT);
+            outcome
+        };
+        signals.arm_hard_exit();
+        let grace = bruh_core::process::GRACE;
+        let teardown = async {
+            if let Some(denier) = non_interactive_denier {
+                denier.abort();
+            }
+            bruh_core::process::shutdown(grace).await;
+            config_hub.close().await;
+            config_loader.close().await;
+        };
+        if tokio::time::timeout(lifecycle::TEARDOWN, teardown)
+            .await
+            .is_err()
+        {
+            bruh_core::process::kill_all();
+        }
+        match outcome {
+            Ok(Some(final_session)) => {
+                if !lifecycle::hung_up()
+                    && let Some(path) = final_session.path.as_deref().or(session_path.as_deref())
+                {
+                    resume_hint(
+                        path,
+                        &final_session.provider,
+                        &final_session.model,
+                        final_session.effort.as_deref(),
+                        final_session.steps,
+                        opts.storage,
+                    );
+                }
+                return Ok(());
+            }
+            Ok(None) => return Ok(()),
+            Err(err) => return Err(err),
+        }
+    }
+
+    let mut switched_resources: Option<Box<dyn bruh_tui::SessionResources>> = None;
+    let mut session_agents = session_agents;
+    let frontend = async {
+        match prompt {
+            Some(p) => match prompt_turn(&mut agent, &p, opts.goal, opts.think).await {
+                Ok(()) => {
+                    finish_agent_work(&mut agent, &session_agents, opts.think, Background::Await)
+                        .await?;
+                    automatic_names::maintain(&mut agent).await
+                }
+                Err(error) => Err(error),
+            },
+            None => {
+                repl(
+                    &mut agent,
+                    &mut session_agents,
+                    &mut switched_resources,
+                    opts.think,
+                    session_store.clone(),
+                    opts.browser_profile.as_deref(),
+                    Some(fork_factory),
+                )
+                .await
+            }
+        }
+    };
+    let ran = {
+        tokio::pin!(frontend);
+        let ran = tokio::select! {
+            ran = &mut frontend => ran,
+            signal = signals.recv() => {
+                lifecycle::record(signal);
+                tokio::select! {
+                    () = bruh_core::process::shutdown(bruh_core::process::GRACE) => {}
+                    _ = &mut frontend => {}
+                }
+                Ok(())
+            }
+        };
+        lifecycle::watchdog(lifecycle::EXIT_LIMIT);
+        ran
+    };
+    signals.arm_hard_exit();
+    drop(messaging.take());
+    let ran = if agent.phase() == bruh_core::state::Phase::Idle {
+        ran.and(automatic_names::settle(&mut agent))
+    } else {
+        ran
+    };
+
+    let grace = bruh_core::process::GRACE;
+    let teardown = async {
+        if let Some(denier) = non_interactive_denier {
+            denier.abort();
+        }
+        secrets_reconciler.abort();
+        if let Some(broker) = &secrets_broker {
+            broker.revoke_by_ref(None);
+        }
+        tokio::join!(
+            bruh_core::process::shutdown(grace),
+            session_agents.shutdown(grace),
+            agent.tasks().shutdown(grace),
+        );
+        if let Some(res) = switched_resources.take() {
+            res.shutdown().await;
+        }
+        compute.ports.close().await;
+        for error in compute.mounts.close().await {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "compute mount cleanup: {error}");
+        }
+        computer_runtime.close().await;
+        mcp.close().await;
+        let _ = runtime_projection.await;
+        components.runtime.close().await;
+        let _ = config_diagnostics.await;
+        config_hub.close().await;
+        config_loader.close().await;
+    };
+    if tokio::time::timeout(lifecycle::TEARDOWN, teardown)
+        .await
+        .is_err()
+    {
+        bruh_core::process::kill_all();
+    }
+
+    if !lifecycle::hung_up()
+        && let Some(path) = agent.session_path().or(session_path.as_deref())
+    {
+        resume_hint(
+            path,
+            &agent.provider_id(),
+            agent.model(),
+            agent.effort(),
+            agent.cost().steps,
+            opts.storage,
+        );
+    }
+    ran
+}
+
+/// The goal `--goal` sets once the prompt is answered. The prompt stays the
+/// task, in the conversation; the goal makes the stop decision check it.
+const PROMPT_GOAL: &str = "Complete the task in the first user message of this session exactly as \
+stated: every requirement and constraint it lists holds in the final state, shown by observed \
+results (commands run and their output checked), not by claims.";
+
+/// The one-shot prompt, then, with `goal`, the same task as a checked goal.
+async fn prompt_turn(agent: &mut Agent, prompt: &str, goal: bool, think: bool) -> Result<()> {
+    turn(agent, prompt, think).await?;
+    if goal {
+        turn(agent, &format!(":goal set {PROMPT_GOAL}"), think).await?;
+    }
+    Ok(())
+}
+
+/// One user turn: fresh channel, renderer drains it, join before returning so
+/// the prompt never races the output.
+async fn turn(agent: &mut Agent, prompt: &str, think: bool) -> Result<()> {
+    let prepared = match agent.commands().prepare(prompt) {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            eprintln!(
+                "\x1b[31m{}\x1b[0m",
+                render::diagnostic_text(&bruh_core::diagnostics::diagnostic_error(&e))
+            );
+            return Err(e);
+        }
+    };
+    if let Some(output) = prepared {
+        if !output.message.is_empty() {
+            println!("{}", render::diagnostic_text(&output.message));
+        }
+        if let Some(control) = output.control {
+            agent.inbox().push_control(control);
+            pending_turn(agent, think).await?;
+        }
+        if let Some(input) = output.input {
+            agent.inbox().push_plugin(input);
+            pending_turn(agent, think).await?;
+        }
+        return Ok(());
+    }
+    render_turn(agent, Some(prompt), think).await.map(|_| ())
+}
+
+async fn pending_turn(agent: &mut Agent, think: bool) -> Result<bool> {
+    render_turn(agent, None, think).await
+}
+
+async fn render_turn(agent: &mut Agent, prompt: Option<&str>, think: bool) -> Result<bool> {
+    let (tx, rx) = event::channel();
+    let render = tokio::spawn(async move {
+        let mut r = render::Renderer::new(think);
+        r.drain(rx).await;
+        r.cost
+    });
+
+    let result = match prompt {
+        Some(prompt) => agent.run(prompt, &tx).await.map(|()| true),
+        None => agent.run_pending(&tx).await,
+    };
+    drop(tx);
+    let cost = render.await.unwrap_or_default();
+
+    match result {
+        Ok(ran) => {
+            // Only when there is something to add up — a one-step turn already
+            // printed these exact numbers as its step line.
+            if cost.steps > 1 {
+                eprintln!("\x1b[2m{}\x1b[0m", render::summary(&cost));
+            }
+            Ok(ran)
+        }
+        Err(e) => {
+            eprintln!(
+                "\x1b[31m{}\x1b[0m",
+                render::diagnostic_text(&bruh_core::diagnostics::diagnostic_error(&e))
+            );
+            Err(e)
+        }
+    }
+}
+
+async fn compact(agent: &mut Agent, think: bool) -> Result<()> {
+    let (tx, rx) = event::channel();
+    let render = tokio::spawn(async move {
+        let mut renderer = render::Renderer::new(think);
+        renderer.drain(rx).await;
+    });
+    let result = agent.compact(&tx).await;
+    drop(tx);
+    let _ = render.await;
+
+    match result {
+        Ok(bruh_core::CompactionOutcome::Compacted {
+            before,
+            after,
+            introduced,
+        }) => {
+            render::Renderer::new(think).print_items(&introduced);
+            eprintln!("\x1b[2mcompacted history: {before} items -> {after}\x1b[0m");
+            Ok(())
+        }
+        Ok(bruh_core::CompactionOutcome::NothingToCompact) => {
+            eprintln!("\x1b[2mnothing old enough to compact\x1b[0m");
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!(
+                "\x1b[31m{}\x1b[0m",
+                bruh_core::diagnostics::diagnostic_error(&error)
+            );
+            Err(error)
+        }
+    }
+}
+
+/// A finite frontend still owns accepted agent work after root's first turn.
+/// Ordinary root background operations do not keep a one-shot invocation alive.
+/// What a finite run does with the root's own background tool work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Background {
+    /// One-shot: the prompt is the whole task. Its background work notifies the
+    /// inbox when it finishes; exiting first would kill it and lose the result.
+    Await,
+    /// Piped stdin at EOF: closing input means quit, so background commands are
+    /// ended (docs/specs/lifecycle.md).
+    End,
+}
+
+async fn finish_agent_work(
+    agent: &mut Agent,
+    agents: &bruh_agents::Agents,
+    think: bool,
+    background: Background,
+) -> Result<()> {
+    let inbox = agent.inbox();
+    let mut activity = agents.subscribe();
+    loop {
+        if !inbox.is_empty() {
+            pending_turn(agent, think).await?;
+            continue;
+        }
+        let waiting_for_tasks = background == Background::Await && agent.tasks().running() > 0;
+        if !agents.has_pending_turns() && !waiting_for_tasks {
+            // Child completion publishes its reply before clearing activity.
+            // Recheck after observing idle to close the completion race.
+            if inbox.is_empty() {
+                return Ok(());
+            }
+            continue;
+        }
+        tokio::select! {
+            _ = inbox.notified() => {},
+            changed = activity.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+async fn apply_plain_switch(
+    agent: &mut Agent,
+    agents: &mut bruh_agents::Agents,
+    switched_resources: &mut Option<Box<dyn bruh_tui::SessionResources>>,
+    factory: &Option<Arc<forks::Factory>>,
+    think: bool,
+) -> Result<bool> {
+    let Some(req) = agent.inbox().take_and_seal_switch() else {
+        return Ok(false);
+    };
+    let Some(factory) = factory else {
+        agent.inbox().unseal_switch();
+        return Ok(false);
+    };
+    let target_label = req.target.label();
+    let source_path = agent.session_path().map(Path::to_path_buf);
+    let source_id = source_path.as_deref().map(bruh_core::switching::session_handle);
+    let source_label = source_path
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "previous session".into());
+    // Phase 1: open destination before tearing down source.
+    let next = match (**factory).clone().open_saved(req.target.path.clone()).await {
+        Ok(next) => next,
+        Err(error) => {
+            eprintln!("switch to {target_label} failed: {error:#}");
+            agent.inbox().unseal_switch();
+            return Ok(false);
+        }
+    };
+    // Phase 2: 10 s observed teardown of outgoing session.
+    let (_kill_tx, kill_rx) = tokio::sync::watch::channel(false);
+    let started = std::time::Instant::now();
+    let mut printed_wait = false;
+    let root_scope = agent.tasks().scope().clone();
+    agents
+        .shutdown_observed(
+            bruh_core::switching::TEARDOWN_TIMEOUT,
+            kill_rx,
+            Some(root_scope),
+            |processes, active_agents, remaining| {
+                if !printed_wait
+                    && processes + active_agents > 0
+                    && started.elapsed() >= bruh_core::switching::COUNTDOWN_DELAY
+                {
+                    printed_wait = true;
+                    let secs = remaining.as_millis().div_ceil(1000);
+                    eprintln!(
+                        "switching to {target_label} — waiting for {} background job(s) (up to {secs}s)…",
+                        processes + active_agents,
+                    );
+                }
+            },
+        )
+        .await;
+    agent.tasks().finish_shutdown(bruh_core::process::GRACE).await;
+    if let Some(prev_res) = switched_resources.take() {
+        prev_res.shutdown().await;
+    }
+    // Phase 3: activate destination & deliver optional handoff.
+    let bruh_tui::HostedSession { agent: next_agent, options, resources } = next;
+    *agent = next_agent;
+    if let Some(next_agents) = options.agents.as_ref().and_then(|a| a.local()).cloned() {
+        *agents = next_agents;
+    }
+    *switched_resources = Some(resources);
+    eprintln!("switched to {target_label}");
+    if let Some(handoff) = req.handoff.as_deref() {
+        let wrapped = bruh_core::switching::format_handoff(&source_label, source_id.as_deref(), handoff);
+        agent.inbox().push_plugin(bruh_core::plugin::PluginInput::handoff(wrapped));
+        let _ = pending_turn(agent, think).await;
+    }
+    Ok(true)
+}
+
+async fn repl(
+    agent: &mut Agent,
+    agents: &mut bruh_agents::Agents,
+    switched_resources: &mut Option<Box<dyn bruh_tui::SessionResources>>,
+    think: bool,
+    session_store: Option<Arc<dyn SessionStore>>,
+    browser_profile: Option<&Path>,
+    fork_factory: Option<Arc<forks::Factory>>,
+) -> Result<()> {
+    // Bare `:name` saves the model's name through the agent, like the TUI.
+    agent.set_session_store(session_store.clone());
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut inbox = agent.inbox();
+    let mut prompt_visible = false;
+    let mut naming_due = true;
+    enum Idle {
+        Input,
+        Line(std::io::Result<Option<String>>),
+        Named(Result<()>),
+    }
+
+    loop {
+        if !prompt_visible {
+            eprint!("\x1b[36m>\x1b[0m ");
+            std::io::Write::flush(&mut std::io::stderr())?;
+            prompt_visible = true;
+        }
+
+        // The block drops the naming future before any branch borrows the
+        // agent again. Human/runtime input always wins over idle maintenance.
+        let idle = {
+            let naming = automatic_names::maintain(agent);
+            tokio::pin!(naming);
+            tokio::select! {
+                biased;
+                _ = inbox.notified() => Idle::Input,
+                line = lines.next_line() => Idle::Line(line),
+                result = &mut naming, if naming_due => Idle::Named(result),
+            }
+        };
+        automatic_names::settle(agent)?;
+        let line = match idle {
+            Idle::Input => {
+                // A stale notification permit is not a turn.
+                if !inbox.is_empty() {
+                    eprintln!();
+                    prompt_visible = false;
+                    let _ = pending_turn(agent, think).await;
+                    if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think).await? {
+                        inbox = agent.inbox();
+                    }
+                    naming_due = true;
+                }
+                continue;
+            }
+            Idle::Named(result) => {
+                naming_due = false;
+                result?;
+                continue;
+            }
+            Idle::Line(line) => {
+                naming_due = false;
+                let Some(line) = line? else {
+                    return finish_agent_work(agent, agents, think, Background::End).await;
+                };
+                prompt_visible = false;
+                line
+            }
+        };
+
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if matches!(line, ":q" | ":quit" | ":exit") {
+            return Ok(());
+        }
+        if line == ":name"
+            || line
+                .strip_prefix(":name")
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+        {
+            let name = line[5..].trim();
+            if name.is_empty() {
+                let (tx, rx) = event::channel();
+                let render = tokio::spawn(async move {
+                    render::Renderer::new(think).drain(rx).await;
+                });
+                let result = agent.generate_name(&tx).await;
+                drop(tx);
+                let _ = render.await;
+                match result {
+                    Ok(name) => println!("session named: {name}"),
+                    Err(error) => println!("{}", bruh_core::diagnostics::diagnostic_error(&error)),
+                }
+                continue;
+            }
+            println!(
+                "{}",
+                bruh_tui::name_session(
+                    session_store.clone(),
+                    agent.session_path().map(Path::to_path_buf),
+                    (!name.is_empty()).then(|| name.to_owned())
+                )
+                .await
+            );
+            continue;
+        }
+        if line == ":compact" {
+            let _ = compact(agent, think).await;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(":browser-profile")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let name = rest.trim();
+            match plain_browser_profile(
+                &BrowserProfiles::new(browser_profile),
+                (!name.is_empty()).then_some(name),
+            ) {
+                Ok(said) => println!("{said}"),
+                Err(e) => println!("{e:#}"),
+            }
+            continue;
+        }
+        // A failed turn is not a failed session: report it and take the next
+        // prompt.
+        let _ = turn(agent, line, think).await;
+        if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think).await? {
+            inbox = agent.inbox();
+        }
+        naming_due = true;
+    }
+}
+
+#[cfg(test)]
+mod browser_profile_tests {
+    use super::*;
+    use bruh_tui::BrowserProfile;
+    use std::sync::Mutex;
+
+    struct Control(Mutex<Vec<String>>);
+    impl BrowserProfile for Control {
+        fn list(&self) -> Result<Vec<bruh_tui::BrowserProfileEntry>> {
+            self.0.lock().unwrap().push("list".into());
+            Ok(vec![bruh_tui::BrowserProfileEntry {
+                name: "example".into(),
+                path: "/fixture/profile with spaces".into(),
+                in_use: true,
+            }])
+        }
+        fn select(&self, source: &str) -> Result<String> {
+            self.0.lock().unwrap().push(format!("select:{source}"));
+            Ok("selected".into())
+        }
+        fn unlink(&self) -> Result<String> {
+            self.0.lock().unwrap().push("unlink".into());
+            Ok("unlinked".into())
+        }
+    }
+
+    #[test]
+    fn bare_plain_command_lists_exact_choices_without_selecting() {
+        let control = Control(Mutex::default());
+        let text = plain_browser_profile(&control, None).unwrap();
+        assert!(text.contains("example (in use)"));
+        assert!(text.contains(":browser-profile /fixture/profile with spaces\n"));
+        assert!(text.contains("every browser launch, including future changes"));
+        assert!(text.contains("Nothing has been selected or imported"));
+        assert_eq!(*control.0.lock().unwrap(), ["list"]);
+    }
+
+    #[test]
+    fn plain_direct_and_unlink_commands_dispatch_once() {
+        let control = Control(Mutex::default());
+        assert_eq!(
+            plain_browser_profile(&control, Some("/fixture/profile with spaces")).unwrap(),
+            "selected"
+        );
+        assert_eq!(
+            plain_browser_profile(&control, Some("--unlink")).unwrap(),
+            "unlinked"
+        );
+        assert_eq!(
+            *control.0.lock().unwrap(),
+            ["select:/fixture/profile with spaces", "unlink"]
+        );
+    }
+
+    #[test]
+    fn discovery_lists_canonical_paths_and_current_use_without_importing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("firefox");
+        let source = root.join("profile with spaces");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            root.join("profiles.ini"),
+            "[Profile0]\nName=example\nPath=profile with spaces\nIsRelative=1\n",
+        )
+        .unwrap();
+        std::fs::write(source.join("prefs.js"), "// fixture").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            format!("127.0.0.1:+{}", std::process::id()),
+            source.join("lock"),
+        )
+        .unwrap();
+        let entries = list_browser_profiles(&[root.clone(), root]).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "example");
+        assert_eq!(
+            entries[0].path,
+            source.canonicalize().unwrap().to_str().unwrap()
+        );
+        #[cfg(target_os = "linux")]
+        assert!(entries[0].in_use);
+        assert!(!dir.path().join("base").exists());
+    }
+
+    #[test]
+    fn frontend_selection_and_unlink_use_fixture_and_keep_static_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("prefs.js"), "// original").unwrap();
+        let control = BrowserProfiles {
+            home: Some(dir.path().to_owned()),
+            base: dir.path().join("base"),
+        };
+        assert!(control.select("").is_err());
+        let text = control.select(source.to_str().unwrap()).unwrap();
+        assert!(text.contains("every browser launch"));
+        let binding = control.base.join(".bruh-source.json");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&binding).unwrap()).unwrap();
+        assert_eq!(
+            metadata["source"],
+            source.canonicalize().unwrap().to_str().unwrap()
+        );
+        std::fs::write(source.join("prefs.js"), "// changed later").unwrap();
+        assert!(
+            control
+                .unlink()
+                .unwrap()
+                .contains("future source access revoked")
+        );
+        assert!(!binding.exists());
+        assert_eq!(
+            std::fs::read_to_string(control.base.join("prefs.js")).unwrap(),
+            "// original"
+        );
+        assert_eq!(
+            std::fs::read_to_string(source.join("prefs.js")).unwrap(),
+            "// changed later"
+        );
+        assert!(
+            control
+                .unlink()
+                .unwrap()
+                .contains("No browser profile source is linked")
+        );
+    }
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_saved_effort_queues_its_warning_before_the_ui_starts() {
+        let available = vec!["low".into(), "high".into()];
+        let (notices, mut pending) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            startup_effort_with_notice("removed", false, "model", &available, |message| {
+                notices.send(message).unwrap();
+            })
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            pending.try_recv().unwrap(),
+            "warning: saved effort `removed` is not available for model (have: low|high); using the model default"
+        );
+        assert!(pending.try_recv().is_err());
+    }
+
+    #[test]
+    fn explicit_or_valid_effort_never_emits_a_warning() {
+        let available = vec!["high".into()];
+        let unexpected = |_| panic!("unexpected effort warning");
+        assert!(
+            startup_effort_with_notice("removed", true, "model", &available, unexpected).is_err()
+        );
+        for explicit in [false, true] {
+            assert_eq!(
+                startup_effort_with_notice("high", explicit, "model", &available, unexpected)
+                    .unwrap(),
+                Some("high".into())
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_saved_effort_restores_the_default() {
+        let available = vec!["low".into(), "high".into()];
+        assert_eq!(
+            startup_effort("removed", false, "model", &available).unwrap(),
+            None
+        );
+        assert_eq!(
+            startup_effort("removed", false, "model", &[]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn unavailable_explicit_effort_is_still_an_error() {
+        let available = vec!["low".into(), "high".into()];
+        let error = startup_effort("removed", true, "model", &available).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "effort `removed` is not available for model (have: low|high)"
+        );
+    }
+
+    #[test]
+    fn available_effort_is_kept_whether_saved_or_explicit() {
+        let available = vec!["low".into(), "high".into()];
+        for explicit in [false, true] {
+            assert_eq!(
+                startup_effort("high", explicit, "model", &available).unwrap(),
+                Some("high".into())
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod mcp_name_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn palette_projection_follows_accepted_config_revisions() {
+        let loader = bruh_config::MemoryLoader::new(bruh_config::Config::default());
+        let hub = bruh_config::ConfigHub::start(loader.clone()).await.unwrap();
+        let handle = hub.handle();
+        let mut runtime =
+            bruh_config::runtime::Runtime::new(bruh_config::Config::default(), ["palette", "tui"]);
+        let mut projected = runtime
+            .project("palette", |c| c.palette.clone(), |p| palette(&p))
+            .unwrap();
+        let scrollback = runtime
+            .project(
+                "tui",
+                |c| c.tui.clone(),
+                |tui| crate::configuration::scrollback(&tui),
+            )
+            .unwrap();
+        runtime.attach(handle.clone()).unwrap();
+
+        assert_eq!(*projected.borrow(), bruh_tui::Palette::default());
+        let mut changed = bruh_config::Config::default();
+        changed.palette.turns.user = Some(Vec::new());
+        changed.palette.turns.bruh = Some(vec![
+            bruh_config::Rgb::new(11, 12, 13),
+            bruh_config::Rgb::new(14, 15, 16),
+        ]);
+        changed.palette.status.background = Some(bruh_config::Rgb::new(1, 2, 3));
+        changed.palette.state.tool_call.background = Some(bruh_config::Rgb::new(4, 5, 6));
+        changed.palette.markdown.code = Some(bruh_config::Rgb::new(7, 8, 9));
+        changed.tui.resize_scrollback = bruh_config::ResizeScrollback::Preserve;
+        changed.tui.scrollback_items = 5;
+        loader.publish(changed);
+        handle.settle().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), projected.changed())
+            .await
+            .expect("palette projection did not react")
+            .unwrap();
+
+        assert_eq!(projected.borrow().status.background, [1, 2, 3]);
+        assert_eq!(projected.borrow().state.tool_call.background, [4, 5, 6]);
+        assert_eq!(projected.borrow().markdown.code, Some([7, 8, 9]));
+        assert!(projected.borrow().turns.user.is_empty());
+        assert_eq!(
+            projected.borrow().turns.bruh,
+            vec![[11, 12, 13], [14, 15, 16]]
+        );
+        runtime.settle(&handle).await.unwrap();
+        assert_eq!(
+            *scrollback.borrow(),
+            bruh_tui::Scrollback {
+                rebuild: false,
+                items: 5,
+            }
+        );
+        runtime.close().await;
+        hub.close().await;
+    }
+
+    #[test]
+    fn config_accepts_exactly_the_colorschemes_the_tui_has() {
+        assert_eq!(bruh_config::COLORSCHEMES, bruh_tui::COLORSCHEMES);
+    }
+
+    #[test]
+    fn syntax_projection_applies_the_scheme_then_each_group() {
+        let mut config = bruh_config::Palette::default();
+        config.syntax.colorscheme = Some("monokai".into());
+        config.syntax.highlights.insert(
+            "@keyword".into(),
+            bruh_config::Highlight {
+                fg: Some(bruh_config::Rgb::new(1, 2, 3)),
+                ..Default::default()
+            },
+        );
+        let projected = (*palette(&config).markdown.syntax).clone();
+
+        let mut expected = bruh_tui::SyntaxPalette::colorscheme("monokai").unwrap();
+        expected.set(
+            "@keyword",
+            bruh_tui::Highlight {
+                fg: Some([1, 2, 3]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(projected, expected);
+        assert_eq!(
+            *palette(&bruh_config::Palette::default()).markdown.syntax,
+            bruh_tui::SyntaxPalette::default()
+        );
+    }
+
+    #[test]
+    fn configured_mcp_names_are_known_before_discovery_finishes() {
+        let mut config = bruh_config::Config::default();
+        config.mcp.servers.insert(
+            "docs".into(),
+            bruh_config::McpServer {
+                enabled: false,
+                catalog_ttl_seconds: None,
+                http: None,
+                stdio: Some(bruh_config::StdioMcpServer {
+                    command: "server".into(),
+                    args: Vec::new(),
+                    cwd: None,
+                    env: std::collections::BTreeMap::new(),
+                }),
+            },
+        );
+        assert!(configured_mcp_name(&config, "docs.search"));
+        assert!(!configured_mcp_name(&config, "docs."));
+        assert!(!configured_mcp_name(&config, "doc.search"));
+        assert!(!configured_mcp_name(&config, "missing.search"));
+    }
+}

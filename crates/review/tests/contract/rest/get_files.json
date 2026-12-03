@@ -1,0 +1,35 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "request": {
+    "method": "GET",
+    "path": "/repos/{repo}/pulls/{pr}/files?per_page=100"
+  },
+  "status": 200,
+  "response": [
+    {
+      "sha": "5b1d0c7e2a4f6938b7c6d5e4f3a2b1c0d9e8f7a6",
+      "filename": "internal/cache/lru.go",
+      "status": "modified",
+      "additions": 5,
+      "deletions": 1,
+      "changes": 6,
+      "blob_url": "https://github.com/octo-org/example/blob/3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2/internal%2Fcache%2Flru.go",
+      "raw_url": "https://github.com/octo-org/example/raw/3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2/internal%2Fcache%2Flru.go",
+      "contents_url": "https://api.github.com/repos/octo-org/example/contents/internal%2Fcache%2Flru.go?ref=3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2",
+      "patch": "@@ -40,9 +40,13 @@ func (c *Cache) Get(key string) (Value, bool) {\n \treturn e.value, true\n }\n \n-// Put adds a value to the cache.\n+// Put adds a value to the cache, evicting the least recently used entry\n+// when the cache is full.\n func (c *Cache) Put(key string, v Value) {\n \tc.mu.Lock()\n \tdefer c.mu.Unlock()\n+\tif len(c.items) >= c.capacity {\n+\t\tc.evictOldest()\n+\t}\n \tc.items[key] = c.list.PushFront(&entry{key, v})\n }"
+    },
+    {
+      "sha": "6c2e1d8f3b5a7049c8d7e6f5a4b3c2d1e0f9a8b7",
+      "filename": "internal/cache/lru_test.go",
+      "status": "modified",
+      "additions": 9,
+      "deletions": 0,
+      "changes": 9,
+      "blob_url": "https://github.com/octo-org/example/blob/3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2/internal%2Fcache%2Flru_test.go",
+      "raw_url": "https://github.com/octo-org/example/raw/3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2/internal%2Fcache%2Flru_test.go",
+      "contents_url": "https://api.github.com/repos/octo-org/example/contents/internal%2Fcache%2Flru_test.go?ref=3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2",
+      "patch": "@@ -12,6 +12,15 @@ func TestGet(t *testing.T) {\n \t}\n }\n \n+func TestPutEvictsOldest(t *testing.T) {\n+\tc := New(1)\n+\tc.Put(\"a\", 1)\n+\tc.Put(\"b\", 2)\n+\tif _, ok := c.Get(\"a\"); ok {\n+\t\tt.Fatal(\"a was not evicted\")\n+\t}\n+}\n+\n func TestLen(t *testing.T) {\n \tc := New(2)\n \tif c.Len() != 0 {"
+    }
+  ]
+}

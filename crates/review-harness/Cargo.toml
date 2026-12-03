@@ -1,0 +1,24 @@
+[package]
+name = "bruh-review-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-core.workspace = true
+bruh-agents.workspace = true
+bruh-review.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+bruh-review = { workspace = true, features = ["testutil"] }
+bruh-script.workspace = true
+bruh-session-store.workspace = true
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,745 @@
+use crate::{Host, Limits, Operation, TypeScriptTool, execute};
+use bruh_core::{
+    Agent, Item,
+    execution::McpTool,
+    managed::Managed,
+    mock::{Mock, Script},
+    tool::{ExposurePolicy, ToolCtx, ToolPresentation},
+    tools,
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+struct McpCatalog {
+    ops: Vec<Operation>,
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+#[async_trait::async_trait]
+impl Host for McpCatalog {
+    fn operations(&self) -> Vec<Operation> {
+        self.ops.clone()
+    }
+    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), args.clone()));
+        Ok(json!({ "called": name, "args": args }))
+    }
+}
+
+#[tokio::test]
+async fn mcp_hierarchy_nests_hyphenated_servers_and_search_returns_callable_handles() {
+    let host = Arc::new(McpCatalog {
+        ops: vec![
+            Operation {
+                name: "my-mcp.my-tool".into(),
+                description: "Fetch metrics from my-mcp cluster.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "cluster": { "type": "string" } },
+                    "required": ["cluster"],
+                    "additionalProperties": false
+                }),
+                output_schema: Some(json!({
+                    "type": "object",
+                    "properties": { "called": { "type": "string" }, "args": { "type": "object" } },
+                    "required": ["called", "args"]
+                })),
+                mcp: Some(McpTool {
+                    server: "my-mcp".into(),
+                    tool: "my-tool".into(),
+                }),
+            },
+            Operation {
+                name: "warehouse.list_orders".into(),
+                description: "List warehouse orders by cursor.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "cursor": { "type": "string" } },
+                    "additionalProperties": false
+                }),
+                output_schema: None,
+                mcp: Some(McpTool {
+                    server: "warehouse".into(),
+                    tool: "list_orders".into(),
+                }),
+            },
+        ],
+        calls: Mutex::default(),
+    });
+
+    let pointer = crate::discovery::nested_pointer(&host.ops);
+    assert!(pointer.contains("mcp.<server>.tools.<tool>"), "{pointer}");
+    assert!(pointer.contains("my-mcp, warehouse"), "{pointer}");
+
+    let exec = execute(
+        r#"
+        import { mcp, tools } from 'bruh';
+        const directBracket = await mcp['my-mcp'].tools['my-tool']({ cluster: 'eu-1' });
+        const directAlias = await mcp.my_mcp.tools.my_tool({ cluster: 'eu-2' });
+        const directIdent = await mcp.warehouse.tools.list_orders({ cursor: '0' });
+
+        // Search returns live callable handles, not dead strings!
+        const [hit] = mcp.search('metrics cluster');
+        const fromHit = await hit({ cluster: 'from-handle' });
+        const [serverHit] = mcp['my-mcp'].search('my-tool');
+        const fromServerHit = await serverHit.invoke({ cluster: 'from-server-search' });
+        const [globalHit] = tools.search('warehouse cursor');
+        const fromGlobalHit = await globalHit({ cursor: '2' });
+
+        const byPath = await tools.call('mcp.my-mcp.tools.my-tool', { cluster: 'by-path' });
+        const descByHandle = tools.describe(hit);
+        const descByPath = tools.describe('mcp.my-mcp.tools.my-tool');
+
+        return {
+            servers: mcp.list(),
+            directBracket,
+            directAlias,
+            directIdent,
+            fromHit,
+            fromServerHit,
+            fromGlobalHit,
+            byPath,
+            hitMeta: {
+                name: hit.name,
+                path: hit.path,
+                server: hit.server,
+                toolName: hit.toolName,
+                signature: hit.signature,
+            },
+            descMatches: descByHandle.declaration === descByPath.declaration,
+            serializedSearch: mcp['my-mcp'].search('my-tool'),
+        };
+        "#,
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(exec.value["servers"], json!(["my-mcp", "warehouse"]));
+    assert_eq!(
+        exec.value["directBracket"],
+        json!({ "called": "my-mcp.my-tool", "args": { "cluster": "eu-1" } })
+    );
+    assert_eq!(
+        exec.value["directAlias"],
+        json!({ "called": "my-mcp.my-tool", "args": { "cluster": "eu-2" } })
+    );
+    assert_eq!(
+        exec.value["directIdent"],
+        json!({ "called": "warehouse.list_orders", "args": { "cursor": "0" } })
+    );
+    assert_eq!(
+        exec.value["fromHit"],
+        json!({ "called": "my-mcp.my-tool", "args": { "cluster": "from-handle" } })
+    );
+    assert_eq!(
+        exec.value["fromServerHit"],
+        json!({ "called": "my-mcp.my-tool", "args": { "cluster": "from-server-search" } })
+    );
+    assert_eq!(
+        exec.value["fromGlobalHit"],
+        json!({ "called": "warehouse.list_orders", "args": { "cursor": "2" } })
+    );
+    assert_eq!(
+        exec.value["byPath"],
+        json!({ "called": "my-mcp.my-tool", "args": { "cluster": "by-path" } })
+    );
+    assert_eq!(exec.value["hitMeta"]["path"], "mcp.my-mcp.tools.my-tool");
+    assert_eq!(exec.value["hitMeta"]["server"], "my-mcp");
+    assert_eq!(exec.value["hitMeta"]["toolName"], "my-tool");
+    assert!(
+        exec.value["hitMeta"]["signature"]
+            .as_str()
+            .unwrap()
+            .starts_with("mcp[\"my-mcp\"].tools[\"my-tool\"]("),
+        "{}",
+        exec.value["hitMeta"]["signature"]
+    );
+    assert_eq!(exec.value["descMatches"], true);
+    assert_eq!(exec.value["serializedSearch"][0]["name"], "my-mcp.my-tool");
+}
+
+#[tokio::test]
+async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_natively() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    std::fs::write(
+        cwd.join("calc.py"),
+        "def calc(x):\n    return x + 1\n\ndef label():\n    return 'draft'\n",
+    )
+    .unwrap();
+
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    registry.set_exposure_policy(Managed::fixed(ExposurePolicy::DirectOnly(
+        ["script"].into_iter().map(String::from).collect(),
+    )));
+
+    let script_source = r#"
+        import { read, edit, write, bash, tasks } from 'bruh';
+        const before = await read.text('calc.py');
+        // Single replacement + tuple batch replacement
+        await edit('calc.py', 'return x + 1', 'return x * 10');
+        await edit('calc.py', [['draft', 'ready']]);
+
+        // Shell-safe tagged template interpolation (must not execute $(...))
+        const unsafeArg = "$(echo PWNED) 'quoted'";
+        const echoed = await bash.text`printf '%s' ${unsafeArg}`;
+        const okCheck = await bash.nothrow('printf ready');
+        const failing = await bash.nothrow('exit 7');
+
+        // Background task management via TaskHandle
+        const bg = await bash.bg('sleep 0.8 && printf bg-done');
+        const listed = await tasks.list();
+        const peek = await bg.status();
+        const bgOut = await bg.wait();
+
+        const longJob = await tasks.start(bash, { command: 'sleep 30' });
+        const cancelled = await longJob.cancel();
+
+        await write.json('summary.json', {
+            hadBefore: before.includes('x + 1'),
+            echoed,
+            okStdout: okCheck.stdout,
+            failOk: failing.ok,
+            failCode: failing.exitCode,
+            listedCount: listed.length,
+            peekTool: peek.tool,
+            bgOut: bgOut.trim(),
+            cancelled: cancelled.cancelled,
+        });
+        return await read.json('summary.json');
+    "#;
+
+    let script_spec: Script = serde_json::from_value(json!({
+        "steps": [
+            {
+                "expected_tools": ["script"],
+                "calls": [{
+                    "id": "call-1",
+                    "name": "script",
+                    "args": json!({ "source": script_source }).to_string()
+                }]
+            },
+            {
+                "expected_tools": ["script"],
+                "text": "all script-native operations verified"
+            }
+        ]
+    }))
+    .unwrap();
+    let provider = Arc::new(Mock::new(script_spec));
+
+    let mut agent = Agent::new(provider, registry.clone(), ToolCtx { cwd: cwd.clone() });
+    // Even after Agent installs `tasks`, ONLY `script` is advertised!
+    let advertised: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
+    assert_eq!(advertised, vec!["script"]);
+
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("Run script-only workflow.", &tx).await.unwrap();
+    drop(tx);
+
+    let updated = std::fs::read_to_string(cwd.join("calc.py")).unwrap();
+    assert_eq!(
+        updated,
+        "def calc(x):\n    return x * 10\n\ndef label():\n    return 'ready'\n"
+    );
+    let summary: Value =
+        serde_json::from_str(&std::fs::read_to_string(cwd.join("summary.json")).unwrap()).unwrap();
+    assert_eq!(
+        summary,
+        json!({
+            "hadBefore": true,
+            "echoed": "$(echo PWNED) 'quoted'",
+            "okStdout": "ready",
+            "failOk": false,
+            "failCode": 7,
+            "listedCount": 1,
+            "peekTool": "bash",
+            "bgOut": "bg-done",
+            "cancelled": true,
+        })
+    );
+
+    // Nested `edit` and `write` calls populate per-file diffs on CodeExecution!
+    let mut diff_paths = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            presentation: Some(ToolPresentation::CodeExecution(exec)),
+            ..
+        } = event
+        {
+            for file in exec.files {
+                if let Some(path) = file.path {
+                    diff_paths.push(path);
+                }
+            }
+        }
+    }
+    diff_paths.sort();
+    assert_eq!(diff_paths, vec!["calc.py", "summary.json"]);
+
+    let items = agent.items();
+    let result_text = items
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult {
+                output, is_error, ..
+            } => {
+                assert!(!is_error, "{output}");
+                Some(output.as_str())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        result_text.contains("\"bgOut\": \"bg-done\""),
+        "{result_text}"
+    );
+    agent.tasks().shutdown(bruh_core::process::GRACE).await;
+}
+
+#[tokio::test]
+async fn omitted_tools_are_not_installed_as_script_globals_or_exports() {
+    struct ReadOnlyHost;
+    #[async_trait::async_trait]
+    impl Host for ReadOnlyHost {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "read".into(),
+                description: "Read".into(),
+                input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+                output_schema: None,
+                mcp: None,
+            }]
+        }
+        async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+            assert_eq!(name, "read");
+            Ok(
+                json!({ "text": format!("contents of {}", args["path"].as_str().unwrap()), "read": { "truncated": false } }),
+            )
+        }
+    }
+
+    let exec = execute(
+        r#"
+        export default {
+            hasRead: typeof read,
+            hasEdit: typeof edit,
+            hasWrite: typeof write,
+            hasBash: typeof bash,
+            hasTasks: typeof tasks,
+            text: await read.text('hello.txt'),
+        };
+        "#,
+        Arc::new(ReadOnlyHost),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        exec.value,
+        json!({
+            "hasRead": "function",
+            "hasEdit": "undefined",
+            "hasWrite": "undefined",
+            "hasBash": "undefined",
+            "hasTasks": "undefined",
+            "text": "contents of hello.txt",
+        })
+    );
+}
+
+#[tokio::test]
+async fn skills_list_attaches_load_handles_and_load_accepts_string_id() {
+    struct SkillsHost(Mutex<Vec<Value>>);
+    #[async_trait::async_trait]
+    impl Host for SkillsHost {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "skills".into(),
+                description: "List or load skills".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["list", "load"] },
+                        "skill": { "type": "string" }
+                    },
+                    "required": ["action"],
+                    "additionalProperties": false
+                }),
+                output_schema: None,
+                mcp: None,
+            }]
+        }
+        async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+            assert_eq!(name, "skills");
+            self.0.lock().unwrap().push(args.clone());
+            if args["action"] == "list" {
+                Ok(
+                    json!({ "skills": [{ "name": "eval-receipt", "description": "Create receipt" }] }),
+                )
+            } else {
+                Ok(json!({ "loaded": args["skill"] }))
+            }
+        }
+    }
+
+    let host = Arc::new(SkillsHost(Mutex::default()));
+    let exec = execute(
+        r#"
+        const listed = await skills.list();
+        const found = listed.find((s: any) => s.name === 'eval-receipt');
+        const viaHandle = await found.load();
+        const viaString = await skills.load('eval-receipt');
+        return { listed, viaHandle, viaString };
+        "#,
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(exec.value["viaHandle"], json!({ "loaded": "eval-receipt" }));
+    assert_eq!(exec.value["viaString"], json!({ "loaded": "eval-receipt" }));
+    assert_eq!(
+        exec.value["listed"],
+        json!({ "skills": [{ "name": "eval-receipt", "description": "Create receipt" }] })
+    );
+}
+
+#[tokio::test]
+async fn a_failed_script_shows_its_logs_apart_from_its_error_and_the_model_reads_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let spec: Script = serde_json::from_value(json!({"steps": [
+        {"calls": [{"id": "s", "name": "script", "args": json!({
+            "source": "console.log('before'); throw new Error('boom');"
+        }).to_string()}]},
+        {"text": "seen"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(
+        Arc::new(Mock::new(spec)),
+        registry,
+        ToolCtx {
+            cwd: dir.path().to_path_buf(),
+        },
+    );
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("fail", &tx).await.unwrap();
+    drop(tx);
+    let mut shown = None;
+    while let Ok(event) = rx.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            presentation: Some(ToolPresentation::CodeExecution(exec)),
+            ..
+        } = event
+        {
+            shown = Some(exec);
+        }
+    }
+    let shown = shown.expect("a presentation");
+    assert_eq!(shown.logs, vec!["before".to_string()]);
+    let error = shown.error.expect("an error");
+    assert!(
+        error.contains("boom") && !error.contains("before"),
+        "{error}"
+    );
+    let output = agent
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult {
+                output,
+                is_error: true,
+                ..
+            } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("a failed result");
+    assert!(output.starts_with("before\nError: boom"), "{output}");
+}
+
+/// The browser's own SDK (docs/specs/scripting.md#the-browser): positional
+/// subjects, camelCase options and values, eval returning the value itself.
+struct FakeBrowser {
+    calls: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl Host for FakeBrowser {
+    fn operations(&self) -> Vec<Operation> {
+        vec![Operation {
+            name: "browser".into(),
+            description: "Drive a real Firefox.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": [
+                        "navigate", "back", "click", "move", "type", "eval", "text", "read_page",
+                        "form_fill", "form_input", "tabs", "tab", "screenshot", "set_viewport",
+                        "scroll", "key", "close"
+                    ] },
+                    "url": { "type": "string" },
+                },
+                "required": ["action"],
+            }),
+            output_schema: None,
+            mcp: None,
+        }]
+    }
+    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        assert_eq!(name, "browser");
+        self.calls.lock().unwrap().push(args.clone());
+        let place = json!({ "url": "https://shop.example/", "title": "Shop" });
+        let with = |mut value: Value| {
+            for (k, v) in place.as_object().unwrap() {
+                value[k] = v.clone();
+            }
+            value
+        };
+        Ok(match args["action"].as_str().unwrap() {
+            "eval" => match args["script"].as_str().unwrap() {
+                "undefined" if args["wait_for"]["text"] == "never" => with(json!({
+                    "value": null, "type": "undefined", "truncated": false,
+                    "readiness": { "state": "loading", "timed_out": true, "elapsed_ms": 300, "matched": false },
+                })),
+                "undefined" => with(json!({
+                    "value": null, "type": "undefined", "truncated": false,
+                    "readiness": { "state": "ready", "timed_out": false, "elapsed_ms": 12, "matched": true },
+                })),
+                "huge()" => with(json!({
+                    "value": null, "type": "array", "truncated": true, "note": "the value is too big",
+                })),
+                script => with(
+                    json!({ "value": { "script": script, "page_key": 1 }, "type": "object", "truncated": false }),
+                ),
+            },
+            "text" => with(json!({ "text": "the page", "truncated": false })),
+            "read_page" => with(json!({
+                "elements": ["button \"Save\" [ref_ab_1]"], "truncated": true, "next_cursor": "c1",
+            })),
+            "tabs" => {
+                json!({ "tabs": [{ "index": 0, "url": "https://shop.example/", "current": true }] })
+            }
+            "close" => json!({ "closed": true }),
+            _ => with(json!({
+                "result": format!("did {}", args["action"].as_str().unwrap()),
+                "elements": ["button \"Save\" [ref_ab_1]"],
+                "more_elements": 3,
+                "opened_tabs": ["https://other.example/"],
+            })),
+        })
+    }
+}
+
+#[tokio::test]
+async fn browser_is_a_page_api_not_an_action_tool() {
+    let host = Arc::new(FakeBrowser {
+        calls: Mutex::default(),
+    });
+    let exec = execute(
+        r#"
+        const navigated = await browser.navigate('https://shop.example/', { waitFor: { text: 'Cart' }, freshProfile: true });
+        const raw = await browser.navigate({ url: 'https://raw.example/' });
+        await browser.click('ref_ab_1');
+        await browser.click(5, 6, { button: 'right' });
+        await browser.click({ x: 1, y: 2 });
+        await browser.hover('ref_ab_1');
+        await browser.type('ref_ab_2', 'hi');
+        await browser.type('hello', { ref: 'ref_ab_3' });
+        await browser.press('Enter');
+        await browser.scroll(500);
+        await browser.scroll({ deltaY: -100, x: 3, y: 4 });
+        await browser.formFill({ ref_ab_1: 'a', ref_ab_2: true });
+        await browser.formFill([['ref_ab_1', 'b'], { ref: 'ref_ab_2', value: ['x'] }]);
+        await browser.fill('ref_ab_4', 'v');
+        await browser.form_fill({ fields: [{ ref: 'ref_ab_5', value: 'w' }] });
+        await browser.setViewport(1920, 1080);
+        const shot = await browser.screenshot();
+        const sel = 'h1';
+        const fromFn = await browser.eval((s) => document.querySelector(s).textContent, sel);
+        const noArg = await browser.eval(async () => document.title);
+        const methods = { pick(s) { return s; } };
+        const shorthand = await browser.eval(methods.pick, 'x');
+        const expression = await browser.evaluate('document.title', { timeoutMs: 100 });
+        let cut;
+        try { await browser.eval('huge()'); } catch (e) { cut = e.message; }
+        const allowed = await browser.eval('huge()', { allowTruncated: true });
+        const text = await browser.text();
+        const read = await browser.readPage({ maxItems: 5, filter: 'viewport' });
+        const saveRef = read.ref('button', 'Save');
+        const saveByPattern = read.ref('button', /^Sa/);
+        let missingRef;
+        try { read.ref('button', 'Cancel'); } catch (e) { missingRef = e.message; }
+        const ready = await browser.waitFor({ text: 'Done' }, { timeoutMs: 300 });
+        let timedOut;
+        try { await browser.waitFor({ text: 'never' }); } catch (e) { timedOut = e.message; }
+        const tabText = await browser.tab(2).text();
+        const activated = await browser.tab(1).activate();
+        const tabs = await browser.tabs();
+        let badArg;
+        try { await browser.eval((x) => x, () => 1); } catch (e) { badArg = e.message; }
+        const rawTool = await browser({ action: 'back' });
+        const closed = await browser.close();
+        const described = tools.describe('browser');
+        const [hit] = tools.search('browser').results;
+        return {
+            navigated, raw: raw.result, shot, fromFn, noArg, shorthand, expression, cut, allowed,
+            text, read, saveRef, saveByPattern, missingRef, ready, timedOut, tabText, activated: activated.result, tabs, badArg,
+            rawTool, closed: closed === undefined,
+            declares: described.declaration.includes('interface Page'),
+            signature: hit.signature,
+        };
+        "#,
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    let v = &exec.value;
+    assert_eq!(
+        v["navigated"],
+        json!({
+            "result": "did navigate",
+            "url": "https://shop.example/",
+            "title": "Shop",
+            "elements": ["button \"Save\" [ref_ab_1]"],
+            "moreElements": 3,
+            "openedTabs": ["https://other.example/"],
+        })
+    );
+    assert_eq!(v["raw"], "did navigate");
+    assert_eq!(v["shot"]["result"], "did screenshot");
+    // The transform prints the source again, so only its shape is fixed.
+    let script = |key: &str| v[key]["script"].as_str().unwrap().to_owned();
+    assert!(
+        script("fromFn").contains("document.querySelector(s).textContent")
+            && script("fromFn").ends_with(r#")("h1")"#),
+        "{v}"
+    );
+    assert!(
+        script("noArg").starts_with("(async") && script("noArg").ends_with(")()"),
+        "{v}"
+    );
+    assert!(
+        script("shorthand").starts_with("(function pick(s)")
+            && script("shorthand").ends_with(r#")("x")"#),
+        "{v}"
+    );
+    assert_eq!(v["expression"]["script"], "document.title");
+    // The page's own keys are not renamed.
+    assert_eq!(v["expression"]["page_key"], 1);
+    assert!(
+        v["cut"].as_str().unwrap().contains("the value is too big")
+            && v["cut"].as_str().unwrap().contains("allowTruncated"),
+        "{v}"
+    );
+    assert_eq!(v["allowed"], Value::Null);
+    assert_eq!(v["text"], "the page");
+    assert_eq!(
+        v["read"],
+        json!({
+            "elements": ["button \"Save\" [ref_ab_1]"],
+            "truncated": true,
+            "nextCursor": "c1",
+            "url": "https://shop.example/",
+            "title": "Shop",
+        })
+    );
+    assert_eq!(v["saveRef"], "ref_ab_1");
+    assert_eq!(v["saveByPattern"], "ref_ab_1");
+    assert_eq!(
+        v["missingRef"],
+        r#"browser.readPage().ref: no button named "Cancel"; button names on the page: "Save""#
+    );
+    assert_eq!(
+        v["ready"],
+        json!({ "state": "ready", "timedOut": false, "elapsedMs": 12, "matched": true })
+    );
+    assert!(
+        v["timedOut"]
+            .as_str()
+            .unwrap()
+            .contains("not ready after 300 ms"),
+        "{v}"
+    );
+    assert_eq!(v["tabText"], "the page");
+    assert_eq!(v["activated"], "did tab");
+    assert_eq!(
+        v["tabs"],
+        json!([{ "index": 0, "url": "https://shop.example/", "current": true }])
+    );
+    assert!(
+        v["badArg"].as_str().unwrap().contains("arg must be JSON"),
+        "{v}"
+    );
+    // The raw tool's value, as it is.
+    assert_eq!(v["rawTool"]["more_elements"], 3);
+    assert_eq!(v["closed"], true);
+    assert_eq!(v["declares"], true);
+    assert!(
+        v["signature"]
+            .as_str()
+            .unwrap()
+            .starts_with("browser.navigate(url)"),
+        "{v}"
+    );
+
+    let calls = host.calls.lock().unwrap().clone();
+    let expected = [
+        json!({ "action": "navigate", "url": "https://shop.example/", "wait_for": { "text": "Cart" }, "fresh_profile": true, "screenshot": false }),
+        json!({ "action": "navigate", "url": "https://raw.example/", "screenshot": false }),
+        json!({ "action": "click", "ref": "ref_ab_1", "screenshot": false }),
+        json!({ "action": "click", "x": 5, "y": 6, "button": "right", "screenshot": false }),
+        json!({ "action": "click", "x": 1, "y": 2, "screenshot": false }),
+        json!({ "action": "move", "ref": "ref_ab_1", "screenshot": false }),
+        json!({ "action": "type", "ref": "ref_ab_2", "text": "hi", "screenshot": false }),
+        json!({ "action": "type", "ref": "ref_ab_3", "text": "hello", "screenshot": false }),
+        json!({ "action": "key", "keys": "Enter", "screenshot": false }),
+        json!({ "action": "scroll", "delta_y": 500, "screenshot": false }),
+        json!({ "action": "scroll", "delta_y": -100, "x": 3, "y": 4, "screenshot": false }),
+        json!({ "action": "form_fill", "fields": [{ "ref": "ref_ab_1", "value": "a" }, { "ref": "ref_ab_2", "value": true }], "screenshot": false }),
+        json!({ "action": "form_fill", "fields": [{ "ref": "ref_ab_1", "value": "b" }, { "ref": "ref_ab_2", "value": ["x"] }], "screenshot": false }),
+        json!({ "action": "form_input", "ref": "ref_ab_4", "value": "v", "screenshot": false }),
+        json!({ "action": "form_fill", "fields": [{ "ref": "ref_ab_5", "value": "w" }], "screenshot": false }),
+        json!({ "action": "set_viewport", "viewport": "1920x1080", "screenshot": false }),
+        json!({ "action": "screenshot" }),
+    ];
+    assert_eq!(&calls[..expected.len()], &expected[..]);
+    let rest = &calls[expected.len()..];
+    assert_eq!(
+        rest[3],
+        json!({ "action": "eval", "script": "document.title", "timeout_ms": 100 })
+    );
+    assert_eq!(rest[6], json!({ "action": "text" }));
+    assert_eq!(
+        rest[7],
+        json!({ "action": "read_page", "max_items": 5, "filter": "viewport" })
+    );
+    assert_eq!(
+        rest[8],
+        json!({ "action": "eval", "script": "undefined", "wait_for": { "text": "Done" }, "timeout_ms": 300 })
+    );
+    assert_eq!(rest[10], json!({ "action": "text", "tab": 2 }));
+    assert_eq!(
+        rest[11],
+        json!({ "action": "tab", "index": 1, "screenshot": false })
+    );
+    assert_eq!(rest[12], json!({ "action": "tabs" }));
+    // The rejected eval never reached the tool.
+    assert_eq!(rest[13], json!({ "action": "back" }));
+    assert_eq!(rest[14], json!({ "action": "close" }));
+    assert_eq!(rest.len(), 15);
+}

@@ -1,0 +1,126 @@
+#!/bin/sh
+# Build the binary the Harbor adapter uploads into a task container.
+#
+# Statically linked against musl, because a Terminal-Bench task image is under
+# no obligation to carry a libc this was built against — the images range from
+# alpine to whatever a task author needed. Built in a container rather than on
+# the host so the artifact does not depend on which toolchain the host happens
+# to have installed, and so `cargo build` for development is untouched.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=$root/bench/dist
+cache=$root/bench/.cache
+
+mkdir -p "$out" "$cache/target" "$cache/cargo"
+
+# One build at a time: builds share the target directory, and a second one
+# would strip its binary over the first one's before that is copied out. Taken
+# before the source is exported, so the exported files are newer than any
+# build that ran while this one waited.
+exec 9>"$cache/build.lock"
+flock 9
+
+# BRUH_BUILD_REV=<commit> builds that commit, exported clean, instead of the
+# working tree: a baseline for an A/B, or HEAD while someone has uncommitted
+# work in the checkout that a benchmark binary should not carry.
+src=$root
+if [ -n "${BRUH_BUILD_REV:-}" ]; then
+	rev=$(git -C "$root" rev-parse --verify "$BRUH_BUILD_REV^{commit}")
+	src=$(mktemp -d)
+	trap 'rm -rf "$src"' EXIT
+	# -m: extracted files get the current time, not the commit's. Builds share
+	# one target directory under one mount path, and cargo decides what to
+	# rebuild by mtime: with commit times, building an older commit after a
+	# newer one reused the newer build, and pins of different commits came out
+	# byte-identical.
+	git -C "$root" archive "$rev" | tar -x -m -C "$src"
+fi
+
+# What this binary is built from, recorded before the build reads the tree.
+# bench/tbench.py refuses to run a binary whose record does not match the
+# checkout, so a result can always be traced to the source that produced it.
+# The diff hash must stay byte-for-byte what tbench.py computes. bench/ is
+# left out: nothing under it is compiled into the binary.
+commit=${rev:-$(git -C "$root" rev-parse HEAD)}
+if [ -z "${rev:-}" ] && [ -n "$(git -C "$root" status --porcelain --untracked-files=no -- . ':!bench')" ]; then
+	dirty=true
+	diff_sha256="\"$(git -C "$root" diff HEAD -- . ':!bench' | sha256sum | cut -c1-16)\""
+else
+	dirty=false
+	diff_sha256=null
+fi
+
+# Linked against Alpine's musl rather than the copy rustup bundles: the bundled
+# one predates renameat2, which the browser crate calls through libc. Std's unwinder then comes from Alpine too (llvm-libunwind),
+# and OpenSSL is linked statically for the same no-libc reason.
+#
+# Pinned, because a floating tag means the numbers in bench/runs cannot be
+# reproduced: `rust:alpine` moves, and a rebuilt binary is then a different
+# compiler against the same commit. Bump it deliberately and re-run the sweep.
+IMAGE=${BRUH_BUILD_IMAGE:-rust:1.99.1-alpine}
+
+docker run --rm \
+	-v "$src:/src:ro" \
+	-v "$cache/target:/target" \
+	-v "$cache/cargo:/cargo" \
+	-w /src \
+	-e CARGO_TARGET_DIR=/target \
+	-e CARGO_HOME=/cargo \
+	-e OPENSSL_STATIC=1 \
+	-e RUSTFLAGS="-C link-self-contained=no" \
+	"$IMAGE" sh -c "
+		apk add --no-cache musl-dev openssl-dev openssl-libs-static llvm-libunwind-static pkgconf perl make cmake g++ linux-headers >/dev/null &&
+		cargo build --release --locked --bin bruh &&
+		strip -o /target/release/bruh.stripped /target/release/bruh &&
+		chown -R $(id -u):$(id -g) /target /cargo
+	"
+
+# Stripped: it is uploaded into every trial's container.
+# BRUH_BUILD_PIN_ONLY=1 writes only bench/dist/bruh-<commit>, leaving
+# bench/dist/bruh to whatever sweep is uploading it right now.
+# A pin identical to another commit's pin is a stale build, unless nothing
+# compiled differs between the two commits: refuse it rather than mislabel it.
+check_unique() {
+	new_sum=$(sha256sum "$cache/target/release/bruh.stripped" | cut -d' ' -f1)
+	for other in "$out"/bruh-????????; do
+		[ -f "$other" ] || continue
+		other_short=${other##*/bruh-}
+		[ "$other_short" = "$1" ] && continue
+		[ "$(sha256sum "$other" | cut -d' ' -f1)" = "$new_sum" ] || continue
+		other_rev=$(git -C "$root" rev-parse -q --verify "$other_short^{commit}" 2>/dev/null) || continue
+		if [ -n "$(git -C "$root" diff --name-only "$other_rev" "$commit" -- . ':!bench' ':!docs' ':!*.md')" ]; then
+			echo "bench/build.sh: the build of $1 is byte-identical to bench/dist/bruh-$other_short, though compiled sources differ: a stale build" >&2
+			exit 1
+		fi
+	done
+}
+
+if [ "${BRUH_BUILD_PIN_ONLY:-0}" = 1 ] && [ "$dirty" = false ]; then
+	short=$(printf %s "$commit" | cut -c1-8)
+	check_unique "$short"
+	cp "$cache/target/release/bruh.stripped" "$out/bruh-$short.tmp" && mv "$out/bruh-$short.tmp" "$out/bruh-$short"
+	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "built": "%s"}\n' \
+		"$commit" "$IMAGE" "$(date -Iseconds)" >"$out/bruh-$short.json"
+	echo "$out/bruh-$short"
+	exit 0
+fi
+cp "$cache/target/release/bruh.stripped" "$out/bruh"
+printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "built": "%s"}\n' \
+	"$commit" "$dirty" "$diff_sha256" "$IMAGE" "$(date -Iseconds)" >"$out/bruh.json"
+# A clean build is also kept under its commit, so an arm can pin it
+# (`binary = "bench/dist/bruh-<commit>"`) while later builds replace bruh.
+if [ "$dirty" = false ]; then
+	short=$(printf %s "$commit" | cut -c1-8)
+	cp "$out/bruh" "$out/bruh-$short.tmp" && mv "$out/bruh-$short.tmp" "$out/bruh-$short"
+	cp "$out/bruh.json" "$out/bruh-$short.json"
+fi
+
+# A dynamically linked binary here is a silent failure later: it installs fine
+# and dies on the first task whose image has a different libc.
+case "$(file -b "$out/bruh")" in
+*static*) ;;
+*) echo "bench/build.sh: $out/bruh is not statically linked" >&2; exit 1 ;;
+esac
+
+echo "$out/bruh"

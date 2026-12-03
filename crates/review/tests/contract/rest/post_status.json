@@ -1,0 +1,26 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42 (the PR head, context bruh/review-contract-probe)",
+  "request": {
+    "method": "POST",
+    "path": "/repos/{repo}/statuses/{sha}"
+  },
+  "status": 201,
+  "response": {
+    "url": "https://api.github.com/repos/octo-org/example/statuses/3f2a9c1e8b7d6054a3b2c1d0e9f8a7b6c5d4e3f2",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1000001?v=4",
+    "id": 50000000001,
+    "node_id": "SC_kwDOKbLx0c8AAAALpQ5eAQ",
+    "state": "success",
+    "description": "contract fixture",
+    "target_url": null,
+    "context": "bruh/review-contract-probe",
+    "created_at": "2026-10-24T05:02:25Z",
+    "updated_at": "2026-10-24T05:02:25Z",
+    "creator": {
+      "login": "example-user",
+      "id": 1000001,
+      "type": "User"
+    }
+  }
+}

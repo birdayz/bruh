@@ -1,0 +1,39 @@
+global-first:
+SCAN sessions USING INDEX sessions_recent
+
+global-deep:
+SEARCH sessions USING INDEX sessions_recent (activity<?)
+
+project-deep:
+SEARCH sessions USING INDEX sessions_project (project=? AND activity<?)
+
+rare-search:
+SEARCH sessions USING INTEGER PRIMARY KEY (rowid=?)
+LIST SUBQUERY 1
+SCAN search VIRTUAL TABLE INDEX 0:M1
+SEARCH c USING INTEGER PRIMARY KEY (rowid=?)
+CREATE BLOOM FILTER
+USE TEMP B-TREE FOR ORDER BY
+
+common-search:
+SEARCH sessions USING INTEGER PRIMARY KEY (rowid=?)
+LIST SUBQUERY 1
+SCAN search VIRTUAL TABLE INDEX 0:M1
+SEARCH c USING INTEGER PRIMARY KEY (rowid=?)
+CREATE BLOOM FILTER
+USE TEMP B-TREE FOR ORDER BY
+
+project-common-search:
+SEARCH sessions USING INTEGER PRIMARY KEY (rowid=?)
+LIST SUBQUERY 1
+SCAN search VIRTUAL TABLE INDEX 0:M1
+SEARCH c USING INTEGER PRIMARY KEY (rowid=?)
+CREATE BLOOM FILTER
+USE TEMP B-TREE FOR ORDER BY
+
+replay-suffix:
+SEARCH records USING PRIMARY KEY (session_id=? AND seq>? AND seq<?)
+
+compat-usage:
+SEARCH records USING INDEX records_kind (session_id=? AND kind=? AND seq<?)
+

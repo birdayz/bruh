@@ -1,0 +1,615 @@
+# Core tools
+
+The built-in tools are `read`, `write`, `edit`, and `bash`, plus `tasks` once an
+agent has a task table. Frontends may also install tools backed by an outside
+interface, such as `browser` and `desktop`. Everything the
+model can do to the machine goes through a `Tool`; provider-backed tools do not
+become part of the provider seam.
+
+`sleep` is not offered to real sessions. It is the test fixture for slow,
+parallel and background calls (`Parallel`, `Async::Sometimes`, no resources
+held), registered only beside a mock script (`BRUH_MOCK_SCRIPT`), through
+`bruh_core::mock::register_tools`.
+
+For first-class local/SSH execution targets and target selection, see
+[Computers](computers.md). File-tool matching and formatting remain shared.
+
+## Images
+
+**implemented.** Every image a tool returns — `read`, `browser`, `desktop`,
+an MCP server — goes through `bruh_core::images` twice. No
+tool has to remember this, and none can forget it.
+
+**Admitted, once, as the result enters history.** Every image is decoded,
+because sending one a provider cannot read is worse than not sending it: the
+provider refuses the request, history resends the image, and every request after
+is refused too. Seen live, two providers answer a corrupt PNG with a 400, one of
+them calling it "over 8000 pixels". A valid header is not enough; a truncated
+body has one. So an image that does not decode, or is not a PNG, JPEG, GIF or
+WebP by its own magic bytes (an SVG from an MCP server, say), is not admitted,
+and the result's text says why. A PNG or JPEG is kept exactly as the tool
+returned it, under the type its bytes declare rather than the one the tool
+claimed. GIF and WebP become PNG, losslessly and at their own size, because PNG
+and JPEG are what every provider takes. Nothing over 20 MB is decoded. Nothing
+is resized: history keeps what the tool drew.
+
+**Fitted, for each request, to the provider receiving it.** A provider declares
+the longest side and the most bytes worth sending one image at
+(`RequestLimits::image_edge`, `image_bytes`; [provider](provider.md)). Every
+image in history is resent every step, so its size is paid on every request, and
+what is worth sending depends on the provider: one scales any longer edge down
+anyway and caps a request at 32 MiB, another takes hundreds of megabytes. An image over either is sent as a copy scaled to fit the edge and
+re-encoded: lossless PNG when it was a PNG, was scaled, and still fits; JPEG at
+falling quality otherwise, transparency flattened onto white; smaller again if
+even that does not fit. The copy never costs more than the original — a heavily
+compressed JPEG re-encoded at a higher quality gains bytes while losing pixels
+(seen in the lab: 288 KB at 3200 pixels became 368 KB at 2000). Switching
+provider fits again from the original. Each copy is made once per image and
+limit and reused, so every step sends identical bytes and the prompt cache
+holds; compaction measures the request as fitted, not history.
+
+Run over the 83 images of the session that first hit a 32 MiB request cap,
+fitting to 2000 pixels and 500 KB took 42.4 MB to 29.1 MB; none grew, none
+exceeded 500 KB, the slowest took 684 ms.
+
+The request says what changed, after the tool's own words, so the model knows
+what it is looking at: `[image: 3200x1080 image/jpeg of 1711821 bytes, sent to
+this model as 2576x869 image/jpeg of 403773 bytes to fit its 2576 pixels and 500
+KB; the original has more detail]`, or "re-encoded as" when no pixel moved. With
+several images each note names which (`image 2 of 3`). History keeps the tool's
+words alone; admission notes ("converted to", "not sent" and why) are part of
+the result, since they are true for every provider.
+
+**A coordinate space is never rescaled.** No provider may declare an
+`image_edge` below `IMAGE_EDGE_FLOOR` (2000), and a tool whose screenshot is
+clicked on keeps it within that, so fitting can only re-encode it and every
+pixel stays where the tool's mapping says it is. `desktop` captures at most 1280
+on the longest edge; `browser` bounds its viewport to the floor.
+
+## Presentation
+
+A tool may implement the frontend-neutral `ToolRenderer` seam and return a
+structured presentation alongside its ordinary text result. The text remains the
+authoritative answer sent to the model. Presentation is derived from the durable
+request and response both when the tool finishes and when a session resumes, so
+it adds no second copy of large edit or write bodies to JSONL. There are two
+kinds: a *diff* (`edit`, `write`), whose lines carry semantic kinds (context,
+added, removed, hunk, summary), and a *command* (`bash`; see [Shell
+commands](#shell-commands)). Neither carries terminal colours or escape codes.
+Frontends choose how they look and fall back to the literal, bounded tool output
+when no presentation exists.
+
+The renderer sees failed results too, and decides for itself whether it has
+anything to add: a diff of an edit that did not happen would be a lie, while a
+search that found nothing is still a search. A renderer behind a computer route sees the exact body its tool wrote. Resolved
+target provenance is metadata, never a prefix inserted into canonical content.
+
+Calls and results are rendered as one exchange. Live and resumed transcripts use
+the same exchange projection, so a bespoke renderer cannot make replay look
+different from the operation that originally ran.
+
+A running TUI call counts up its age right after its spinner once it passes a
+second (`⠋ 12.4s bash cargo test`). When it finishes, the glyph replaces the
+spinner and its measured duration takes the timer's place, in the same format,
+so nothing on the row moves: `❯ 30.0s bash cargo test`,
+`• 1m30s read {"path":"big.log"}`, `✘ 340ms bash false`. Durations below one
+second use milliseconds, below a minute tenths of a second, then minutes with
+two-digit seconds; a remote computer's badge follows the duration. Background
+task completions (`⇣ task 3 bash finished · 1m30s`) use the same format. Core measures each call independently, including failed
+calls, and carries optional elapsed time on its result and completion event.
+The session preserves it for replay; old or synthetic results without a measured
+time omit the duration rather than inventing one.
+
+Deferred calls report the kickoff's duration first. Background completion reports
+the task's full elapsed time, from acceptance (including queue time) until it
+finishes or is cancelled, never until somebody eventually collects it. This
+frozen duration survives collection and appears in `tasks list`. `tasks collect`
+returns it as elapsed metadata, preserving the original output, encoding, result
+metadata, error status, images and rich presentation. Legacy ordinary text results
+also retain the `Task duration: 1m30s` footer; raw text and declared JSON bodies
+are never changed by collection. Its heading uses the collected task's duration, not the time spent
+looking up an already finished result.
+
+`edit` presents every changed line as a unified-diff-style block, with at most
+three unchanged lines on either side and addition/removal totals. Lines are
+diffed within each replacement, so unchanged lines inside a large `old`/`new`
+pair are context rather than a removal and re-addition; runs of more than six
+unchanged lines are split into separate hunks. `write`
+presents short files as additions and bounds long files to the first twelve and
+last four lines with an explicit omitted count. Tool errors retain the ordinary
+literal error rendering.
+
+A presentation names the file it shows (`path`), so a frontend can pick a
+syntax highlighter by extension, and each line may carry its line number in the
+file: the old file's for a removal, the new file's otherwise. `write` knows its
+line numbers from `content`. `edit` reports where each edit's first match starts
+in its result text — `(1 replacement at line 42)`, `(2 replacements from 2
+edits, at lines 42, 7)` in edit order — which is useful to the model and is the
+only durable record of it, since presentation is rebuilt from request and
+response. The renderer numbers an edit only when that is unambiguous: no
+`replace_all` edit that changes the line count, and a result that carries the
+lines. Older results without them render unnumbered.
+
+The TUI draws these as a code block: a line-number gutter, a sign column, the
+text highlighted with tree-sitter for the file's language, and a tinted
+background across the whole row for removals and additions. Colours come from
+the configured Neovim-style colour scheme (see `config.md`, Syntax colours). Removals are
+highlighted as one document and context plus additions as another, so each line
+is parsed alongside its neighbours on its own side of the change. An unknown
+language keeps the tints and loses only the colours.
+
+### Shell commands
+
+**implemented.** Models explore through `bash`. Over bruh's recorded sessions
+(163 sessions, 56,300 bash calls) 44% of calls only print files, list
+directories and search them — `sed -n '120,350p' a.go && rg -n 'fn main' src` —
+and 70% begin by `cd`-ing into a directory, usually the one the session is
+already in. Drawn as command lines, the transcript says how the model typed
+rather than what it looked at, and the first forty columns of most headings are
+the session's own path. A `read`/`grep`/`glob` tool family would not fix that:
+the models we run were already offered `read` and made 990 calls to it against
+15,000 shell commands that print files, and the vendors of those models moved
+exploration into the shell themselves (Codex dropped its `read_file`,
+`list_dir` and `grep_files`; Claude Code's native builds replaced `Glob` and
+`Grep` with search programs run through `Bash`). So the shell stays the tool, and its presentation changes.
+
+`bruh-shell` parses the command with tree-sitter-bash and describes it as a
+`Shell`: the directory a leading `cd DIR &&` or `cd DIR;` moved into, the rest
+of the command as written, and — when that is all it does — what it read
+(`Read path lines`), listed (`List path pattern`), searched (`Search pattern
+paths glob`) and counted (`Count path`), in order, with paths relative to that
+`cd`. The grammar hangs a redirection written after a list's last command on the
+whole list (`cd x && make 2>&1 | tail` parses as `(cd x && make) 2>&1 | tail`),
+so the tree is flattened and each redirection moved back onto the command it
+follows before pipelines are formed.
+
+A command is described as exploration only when every program in every pipeline
+stage is known to read without writing — `cat`, `sed -n` with printing scripts,
+`head`, `tail` (not `-f`), `nl`, `awk` without `system()` or output redirection,
+`rg`, `grep`, `git grep`, `ls`, `find` without `-exec`/`-delete`, `fd` without
+`-x`, `tree`, `wc`, filters such as `sort` (not `-o`) and `uniq` (one operand)
+— every redirection goes to `/dev/null` or another descriptor, and every command
+substitution is itself exploration. An unknown program, an output redirection,
+a heredoc, a parse error or a program named by a relative path (`./cat`) and the
+command has no actions. The presentation hides the command line, so the rule is
+asymmetric on purpose: a missed exploration costs a line of noise, a write drawn
+as a read would hide what the agent did. Pipelines narrow what came before: a
+filter `grep` after a listing is the listing's pattern, after a single read it
+makes the read a search, and `head`/`sed -n` after a single whole-file read is
+its range (`nl -ba f | sed -n 30,60p` reads lines 30–60 of `f`). A `for` loop
+over literal values describes its body once per value.
+
+The bash renderer presents a command only when it has something to say — a
+leading `cd` or actions — with the number of lines printed and the exit status
+it failed with, read from the notes the tool itself appends. Describing a call
+takes about 75 µs, so replaying a long session's retained history is not
+noticeably slower.
+
+The TUI draws a single action as the heading (`❯ Read src/a.rs:120-350`,
+`❯ Search fn main in src · 14 lines`) and several as `❯ Explored` above one row
+per action, with the verb shown once for a run of the same verb. Neighbouring
+reads of one file merge their ranges and neighbouring searches for one pattern
+merge their places, which is how a `for` loop over directories reads. Line
+ranges take the scheme's `@number` colour and patterns its `@string` colour;
+paths longer than 72 columns lose their middle directories. Paths are shown
+relative to the session: a `cd` into the session's directory disappears, a `cd`
+below it prefixes the paths, and one elsewhere is folded into a single action's
+path or said once (`· in ~/other`) above several. A read whose range already
+says how many lines it printed shows no count. A search or listing that exits 1
+having printed nothing found nothing, which is an answer, not a failure: it
+reads `· no matches` with the ordinary glyph. Any other failure keeps `✘` and
+shows the last lines of the output, where the complaint is. A command that is
+not exploration keeps its literal line and output, without a `cd` into the
+session's directory, and with `· in DIR` when it ran elsewhere; the running
+spinner line drops that `cd` too. That literal command is syntax-coloured as bash
+and keeps its line breaks, as [markdown.md](markdown.md) specifies for tool rows.
+
+Status markers: **implemented** — the code does this and there is a test.
+**intended** — specified, not yet built.
+
+## Background completion
+
+### Choosing background mode
+
+Optional background execution defaults to foreground. The injected `background`
+field advises opting in only when another model step has useful independent work
+to do before the result is needed, or when a service must remain running. Duration
+alone is not a reason to opt in. Starting one or several finite calls and then
+immediately collecting them adds orchestration without freeing useful model work.
+Independent foreground calls in the same response already run concurrently;
+core still respects each tool's `Concurrency` declaration.
+
+The default system prompt reinforces foreground batching with a concrete example:
+run tests and lint as two foreground calls in one response, rather than background
+calls followed by collection. When background execution is appropriate, the
+system prompt requires `background: true` with the command itself kept in the
+foreground, rather than detachment with `&`, `nohup`, `disown`, or `setsid`, unless
+the user explicitly requests shell detachment. This applies to dev servers and
+jobs the user asks to start without waiting. The runtime tracks the job through
+its `future_id`; it runs until it ends or is cancelled, and `timeout_ms` is only
+for stopping it at a certain time. A concrete example starts `npm run dev` with
+`background: true`, then reads docs and checks readiness in later calls without
+blocking on collection of the running server.
+This is guidance, not enforcement: no runtime heuristic overrides `background: true`.
+
+[Agent scheduling](scheduling.md) separates operation ownership from foreground
+observation. `background: false` waits for the completed result. Queued human,
+agent or runtime input, task completions and control wakeups do not release that
+wait or change its result into a receipt. Only explicit `background: true` returns
+a prompt ID-based receipt for work that permits background execution. Queued
+input enters the next provider request after every call in the current response
+has one result committed in call order. This is not a requirement to background
+every slow call; execution deadlines, explicit interruption/cancellation and
+declared concurrency/batch ordering still apply.
+
+### Completion delivery
+
+**implemented.** An explicit background invocation is answered immediately after
+admission with a `future_id`. This is an opaque owner-qualified string
+(`<uuid>:<local-id>`), not a numeric table index. Every new task table receives a fresh UUID scope;
+clones of the same live table retain that scope. Receipts, task list entries and
+model completion notices name that same scoped handle. `tasks status`,
+`tasks collect` and `tasks cancel` accept it as a string and verify the scope
+before looking up work. `tasks status` inspects a task's state, readiness,
+collection state and elapsed time without consuming its result. For nested
+callers (`script`), `list`, `status`, non-ready `collect` (`now: true`), and
+`cancel` also carry structured JSON values via `Done::with_value` while keeping
+compact text for direct model responses.
+A handle copied into another task table, independently owned fork or restarted
+runtime fails explicitly, never collecting or cancelling a coincident local task.
+Replacing history on the same live agent does not replace its operation owner. Legacy bare numbers,
+whether JSON numbers or numeric strings, fail explicitly because their owner
+cannot be established; they do not alias current operations. This applies to
+direct calls and the script bridge alike. Internal task counters and display
+events may still use local numeric IDs under their owning table.
+
+That kickoff result says both ways back to the outcome: the model
+may block in `tasks collect` when it needs the answer now, or do nothing and be
+notified automatically when the work ends.
+
+A blocking `tasks collect` waits for the named task's final result; queued input
+never releases it with a pending receipt. It creates no new task. `now: true`
+remains an immediate inspection, including when the result is not ready. Waiting
+uses versioned state notifications, not polling. Result consumption stays atomic
+and suppresses the collected operation's redundant notification. Collecting a
+background task again returns the same result, prefixed with a line saying it
+was collected before: a model that retries a collect, typically after a failed
+result it took for a transient error, gets the answer it needs rather than a
+second error about collection itself. Only visible (background) tasks keep that
+copy; inline foreground work is forgotten once answered. Explicitly
+interrupting collection cancels the observer, not the background task it observes.
+
+Completion or failure queues a runtime-authored user message naming the scoped task handle,
+tool, and final state. It does not copy process output into that message; the
+model retrieves the bounded, typed result through `tasks collect`. If the model
+already collected the result when its marker reaches a boundary, no notification
+is delivered.
+
+Completion enters the core-owned agent inbox as a structured task marker. At
+the next delivery boundary, adjacent completion markers are combined into one
+user message without crossing intervening accepted messages. The boundary is after
+all tool calls from the current provider response have results and before the next
+provider request, so that request carries both the tool results and the
+notification. Explicit background receipts count as results; those operations
+need not all have finished. Foreground work and blocking collection must settle
+before that boundary opens. A response with no
+tool calls checks the inbox before becoming idle. The notification starts a model
+turn when idle, is a durable conversation item, and is written to the session like
+any other user turn. See [`input.md`](input.md).
+
+**implemented.** The TUI consumes task display events during active turns and
+compaction as well as while idle. A completion is shown when it arrives, not
+saved until the final answer. An unfinished streamed block is allowed to finish
+first so an asynchronous aside cannot split Markdown or a reasoning line.
+Display events are independent of model notifications: collecting a result
+suppresses a redundant notification to the model, not the task's visible
+completion.
+
+---
+
+## edit
+
+Replace exact text in a file.
+
+### Why this shape
+
+The model has just read the file. Asking it to reproduce a fragment of what it
+read and say what that fragment becomes is the cheapest correct instruction it
+can give: no line numbers to drift, no diff syntax to malform, no rewriting of
+untouched code.
+
+The cost is that reproduction must be exact, and the common failure is that it
+is not — an indentation guess, a smart quote, a CRLF. Everything below exists to
+make that failure either impossible or legible.
+
+### Steering the model towards it
+
+**implemented.** Measured over 804 recorded sessions, models made about as many
+file changes through `bash` (python `str.replace` scripts, `sed -i`, `perl -pi`,
+heredocs) as through `edit`. The scripts mostly re-implement `edit` — asserting
+a unique match before replacing — and do so to save round trips: half touch
+several files at once and many chain the build (`… && cargo test`). The model did
+not know that `edit` calls in one response, followed by a build, already run in
+order, and the prompt named only `bash`.
+
+So the default system prompt says to prefer `edit` (and `write` for new files
+or full rewrites) unless there is a good reason not to, and that several `edit`
+calls plus a build in one response run in order with the build seeing the
+result. `bash` stays allowed when it is clearly the better tool: a mechanical
+rename across many files, a generated change. A python, perl or node one-off
+that replaces text is named as `edit` done worse. Where the
+[`script` tool](scripting.md) is registered, the prompt prefers it over ad hoc
+python or node scripts through `bash` for chained or computed work. The
+`edit` description adds that several files are one call per file in one
+response.
+
+### Interface
+
+```json
+{
+  "path": "src/main.rs",
+  "edits": [
+    { "old": "fn a()", "new": "fn alpha()" },
+    { "old": "a();",   "new": "alpha();", "replace_all": false }
+  ]
+}
+```
+
+- `path` — absolute, or relative to the session working directory.
+- `edits` — one or more replacements. **implemented**.
+- The flat form stays accepted and folds into a one-element `edits` array. Some
+  models also send `edits` as a JSON *string* rather than an array; parse it
+  rather than spending a round trip on the error. **implemented**
+- `replace_all` is per edit, for renames where uniqueness is the wrong
+  requirement. Default false. **implemented**
+
+### Matching
+
+Layered. Each layer only runs if the one above found nothing.
+
+1. **Exact.** Byte-for-byte substring of the file. **implemented**
+2. **Normalized.** Retry with both sides put through the same normalization:
+   NFKC, trailing whitespace stripped per line, smart quotes → `'` and `"`,
+   the unicode dash family → `-`, non-breaking and typographic spaces → space.
+   These are the characters a model silently "corrects" while reproducing text.
+   **intended**
+
+Matching is substring, not line-anchored: `old` need not start at a line
+boundary, and a partial indent matches the tail of a deeper one. This surprises
+people; it is `str::replace` with a uniqueness check, and the test named
+`matching_is_substring_not_line_anchored` pins it.
+
+If layer 2 matched, say so in the result — `matched after normalizing unicode`.
+A fuzzy match that reports itself as exact is how a file quietly loses its
+typography.
+
+Only the **lines a match touches** may be written in normalized form. Untouched
+lines keep their original bytes. Otherwise one fuzzy match rewrites the
+punctuation of the whole file.
+
+### Rules
+
+- `old` must be **unique** unless `replace_all` is set. Two matches is an
+  error naming the count, not a guess. **implemented**
+- `old` must not be empty. `"".matches(s)` hits between every character, so an
+  empty `old` would splice `new` through the entire file. The model wanted
+  `write`. **implemented**
+- `old == new` is an error. **implemented**
+- A result identical to the original is an error, even when a match was found —
+  it means the edit did not do what the model thought. **intended**
+
+### Batching
+
+**implemented.** Every `old` is matched against the **original** file content,
+never against the result of an earlier edit in the same call. The model planned
+all the edits from one read; matching incrementally would require it to predict
+a file state it has never seen.
+
+Application order is therefore back to front — sorted by match offset,
+descending — so that a replacement which changes length cannot invalidate the
+offsets of edits not yet applied.
+
+Two edits whose matched spans overlap is an error naming both indices. The
+result would depend on application order and neither answer is what was meant.
+
+### Atomicity
+
+**implemented.** Validate every edit, then write once. All of them land or none do.
+
+A partially applied batch is worse than a rejected one: the file no longer
+compiles, and the model has to work out which of its own changes survived. Every
+validation and pre-write error path in this tool must leave the file
+byte-identical to what it was. The existing tests assert this for the
+single-edit case by comparing file contents after each refusal, and the batch
+tests do the same.
+
+For the final write itself, the local computer replaces single-link,
+caller-owned files atomically through a synced temporary file and rename that
+carries the target's group, mode and extended attributes (POSIX ACLs, security
+labels, `user.*`), leaving the target byte-identical on write errors. When
+atomic replacement cannot preserve identity or is refused — hard links, foreign
+owners, a group, mode or extended attribute the temporary file cannot take, a
+parent
+directory that denies temp-file creation (`EACCES`, `EPERM`, `EROFS`), or a
+refused rename (`EBUSY` such as a bind-mounted file, `EXDEV`, or directory
+permission/read-only refusals) — it falls back to an in-place overwrite
+(`set_len(0)`, write, fsync), so a mid-write I/O error (`ENOSPC`, `EIO`, quota)
+on those fallback paths can leave the file truncated or partial. (For the guest
+computer's buffered stream rewrite and unwritable-directory exception, see
+[compute](compute.md#protocol-and-transport).)
+
+### Encoding
+
+**intended.** Read → strip BOM, normalize CRLF to LF. Write → restore the
+original line ending and BOM.
+
+Without this, a model's LF `old` never matches a CRLF file for any fragment
+spanning a newline, and the tool reports "not found" on text the model can
+plainly see. Line ending is detected from the file, not the platform.
+
+### Errors
+
+Tool failure is data. Every message says what was wrong and what would fix it:
+
+- not found → name the file and that the match must be exact including
+  whitespace; where a near match exists, show it so the model can see the
+  difference it got wrong (**intended**)
+- ambiguous → the occurrence count, and that more context or `replace_all`
+  resolves it
+- batch failures → which index, `edits[2]`, not "an edit"
+
+### Rejected: hash-addressed lines
+
+Prefixing every line with a content hash on read, and editing by hash range,
+removes reproduction entirely. Measured gains concentrate in weak models
+(GPT-5.2 Codex: +4.6 points; Grok Code Fast: tenfold, from a base where the
+patch format was collapsing), and the read-side token cost — four characters on
+every line of every read — is not measured by anyone advertising it.
+
+We run frontier models, where the gain is smallest and the format is furthest
+from training data. Revisit if our own measured edit failure rate justifies it.
+Sessions record every tool result with `is_error`, so that number is available
+without guessing.
+
+---
+
+## read
+
+**implemented.** Text files return the exact UTF-8 substring, with no line-number prefixes or
+truncation prose in the content. BOM, CRLF, terminal newline and its absence are
+preserved. Optional `offset` (1-based, clamped up from 0) and `limit` select lines
+by their original byte spans. A terminal LF ends a line, not an extra empty one.
+Zero limit, empty files and offsets past EOF return empty content distinguished
+by explicit read metadata, not substitute prose.
+
+Returned text is capped at `tools.read_max_bytes` (default 150,000) bytes on a
+UTF-8 boundary, without splitting a CRLF pair. The cap is process-wide managed
+configuration, taken up at the next model-step snapshot; a read already running
+keeps the cap it loaded, and a zero value is rejected with the last accepted cap
+kept. Read metadata records the resolved path, total file bytes/lines,
+starting line, half-open returned byte range, the selected range's end before the
+cap, and whether the result was truncated. This metadata survives settlement,
+nested calls, task collection and journal replay. An incomplete read must never
+be presented as complete; byte/large-line continuation remains a separate future
+capability.
+
+The authoritative result body is stored once with an explicit encoding kind:
+ordinary text, declared JSON, or raw text. Display formatting is frontend-owned.
+Model request projection may encode result metadata separately from raw content;
+that projection never rewrites the durable body or the value scripting consumes.
+
+PNG, JPEG, WebP, and GIF files are detected by their magic bytes, not their
+extension. `read` returns a short textual description and attaches the image as
+one `Done.images` entry, allowing the provider adapter to place the image in the
+next multimodal model request. `offset` and `limit` have no effect on an image.
+
+Image files up to 20 MB are attached as they are; anything larger is refused,
+since that bound is on decoding work. What reaches each provider is fitted to it
+by the agent, as for every tool ([images](#images)). The file on disk is never
+changed.
+
+`read` presents itself like an exploring shell command, as one `Read path:range`
+heading with the number of lines returned. Frontends may draw line-number gutters
+from the range metadata, never by rewriting the canonical text. An image read
+keeps its one-line description.
+
+## write
+
+**implemented.** Writes a whole file, creating parent directories, overwriting
+completely. Reports byte length.
+
+On the local computer, new files are created directly (and removed if writing
+fails). Existing single-link files owned by the current user are
+replaced atomically through symlinks via a synced temporary file and rename that
+carries the target's group, mode and extended attributes (POSIX ACLs, security
+labels, `user.*`). When the resolved file has additional hard links, is owned by
+another user, has a group, mode or extended attribute the temporary file cannot
+take, sits in a directory that refuses temporary files (`EACCES`, `EPERM`,
+`EROFS`), or refuses rename onto the target (such as a bind-mounted file failing
+with `EBUSY`, `EXDEV`, or directory permission/read-only refusals), the local computer falls back to a non-atomic in-place
+overwrite (`set_len(0)`, write, fsync), which can leave a partial file on a
+mid-write error. See
+[compute](compute.md#protocol-and-transport) for the guest computer's write
+semantics.
+
+`write` is the right tool for a new file or a full rewrite; `edit` is the right
+tool for a change to an existing one. A model reaching for `write` to make a
+small edit is destroying the parts of the file it did not think to reproduce.
+
+## bash
+
+**implemented.** Runs a command with `bash -lc` in the session working
+directory, returns stdout and stderr combined. On the first ordinary bash call,
+the CLI asks the user's shell (named by `SHELL`) for its interactive login
+`PATH`, falling back to the inherited `PATH` if that fails. Every bash-tool clone
+shares that one answer. The lookup is lazy so shell startup files do not delay a
+session that never needs bash, while commands still receive Fish-, Zsh-, or
+other user-shell-specific paths. Bash restores that value after its own login
+files run; tool commands still run in bash. Elevated commands retain the root
+login shell's `PATH` rather than trusting user-writable directories as root.
+
+- stdin is `/dev/null`. Inherited stdin means a command that reads it hangs the
+  agent forever.
+- Without `timeout_ms`, nothing stops a command but its end, a cancellation or
+  its owner's shutdown: no clock the model did not set kills it. A direct call
+  waits 120 s for it. One still running then becomes a background task, as if
+  it had been started with `background: true`, and the call returns that task's
+  receipt, saying it was moved and how to collect it. Long builds, installs,
+  test suites, slow queries and servers are ordinary; killing them at an
+  arbitrary deadline only makes the model start them again, and kills the
+  services it meant to leave running. A call nested in `script` cannot use a
+  receipt where it expected output, so it is never moved; the script itself
+  moves to the background instead ([scripting](scripting.md)).
+- A command is done when its shell exits. If something it started (a server, a
+  daemon, a `&` job) still holds stdout or stderr, the call waits 2 s more for
+  output, then returns what it has with a line saying the rest is not shown
+  and that process was left running. The pipe is still read, into nothing, so
+  its writes do not fail. A finished command's process group is released, not
+  killed: what it started on purpose outlives the call.
+- With `timeout_ms`, that is the command's deadline and nothing moves to the
+  background. A command past its deadline is an error, not a hang: its process
+  group is killed, and the error carries the output captured until then,
+  ending `(timed out after Nms and was stopped)` where a non-zero exit ends
+  with its code. How far a command got is what the next attempt needs. If
+  something that left the group still holds the output pipes open, it is let go
+  after the same 2 s drain, and the error says it was left running.
+- Non-zero exit is an error carrying the code, with the output.
+- Empty output is reported as `(no output)`, never as an empty string.
+- Capped at 60 KB for the model. Output beyond 60 KB streams directly to a new
+  owner-only file on the controller, up to a 64 MiB combined stdout+stderr
+  ceiling. Within that ceiling, the whole output is saved and the truncation
+  marker gives its path and says it is on the controller, since a routed `bash`
+  may have run elsewhere. If combined output exceeds 64 MiB, the command's
+  process group is killed immediately, the captured prefix is saved to that
+  file, and the call returns an error reporting the limit and path. The same
+  spill helper caps oversized MCP results.
+- When the host has a usable native elevation backend, the schema also advertises
+  optional `sudo: true`. It runs the entire command through that backend and is
+  foreground-only. Authentication belongs to sudo/polkit; bruh never handles a
+  credential. Hosts without a verified backend do not advertise the field, and
+  the tool rejects it if it nevertheless arrives.
+- `BRUH_SESSION` is the absolute path of the journal of the agent whose call
+  started the command: the root's journal for the root, its own journal for an
+  agent the root created ([agents](agents.md#persistence)). That holds however
+  the command runs: in the foreground, with `background: true`, or as a call
+  nested in a coordinator such as `script`. An agent without a journal
+  (`--no-session`) runs commands with `BRUH_SESSION` removed, so a value
+  inherited from an enclosing bruh never names someone else's journal. An
+  elevated command gets the same value, set by its shell, since elevation
+  backends such as pkexec reset the environment. A command routed to another
+  computer does not get it: the path names a file on the controller.
+
+Local commands also receive the invocation's `BRUH_SCRATCH` when its session
+has a scratchpad; unavailable scratch removes an inherited value. Controller
+scratch paths are not exported to remote commands. Local Bash overflow uses the
+scratchpad's `outputs/` when available, falling back to temporary spill storage
+otherwise; see [session scratchpad](scratchpad.md).
+
+Search is `bash` running ripgrep. There is no separate grep tool and there does
+not need to be: what a command read and searched is drawn from the command
+itself ([Shell commands](#shell-commands)).
+
+The command leads its own process group, owned by a `process::Group` taken
+before `child.wait()` and the stdout/stderr pipe capture tasks run: a timeout,
+exceeding the 64 MiB output ceiling, a cancellation or its agent's shutdown
+reaches everything it started. See [lifecycle](lifecycle.md).

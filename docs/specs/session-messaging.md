@@ -1,0 +1,149 @@
+# Session messaging
+
+A live session has one owner and one journal writer. Other sessions and CLI clients can send it messages without attaching a terminal, resuming its journal or constructing another agent. The owner delivers messages through the ordinary core inbox and safe model-step boundaries. Core never knows about sockets, CLI output or filesystem discovery.
+
+This extends [agent messaging](agents.md), [input](input.md) and [agent scheduling](scheduling.md). It does not replace the agent tree with a remote RPC call stack.
+
+## Notes and explicit requests
+
+`agents.send` still chooses requests for descendants and notes for everyone else. Sessions have no implicit parent/descendant relationship. A cross-session send therefore defaults to a note; asking for an answer is explicit.
+
+- A note is agent-origin input and asks for no reply.
+- An explicit request is agent-origin input with a typed request identity. Its successful answer is the final assistant message of the turn that actually consumes it, not commentary, a previous turn's final, or the session becoming idle.
+- A request consumed during a running turn joins that turn. Multiple requests can receive the same final answer, each under its own identity. A joining request retains partial output already committed in that turn, including a turn started by human input or a note before any request was accepted. Partial-output state resets at the turn's terminal outcome, interruption or conversation replacement, never merely because a request joins.
+- As with in-session agent requests, a failed or stopped turn settles every request the recipient holds, including unread requests, and withdraws unread requests from its inbox. This reports the turn's failure or stop, not successful execution or model delivery of unread input. Queued notes and human input remain queued.
+- Replies are results, never new requests; they do not cause automatic reply loops. Session messaging does not implicitly establish an agent-tree relationship or change `agents.ask`'s descendant restriction.
+- Empty final output remains empty/no-reply according to the request outcome; commentary is never promoted to a final answer. Core uses the provider's neutral final-message classification, not provider-specific opaque fields.
+- Detaching a journal writer settles and withdraws queued session messages under the outgoing identity before clearing its path. Reattaching or directly replacing a writer establishes a fresh recipient generation; outgoing messages cannot carry over. A failed interruption repair reports failure with a model-safe diagnostic and any committed partial output, never a clean stopped outcome.
+
+External input does not impersonate the user. It must not increment human-turn accounting, invoke colon/plugin commands, bypass a human pause or acquire human-only tool authority. The source is fixed by the application grant, not a sender name supplied by the model. CLI messages have explicit external provenance.
+
+## Interfaces
+
+The CLI is a noninteractive client of the same delivery service used by native script operations:
+
+```text
+bruh session list [--json]
+bruh session send <id-or-exact-name> <message> [--request | --wait] [--json]
+bruh session wait <request-id> [--json]
+```
+
+A send normally queues a note and exits with a receipt. `--request` queues a request without waiting. `--wait` implies a request and waits only for its correlated result. A separate wait reconnects to that receipt without resending the message. Waiting may have a client-side deadline; timeout, cancellation, terminal closure or dropping the waiter never stops accepted recipient work. Remote stopping is not a side effect of messaging.
+
+Both `bruh session wait` and `bruh session send --wait` may print one `waiting <request-id>` status line on stderr while confirming authority and durable storage, including when a terminal result is already locally visible. A standalone `session wait` prints no new queued receipt. `session send --wait` first prints its initial `queued <receipt JSON>` on stderr for reconnection, including with `--json`; JSON stdout contains only the correlated outcome. Request sends also print `request_id <request-id>` on stderr before admission, so uncertain admission can be looked up without resending.
+
+Targets must resolve uniquely. Ambiguous names, absent owners and stale incarnations are errors; the client must not guess the first match, start an offline journal, silently select another session, or resume a journal already leased by another writer.
+
+The script capability is an explicit messaging grant, separate from the read-only session catalog grant:
+
+```ts
+const page = await sessions.search({ project: "/my/project" });
+const target = page.sessions.find((session) => session.name === "Teams review");
+if (!target) throw new Error("Target session not found");
+
+const note = await sessions.send({ id: target.id, message: "FYI: queue lint failed." });
+const request = await sessions.send({
+  id: target.id,
+  message: "Check the two lint violations and report back.",
+  request: true,
+});
+const answer = await sessions.wait({ requestId: request.requestId });
+
+// Send an explicit request and await the same correlated result.
+const reply = await sessions.ask({ id: target.id, message: "What remains blocked?" });
+```
+
+Native targets use authorized opaque catalog handles, not arbitrary paths supplied by the model. A catalog read grant does not imply message authority. Waiting is limited to receipts authorized for the issuing source; a guessed receipt ID grants no access. External CLI sends validate local input and resolve a live recipient before persisting a random per-receipt bearer in the owner-only `.messaging/external/` credential store before admission. Definitive local refusals, including offline discovery, create no credential or ledger lock. Once the send RPC starts, its credential is retained even if the acknowledgement fails, because admission may be uncertain. `bruh session wait <request-id>` loads that credential for reconnecting waits; the bearer is never printed or included in receipts. Native requests have no external credential and cannot be read through the generic CLI/external wait path, even after the native source is revoked. Missing or mismatched credentials are refused before outcome recovery or owner-loss synthesis. External messages retain explicit non-human provenance; a receipt bearer is not human input authority. Model-facing receipts/results do not expose host journal paths or private diagnostics. Native methods are async typed operations generated from their declared schemas, not shell commands or handwritten RPC requests inside a script.
+
+Awaiting a remote request follows ordinary foreground tool semantics: the caller's current model step waits for the correlated result, even when notes, requests, human input or other runtime feedback are queued. Use an explicitly backgrounded script when the caller must remain free for independent work or clarification. The recipient runs independently and accepts input at its own safe boundaries. Only explicit background execution returns a task receipt; queued input never releases the caller's foreground wait. A send never waits for an answer unless the caller explicitly asks or waits.
+
+## Shared core boundary
+
+The core exposes typed message kind, source/recipient identity, envelope, receipt, acceptance and terminal outcome, plus a scoped `SessionMessenger` interface. Its recipient handle is bound to the actual inbox owner and generation. Its sender handle validates the issuing inbox incarnation on every call.
+
+Admission checks the generation and enqueues through the existing inbox in one critical section. It associates the input ID with the typed message envelope and observer; displayed text is not the correlation database. The core emits acceptance only after the input commit succeeds and serializes its publication before terminal outcome publication. Each main provider response's journal commit and transfer into current-turn partial/final reply state are serialized with terminal settlement, so revocation cannot publish between those operations. A failed response commit does not publish its proposed text as committed output. Accepted request identities survive compaction independently of display/history scans. Successful replies settle only on the consuming turn's terminal outcome; failure and stop also settle held unread requests under the rule above. A detached waiter is not the owner of the turn.
+
+Terminal outcomes distinguish completed, stopped, failed, discarded and interrupted work. Generation replacement, quit, deletion and failed admission cannot leave indefinitely pending requests or deliver old answers into a replacement conversation. Notes have delivery acceptance but no automatic answer. Failures use the existing model-safe diagnostic boundary.
+
+## Initial supported ownership
+
+This implementation grants native send/wait authority to session roots, not
+subagents. Targets are live roots with saved/deferred journals inside the configured
+session directory. Persistent plain/interactive CLI roots, their independent root
+forks and daemon/web roots register owners; in-process root resume republishes the
+new identity. Finite one-shot prompt invocations, `--no-session` and journals outside that
+directory are not advertised as online. Unsupported owners are refused, not
+silently treated as another root. Conversations or sessions whose journal
+identity is unsupported for messaging (for example, resumed stems that are not
+valid messaging identifiers) still open without session messaging: no owner is
+registered and no native messaging grant is installed. Child hosts do not inherit a root's sender
+identity or gain messaging merely because they can read the catalog.
+
+Web/daemon options resolve a relative session directory once at construction,
+against the process working directory, not the session's configured cwd. Journals,
+catalogs and messaging use that same absolute path; the directory need not exist
+yet. Session identities on disk and on the wire require UTF-8 journal paths.
+Web/daemon options reject a non-UTF-8 directory, or one whose nearest existing
+ancestor resolves through a symlink to a non-UTF-8 path, before creating journals or opening
+conversations. Standalone roots with non-UTF-8 journal identities are unsupported
+by messaging and are not advertised; lossy path spellings never establish scope.
+
+Scope and absolute-target checks resolve the journal's parent directory against
+the canonical configured sessions directory, including before a deferred journal
+exists. Symlinked home/session-directory aliases are supported; journal-file
+symlinks and paths resolving outside that directory are refused. Routing
+normalization never rewrites the inbox identity, source capability, or receipt:
+those retain the exact captured owner, generation and session path for fencing.
+
+A root owner holds one explicit messaging scope across supported in-process
+session switches. Fresh invocation snapshots capture the current sender under
+that still-live scope; already captured invocations retain their exact sender
+generation. Scope revocation or owner drop removes messaging from subsequent
+snapshots and prevents new authorizations through its bearer capabilities on the source endpoint too.
+Unsupported generations have no grant. A supported scope may await endpoint
+publication before admission, but never refresh or replay an in-flight message.
+
+## Delivery transport, persistence and ownership
+
+The application adapter owns owner discovery, Unix transport and durable receipt/outcome storage. It reuses the existing daemon socket/service machinery with explicit session-message operations, not the web `Send` operation whose semantics are human input and browser activity. Core and script do not depend on the web frontend.
+
+Standalone terminal owners register a small messaging-only endpoint over their existing inbox. Daemon-owned conversations register the same recipient capability. Registration follows the real session identity across in-process resume/fork lifecycle; old handles are fenced and a replacement identity becomes discoverable. Transient replacement-registration failures are retried with bounded backoff until registration succeeds or ownership ends; retries revalidate the current identity and never revive revoked or unsupported generations. Initial messaging setup or first-registration failures are not retried; the host logs or notifies that session messaging is unavailable and opens the session or conversation without messaging. Registration cannot create another journal writer. Fork frontends must use the same lifecycle hooks or explicitly report unsupported messaging rather than advertise a dead endpoint.
+
+Durable discovery, grants and ledger files live under the authorized session directory's `.messaging/` directory. Ephemeral owner sockets instead use `/tmp/bruh-session-messaging-<effective-uid>/<random-uuid>.sock`, so a long home or session directory cannot exceed the Unix socket address limit. The shared per-UID socket directory is checked/restricted to `0700`, rejects symlinks and foreign ownership, and may remain empty after owners exit; each owner removes its own random socket on shutdown, and on registration sweeps only other same-UID `.sock` files in that directory older than 5 seconds that return `ConnectionRefused` on a nonblocking connect probe. Sockets are `0600` and retain the existing peer-UID checks on both ends.
+
+Endpoints and discovery/ledger files are owner-only. Preserve the existing Unix peer-UID authorization. Session-origin provenance must be validated by an owner-bound capability; arbitrary RPC fields are not proof that a caller represents another session. Do not expose these control operations on unauthenticated HTTP or broaden the browser's filesystem/catalog authority as a side effect.
+
+Native sends first obtain a one-message authorization from the issuing source endpoint. The authorization binds the request ID, exact recipient incarnation, kind and complete body to the frozen source. Its synchronous construction is serialized with scope revocation and the sender's generation replacement; no filesystem operation or await occurs under those guards. Revocation that wins prevents authorization. Authorization that wins permits only that immutable in-flight message to finish delivery after source teardown; it does not grant continuing reply-read authority or guarantee enqueue. A failed or lost authorization response is not retried or refreshed. The recipient verifies the complete returned binding and uses that exact authorized envelope, never a newly resolved source or caller-reconstructed body. This works across separate source and recipient processes without holding a distributed lease during delivery.
+
+The adapter durably records admission intent/envelope and recipient identity before enqueue, then durably records the queued receipt before returning success. Request IDs are client-generated for uncertain-result lookup and idempotency. A repeated ID with identical immutable contents returns the existing receipt/outcome; a repeated ID with different contents is refused. Persist terminal outcomes before waking successful waiters. Synchronous core observers report facts to this persistence boundary; a storage error must not be disguised as successful durable completion.
+
+A renamed, readable record is not proof that its directory sync succeeded. While the matching recipient owner is live, waits consult that owner's storage status rather than returning a locally visible outcome. An explicit duplicate send may contact that owner to validate the existing receipt; it never enqueues the message again. Ledger reads, observer writes and storage-error publication are serialized per request, including owner-close recovery and duplicate receipt returns. A storage failure remains sticky for that owner; later observer writes cannot conceal a failed acceptance or outcome write. Record that failure in the ledger where storage permits, without claiming that failed storage can always preserve its own error marker. A marked record cannot yield a successful receipt or reply.
+
+When no matching live owner remains, recovery synchronizes the surviving ledger file and its parent directory under the same per-request lock before preserving a visible terminal result. A failed recovery barrier returns uncertainty, not a successful reply. If a storage failure prevented its marker from surviving owner loss, a successful recovery barrier establishes durability now; it does not assert that the earlier write succeeded. Recovery never replays the message.
+
+Messaging records have the same 8 MiB serialized JSON limit on read and write; an oversized write is refused before replacing an existing readable record. Before enqueue, the adapter reserves space for acceptance and outcome metadata using the actual identities and receipts, maximum-width counters, and worst-case JSON escaping. Transport input is limited to 1 MiB. Persisted outcome text is limited to 256 KiB including an explicit `[session reply truncated to 256 KiB]` marker when shortened, cutting only at a UTF-8 boundary. This bounds the durable reply, not the recipient's full journal or terminal status; active and reconnecting waiters read the same durable outcome. A maximum escaped input uses at most 6 MiB, the bounded outcome at most 1.5 MiB, with the remaining space checked against the actual metadata before admission.
+
+Native script operations apply tighter interface limits: `sessions.send` and `sessions.ask` accept at most 65,536 Unicode characters in `message`. `sessions.ask` and `sessions.wait` return at most 8 KiB of UTF-8 reply text, cutting at a character boundary without appending a marker and setting `truncated: true` when shortened. This extra truncation keeps the script JSON response within its 64 KiB bound; it does not change the stored outcome. CLI waits can read the full durable reply.
+
+Source lookup, one-message authorization and recipient admission RPCs each have a 30-second deadline covering connection establishment and the complete response. A connectable but stalled owner cannot suspend a send indefinitely. Timeout reports failure or uncertainty under the existing request ID, without retrying, refreshing source authority or canceling recipient work. Once recipient admission has started, its external credential remains available for reconnecting even if the deadline expires. These deadlines do not limit the correlated reply wait itself.
+
+A crash between durable admission and enqueue/commit can be uncertain. Do not promise exactly-once execution across that gap or replay the envelope automatically. Owner loss converts unresolved receipts into an explicit interrupted/uncertain outcome while preserving any known durable final result. Reconnecting waiters can read the result after the original connection or owner is gone. Recovery never requires opening the recipient journal for writing behind its live owner.
+
+Directory entries are routing hints, not liveness proof. Validate the owner/incarnation on connection and before effects; stale entries and delayed callbacks cannot mutate a new owner or silently route to a different session. Cleanup and fencing must not delete a live or concurrently binding incarnation's socket, registration, or receipt state. Waiting uses notifications/bounded reads, not a model-driven polling loop.
+
+Already-running older standalone binaries do not acquire an endpoint when a new binary is installed. They remain unsupported until explicitly restarted/resumed through the new owner implementation. Installation must not forcibly stop them or manufacture a second writer.
+
+## Verification
+
+Offline scripted-provider, core and local Unix-socket tests cover:
+
+- note/request distinction, non-human provenance and no command execution;
+- idle wakeup, mid-turn delivery, no reply from unrelated turns, final-only answer correlation, multiple requests and no reply loops;
+- stop/failure/unread discard, compaction, session generation replacement and source revocation;
+- waiter drop/timeout without recipient cancellation, foreground queueing through completion, and explicit-background input responsiveness;
+- durable queue receipts, identical-ID replay, conflicting-ID rejection, lost acknowledgment, owner loss and reconnecting waits without re-enqueue;
+- source/receipt authority, stale discovery, socket permissions/peer UID, ambiguous/offline/self targets and no second writer;
+- standalone, daemon and session-switch/fork registration lifetimes;
+- CLI noninteractive/JSON output and native script schemas/grants without raw path or private-error leakage.
+
+Tests use recorded/scripted providers and local control sockets, not real inference or external network services. Existing agent request/note semantics and journal lease tests remain unchanged unless a deliberate documented correction is needed.

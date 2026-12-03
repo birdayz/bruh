@@ -1,0 +1,42 @@
+true
+domain "example.com" "example.com" "example.com"
+domain "EXAMPLE.com" "example.com" "example.com"
+domain "ü.example" "xn--tda.example" "ü.example"
+domain "xn--tda.example" "xn--tda.example" "ü.example"
+domain "xn--nxasmq6b.com" "xn--nxasmq6b.com" "βόλοσ.com"
+domain "faß.de" "xn--fa-hia.de" "faß.de"
+domain "a b" "" ""
+domain "" "" ""
+domain "1.2.3.4" "1.2.3.4" "1.2.3.4"
+domain "[::1]" "[::1]" "[::1]"
+domain "XN--nxasmq6b.com" "xn--nxasmq6b.com" "βόλοσ.com"
+domain "a..b" "a..b" "a..b"
+domain "a.xn--tda" "a.xn--tda" "a.ü"
+domain "0x7f.1" "127.0.0.1" "127.0.0.1"
+domain "ドメイン.テスト" "xn--eckwd4c7c.xn--zckzah" "ドメイン.テスト"
+domain "a:1" "" ""
+format https://a:b@xn--nxasmq6b.com:8080/p?q=1#h
+format https://a:b@βόλοσ.com:8080/p?q=1#h
+format https://xn--nxasmq6b.com:8080/p
+format http://[::1]/x
+format file:///x
+format mailto:x#z
+http://a.com/x?a=1
+{"protocol":"https:","hostname":"::1","hash":"","search":"?y","pathname":"/x","path":"/x?y","href":"https://u:p@[::1]:8443/x?y","port":8443,"auth":"u:p"}
+pathToFileURL "/tmp/a b/c#d?e%f" file:///tmp/a%20b/c%23d%3Fe%25f
+pathToFileURL "/x/ü/\\/[]^|~" file:///x/%C3%BC/%5C/%5B%5D%5E%7C%7E
+pathToFileURL "/" file:///
+pathToFileURL "/a/\t\n\r\"" file:///a/%09%0A%0D%22
+pathToFileURL "rel/path" file://<cwd>/rel/path
+pathToFileURL "./x/../y/" file://<cwd>/y/
+windows drive "file:///C:/a/b%20c"
+windows unc "file://server/share/x%20y"
+bad unc host throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"\\share\\x","base":"bad host","keys":["code","input","base"]}
+fileURLToPath file:///tmp/a%20b/c "/tmp/a b/c"
+fileURLToPath file:///x/%C3%BC "/x/ü"
+fileURLToPath file:///y "/y"
+fileURLToPath file://localhost/z "/z"
+fileURLToPath http throws {"name":"TypeError","message":"The URL must be of scheme file","code":"ERR_INVALID_URL_SCHEME","keys":["code"]}
+fileURLToPath slash throws {"name":"TypeError","message":"File URL path must not include encoded / characters","code":"ERR_INVALID_FILE_URL_PATH","input":"file:///a%2Fb","keys":["code","input"]}
+fileURLToPath host throws {"name":"TypeError","message":"File URL host must be \"localhost\" or empty on linux","code":"ERR_INVALID_FILE_URL_HOST","keys":["code"]}
+[exit 0]

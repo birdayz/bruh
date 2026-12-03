@@ -1,0 +1,102 @@
+{
+  "@ai-sdk/provider-utils@4.0.51": [
+    {
+      "file": "ai-sdk-provider-utils-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/vercel/ai/6fabd709198fa0f98f4d2262bd099b52ca6a0bc6/LICENSE"
+    },
+    {
+      "file": "APACHE-2.0.txt",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+    },
+    {
+      "file": "ai-sdk-provider-utils-zod3-to-json-schema-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/vercel/ai/6fabd709198fa0f98f4d2262bd099b52ca6a0bc6/packages/provider-utils/src/to-json-schema/zod3-to-json-schema/LICENSE"
+    }
+  ],
+  "@bufbuild/protobuf@2.16.0": [
+    {
+      "file": "bufbuild-protobuf-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/bufbuild/protobuf-es/b3b232f7f466eda27c66e8f63c82f930578b6cc6/LICENSE"
+    },
+    {
+      "file": "protobuf-GOOGLE-BSD.txt",
+      "url": "https://raw.githubusercontent.com/protocolbuffers/protobuf/8a71927d74a4ce34efe2d8769fda198f52d20d12/LICENSE"
+    },
+    {
+      "file": "protobuf-javascript-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/protocolbuffers/protobuf-javascript/a428c58273abad07c66071d9753bc4d1289de426/LICENSE"
+    }
+  ],
+  "@connectrpc/connect@2.2.0": [
+    {
+      "file": "connect-es-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/connectrpc/connect-es/378bb8fde1209afc3ab6a9b0aa97c00d0db58c24/LICENSE"
+    }
+  ],
+  "@connectrpc/connect-web@2.2.0": [
+    {
+      "file": "connect-es-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/connectrpc/connect-es/378bb8fde1209afc3ab6a9b0aa97c00d0db58c24/LICENSE"
+    }
+  ],
+  "fastdom@1.0.12": [
+    {
+      "file": "fastdom-LICENSE.txt",
+      "url": "https://registry.npmjs.org/fastdom/-/fastdom-1.0.12.tgz"
+    }
+  ],
+  "strictdom@1.0.1": [
+    {
+      "file": "strictdom-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/wilsonpage/strictdom/a3bbf19013ecc9c9d165dd4ed89e94757161443e/README.md"
+    }
+  ],
+  "react-remove-scroll-bar@2.3.8": [
+    {
+      "file": "react-remove-scroll-bar-PROVENANCE.txt",
+      "url": "https://registry.npmjs.org/react-remove-scroll-bar/2.3.8"
+    },
+    {
+      "file": "react-remove-scroll-bar-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/theKashey/react-remove-scroll-bar/7301c160fda44cb8cf2b9fdfde61efad35736196/LICENSE"
+    }
+  ],
+  "rehype-katex@7.0.1": [
+    {
+      "file": "remark-math-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/remarkjs/remark-math/88a9497e1ede93b958237c85edbf5651faeca7af/license"
+    }
+  ],
+  "remark-math@6.0.0": [
+    {
+      "file": "remark-math-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/remarkjs/remark-math/d5d0660b150810a535bbb07eac6cc96a4510aa24/license"
+    }
+  ],
+  "shadcn@4.21.0": [
+    {
+      "file": "shadcn-ui-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/shadcn-ui/ui/7c9eaba1c0a6404c990c144a654792e3313c650d/LICENSE.md"
+    }
+  ],
+  "vendored:shadcn/ui@4.21.0": [
+    {
+      "file": "shadcn-ui-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/shadcn-ui/ui/7c9eaba1c0a6404c990c144a654792e3313c650d/LICENSE.md"
+    }
+  ],
+  "vendored:Node-WPT-legacy-W3C": [
+    {
+      "file": "Node-WPT-legacy-W3C-PROVENANCE.txt",
+      "url": "https://www.w3.org/Consortium/Legal/2008/04-testsuite-copyright.html"
+    },
+    {
+      "file": "W3C-TEST-SUITE-LICENSE-2008.txt",
+      "url": "https://www.w3.org/copyright/test-suite-license-2008/"
+    },
+    {
+      "file": "W3C-BSD-LICENSE-2008.txt",
+      "url": "https://www.w3.org/copyright/3-clause-bsd-license-2008/"
+    }
+  ]
+}

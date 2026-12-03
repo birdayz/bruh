@@ -1,0 +1,14 @@
+"a" InvalidCharacterError The string to be decoded is not correctly encoded.
+"ab=" InvalidCharacterError Invalid character
+"abcde==" InvalidCharacterError The string to be decoded is not correctly encoded.
+"abcde=" InvalidCharacterError The string to be decoded is not correctly encoded.
+"a===" InvalidCharacterError Invalid character
+"abcd=" InvalidCharacterError Invalid character
+"=" InvalidCharacterError Invalid character
+"Ā" InvalidCharacterError Invalid character
+"ÿ" InvalidCharacterError Invalid character
+"ab!" InvalidCharacterError Invalid character
+"ab\u000b" InvalidCharacterError Invalid character
+InvalidCharacterError Invalid character
+ERR_MISSING_ARGS
+[exit 0]

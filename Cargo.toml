@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = ["crates/compute", "crates/compute-docker", "crates/compute-substrate", "crates/compute-sandbox", "crates/compute-gce", "crates/sandbox-api", "crates/sandbox-guestd", "crates/sandbox-hostd", "crates/sandbox-cli", "crates/goal", "crates/web", "crates/core", "crates/computers", "crates/skills", "crates/session-store", "crates/config", "crates/mcp", "crates/anthropic", "crates/kimi-code", "crates/google-ai", "crates/chat-completions", "crates/openai-compat", "crates/browser", "crates/desktop", "crates/md", "crates/shell", "crates/agents", "crates/script", "crates/secrets", "crates/speech", "crates/review", "crates/review-harness", "crates/tui", "crates/cli"]
+# A patched dependency, not a member (see third_party/rquickjs-sys/PATCHES.md).
+exclude = ["third_party/rquickjs-sys"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+bruh-compute = { path = "crates/compute" }
+bruh-compute-docker = { path = "crates/compute-docker" }
+bruh-compute-substrate = { path = "crates/compute-substrate" }
+bruh-compute-sandbox = { path = "crates/compute-sandbox" }
+bruh-compute-gce = { path = "crates/compute-gce" }
+bruh-sandbox-api = { path = "crates/sandbox-api" }
+bruh-sandbox-cli = { path = "crates/sandbox-cli" }
+bruh-sandbox-guestd = { path = "crates/sandbox-guestd" }
+bruh-goal = { path = "crates/goal" }
+bruh-web = { path = "crates/web" }
+bruh-core = { path = "crates/core" }
+bruh-computers = { path = "crates/computers" }
+bruh-skills = { path = "crates/skills" }
+bruh-session-store = { path = "crates/session-store" }
+bruh-config = { path = "crates/config" }
+bruh-mcp = { path = "crates/mcp" }
+bruh-anthropic = { path = "crates/anthropic" }
+bruh-kimi-code = { path = "crates/kimi-code" }
+bruh-google-ai = { path = "crates/google-ai" }
+bruh-chat-completions = { path = "crates/chat-completions" }
+bruh-openai-compat = { path = "crates/openai-compat" }
+bruh-browser = { path = "crates/browser" }
+bruh-desktop = { path = "crates/desktop" }
+bruh-md = { path = "crates/md" }
+bruh-shell = { path = "crates/shell" }
+bruh-agents = { path = "crates/agents" }
+bruh-script = { path = "crates/script" }
+bruh-secrets = { path = "crates/secrets" }
+bruh-speech = { path = "crates/speech" }
+bruh-review = { path = "crates/review" }
+bruh-review-harness = { path = "crates/review-harness" }
+bruh-tui = { path = "crates/tui" }
+
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util", "sync", "fs"] }
+
+[patch.crates-io]
+# QuickJS-ng with V8's stack frames and error messages, for Node's library
+# (RFC 0024); the diff against the published crate is in PATCHES.md there.
+rquickjs-sys = { path = "third_party/rquickjs-sys" }
+
+# The script runtime boots Node's JavaScript library in every execution; with
+# QuickJS's C and its Rust bindings unoptimized, that costs a debug build
+# about 185 ms per script and makes timing in tests depend on load.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+[profile.dev.package.rquickjs-core]
+opt-level = 3

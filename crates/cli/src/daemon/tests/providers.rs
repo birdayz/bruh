@@ -1,0 +1,417 @@
+use super::*;
+use bruh_core::provider::{EffortOptions, Instance, ProviderId, Request, Response};
+
+struct CatalogProvider {
+    model: &'static str,
+    context_window: u64,
+    effort: &'static str,
+}
+
+#[async_trait]
+impl Provider for CatalogProvider {
+    fn name(&self) -> &str {
+        "catalog-test"
+    }
+
+    fn default_model(&self) -> &str {
+        self.model
+    }
+
+    async fn context_window(&self, model: &str) -> Option<u64> {
+        assert_eq!(model, self.model);
+        Some(self.context_window)
+    }
+
+    async fn effort_options(&self, model: &str) -> EffortOptions {
+        assert_eq!(model, self.model);
+        EffortOptions {
+            levels: vec![self.effort.into()],
+            default: Some(self.effort.into()),
+        }
+    }
+
+    async fn stream(
+        &self,
+        _request: Request<'_>,
+        _tx: &bruh_core::event::EventTx,
+    ) -> Result<Response> {
+        Ok(Response {
+            items: vec![bruh_core::Item::assistant(self.model)],
+            usage: Default::default(),
+            ttft: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn web_factory_selects_and_describes_the_exact_same_kind_instance() {
+    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+        .await
+        .unwrap();
+    let mut providers = bruh_core::provider::Providers::new();
+    let first: Arc<dyn Provider> = Arc::new(Instance::new(
+        "account-1".into(),
+        Arc::new(CatalogProvider {
+            model: "account-1-model",
+            context_window: 10_000,
+            effort: "low",
+        }),
+    ));
+    let second: Arc<dyn Provider> = Arc::new(Instance::new(
+        "account-2".into(),
+        Arc::new(CatalogProvider {
+            model: "account-2-model",
+            context_window: 20_000,
+            effort: "high",
+        }),
+    ));
+    providers.register(first.clone());
+    providers.register(second.clone());
+    let factory = CliFactory {
+        provider: second.clone(),
+        providers,
+        provider_config: hub.handle().current().value.clone(),
+        config: hub.handle(),
+        vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
+        vault_settings: Arc::new(std::sync::Mutex::new(
+            bruh_config::SecretsSettings::default(),
+        )),
+        opts: web_browser_opts(crate::Command::Web),
+        host_mcp: None,
+        desktop: Arc::default(),
+    };
+    assert_eq!(first.kind(), second.kind());
+    assert_eq!(
+        first.name(),
+        second.name(),
+        "leaf wire names stay unchanged"
+    );
+    assert!(Arc::ptr_eq(
+        &bruh_web::Factory::provider(&factory, None).unwrap(),
+        &second,
+    ));
+    for (provider, window, effort) in [(&first, 10_000, "low"), (&second, 20_000, "high")] {
+        let selected = bruh_web::Factory::provider(&factory, Some(&provider.id())).unwrap();
+        assert!(Arc::ptr_eq(&selected, provider));
+        let info = bruh_web::Factory::model_info(&factory, Some(provider.id()), None)
+            .await
+            .unwrap();
+        assert_eq!(info.models, [provider.default_model()]);
+        assert_eq!(info.default_model, provider.default_model());
+        assert_eq!(info.context_window, Some(window));
+        assert_eq!(info.efforts, [effort]);
+    }
+    let default = bruh_web::Factory::model_info(&factory, None, None)
+        .await
+        .unwrap();
+    assert_eq!(default.default_model, second.default_model());
+    for missing in [
+        ProviderId::default_instance("catalog-test"),
+        ProviderId::new("catalog-test", "gone"),
+        ProviderId::new("other-kind", "account-1"),
+    ] {
+        assert!(bruh_web::Factory::provider(&factory, Some(&missing)).is_err());
+        assert!(
+            bruh_web::Factory::model_info(&factory, Some(missing), None)
+                .await
+                .is_err()
+        );
+    }
+    let choices = bruh_web::Factory::providers(&factory);
+    assert_eq!(
+        choices.iter().map(|choice| &choice.id).collect::<Vec<_>>(),
+        [&first.id(), &second.id()],
+    );
+    assert!(choices.iter().all(|choice| choice.available));
+    assert_eq!(
+        serde_json::to_value(choices).unwrap(),
+        serde_json::json!([
+            {"id":{"type":"catalog-test","name":"account-1"},"available":true},
+            {"id":{"type":"catalog-test","name":"account-2"},"available":true},
+        ]),
+    );
+    hub.close().await;
+}
+
+#[test]
+fn ordinary_resume_restores_saved_selection_and_only_explicit_effort() {
+    let meta = bruh_core::session::Meta {
+        provider: ProviderId::new("catalog-test", "account-2"),
+        model: "saved-model".into(),
+        cwd: "/saved/project".into(),
+    };
+    let mut startup = web_browser_opts(crate::Command::Web);
+    startup.provider = ProviderId::new("catalog-test", "account-1");
+    startup.model = Some("global-model".into());
+    startup.effort = Some("global-effort".into());
+    let mut restored = startup.clone();
+    crate::restore_resume_startup(&mut restored, &meta);
+    assert_eq!(restored.provider, meta.provider);
+    assert_eq!(restored.model.as_deref(), Some("saved-model"));
+    assert_eq!(restored.effort, None);
+
+    let mut explicit = startup.clone();
+    explicit.effort_explicit = true;
+    crate::restore_resume_startup(&mut explicit, &meta);
+    assert_eq!(explicit.provider, meta.provider);
+    assert_eq!(explicit.model.as_deref(), Some("saved-model"));
+    assert_eq!(explicit.effort.as_deref(), Some("global-effort"));
+
+    let mut explicit = startup.clone();
+    explicit.model_explicit = true;
+    crate::restore_resume_startup(&mut explicit, &meta);
+    assert_eq!(explicit.provider, meta.provider);
+    assert_eq!(explicit.model.as_deref(), Some("global-model"));
+    assert_eq!(explicit.effort, None);
+
+    let mut explicit = startup;
+    explicit.provider_explicit = true;
+    explicit.model = None;
+    explicit.effort = None;
+    crate::restore_resume_startup(&mut explicit, &meta);
+    assert_eq!(
+        explicit.provider,
+        ProviderId::new("catalog-test", "account-1")
+    );
+    assert_eq!(explicit.model, None);
+    assert_eq!(explicit.effort, None);
+}
+
+struct ResumeProvider {
+    available: bool,
+    ready: std::sync::atomic::AtomicUsize,
+    requests: std::sync::Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl ResumeProvider {
+    fn new(available: bool) -> Self {
+        Self {
+            available,
+            ready: Default::default(),
+            requests: Default::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for ResumeProvider {
+    fn name(&self) -> &str {
+        "resume-test"
+    }
+    fn default_model(&self) -> &str {
+        "provider-default"
+    }
+    fn ready(&self) -> Result<()> {
+        self.ready.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        anyhow::ensure!(self.available, "fixture account is unavailable");
+        Ok(())
+    }
+    async fn effort_options(&self, _model: &str) -> EffortOptions {
+        EffortOptions {
+            levels: vec!["startup-effort".into()],
+            default: None,
+        }
+    }
+    async fn stream(
+        &self,
+        request: Request<'_>,
+        _tx: &bruh_core::event::EventTx,
+    ) -> Result<Response> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push((request.model.into(), request.effort.map(String::from)));
+        Ok(Response {
+            items: vec![bruh_core::Item::assistant("restored account response")],
+            usage: Default::default(),
+            ttft: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn resume_uses_saved_account_and_model_not_explicit_startup_selection() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+        .await
+        .unwrap();
+    let first = Arc::new(ResumeProvider::new(true));
+    let second = Arc::new(ResumeProvider::new(true));
+    let first_instance: Arc<dyn Provider> =
+        Arc::new(Instance::new("account-1".into(), first.clone()));
+    let second_instance: Arc<dyn Provider> =
+        Arc::new(Instance::new("account-2".into(), second.clone()));
+    let mut providers = bruh_core::provider::Providers::new();
+    providers.register(first_instance.clone());
+    providers.register(second_instance.clone());
+    let mut opts = web_browser_opts(crate::Command::Web);
+    opts.provider = first_instance.id();
+    opts.provider_explicit = true;
+    opts.model = Some("startup-model".into());
+    opts.model_explicit = true;
+    opts.effort = Some("startup-effort".into());
+    opts.effort_explicit = true;
+    let factory = CliFactory::for_forks(
+        first_instance,
+        providers,
+        hub.handle().current().value.clone(),
+        hub.handle(),
+        opts,
+    );
+    let meta = bruh_core::session::Meta {
+        provider: second_instance.id(),
+        model: "saved-model".into(),
+        cwd: directory.path().display().to_string(),
+    };
+    let mut resumed =
+        bruh_web::Factory::create_for_resume(&factory, directory.path().into(), &meta, false)
+            .await
+            .unwrap();
+    assert_eq!(resumed.agent.provider_id(), meta.provider);
+    assert_eq!(resumed.agent.model(), "saved-model");
+    assert_eq!(resumed.agent.effort(), None);
+    assert_eq!(first.ready.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let (tx, _rx) = bruh_core::event::channel();
+    resumed
+        .agent
+        .run("Resume saved history", &tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        *second.requests.lock().unwrap(),
+        [("saved-model".into(), None)]
+    );
+    assert!(first.requests.lock().unwrap().is_empty());
+    let new = bruh_web::Factory::create(&factory, directory.path().into())
+        .await
+        .unwrap();
+    assert_eq!(new.agent.provider_id(), factory.provider.id());
+    assert_eq!(new.agent.model(), "startup-model");
+    assert_eq!(new.agent.effort(), Some("startup-effort"));
+    let missing = bruh_core::session::Meta {
+        provider: ProviderId::new("resume-test", "gone"),
+        ..meta
+    };
+    let error =
+        bruh_web::Factory::create_for_resume(&factory, directory.path().into(), &missing, false)
+            .await
+            .err()
+            .unwrap();
+    assert!(error.to_string().contains("resume-test/gone"), "{error:#}");
+    for mut session in [resumed, new] {
+        session
+            .agent
+            .tasks()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        session
+            .agents
+            .take()
+            .unwrap()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        session.resources.take().unwrap().close().await;
+    }
+    hub.close().await;
+}
+
+#[tokio::test]
+async fn factories_preflight_only_the_selected_account_before_constructing_resources() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+        .await
+        .unwrap();
+    let unavailable = Arc::new(ResumeProvider::new(false));
+    let available = Arc::new(ResumeProvider::new(true));
+    let startup: Arc<dyn Provider> =
+        Arc::new(Instance::new("unavailable".into(), unavailable.clone()));
+    let saved: Arc<dyn Provider> = Arc::new(Instance::new("saved".into(), available.clone()));
+    let mut providers = bruh_core::provider::Providers::new();
+    providers.register(startup.clone());
+    providers.register(saved.clone());
+    let mut opts = web_browser_opts(crate::Command::Web);
+    opts.no_browser = true;
+    opts.model = Some("unused-startup-model".into());
+    opts.model_explicit = true;
+    opts.effort = Some("unused-startup-effort".into());
+    opts.effort_explicit = true;
+    let factory = CliFactory::for_forks(
+        startup.clone(),
+        providers,
+        hub.handle().current().value.clone(),
+        hub.handle(),
+        opts,
+    );
+    let meta = bruh_core::session::Meta {
+        provider: saved.id(),
+        model: "saved-model".into(),
+        cwd: directory.path().display().to_string(),
+    };
+    for fork in [false, true] {
+        let mut web =
+            bruh_web::Factory::create_for_resume(&factory, directory.path().into(), &meta, fork)
+                .await
+                .unwrap();
+        assert_eq!(web.agent.provider_id(), saved.id());
+        assert_eq!(web.agent.model(), "saved-model");
+        assert_eq!(web.agent.effort(), None);
+        let (tx, _rx) = bruh_core::event::channel();
+        web.agent
+            .run("Use the restored web account", &tx)
+            .await
+            .unwrap();
+        web.agent.tasks().shutdown(bruh_core::process::GRACE).await;
+        web.agents
+            .take()
+            .unwrap()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        web.resources.take().unwrap().close().await;
+    }
+    assert_eq!(
+        *available.requests.lock().unwrap(),
+        [("saved-model".into(), None), ("saved-model".into(), None),]
+    );
+    assert!(unavailable.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        unavailable.ready.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let missing = bruh_core::session::Meta {
+        provider: ProviderId::new("resume-test", "gone"),
+        ..meta.clone()
+    };
+    let error =
+        bruh_web::Factory::create_for_resume(&factory, directory.path().into(), &missing, false)
+            .await
+            .err()
+            .unwrap();
+    assert!(error.to_string().contains("resume-test/gone"), "{error:#}");
+    assert_eq!(
+        unavailable.ready.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    // This invalid browser would fail after resource construction, but readiness
+    // must fail first for both new web sessions and unavailable saved accounts.
+    let mut unready = factory.clone();
+    unready.opts.no_browser = false;
+    unready.opts.browser = Some(directory.path().join("missing-firefox"));
+    let error = bruh_web::Factory::create(&unready, directory.path().into())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "fixture account is unavailable");
+    let meta = bruh_core::session::Meta {
+        provider: startup.id(),
+        ..meta
+    };
+    for fork in [false, true] {
+        let error =
+            bruh_web::Factory::create_for_resume(&unready, directory.path().into(), &meta, fork)
+                .await
+                .err()
+                .unwrap();
+        assert_eq!(error.to_string(), "fixture account is unavailable");
+    }
+    hub.close().await;
+}

@@ -1,0 +1,464 @@
+use super::*;
+use bruh_core::{Event, Item};
+use bytes::Bytes;
+use futures_util::stream;
+use std::time::Instant;
+
+#[tokio::test]
+async fn split_utf8_and_multiline_data_decode_without_replacement() {
+    let expected = "héllo 🦀 世界";
+    let wire = format!(
+        "data: {{\"choices\":[{{\"delta\":\ndata: {{\"content\":\"{expected}\"}}}}]}}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+    );
+    let raw = wire.as_bytes();
+    // Split directly inside a multi-byte UTF-8 sequence (e.g. 🦀 / 世界).
+    for width in [1, 2, 3, 5] {
+        let (tx, mut rx) = bruh_core::event::channel();
+        let chunks = stream::iter(
+            raw.chunks(width)
+                .map(|part| Ok(Bytes::copy_from_slice(part))),
+        );
+        let response = read_stream(wire::Accumulator::new("qwen", Instant::now()), chunks, &tx)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&response.items[..], [Item::Message { text, .. }] if text == expected),
+            "width {width}: {:?}",
+            response.items
+        );
+        let mut streamed = String::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let Event::TextDelta(delta) = ev {
+                streamed.push_str(&delta);
+            }
+        }
+        assert_eq!(streamed, expected);
+    }
+}
+
+#[tokio::test]
+async fn invalid_utf8_and_oversized_unterminated_lines_fail_instead_of_corrupting() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let error = read_stream(
+        wire::Accumulator::new("qwen", Instant::now()),
+        stream::iter([Ok(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"\xff\"}}]}\n\n",
+        ))]),
+        &tx,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("invalid UTF-8"), "{error:#}");
+
+    let huge = vec![b'x'; 8 * 1024 * 1024 + 1];
+    let error = read_stream(
+        wire::Accumulator::new("qwen", Instant::now()),
+        stream::iter([Ok(Bytes::from(huge))]),
+        &tx,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("byte limit"), "{error:#}");
+}
+
+#[tokio::test]
+async fn truncated_or_filtered_responses_fail_with_measured_usage_and_are_not_silent() {
+    for reason in ["length", "content_filter"] {
+        let (tx, _rx) = bruh_core::event::channel();
+        let wire = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"partial\",\"tool_calls\":[{{\"index\":0,\"id\":\"call_1\",\"function\":{{\"name\":\"bash\",\"arguments\":\"{{\\\"cmd\\\":\"}}}}]}}}}]}}\n\n\
+             data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}\n\n\
+             data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":50,\"completion_tokens\":12}}}}\n\n\
+             data: [DONE]\n\n"
+        );
+        let error = read_stream(
+            wire::Accumulator::new("qwen", Instant::now()),
+            stream::iter([Ok(Bytes::from(wire))]),
+            &tx,
+        )
+        .await
+        .err()
+        .expect("incomplete finish_reason must fail");
+        assert!(error.to_string().contains(reason), "{error:#}");
+        assert!(!OpenAiCompat::new().is_retryable(&error));
+        let failure = error
+            .downcast_ref::<bruh_core::provider::ResponseFailure>()
+            .expect("measured usage must be preserved on ResponseFailure");
+        assert!(!failure.is_silent(), "{reason} must never be silent");
+        assert_eq!(failure.usage().input, 50);
+        assert_eq!(failure.usage().output, 12);
+    }
+}
+
+#[tokio::test]
+async fn missing_finish_reason_or_missing_done_is_never_promoted_to_success() {
+    let (tx, _rx) = bruh_core::event::channel();
+    // Clean EOF without [DONE]
+    let eof_only = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+    let error = read_stream(
+        wire::Accumulator::new("qwen", Instant::now()),
+        stream::iter([Ok(Bytes::from(eof_only))]),
+        &tx,
+    )
+    .await
+    .err()
+    .expect("stream without terminal event must fail");
+    assert!(OpenAiCompat::new().is_retryable(&error));
+    assert_eq!(
+        format!("{error:#}"),
+        "openai-compat: stream interrupted: stream ended before [DONE]"
+    );
+
+    // [DONE] without any finish_reason
+    let done_no_reason = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n\
+                          data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3}}\n\n\
+                          data: [DONE]\n\n";
+    let error = read_stream(
+        wire::Accumulator::new("qwen", Instant::now()),
+        stream::iter([Ok(Bytes::from(done_no_reason))]),
+        &tx,
+    )
+    .await
+    .err()
+    .expect("[DONE] without finish_reason must fail");
+    assert!(error.to_string().contains("finish_reason"), "{error:#}");
+    let failure = error
+        .downcast_ref::<bruh_core::provider::ResponseFailure>()
+        .unwrap();
+    assert!(!failure.is_silent());
+    assert_eq!(failure.usage().input, 10);
+}
+
+#[tokio::test]
+async fn done_completes_without_waiting_for_eof_or_inspecting_trailing_bytes() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let wire: &[u8] =
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n\
+                data: [DONE]\n\n\
+                data: \xff\n\n";
+    let chunks = stream::iter([Ok(Bytes::from_static(wire))]).chain(stream::pending());
+    let response = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        read_stream(wire::Accumulator::new("qwen", Instant::now()), chunks, &tx),
+    )
+    .await
+    .expect("must not wait for peer close after [DONE]")
+    .unwrap();
+    assert!(matches!(&response.items[..], [Item::Message { text, .. }] if text == "ok"));
+}
+
+#[tokio::test]
+async fn empty_stop_returns_silent_response_failure_only_when_usage_is_measured() {
+    for reasoning in [false, true] {
+        let (tx, _rx) = bruh_core::event::channel();
+        let reasoning_event = if reasoning {
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n"
+        } else {
+            ""
+        };
+        let with_usage = format!(
+            "{reasoning_event}\
+             data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+             data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":40,\"completion_tokens\":5,\"completion_tokens_details\":{{\"reasoning_tokens\":5}}}}}}\n\n\
+             data: [DONE]\n\n"
+        );
+        let error = read_stream(
+            wire::Accumulator::new("qwen", Instant::now()),
+            stream::iter([Ok(Bytes::from(with_usage))]),
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(!OpenAiCompat::new().is_retryable(&error));
+        if reasoning {
+            assert!(error.to_string().contains("after reasoning"), "{error}");
+        } else {
+            assert!(!error.to_string().contains("after reasoning"), "{error}");
+        }
+        let failure = error
+            .downcast_ref::<bruh_core::provider::ResponseFailure>()
+            .expect("measured empty stop must return ResponseFailure");
+        assert!(failure.is_silent());
+        assert_eq!(failure.usage().input, 40);
+        assert_eq!(failure.usage().output, 5);
+        assert_eq!(failure.usage().reasoning, 5);
+
+        // Unmeasured empty stop must NOT return ResponseFailure
+        let without_usage = format!(
+            "{reasoning_event}\
+             data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+             data: [DONE]\n\n"
+        );
+        let error = read_stream(
+            wire::Accumulator::new("qwen", Instant::now()),
+            stream::iter([Ok(Bytes::from(without_usage))]),
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .downcast_ref::<bruh_core::provider::ResponseFailure>()
+                .is_none()
+        );
+    }
+
+    // finish_reason: "tool_calls" with no tools is never silent
+    let (tx, _rx) = bruh_core::event::channel();
+    let empty_tool_calls = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
+                            data: {\"choices\":[],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":2}}\n\n\
+                            data: [DONE]\n\n";
+    let error = read_stream(
+        wire::Accumulator::new("qwen", Instant::now()),
+        stream::iter([Ok(Bytes::from(empty_tool_calls))]),
+        &tx,
+    )
+    .await
+    .err()
+    .unwrap();
+    let failure = error
+        .downcast_ref::<bruh_core::provider::ResponseFailure>()
+        .unwrap();
+    assert!(!failure.is_silent());
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_and_partially_displayed_stalls_end_at_the_read_deadline() {
+    for displayed in [false, true] {
+        let (tx, _rx) = bruh_core::event::channel();
+        let prefix = if displayed {
+            "data: {\"choices\":[{\"delta\":{\"content\":\"shown\"}}]}\n\n"
+        } else {
+            ": keepalive\n\n"
+        };
+        let chunks = stream::iter([Ok(Bytes::from(prefix))]).chain(stream::pending());
+        let started = tokio::time::Instant::now();
+        let error = read_stream(wire::Accumulator::new("qwen", Instant::now()), chunks, &tx)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(started.elapsed(), READ_IDLE_TIMEOUT);
+        assert_eq!(
+            format!("{error:#}"),
+            "openai-compat: stream interrupted: no response data for 300 seconds"
+        );
+        assert!(OpenAiCompat::new().is_retryable(&error));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn read_deadline_resets_when_data_arrives() {
+    let (tx, _rx) = bruh_core::event::channel();
+    let events = [
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    ];
+    let chunks = stream::iter(events).then(|part| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+        Ok(Bytes::from_static(part.as_bytes()))
+    });
+    let started = tokio::time::Instant::now();
+    let response = read_stream(wire::Accumulator::new("qwen", Instant::now()), chunks, &tx)
+        .await
+        .unwrap();
+    assert!(started.elapsed() > READ_IDLE_TIMEOUT);
+    assert!(matches!(&response.items[..], [Item::Message { text, .. }] if text == "hi"));
+}
+
+#[tokio::test]
+async fn catalog_timeout_and_nonblocking_concurrent_models_fetch() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (first_accepted_tx, first_accepted_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_first_tx, release_first_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        // Connection 1: accept and stall until released.
+        let (mut first, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 4096];
+        let _ = first.read(&mut buf).await;
+        let _ = first_accepted_tx.send(());
+
+        // Connection 2: respond immediately with a real catalog.
+        let (mut second, _) = listener.accept().await.unwrap();
+        let _ = second.read(&mut buf).await;
+        let body = r#"{"data":[{"id":"fast-model"}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        second.write_all(response.as_bytes()).await.unwrap();
+        let _ = release_first_rx.await;
+    });
+
+    let mut provider = OpenAiCompat::new()
+        .with_base_url(format!("http://{addr}/v1"))
+        .with_model("fallback-model");
+    provider.catalog_timeout = Duration::from_millis(250);
+    let provider = std::sync::Arc::new(provider);
+
+    let first_call = {
+        let provider = provider.clone();
+        tokio::spawn(async move { provider.models().await })
+    };
+    first_accepted_rx.await.unwrap();
+
+    // A concurrent caller must not block behind the stalled fetch on the mutex.
+    let models = tokio::time::timeout(Duration::from_secs(2), provider.models())
+        .await
+        .expect("concurrent models() must not block behind a stalled fetch");
+    assert_eq!(models, vec!["fast-model"]);
+
+    // First stalled call must also time out cleanly and fall back to default_model.
+    let first_models = first_call.await.unwrap();
+    assert_eq!(first_models, vec!["fallback-model"]);
+
+    let _ = release_first_tx.send(());
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn transient_http_statuses_are_retryable_while_client_errors_are_not() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let statuses = [400u16, 401, 404, 408, 429, 500, 502, 503, 504];
+
+    let server = tokio::spawn(async move {
+        for status in statuses {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = "err";
+            let response = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let provider = OpenAiCompat::new().with_base_url(format!("http://{addr}/v1"));
+    let (tx, _rx) = bruh_core::event::channel();
+    for status in statuses {
+        let error = provider
+            .stream(
+                Request {
+                    conversation_id: None,
+                    model: "qwen",
+                    effort: None,
+                    system: "s",
+                    items: &[Item::user("hi")],
+                    tools: &[],
+                    output: Default::default(),
+                },
+                &tx,
+            )
+            .await
+            .err()
+            .unwrap();
+        let expected_retryable = matches!(status, 408 | 429 | 500 | 502 | 503 | 504);
+        assert_eq!(
+            provider.is_retryable(&error),
+            expected_retryable,
+            "status {status}: {error:#}"
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn error_body_read_is_not_bounded_by_catalog_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let body = "delayed error detail";
+        let headers = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        sock.write_all(headers.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        sock.write_all(body.as_bytes()).await.unwrap();
+    });
+
+    let mut provider = OpenAiCompat::new().with_base_url(format!("http://{addr}/v1"));
+    provider.catalog_timeout = Duration::from_millis(20);
+    let (tx, _rx) = bruh_core::event::channel();
+    let error = provider
+        .stream(
+            Request {
+                conversation_id: None,
+                model: "qwen",
+                effort: None,
+                system: "s",
+                items: &[Item::user("hi")],
+                tools: &[],
+                output: Default::default(),
+            },
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(
+        format!("{error:#}"),
+        "openai-compat: request interrupted: 500 Internal Server Error: delayed error detail"
+    );
+}
+
+#[tokio::test]
+async fn unreachable_connection_is_retryable() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let mut provider = OpenAiCompat::new().with_base_url(format!("http://{addr}/v1"));
+    provider.http = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let (tx, _rx) = bruh_core::event::channel();
+    let error = provider
+        .stream(
+            Request {
+                conversation_id: None,
+                model: "qwen",
+                effort: None,
+                system: "s",
+                items: &[Item::user("hi")],
+                tools: &[],
+                output: Default::default(),
+            },
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(provider.is_retryable(&error), "{error:#}");
+    let rendered = format!("{error:#}");
+    assert!(
+        rendered.starts_with("openai-compat: request interrupted: "),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("error sending request").count(),
+        1,
+        "{rendered}"
+    );
+}

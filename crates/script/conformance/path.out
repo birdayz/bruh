@@ -1,0 +1,27 @@
+b/c.txt
+/a
+.
+/x/z
+/a/c
+.
+../../d
+
+/a/b
+.
+c.tar.gz
+c.tar
+.gz
+
+.
+true
+false
+/
+:
+{"root":"/","dir":"/home/u","base":"file.txt","ext":".txt","name":"file"}
+/x/y.z
+true
+C:\b
+true
+/a
+ERR_INVALID_ARG_TYPE The "path" argument must be of type string. Received type number (1)
+[exit 0]

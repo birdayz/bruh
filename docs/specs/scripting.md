@@ -1,0 +1,1004 @@
+# Scripting
+
+A model can call `script` with a TypeScript module. The module imports the virtual
+`bruh` SDK, calls allowed tools and harness operations, and returns any value.
+Direct tools remain available. This implements the initial execution slice of
+[RFC 0017](../rfcs/0017-typescript-host.md); it is not a persistent notebook or a
+complete implementation of every future capability proposed there.
+
+## Boundaries
+
+Core knows no JavaScript engine, TypeScript compiler, interpreter thread or JS
+value. Its `execution` module defines a small engine-independent seam:
+
+- `Operation`: a name, description, input JSON Schema and optional output schema.
+- `Host`: the invocation-scoped operation catalog and asynchronous invocation.
+- `Coordinator`: an optional tool execution capability which receives an owned
+  host, not a mutable agent or live registry.
+
+The `bruh-script` crate adapts this seam to Oxc and QuickJS/`rquickjs`. Application
+wiring registers `TypeScriptTool` and optionally supplies a `HarnessHost` with
+providers, the current inbox, an explicitly authorized session store, and a
+separate optional session-messaging grant. Core never depends on the script crate. Other languages can implement the same
+coordinator interface without changing tool admission policy.
+
+## Tool and language
+
+`script` accepts `source` and an optional `expected_revision`. Source is one
+TypeScript module. Top-level await is supported. The result is the default
+export, or the value of a top-level `return` — common in other code hosts, so
+models write it. A returning module runs as the body of an async function whose
+value is the default export; its imports, which are hoisted anyway, move after
+it, and authored line and column numbers are kept. A top-level `return` cannot be
+combined with export statements. Console output is separately bounded.
+
+The result may be any JavaScript value ([RFC 0024](../rfcs/0024-script-node-compat.md)).
+The model reads plain text, not a JSON envelope: console output, one entry per
+line, then the result — a string verbatim, anything else as indented JSON — or,
+when the script failed, the error. `undefined`, a function or a symbol is no
+result; with no console output either the text is `(no output)`. Serialization
+never fails: a reference to an enclosing object becomes `"[Circular]"`, a
+`BigInt` its decimal string, a `Map` an object (an array of pairs when a key is
+not a string), a `Set` an array, an `Error` `{name, message, stack, code?,
+cause?}`, a byte array `{type: 'Buffer', data}` (a byte count above 64 KiB), and
+`toJSON`, getters, `NaN` and omitted members behave as in `JSON.stringify`; a
+getter that throws is shown as `[getter threw: …]`. Guest code that runs while
+the result is serialized can admit no calls. Code that collects the script
+(`tasks collect` from another script) receives the value itself.
+
+The SDK namespaces and script-native bindings — `tools`, `mcp`, `tasks`,
+`skills`, `read`, `write`, `edit`, `bash`, `models`, `context`, `sessions`,
+`agents` and every tool namespace such as `browser` or `crm` — are also globals
+when their underlying operation is in the host catalog, so a script that skips
+the import still runs; scripts left it out constantly. A global never replaces a
+built-in, a module-scope binding of the same name shadows it, and `self` stays
+import-only.
+
+The virtual `bruh` module and Node's built-in modules (`node:x` and `x`) are
+importable. The built-ins and the globals (`process`, `console`, `Buffer`, `URL`,
+timers, `structuredClone`, `performance`, ...) are Node's own JavaScript library,
+bootstrapped as Node's embedder does ([RFC 0024](../rfcs/0024-script-node-compat.md));
+`node:child_process` is still bruh's own (see
+[Node child processes](#node-child-processes)). `console` writes through
+`process.stdout`/`process.stderr`, formatted by Node's `util.format`; each line
+is one console entry. `process.exit(code)` ends the script: code 0 is a success
+without a result unless the module already settled, any other code an error.
+Every effect outside the interpreter — files, processes, sockets, signals,
+`fetch` — is a gated host operation or refuses with Node's `ERR_ACCESS_DENIED`
+shape; there is no ambient authority. Local ES modules are supported as described
+below; package resolution, CommonJS files and remote imports are not.
+
+The interpreter runs off Tokio workers. Host operations are asynchronous and
+resolve promises in the owning runtime. Between due event-loop turns, once guest
+jobs and nextTicks have drained, ready host responses and agent-answer wakeups
+get a chance to run even when an immediate keeps scheduling another immediate. A fresh runtime context belongs to each
+execution; module state is not shared between agents or restored after restart.
+Oxc transforms TypeScript but does not semantically type-check it. Errors must
+not claim otherwise. Unsupported syntax/imports are rejected explicitly.
+
+Runtime, transform, serialization and source-map details belong in the script
+crate. Engine heap, stack, source, wall time, output, logs,
+call count and outstanding-call limits are enforced independently. An in-process
+interpreter is not an OS security boundary, and source-bounded compilation is
+not a claim that the compiler can be forcibly interrupted at any instruction.
+
+Wall time and the heap are application configuration too: the `script`
+section's `wall_time_ms` and `heap_bytes` (default 1 GiB). Wall time counts host
+waits — a child process, a nested tool or an agent's answer — so its default
+allows a cold workspace build or test run. There is no CPU budget: like any
+tool, a script runs until it is done, its wall deadline passes or it is
+cancelled. A retired `cpu_time_ms` is accepted and ignored. Both are pinned per
+execution exactly like the source limits below.
+
+`script` may run as background tool work (`background: true`): the call returns
+a `future_id` at once, the agent's turn is free, and a task notification brings
+the result. A background script's wall deadline is the task's, not the turn's:
+`script.background_wall_time_ms` (default 24 hours) replaces `wall_time_ms`, so
+a script awaiting agents for half an hour or more is not cut off. It is a
+backstop against a forgotten task, not a work budget; `tasks cancel` ends one
+sooner. Foreground is the default. With `timeout_ms`, the call waits for the
+final result until then. Without it, a script still running after 120 s moves
+to the background exactly as a direct `bash` call does
+([core tools](core-tools.md#bash)): the call returns a task receipt saying it
+was moved, the script keeps running, and a task notification brings its
+result. Its wall deadline is therefore the background one from the start.
+Nothing is stopped by that move. Queued input never changes a foreground
+script into a background receipt; only the clock does.
+
+An interpreter admission (at most four interpreters execute at once, process
+wide) is held while guest code runs or results are delivered, not while a script
+only waits for host calls or agents' answers: it is given up for the wait and
+taken again, in turn, when there is work. A synchronous `execSync` keeps it: the
+guest is mid-call. So a long wait never keeps other
+scripts — including those of the agents it awaits — from running.
+
+The host-call count is `script.max_calls` (default 100,000), pinned the same way.
+It is a backstop against a runaway loop, not a work budget: a script that pages
+through hundreds of sessions or tool results must not need splitting into
+separate executions. Wall time and cancellation are what stop a long script, however
+many calls it has made; a nested call in flight when the wall deadline passes is
+cancelled with the execution. At most 16 calls run at once (fixed); a script that
+starts more, such as a `Promise.all` over a list, has the rest queued in
+submission order rather than refused. Queued request data (including Node
+process arguments, environment and stdin) has a separate byte budget equal to
+the interpreter heap limit. A call that would exceed it is refused before
+admission, with a queue-budget error; already admitted calls are not replayed.
+This budget is released as requests start, not when their results are delivered.
+Host bookkeeping stays bounded whatever the count: the audit itemizes a fixed
+prefix of calls and only counts the rest (see [Presentation](#presentation)).
+
+Source admission limits are application configuration, not a fixed small-script
+policy. The `script.source` section controls bytes, non-whitespace characters,
+conservative lexical units and raw delimiter depth per source, plus module count
+and cumulative source bytes for the graph. Defaults allow substantial
+multi-operation programs; the script crate documents their values and compiler
+safety tradeoffs. Each execution pins the current managed limits before admission.
+Valid file edits apply to subsequent calls in existing sessions (including child
+agents); in-flight executions keep their pinned limits. Invalid settings preserve
+the last accepted configuration. Tool documentation must not advertise stale
+hardcoded limits, and rejection diagnostics report the effective limits.
+
+## Local modules
+
+Scripts may import local `.ts`, `.mts`, `.js` and `.mjs` ES modules with ordinary
+static imports, re-exports or dynamic `import()`. Imported files use standard
+module semantics, including live bindings, cycles and top-level await; the
+inline tool source alone has the top-level `return` extension. TypeScript is
+transformed, not type-checked: explicit type-only imports are erased, while value
+imports are preserved even when unused so module side effects and link errors
+retain ESM semantics. `.js` is treated as ESM regardless of
+`package.json`; there is no package resolver in this slice.
+
+Relative specifiers must start with `./` or `../`. The inline source resolves
+from the invocation's pinned working directory; dependencies resolve from the
+importing file, not the process's or a later `process.chdir()` directory.
+Absolute paths and local `file:` URLs also work (URL schemes are case-insensitive).
+The current engine does not retain the originating module of code produced by
+`eval` or `Function`: relative dynamic imports from that code are explicitly
+unsupported. Pass an absolute file URL, resolved with `import.meta.resolve` in
+authored module code, instead. Supporting relative imports there later requires
+retaining the true originating module, not guessing from the call stack or cwd.
+Extensions are required: there is no extension probing, directory index lookup, `tsconfig` alias handling,
+`node_modules` search or package download. Bare specifiers remain limited to
+`bruh` and public Node built-ins. Other URL schemes are refused.
+
+File URLs use URL escaping and may carry a query or fragment, which are part of
+module identity as in Node ESM. Encoded path separators and non-local file URL
+hosts are rejected. Resolved files are realpathed through the host, so symlink
+aliases share one identity (unless their query/fragment differs). Each canonical
+URL is evaluated at most once per execution; no module state or source cache
+survives into another execution. `import.meta.url` identifies the module;
+`import.meta.resolve(specifier)` applies the same resolution rules without
+loading or evaluating the target, and can return a URL for a missing file (an
+actual import still fails when opening it). The inline source has a synthetic file URL
+ending in `__bruh_script__.ts` in the invocation's working directory.
+
+JSON modules require `with { type: 'json' }` (or the dynamic-import equivalent)
+and expose only a default export. Unsupported attributes, missing JSON type
+attributes and attributes mismatched with the target format fail explicitly,
+even if the module was already cached.
+
+Resolution and loading are separate from transformation, leaving package
+resolution for a later extension. Both realpath and opening an imported file
+are ordinary host filesystem operations with the invocation's read authority;
+there is no direct interpreter-side filesystem access. Read refusals use
+`ERR_ACCESS_DENIED`, and filesystem reads remain in the nested execution audit.
+Files must be regular UTF-8 files. Reads are bounded before compilation, and
+each file passes the same conservative complexity checks as inline source.
+`script.source.modules` bounds the module graph (including the inline source)
+and `script.source.total_bytes` bounds its cumulative source bytes; ordinary
+per-source limits still apply. Re-importing a cached URL does not spend these
+budgets again. Dynamic import failures reject their promise and never replay
+previous effects. Compile errors and uncaught runtime stacks identify the
+imported file and authored line/column where available.
+
+## Schema-derived SDK
+
+All per-operation TypeScript declarations derive from published JSON Schemas.
+There are no handwritten per-tool interfaces or tool-name type overrides, with
+one exception: a script-native binding that replaces a tool's call shape
+([`browser`](#the-browser)) declares itself, from a declaration written beside
+its code, and `format: 'schema'` still gives the tool's schema.
+Generic mapping supports the documented representable subset; unsupported or
+recursive shapes widen honestly rather than invent guarantees. Runtime
+validation enforces schema refinements that TypeScript cannot express.
+
+`tools.search` and `tools.describe` inspect the pinned catalog. Discovery is
+progressive and bounded, because whatever code returns reaches the model:
+
+- `tools.search(query?, {limit?})` returns `{results, total, truncated}` (also
+  iterable over `results`), where each hit in `results` is a **callable
+  `ToolHandle`** function rather than a dead string. Calling `await hit(args)`
+  (or `await hit.invoke(args)`) invokes the operation directly; `hit.describe(opts?)`
+  and `hit.schema()` inspect its contract; `hit.name`, `hit.path`,
+  `hit.signature`, `hit.summary` and optional `hit.actions` are properties on
+  the handle; and `hit.toJSON()` serializes `{name, signature, summary, actions?}`
+  so returning search results to the model still emits bounded JSON (one-line
+  signature at most 400 chars, summary at most 160 chars, total response under
+  8 KiB, `limit` default 10, max 50). Each word of the query matches on its own,
+  case-insensitively, over names, MCP server/tool names, action names,
+  descriptions and argument names; tools matching more words, and in their names,
+  rank first, and an exact name ranks above everything. Action aliases are not
+  separate hits; their parent lists them and attaches them as methods on its
+  handle. `tools.get(name)` returns a tool's `ToolHandle` or `null`.
+- `tools.describe(nameOrHandle, {format?})` accepts an operation name, an
+  `mcp.<server>.tools.<tool>` path, or a `ToolHandle`, and returns one entry:
+  name, description, catalog revision and either a TypeScript `declaration` (the
+  default `'ts'`) or the `input_schema`/`output_schema` (`'schema'`), never both.
+  A declaration is at most 8 KiB; a larger one widens to `unknown` and points at
+  `'schema'`. A parent with actions declares its signature and one compact line
+  per action with the arguments its property descriptions attribute to it. An
+  action alias declares only its own call and points to the parent for the shared
+  description instead of repeating it.
+
+Tools published with [nested exposure](tools.md#exposure) (MCP servers' tools,
+computer management through the top-level `compute.*` namespace, nonessential
+direct tools under `tools.mode: minimal`, and every nestable built-in and plugin
+tool under `tools.mode: script`) are operations like any other but are not
+provider tools. No catalog of them is loaded into the model's context. The
+script tool's advertised description names the script-native built-in bindings
+when built-ins are nested, names nested MCP servers and namespaces, and points
+to handle-based discovery (`mcp.search`, `tools.search`, `tools.describe`).
+
+### Script-native built-ins, tasks and MCP
+
+When the corresponding tool is present in the pinned catalog, `bruh` exports
+ergonomic script-native bindings (also installed as non-shadowing globals):
+
+- **`read(pathOrArgs, options?)`**: calls the `read` tool, returning `{text, read}`
+  for text or the image description string while attaching decoded images onto
+  the script result. The script tool's description says so where it lists
+  `read`: an image read is shown to the model whether or not the script returns
+  it, and also when the script throws, so code can render a plot, a frame or a
+  page to a file and look at it. `read.text(path, options?)` returns the UTF-8 string (refusing
+  truncations at the `tools.read_max_bytes` cap unless `{allowTruncated: true}`), `read.json(path, options?)`
+  parses JSON, and `read.lines(path, options?)` splits lines.
+- **`write(pathOrArgs, content?, options?)`** and **`write.json(path, value, options?)`**:
+  validate string/JSON inputs and call the `write` tool.
+- **`edit(pathOrArgs, oldOrEdits?, newText?, options?)`**: accepts `(path, old, new, {all?, replaceAll?, computer?})`,
+  batched `(path, edits, options?)` where entries are `{old, new, all?}` or
+  `[old, new, opts?]` tuples applied atomically through `edit`, or the raw tool
+  object `{path, old?, new?, edits?, replace_all?}`.
+- **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, sudo?, computer?})`,
+  POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, `bash.nothrow(cmd, opts?)`
+  resolving `{ok, exitCode, stdout, output, value?, error?}` (`output` always text, `value`
+  the parsed value) on command failure while still rejecting gate refusals, and
+  `bash.bg(cmd, opts?)` returning a `TaskHandle`. Exit 1 from a command whose
+  last line ends in one that uses it as an answer (`grep`, `egrep`, `fgrep`,
+  `rg`, `find`, `diff`, `cmp`, `test`, `[`, `[[`, `git diff`, `git grep`;
+  past assignments, `sudo`, `command` and `timeout N`) does not throw: `bash`
+  resolves to what it printed, `''` for no match, as Claude Code's Code Mode
+  does. Any other exit 1 with no output says it may be a "no matches", and how to
+  accept that.
+  - **Commands keep their backslashes.** In a string or template literal that is
+    the command of `bash`, its helpers or `execSync` (as the first argument, its
+    `command` property, or a tagged template), an escape JavaScript would only
+    strip — `\(`, `\.`, `\d`, `\|`, `\1` — and `\b` keep their backslash,
+    so `bash.text(\`rg 'New\('\`)` runs what it says. Escapes with a meaning
+    (`\\`, `\``, `\$`, quotes, `\x..`, `\u..`) cook as JavaScript
+    cooks them, so correctly doubled backslashes are unchanged. In a template
+    literal `\n`, `\t` and `\r` also keep their backslash: the template takes
+    its newlines from its own line breaks, so a typed `\n` is the command's
+    (a heredoc's Python string, `printf`, `sed`). In a string literal they cook. The compiler does
+    this; it is the one place source text means something other than JavaScript.
+  - **Values for code are whole.** A bash result the tool spilled past its
+    model-facing cap, and a `read.text` past the read cap, are read back whole
+    from the local file; the script's own result cap still bounds what the model
+    sees. Remote (`computer`) and background calls keep the tool's value.
+  - A command, a write's content or an edit's text containing NUL is refused,
+    naming JavaScript's `'\0'` (`write(path, content, {allowNul: true})` when meant).
+- **`tasks`**: script-native background task management backed by structured
+  `TasksTool` values. `tasks.list()` returns `TaskHandle[]`; `tasks.status(idOrHandle)`
+  inspects `{id, tool, state, ready, collected, elapsed_ms, args}` without
+  consuming the result; `tasks.collect(idOrHandle, {now?})` (alias `tasks.wait`)
+  consumes or peeks; `tasks.cancel(idOrHandle)` cancels; `tasks.handle(idOrReceipt)`
+  wraps an owner-qualified `future_id`; and `tasks.start(toolOrHandle, args?)`
+  launches background work returning a `TaskHandle`. Any `{future_id}` receipt
+  returned inside `script` also receives `.id`, `.status()`, `.collect()`,
+  `.wait()` and `.cancel()` methods while preserving its JSON receipt shape.
+- **`skills`**: `skills.list(opts?)` attaches `.load()` onto each returned skill
+  entry; `skills.load(nameOrArgs)` accepts a skill ID string or `{skill}`.
+- **Action tools (`desktop`, `widgets`, …)**: exposed as callable
+  `ToolHandle`s with their schema-derived `.action(args)` methods attached directly.
+  `browser` has its own API instead ([below](#the-browser)).
+- **`mcp`**: every operation carrying `McpTool {server, tool}` origin metadata is
+  mounted at `mcp[server].tools[tool]` as a callable `ToolHandle` (for example
+  `await mcp.warehouse.tools.list_orders(args)` or
+  `await mcp['my-mcp'].tools['my-tool'](args)`, with non-colliding `-` → `_`
+  property aliases for dot convenience). Each `mcp[server]` exposes `.name`,
+  `.tools`, `.list()`, `.describe()` and `.search(query?, opts?)` returning an
+  array of callable `ToolHandle`s (with `.results`, `.total`, `.truncated`).
+  `mcp.servers()` lists server handles and `mcp.search(query?, opts?)` searches
+  across all MCP servers. `tools.call` and `tools.describe` accept both
+  `<server>.<tool>` and `mcp.<server>.tools.<tool>`.
+
+`tools.call(name, args)` supports exact
+names; ergonomic functions are generated where names permit. A client's prefix
+(`mcp__bruh__bash`) resolves to the name behind it; any other unknown name fails
+with `unknown tool '<name>'` and the likely meaning: this harness's tool for a
+Claude Code name (`Edit` → `edit`), a namespace's operations, or the closest
+names. A member a namespace, binding or MCP server does not have
+(`sessions.list`, `browser.get_text`, `mcp.home`) throws where it is named,
+listing what exists and the likely one; JavaScript's own probes (symbols,
+`then`, `toJSON`, `constructor`, …) still see `undefined`.
+
+Arguments cross as JSON: an `undefined` property is left out and an
+`undefined` array element is `null`, as `JSON.stringify` does; other non-data
+fails naming its path. Before validation, the SDK reads the shapes models
+reliably guess the one way the schema allows: a bare string for an operation's
+one string argument (`query` first), `provider: 'type/name'` (or `'type'`, the
+`default` instance) for a `{type, name}` property, `model` given as
+`{provider, model, effort}`, a fractional number for an integer, and a page
+size (`limit`, `max_*`) beyond its bounds clamped to them. Anything else still
+fails validation. `tools.describe` returns its entry directly, and the entry is
+also thenable for code that awaits or chains it. Helper names and
+unsafe object property names cannot replace SDK internals. An expected revision
+mismatch fails before any host side effect. Schema descriptions and unusual
+property names are data, not executable JavaScript.
+
+### The browser
+
+When the `browser` tool is in the catalog, `browser` is a page API, not a tool
+that takes `{action, …}`. Each method is one browser action. An action's
+obvious subject is positional; an options object follows with any other tool
+argument, in camelCase or as the tool spells it (`waitFor`, `timeoutMs`,
+`screenshot`, `tab`, `headless`, `freshProfile`, …). Values come back in
+camelCase ([browser](browser.md#what-code-receives)).
+
+- `navigate(url, opts?)` (alias `goto`), `back(opts?)`, `forward(opts?)`,
+  `reload(opts?)`.
+- `eval(fn, arg?, opts?)` (alias `evaluate`) calls `fn(arg)` in the page and
+  resolves to what it returns, a promise awaited: the value itself, not a
+  result envelope. `fn` crosses as source, so it sees the page and not the
+  script; what it needs goes in `arg`, which must be JSON. A string is an
+  expression instead: `eval('document.title', opts?)`. A value cut for size or
+  depth rejects, saying why, unless `opts.allowTruncated`. `undefined` stays
+  `undefined`.
+- `text(opts?)` resolves to the page's text. `readPage(opts?)` resolves to
+  `{elements, truncated, nextCursor, blockedFrames?}`; `readPage({cursor})`
+  continues it.
+- `click(target, opts?)` and `move(target, opts?)` (alias `hover`) take a ref,
+  `{x, y}` or `{ref}`, or `(x, y, opts?)`; click's `opts` take `button` and
+  `count`. `drag(from, to, opts?)` takes two points, or `(x, y, toX, toY,
+  opts?)`.
+- `type(text, opts?)` types at the focus, or into `opts.ref`; `type(ref, text,
+  opts?)` names the field first. `key(chord, opts?)` (alias `press`).
+- `scroll(deltaY, opts?)` or `scroll({deltaX?, deltaY?, x?, y?}, opts?)`;
+  `scrollTo(ref, opts?)`.
+- `formInput(ref, value, opts?)`; `formFill(fields, opts?)`, `fields` as
+  `{[ref]: value}`, `[{ref, value}]` or `[[ref, value]]`. `fill` is
+  `formInput` given a ref and a value, `formFill` given fields.
+- `screenshot(opts?)` attaches the viewport to the script's result.
+- `waitFor({text} | {selector}, opts?)` waits as `wait_for` does, for visible
+  content and DOM quiet, up to `opts.timeoutMs`. It resolves to the readiness
+  and rejects when the deadline passes first.
+- `console()` resolves to the entries logged since the last check.
+- `tabs()` resolves to `[{index, url, current}]`. `tab(index)` returns this
+  same API bound to that tab, every method passing `tab: index`, plus
+  `activate()`, the `tab` action.
+- `setViewport(width, height)` or `setViewport('1920x1080')`; `close()`.
+
+An action that changes the page takes **no screenshot** here unless asked
+(`{screenshot: true}`): a script that clicks through five pages would otherwise
+attach five images to its result. `screenshot()` is how code looks. The
+methods that do something resolve to the action's value, `{result, url, title,
+elements, …}`. A failed action rejects with the tool's failure text.
+
+`browser(args)`, like `tools.call('browser', args)`, is still the raw tool: it
+takes `{action, …}` and resolves to the tool's value as it is, in snake_case.
+The tool's own action names (`read_page`, `form_fill`, …) remain as hidden
+aliases of the camelCase methods. `tools.describe('browser')` declares this
+API, and the script tool's description names it.
+
+### Tool calls
+
+The tool JS API is the same for every tool — built-in, plugin, MCP or harness
+operation. Where a tool comes from is a detail behind core's
+[tool contract](tools.md#results); scripts never see a protocol envelope.
+
+```ts
+import { tools, calendar } from 'bruh';
+const holidays = await calendar.get_holidays({ start_date, end_date }); // its value
+await tools.calendar.get_holidays({ start_date, end_date });             // the same call
+await tools.call('device-demo.status', {});                                  // any name
+try { await tools.bash({ command: 'false' }); } catch (e) { e.message; } // failure throws
+```
+
+- A call resolves to the tool's **value**, as core derives it: the tool's
+  declared or structured value; otherwise its text parsed as JSON when the tool
+  declares no output schema and the text is a JSON object or array; otherwise
+  the text itself, or `null` when there is none. A value never carries an
+  error flag.
+- A failed call **rejects** with an `Error` whose message is the tool's failure
+  text: a tool error, a refusal by a gate or admission, or a result that breaks
+  its declared contract. Catching it lets the script continue; an uncaught one
+  fails the script, which the model sees. Either way the audit records it.
+- A call's TypeScript type is its declared output schema, or `unknown`.
+  `tools.describe` shows it. Explicit SDK `agents.spawn` and `agents.ask`
+  bindings instead declare their final string result, not their internal handoff
+  receipt; `'schema'` still shows the raw tool contract used by `tools.call`.
+- Attachments (images) never enter the value. They are collected, in call order,
+  onto the script's own result for the model. Each itemized call in the trace
+  records how many it attached (`images`), so a frontend can show them with the
+  call that produced them.
+- Namespaced tools are reachable as `import { ns } from 'bruh'; ns.x(args)`, as
+  `tools.ns.x(args)`, and by exact name with `tools.call`. Names that are not
+  identifiers use `tools.call`.
+
+Native executor contracts are pinned with the catalog and validated before guest
+consumption; harness APIs publish their structured contracts at the same
+boundary. Durable results keep their explicit encoding (text, declared JSON, or
+raw text with read metadata; see [tools](tools.md#results)): the JSON guess above
+shapes only the value code receives, never history, replay or what a model is
+sent. Raw reads give `{text, read}` with exact UTF-8 content and the recorded
+range/completeness. Routing provenance is host metadata, never injected into
+text. Collection preserves the original result, so `tasks collect` resolves to
+the collected tool's value or throws its failure. Source truncation is not
+undone by scripting: the guest cannot recover bytes the tool discarded, except
+that a structured value is not cut by a model-facing output cap (see
+[tools](tools.md#results)). Coordinators with a declared output contract encode
+their result/error wrapper as JSON; undeclared legacy coordinators retain their
+text envelope.
+
+### Model-facing result size
+
+The text the model receives from a script call — console output, then the result
+or error — is capped at `script.result_bytes` (configuration, pinned per
+execution; default 32 KiB). A larger result is not an error: its effects have
+already happened. The head is kept and the whole text is written to a new
+owner-only file in the temporary directory whose path the marker names, the
+same marker the MCP wrapper uses for oversized output. The value shown in the
+terminal and web is cut structurally to 32 KiB — the largest strings, arrays and
+objects first, each cut saying how much it dropped. The interpreter's larger
+internal result bound still applies, and exceeding it remains an error.
+
+A coordinator chooses this text through `Coordinator::model_text`; core keeps
+the `{result, error}` envelope for renderers and for coordinators that do not
+choose, or that declare an output schema.
+
+### Errors that say how to fix them
+
+Failures that have one usual cause carry a `Hint:` naming it: a parse error
+right after a backtick (a backtick in template text), inside an unclosed `${`
+(a shell variable in a template), on an invalid escape (`\1` in an untagged
+template), or an unterminated string; `self` used as a global; `node:crypto` and
+`node:zlib`, which the runtime does not have. A script stopped by its wall time
+says the limit, that its logs are above, and to use `background: true` or
+`bash.bg` for longer work.
+
+## Invocation and ownership
+
+Every nested call uses core's common admission path: pinned definition/executor,
+validated arguments, originating user intent, gates, cwd/computer routing,
+generation checks and cancellation ownership. Each operation is gated using its
+actual expanded arguments. Neither type annotations nor an outer script approval
+grant permissions to an inner operation.
+
+The parent coordinator holds no leaf execution-capacity slot. Nested and direct
+owned work share the same capacity accounting, but no agent-wide execution lock
+serializes their tool I/O. `Concurrency` orders direct calls within a provider
+response; it does not exclude other operations for their lifetimes or serialize
+nested calls. A script sequences dependencies with `await`; concurrent calls,
+including edits, remain optimistic and may interfere. The runtime supplies no
+file transactions or edit locks. Agents inspect outcomes and reconcile conflicts.
+Operation observers/cancellation controls consume no execution-capacity slot.
+Recursive coordinators are refused by typed capability rather than by checking
+a spelling such as `script`.
+
+The coordinator's foreground observation waits for its final result even when
+current-work feedback is queued. Only an explicit background invocation returns
+a task receipt while its owned continuation keeps executing as host operations
+complete. Queued input never restarts or detaches it. There is one result per
+provider-issued script invocation. Nested calls are not fabricated provider tool
+calls. A frozen host catalog cannot
+silently retarget a name after tool publication changes, and stale session
+capabilities cannot submit work into a replacement conversation.
+
+Every failure a nested call can have — tool failure, refusal, invalid output,
+host protocol or harness operation — rejects the guest promise. The provider
+still sees one result for the script call: the script's value, or its error. A failure after a write does not roll
+back the write. Pending operations and unawaited calls cannot be orphaned when a
+promise rejects or the script returns. Cancellation stops guest execution and
+cancels owned non-detached operations; already-transferred operations retain their
+normal owners. No automatic replay follows cancellation, serialization failure,
+or engine failure.
+
+### Native plugin facts
+
+Immediate native plugin tools may run inside a coordinator. Their owner-validated
+facts are settled by the owning agent, never returned as guest data or collected
+onto the coordinator's eventual result. The host queues each settlement on a
+core-owned immediate channel and waits for acknowledgement after durable append
+and plugin-handler acceptance before resolving the nested call. The agent services
+this channel while observing tools, including background executions; it does not
+wait for the running script's turn to end and does not fabricate a human message.
+The execution trace for the settled call is persisted with its facts.
+
+Once submitted, a settlement survives an outer script returning, failing or being
+cancelled; it is not rolled back or silently discarded with the interpreter. The
+agent drains submitted settlements at cancellation and detach boundaries as well
+as before subsequent provider requests. A reload of the current record snapshot
+includes any facts settled during that reload in the replayed snapshot, so an
+acknowledged load cannot disappear from the live context. A switch to a different
+record history or writer commits outgoing facts only to the outgoing session;
+it never copies them into the destination. Generation checks refuse stale work
+from a replaced session. Ownership/preflight rejection fails the nested call without
+committing facts; an uncertain journal append or handler failure retains core's
+fatal/poisoned-session semantics rather than claiming a clean rollback. Tools not
+authorized to emit immediate facts still cannot return them through nested work.
+
+In particular, loading a skill from script retains the same versioned
+instructions across compaction and resume as a direct load. Its ordinary response
+is a receipt, not the instruction body: return from the script after loading so
+the model can read the retained instructions before doing the skill's work.
+
+### Other restrictions
+
+Direct current-session mutation/destruction and direct inference are not guest
+APIs. `context.compact` requests core-owned compaction at a safe boundary; it
+never replaces history inside a guest call. `self.name` changes only the
+session's catalog name, through the same queued action as `:name`. Session reading is granted only by
+explicitly supplying a scoped store. Initial session search is catalog/metadata
+traversal, not a claim of indexed full-text
+conversation search. Session reads are bounded in the response and run off the
+async executor; the existing store may load a complete journal internally.
+
+Cross-session messaging is a separate granted capability, not an implication of
+catalog read access. `sessions.send({id, message, request?})` queues a note by
+default, or an explicit request. `sessions.ask({id, message})` sends a request and
+awaits its correlated final answer; `sessions.wait({requestId})` reconnects to an
+already queued request without resending it. Sends use authorized catalog handles,
+not arbitrary model-supplied paths. Receipts contain `requestId`, `kind` and
+`status: "queued"`; completed results contain `requestId`, `status`, `text` and an
+explicit `truncated` flag. `sessions.send` and `sessions.ask` accept at most 65,536
+Unicode characters in `message`. `sessions.ask` and `sessions.wait` cap reply text
+at 8 KiB of UTF-8, cutting at a character boundary without appending a marker and
+setting `truncated: true` when shortened. This extra interface cap keeps the JSON
+response within 64 KiB; the larger durable outcome remains available to CLI waits.
+Failed/stopped requests reject with the model-safe outcome and its last committed
+assistant message, bounded by the same 8 KiB text cap, which may be commentary
+rather than a final answer. Waiting never cancels the recipient when the caller detaches.
+See [session messaging](session-messaging.md) for authority, durability, root
+ownership and note/request semantics.
+
+## Files
+
+Node's `fs` (sync, callback, promise and stream forms, `cp`, `glob`, `opendir`)
+runs on core's `fs_op` host operations, never on the system directly:
+
+- Each operation that names a path is admitted as the agent's `read` tool when
+  it only reads (`readFile`, `stat`, `readdir`, `realpath`, `access`, a
+  read-only `open`) and as `write` when it can change anything (an `open` with a
+  write access mode or `O_CREAT`/`O_TRUNC`/`O_APPEND`, `writeFile`, `mkdir`,
+  `rm`, `rename`, `chmod`, ...). A copy reads its source and writes its
+  destination; `symlink` admits both the link path and its resolved target as
+  `write`. The pinned catalog must hold the tool and offer `Tool::files`;
+  gates see `{path, fs, other_path?}` with absolute paths. Composite
+  operations (`readFile`, recursive `readdir`, `cp`) are sequences of single
+  requests, each admitted on its own.
+- An admitted `open` yields a handle in the execution's file table. Reading,
+  writing, `fstat`, `fsync`, `dup` and `close` through it need no further
+  admission, as with an open file descriptor; handle mutations (`fchmod`,
+  `fchown`, `futimes`, `ftruncate`) require `write` authority and admit a
+  read-only handle's path as `write`. The table closes its files when the
+  execution ends.
+- Relative paths resolve against the agent's working directory (`Host::cwd`),
+  which `process.cwd()` reports. `process.chdir()` checks its target through
+  the gate and moves only the script's own directory.
+- A refusal is Node's permission-model error: `code: 'ERR_ACCESS_DENIED'`,
+  `permission` `FileSystemRead` or `FileSystemWrite`, `resource` the path.
+  A system failure is Node's `uvException` (`ENOENT: no such file or directory,
+  open 'x'`, with `errno`, `code`, `syscall`, `path`, `dest`).
+- Operations run only on the local computer; with a remote target selected
+  they refuse rather than run locally. Watching (`fs.watch`, `watchFile`) is not
+  provided yet.
+
+Each operation is an entry in the execution trace and audit (`fs.open`,
+`fs.stat`, ...) like any nested call.
+
+What the user sees is what changed. Before an admitted operation that can
+change a local file's content runs (a write-mode `open`, `writeFile`, `unlink`,
+`rm`, both ends of a `rename`, a copy's or link's destination, or a nested
+local `edit` or `write` tool call), core keeps that file as it was, once per
+file per execution. When the execution ends, each kept file is compared with
+what is there now, and the `CodeExecution` presentation carries one diff per
+changed file (`files`), numbered like `edit`'s, with paths relative to the
+working directory. A removed file is all removals; a binary or
+large file (over 512 KiB) is shown as created, changed or removed without its
+lines; at most 64 files and 200 lines per file are shown. Non-local `edit` and `write` calls whose tool renderer produces a `Diff` append
+their per-call diff to `files` as well (up to the 64-file cap). The terminal
+summarizes changed files on the settled script heading, bounds inline source
+more tightly when file diffs are present without an uncaught error, and draws
+each file diff after the calls with `✎` and the same syntax-highlighted,
+row-tinted diff presentation as `edit` and `write`. The web renders both direct
+`Diff` presentations and `CodeExecution.files` with the same colored,
+syntax-highlighted diff cards inside a tabbed script workbench: tab 0 shows the
+full script level (source, call trace, logs, return value, errors), the next tab
+(`Edits`, selected by default whenever files changed) shows all changed-file
+diffs together, and subsequent tabs represent individual non-edit operations
+(such as `bash`, `read`, or MCP calls) switching the single panel below the tab
+bar in place. Directory and metadata changes
+are not shown as diffs; the trace lists them.
+
+## Node child processes
+
+Scripts replace shell glue with Node's own API rather than a bruh-specific one.
+`node:child_process` exports `exec`, `execFile`, `execSync` and `execFileSync`,
+with `promisify.custom` forms for Node's `util.promisify`. Their signatures,
+option defaults, callback arguments, return values, error messages and error
+properties follow Node; the script crate's README lists the implemented surface
+and every deliberate difference. `spawn`, `spawnSync` and returned
+`ChildProcess` streams and `kill()` use the same host-owned processes. IPC is not
+provided. A child's first three standard streams may be pipes, ignored,
+inherited, compatible child pipes, or already-open numeric file handles. An
+asynchronous child's forwarded file output retains its own handles before spawn
+and releases them on spawn failure or after output and exit. Closing the parent's
+handle, renaming or replacing its path cannot discard or redirect that output;
+the handles share the original open file's offset and append mode. Retention is
+a handle operation, not a new path admission, and does not reopen the file.
+`uid` and `gid` may name the script's current IDs, never different credentials;
+`detached` is refused. No child leaves the execution's ownership.
+
+A child process is a host operation, not ambient authority. Each call goes
+through core's nested admission as the agent's `bash` tool would:
+
+- The agent's pinned catalog must contain `bash`, and that executor must offer
+  the structured process capability; otherwise the call is refused before spawn.
+- Gates and the classifier judge a `bash` call whose `command` is the effective
+  command line core renders from the structured request — the shell command
+  verbatim for `/bin/sh -c`, otherwise a POSIX-quoted argv, prefixed by
+  `cd <cwd> &&` and `env -i K=V …` when those options change it. The guest
+  cannot supply the rendering. A refusal never spawns and reaches the script as
+  an error with code `ERR_ACCESS_DENIED`.
+- Relative `cwd` resolves against the agent's working directory; `env` replaces
+  the environment as in Node, and otherwise the child inherits bruh's environment
+  with the same user PATH and `BRUH_SESSION` the bash tool uses
+  ([bash](core-tools.md#bash)). The script guest and inherited local child
+  environment also receive invocation-scoped `BRUH_SCRATCH` when available;
+  unavailable scratch removes any inherited value. Explicit `env`, including
+  `env: {}`, retains its replacement semantics ([scratchpad](scratchpad.md)).
+- Routing follows the `bash` tool: the call runs on the agent's attached computer
+  ([computers](computers.md#attachment)). Remote computers do not yet provide
+  separate streams, stdin or exit signals, so a call routed to one is refused
+  rather than run locally or with merged output.
+- Each call is an entry in the execution trace and audit, with its rendered
+  command and a clipped status/stdout/stderr excerpt.
+
+The child leads its own process group under the agent's process ownership. A
+timeout or `maxBuffer` overflow sends `killSignal` to the whole group, escalating
+to SIGKILL after a grace period; script cancellation, wall-time expiry, agent
+teardown and bruh shutdown kill the group. A child that exits on its own is no
+longer owned. The model-facing `bash` tool's output and truncation are unchanged:
+scripts receive separate stdout/stderr bytes bounded by `maxBuffer` (Node's
+default of 1 MiB), not by the bash tool's model-facing cap, and the generic host
+payload limit does not apply to them. A `maxBuffer` larger than the interpreter
+heap is capped at the heap size, and an overflow of that cap says so.
+
+`execSync`/`execFileSync` block the interpreter thread on the host response. The
+wait counts as idle rather than active time, honours the wall deadline, and is
+interrupted by cancellation; asynchronous responses that arrive meanwhile are
+delivered afterwards. These stashed responses, including both child-process
+output streams, have a separate byte budget equal to the interpreter heap limit.
+Exceeding it fails the execution even if guest code catches the synchronous
+call's error, so buffering responses cannot bypass the heap bound. The returned
+bytes are a `Buffer`-like `Uint8Array`
+subclass; no global `Buffer` is installed.
+
+## Harness operations
+
+Models can be discovered through the supplied provider catalog. Selecting a
+model/effort validates the choice and queues an idle-only action; its result says
+queued for the next turn, not already applied. It never waits for the running
+script's own turn to finish. The current provider request remains unchanged.
+
+Provider references in `models.list/search/select`, `agents.spawn/models`,
+`self.inspect`, session metadata and review model choices are structured
+`{type, name}` objects. Enumeration and filtering preserve the exact pair,
+including separate instances of the same implementation. For example:
+
+```ts
+await models.select({
+  provider: {type: 'anthropic', name: 'account-2'},
+  model: 'claude-sonnet-4-6',
+});
+```
+
+The CLI/display spelling `type/name` and bare provider strings are not accepted
+in these APIs. Creating an agent without a provider inherits the caller's exact
+instance, not the first configured account of that type. Omitting a model-catalog
+provider filter enumerates all configured instances.
+
+### Sessions
+
+`sessions.search({query?, project?, limit?, cursor?})` lists the sessions the
+store authorizes, newest first. `query` is words that must all appear in a
+session's name, project, model, provider or journal name — metadata, not the
+conversation. Each entry includes `current: boolean` identifying whether it is
+the calling session's own journal (compared by canonical file identity). An id
+is opaque (no path crosses) and stable for its journal, so an id one script
+found still works in the next and in other agents of the same store; a host
+resolves one it did not hand out by looking it up in the store, and an id the
+store does not list fails. Cursors are valid within one host.
+`sessions.read({id, offset?, limit?})` ends a page where the next item would
+pass the 64 KiB bound (`next_offset` continues it) rather than failing; one item
+larger than the whole bound is cut, saying how much was kept.
+
+`self.inspect({})` exposes `session_id` (the same opaque `s...` handle, or
+`null` when storage is disabled) and `pending_switch`
+(`{switch_id, target_id} | null`) alongside generation, settings, pending action
+count, and scratchpad path.
+
+#### Switching sessions
+
+Session switching is a separate opt-in capability on `HarnessHost`
+(`SessionSwitcher`), never implied by `SessionStore` read access or
+`SessionMessenger`. Only interactive root sessions grant it; child agents,
+one-shot prompts, and `--no-session` omit `sessions.switch` and
+`sessions.cancelSwitch` from their catalogs. `HarnessHost::snapshot` preserves
+the grant for its issuing root only.
+
+`sessions.switch({id, handoff?})` (with 1- or 2-argument positional sugar
+`sessions.switch(id, handoff?)`) queues an `exec`-style switch from the
+calling session into an authorized target session. It must be called from a
+foreground script in a running turn; background executions are refused. Before
+queuing, preflight checks atomically:
+
+- the caller's generation is current and no switch is already queued for it;
+- `id` resolves in the authorized store and does not refer to the current
+  session (compared by canonical file identity);
+- the target is not already switching or closing, does not violate profile
+  privilege rules (a browser-profile session cannot open a terminal-profile
+  session unless the target's saved sidecar already records one), has an
+  existing working directory, and its effective saved `{provider, model}`
+  (including daemon/fork sidecar settings) is configured and `ready()`;
+- if `handoff` is provided, it is non-empty after trimming, at most 65,536
+  Unicode scalar values, and does not exceed the 1-hop handoff chain limit
+  (a session whose current turn started from a handoff cannot queue another
+  handoff-bearing switch).
+
+Acceptance resolves immediately to
+`{switch_id, status: 'queued', applies: 'turn_end', stops: {processes, active_agents}, target: {id, name, provider, model, project}}`.
+If the issuing script execution later throws or fails before returning, its
+queued switch is withdrawn automatically. `sessions.cancelSwitch({})` withdraws
+a pending switch queued earlier in the same turn and resolves to
+`{cancelled: boolean}`.
+
+A pending switch is bound to the issuing turn: stopping/interrupting the turn
+(`Esc`), a turn error, or new human input accepted during the turn cancels the
+switch with a notice. Once the turn completes normally (after `TurnEnd` and
+after any stop-policy evaluation, preempting idle automatic naming), the
+session owner executes the switch in three phases: prepare/pin the target
+without driving it, gracefully tear down outgoing session resources under a
+shared 10 s deadline, then activate the target and release the outgoing session
+(see [Sessions](session.md#agent-initiated-switching)).
+
+If `handoff` was supplied, it is enqueued into the activated target as an owed
+`MessageOrigin::Agent` input wrapped with an unforgeable host provenance header
+naming the outgoing session and its opaque id (never human input, never
+incrementing `human_turns`, never executing `:commands`).
+
+### Naming the session
+
+`self.name({name})` names the calling session in the session list; `null`
+clears the name. It validates the name as `:name` does (trimmed, not empty, at
+most 256 characters, no control characters) and queues that same core action, so
+the store's revision check applies and every frontend sees the new title. It
+resolves to `{action_id, status: 'queued', applies: 'next_turn'}`: the name is
+saved once the agent is idle, after the script's turn. A name given this way is
+a manual name, so automatic naming stops changing it. A session without storage
+reports the failure when the action applies, as `:name` would.
+
+### Context compaction
+
+`context.compact({})` requests compaction of the calling agent's current model
+context, not a session from the archive. It needs no session-store grant. Like
+other SDK namespaces, `context` is both a global and an import from `bruh`;
+`tools.call('context.compact', {})` reaches the same gated operation.
+
+The promise resolves promptly to
+`{action_id, status: 'queued', applies: 'next_boundary'}`. This is acceptance,
+not a claim that compaction succeeded. Return from the script so its tool
+exchange can finish. Core services the request at the next complete-history
+boundary, after all outstanding tool results are committed and before the next
+main provider step, without waiting for the assistant's turn to end. A background
+script may request compaction while the agent is idle; this compacts history
+without starting a main provider request.
+
+Requests are generation-scoped, coalesce with queued/running compaction, and use
+the installed compactor, retention validation, journal commit, usage accounting
+and action lifecycle used by manual compaction. A queued manual compaction that
+is also requested through `context` becomes boundary-eligible; other queued
+commands keep their idle-only FIFO semantics. Failures, including an absent
+compactor, and no-op results are reported through ordinary action completion
+events. An accepted request is not rolled back if the script later fails or is
+cancelled. Replacing the conversation discards unstarted requests, and a stale
+host cannot request compaction of the replacement. No guest-supplied summary,
+history replacement or direct inference is exposed.
+
+### Agent operations
+
+Agent operations act as the calling agent, under the agent-tree rules
+(descendants only, depth, the agents limits, a live caller), gated like any
+nested call. All agent management lives in the `agents` namespace (the standalone
+`agents` tool is retired):
+
+| call | resolves to |
+|---|---|
+| `agents.spawn({name, task?, provider?, model?, effort?, tools?, cwd?})` | starts creation and queues its optional `task` immediately; awaiting its result returns the agent's answer, or the creation summary without a `task` |
+| `agents.ask(name, message)` | the answer of `name`, a descendant, to `message` |
+| `agents.send(to, message)` | queues a request to a descendant or a note elsewhere without awaiting |
+| `agents.list()`, `agents.models({provider?})`, `agents.stop(name)`, `agents.delete(name)` | the corresponding agent management operations |
+
+`spawn` is the only creation operation; there is no `agents.create` alias.
+Its result is a genuine `Promise<string>`: `await`, `.then`, `.catch`, `.finally`
+and promise combinators observe the same answer, without creating another agent
+or sending another request. Chaining returns ordinary promises. Merely calling
+`agents.spawn(...)` does not wait for or consume its answer. Creation and request admission still finish before the script
+returns, and a creation failure remains an ordinary tool-call failure.
+
+There is no hidden guest inbox subscription: only an answer the script asked for
+can resolve one of its promises.
+
+The `review` namespace (`review.plan`, `review.execute`, `review.runVerifier`,
+`review.post`) runs a code review as the calling agent; [review](review.md) specifies
+it. `review.execute(input, options)` takes its two arguments positionally and
+`review.runVerifier(...results)` any number of results; the SDK passes them to the
+operations as `{input, options}` and `{results}`.
+
+### Awaiting agents
+
+**implemented.** `agents.spawn({name, task})` settles as soon as the agent exists
+and its task is queued, exactly as `agents.send` queues one: awaiting it returns
+the creation summary and `Request #N queued for NAME. Its final reply will arrive
+in your inbox.`, and the answer arrives in the caller's inbox as a
+`[reply from NAME]`. It never waits for the task, so a long task cannot hold a
+foreground script past its wall time. Waiting is explicit: `wait: true` (with a
+task) makes the spawn await the answer, and `agents.ask` awaits a follow-up's;
+everything below about `spawn` means a waiting spawn.
+
+An answer is the final message of the turn that consumes the
+request, as an inbox reply would carry it ([agents](agents.md#awaiting-an-answer)).
+The promise rejects with the reason when that turn fails or is stopped, or the
+agent is deleted or paused.
+
+- **One delivery.** While the script runs, an observed `spawn` result or an
+  `ask` promise receives its answer instead of the caller's inbox. An unobserved
+  `spawn` never consumes an answer, including a fast reply or a failed turn while
+  the script awaits unrelated work. It may be observed later in the same script;
+  otherwise its answer is released to the inbox when the execution ends. The
+  script has ended once its module settles (it returns or throws): outstanding
+  answers do not hold it open — their request was queued before the call resolved,
+  so no effect is left uncertain — and an answer not taken before then, or before
+  cancellation, goes to the caller's inbox as an ordinary `[reply from NAME]`.
+  `agents.send` queues a follow-up without awaiting its answer.
+- **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
+  script with `timeout_ms` may await within it; it holds the model step until the
+  script finishes or is explicitly interrupted/cancelled, even when feedback is
+  queued. Without `timeout_ms` it holds the step for 120 s, then moves to the
+  background.
+  A script explicitly invoked with `background: true` uses the background wall
+  deadline above and holds no turn while waiting. Neither form holds interpreter
+  admission while only awaiting host calls or answers.
+- **Ownership.** Agents the script creates belong to its execution. Cancelling
+  the script (`tasks cancel`, deleting or replacing the agent that runs it)
+  stops their current turns; their answers then reach the inbox as stopped.
+  Ending, normally or with an error or a limit, lets them go: they keep working
+  and answer to the inbox.
+- **Coordination.** A background script holds no turn, so a child's note or
+  clarifying question can be handled while it awaits that child. Foreground
+  awaiting does hold the current model step: the note remains queued until the
+  script settles. Use explicit background execution or send without awaiting
+  when a clarification handshake or independent caller work is required.
+
+The mechanism: the nested operations `agents.spawn` with `wait: true` and `agents.ask` queue the
+request and hand its `Answer` to the execution, through core's per-execution
+`Handoffs` table; the call itself resolves at once with a handoff ticket. The SDK
+observes `spawn`'s ticket only when its promise is observed, and settles that
+promise once; `ask` awaits its ticket immediately. `spawn` returns a Promise
+subclass whose first `then` subscribes to the answer; inherited `catch`/`finally`
+and standard promise assimilation use that same subscription. Its promise species
+is `Promise`, so chaining returns ordinary promises. The interpreter takes an
+answer only while the module is unsettled and the table is open, under the table's
+lock, so taking an answer and ending or cancelling the script are strictly
+ordered: an answer not
+taken is dropped with the table, and dropping an `Answer` sends it to the inbox.
+The operations are registered nested in each agent's catalog when it has a
+coordinator; an agent without `script` has no use for them.
+
+Session IDs/cursors are opaque catalog handles scoped to the granted store and
+execution. Supplying an arbitrary path cannot read a journal. No store supplied
+means those capabilities are absent. `self.inspect` exposes effective public
+settings, not credentials, provider clients or private interpreter state. It also
+exposes the current optional `scratchpad` path ([scratchpad](scratchpad.md)).
+
+## Presentation
+
+The tool is labelled Script / TypeScript. Invocation source is readable,
+syntax-highlighted and bounded in the terminal; the web can expand it. Results
+follow the execution: the calls it made, its console logs, then its outcome — the
+returned value (omitted when null) or the error that ended it. A failed script's
+logs stay under Logs, apart from its error; the model still reads them as one
+text, logs first. A returned value that fits on one row (72 columns) is shown
+compact, `{ "ok": true, "n": 4 }`; a larger one pretty-printed. Source locations
+refer to the authored TypeScript where the compiler supplies mapping; error stacks
+keep only authored frames when there are any, not the SDK's own.
+
+A nested call reads like a transcript tool call one level in: the same glyph or
+status, duration, computer and one-line argument summary (a command, path or
+pattern; otherwise `key=value` pairs), never a different vocabulary. A failed
+call keeps the first lines of its message under it even when the script caught
+it; a call the script's end cut off is marked as not finished. A duration under a
+millisecond is not shown. Consecutive successful calls that read the same (twenty
+reads of one file in a loop) are one row, `×20` with their total duration;
+failures and running calls are never folded, and bounded views count rows of
+these runs, not calls. Bounded views keep
+up to three failed calls in view wherever they are, then the earliest, and say
+how many calls each gap holds.
+
+While a foreground script runs, core reports each itemized nested call as it
+starts and settles (`Event::NestedCall`, live display only; the execution's
+presentation and audit stay the record; a background execution reports none).
+The terminal's running block shows them under the script as they happen: its
+source shrinks to a three-line excerpt once it calls anything, then the latest
+six calls follow with the count of the rest, running ones with a spinner and
+their own timer, settled ones as they will read in the result; the count says how
+many are running when more than one is. The block may take up to fourteen live
+rows. Short of them it gives up its source first, then its earlier calls, down to
+the latest one; only what still does not fit is cropped, keeping its heading and
+the latest rows. When the script ends, the settled exchange replaces it; changed
+files always show as diffs there. The full source and output stay in Ctrl-R.
+An attached terminal receives the same reports over `Watch`. The web's script tab lists calls open (each expandable to its arguments and
+result), while the top tab bar exposes `script`, `Edits` (all file diffs
+together, active by default when files changed), and individual tabs for
+detected non-edit calls above a single shared panel; a call's tab shows the
+images that call attached, and the `script` tab shows them all. The terminal
+shows eight call rows.
+
+Generic `CodeExecution` presentation metadata carries code and result sections;
+core does not render terminal escape sequences or depend on a specific language.
+Nested outcomes remain inspectable even if the guest catches a failure. They do
+not become unrelated root tool exchanges or duplicate task notifications.
+Attachments remain typed images, not silently dropped strings. Background
+completion announces a bounded completion summary; explicit collection shows the
+full result once, using the same presentation as inline completion.
+
+Limits on displayed excerpts must not imply a trace is complete when it was
+clipped. The script result is a projection for the model; presentation must not
+hide admitted actions or imply that cancellation rolled them back.
+
+Core records execution audits separately from provider conversation items as
+`SessionRecord::Execution`, keyed by the outer call ID. The first 128 admitted
+calls keep their order, name, outcome and duration; argument/result excerpts are explicitly
+clipped within a 64 KiB budget. Later calls are not itemized: the audit counts
+them and how many failed, and frontends add those counts to the totals they show,
+so a long script's trace is bounded without claiming fewer calls than ran.
+Unsettled calls remain marked uncertain, not completed. Coalesced snapshots are
+flushed at agent boundaries, including cancellation recovery; this is not an
+fsync-before-each-effect guarantee. JSONL and SQLite replay retain these records
+through compaction without executing code or adding trace payloads to provider
+history. Optional generic presentation metadata restores collected results.
+
+## Verification
+
+Offline tests cover schema generation/validation and declaration compilation,
+TS execution, promise concurrency, imports, source locations, serialization,
+resource limits, cancellation and callback lifetime. Child-process tests run real
+local processes: callback/promisify/sync forms, Node error shapes, environment
+replacement, cwd, encodings, `maxBuffer` and timeout kills without surviving
+group members, cancellation, gate refusal before spawn, a catalog without `bash`,
+trace entries and hot-reloaded time limits. Core tests cover shared
+admission/gates, snapshots, recursion, concurrent nested work, foreground feedback
+queueing and explicit background ownership, record-producing plugin refusal and
+stale sessions. Harness tests cover model
+selection, context-compaction receipts and validation, store grants/cursors and
+bounded reads. Offline core and shipped-CLI tests cover compaction requested
+inside a tool loop, complete-exchange retention, deduplication, generation checks,
+no-op/failure and cancellation without manufacturing a main request. Agent-await tests, on mock
+providers, cover an answer resolving its promise exactly once and never reaching
+the inbox, a script that ends first leaving the answer in the inbox, cancellation
+stopping the script's agents, failed and deleted agents rejecting, `Promise.all`
+over several agents, a background script awaiting longer than the foreground wall
+limit, a child's note reaching the caller while a background script awaits, and
+feedback staying queued until a foreground awaiting script settles. Real CLI PTY
+and web tests verify readable source and results, nested errors, attachments, idle wakeup and
+no duplicate provider tool calls. No live model or network service is required.

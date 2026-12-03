@@ -1,0 +1,197 @@
+.home-status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 10px;
+  margin: 16px 0 4px;
+}
+.status-panel {
+  container: status-panel / inline-size;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  padding: 9px 11px 10px;
+}
+.status-panel > header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+.status-panel h2 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.status-panel > header > span {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.status-refresh {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  color: var(--primary);
+  font-size: 10.5px;
+}
+.status-refresh:disabled {
+  opacity: 0.45;
+}
+.status-empty {
+  margin: 6px 0 2px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.status-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.status-row {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.status-row:first-child {
+  border-top: 0;
+}
+.status-row-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12px;
+}
+.status-row-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.status-row-head code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+}
+.status-row-head small {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+}
+.status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.status-chip {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.status-dot[data-state="ok"] { background: #3d9a5b; }
+.status-dot[data-state="warn"] { background: #c88a1a; }
+.status-dot[data-state="busy"] { background: #5b8fd0; }
+.status-dot[data-state="bad"] { background: var(--destructive); }
+.status-chip[data-state="ok"] { background: #3d9a5b22; color: #2f7d48; }
+.status-chip[data-state="warn"] { background: #c88a1a22; color: #9a6a10; }
+.status-chip[data-state="busy"] { background: #5b8fd022; color: #3d6fae; }
+.status-chip[data-state="bad"] { background: color-mix(in srgb, var(--destructive) 14%, transparent); color: var(--destructive); }
+.dark .status-chip[data-state="ok"] { color: #8fd3a4; }
+.dark .status-chip[data-state="warn"] { color: #e8b862; }
+.dark .status-chip[data-state="busy"] { color: #9cc0ee; }
+.status-note {
+  margin: 3px 0 0 14px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.usage-meters {
+  list-style: none;
+  margin: 4px 0 0 14px;
+  padding: 0;
+  display: grid;
+  /* The same columns for every provider, so the bars line up. */
+  grid-template-columns: minmax(0, 170px) minmax(60px, 1fr) 72px 104px;
+  column-gap: 8px;
+  row-gap: 3px;
+  align-items: center;
+  font-size: 11px;
+}
+.usage-meters[data-stale="true"] {
+  opacity: 0.6;
+}
+.usage-meter {
+  display: contents;
+}
+.usage-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.usage-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.usage-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+}
+.usage-meter[data-tone="warning"] .usage-bar > span { background: #c88a1a; }
+.usage-meter[data-tone="critical"] .usage-bar > span { background: var(--destructive); }
+.usage-meter[data-tone="critical"] .usage-amount { color: var(--destructive); }
+.usage-amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: right;
+}
+.usage-reset {
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+/* Too narrow for the columns (a phone, or the two panels side by side): each
+   meter is its label, reset and amount on one line over a full-width bar. */
+@container status-panel (max-width: 479px) {
+  .usage-meters {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .usage-meter {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "label reset amount" "bar bar bar";
+    column-gap: 8px;
+    row-gap: 3px;
+    align-items: baseline;
+  }
+  .usage-label { grid-area: label; }
+  .usage-reset { grid-area: reset; }
+  .usage-amount { grid-area: amount; }
+  .usage-bar { grid-area: bar; }
+  .usage-bar-none { display: none; }
+  .usage-meter:has(> .usage-bar-none) { grid-template-areas: "label reset amount"; }
+}
+@media (max-width: 640px) {
+  .home-status {
+    grid-template-columns: 1fr;
+  }
+}

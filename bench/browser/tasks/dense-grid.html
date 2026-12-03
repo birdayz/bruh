@@ -1,0 +1,22 @@
+<!doctype html><meta charset=utf-8><title>dense-grid</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:30px}
+ .grid{display:grid;grid-template-columns:repeat(15,34px);gap:3px}
+ .cell{height:34px;border:1px solid #ccc;background:#fafafa;padding:0}</style>
+<h2>Seat map</h2>
+<p>Every seat looks identical. Book seat <b>K7</b>.</p>
+<div class=grid id=g></div>
+<script>
+  // 165 buttons that are visually indistinguishable: nothing but the
+  // accessible name says which seat is which.
+  const g = document.getElementById('g');
+  for (const row of "ABCDEFGHIJK".split("")) {
+    for (let n = 1; n <= 15; n++) {
+      const b = document.createElement('button');
+      b.className = 'cell';
+      b.setAttribute('aria-label', 'seat ' + row + n);
+      b.onclick = () => done(row + n === 'K7' ? 'ok' : 'wrong:' + row + n);
+      g.appendChild(b);
+    }
+  }
+</script>

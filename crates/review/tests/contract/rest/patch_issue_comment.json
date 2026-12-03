@@ -1,0 +1,57 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42 (an already hidden bruh status comment, edited to its identical body)",
+  "request": {
+    "method": "PATCH",
+    "path": "/repos/{repo}/issues/comments/{id}"
+  },
+  "status": 200,
+  "response": {
+    "url": "https://api.github.com/repos/octo-org/example/issues/comments/4000000001",
+    "html_url": "https://github.com/octo-org/example/pull/42#issuecomment-4000000001",
+    "issue_url": "https://api.github.com/repos/octo-org/example/issues/42",
+    "id": 4000000001,
+    "node_id": "IC_kwDOKbLx0c7mN3cC",
+    "user": {
+      "login": "example-user",
+      "id": 1000001,
+      "node_id": "MDQ6VXNlcjEwMDAwMDE=",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1000001?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/example-user",
+      "html_url": "https://github.com/example-user",
+      "followers_url": "https://api.github.com/users/example-user/followers",
+      "following_url": "https://api.github.com/users/example-user/following{/other_user}",
+      "gists_url": "https://api.github.com/users/example-user/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/example-user/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/example-user/subscriptions",
+      "organizations_url": "https://api.github.com/users/example-user/orgs",
+      "repos_url": "https://api.github.com/users/example-user/repos",
+      "events_url": "https://api.github.com/users/example-user/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/example-user/received_events",
+      "type": "User",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "created_at": "2026-10-23T14:36:23Z",
+    "updated_at": "2026-10-24T05:02:23Z",
+    "body": "### bruh code review: ACK\n\n`a1b2c3d4e5f6` · 2 files, 15 changed lines · blocks at medium and above · started 14:36 UTC\n\nSpend: 2 min · 1.2M tokens (1.1M input, 88% cached, 40k output) · 4 agents, 52 model calls\n\n**[Read the review](https://github.com/octo-org/example/pull/42#pullrequestreview-3000000001)**\n\n<details><summary>Rules</summary>\n\n- [x] `correctness/logic` The change does what it claims\n- [x] `tests/coverage` New behaviour has a test\n\n</details>\n\n<!-- bruh-code-review-status run=ae91 -->",
+    "author_association": "OWNER",
+    "reactions": {
+      "url": "https://api.github.com/repos/octo-org/example/issues/comments/4000000001/reactions",
+      "total_count": 0,
+      "+1": 0,
+      "-1": 0,
+      "laugh": 0,
+      "hooray": 0,
+      "confused": 0,
+      "heart": 0,
+      "rocket": 0,
+      "eyes": 0
+    },
+    "performed_via_github_app": null,
+    "minimized": {
+      "reason": "outdated"
+    }
+  }
+}

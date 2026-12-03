@@ -1,0 +1,385 @@
+# Agent scheduling
+
+**Status: implemented foreground-completion contract.** Queued input never releases
+foreground work or blocking collection. Core-owned delivery diagnostics identify
+queued, durably accepted, submitted and discarded input, with active blockers and
+original operation IDs. TUI, web and plain event consumers share that authority;
+submission is never a read receipt.
+
+This is the contract for tool waiting, input delivery and operation ownership.
+Agent communication follows [agents](agents.md): sends return queue acknowledgements
+and replies arrive directly through inboxes, waking idle recipients. Agents never
+become tasks or reply observers. This contract preserves scoped input ordering in
+[input](input.md). It does not change the provider seam or authorize a second
+model request to run concurrently for the same agent.
+
+## The decision
+
+**Foreground means wait for the result. Background is explicit.** Queued human
+messages, agent notes/requests/replies, runtime input, task completion markers and
+plugin-control next-step requests never turn foreground work into background work.
+There is no automatic input-driven handoff or conditional foreground receipt.
+
+A foreground call and a blocking collection remain attached to the current step
+until they finish or explicit interruption/cancellation applies. An explicit
+background invocation returns an operation receipt once ownership is secured,
+leaving later model steps free for useful independent work. Queued inputs enter
+the next provider request only after every call in the current response batch has
+one committed result, in call order. Input arriving during a provider request
+likewise waits; it does not invalidate streamed output.
+
+A parent that needs to answer a child's clarification while awaiting that child's
+answer must send without awaiting and go idle, or explicitly background its
+coordinator. Foreground awaiting does not promise such responsiveness. The same
+contract applies to the root and every child, in every frontend.
+
+## Terms and invariants
+
+- **Operation:** accepted tool work with one owner, identity, execution state and
+  eventual result. Agent requests are messages, not task operations.
+- **Invocation:** one model-issued tool call, identified by its tool-call ID.
+  It receives exactly one tool result: a completed result, or an explicit
+  background receipt when background execution was requested.
+- **Wait:** observation of an operation, not execution of that operation.
+  Cancelling an observer of an existing task does not cancel that task.
+- **Eligible input:** unaccepted conversation input that can legally be delivered
+  to this agent in its current session at the next model boundary. An accepted
+  immediate control's outstanding next-step request can schedule that boundary
+  without inventing an input Item. Stale markers, withdrawn control wakeups,
+  old-generation messages, display events and blocked human input are not eligible.
+- **Safe boundary:** all tool calls returned by the preceding provider response
+  have exactly one committed result. Explicit background receipts count as
+  results; unanswered foreground calls and blocking collections do not.
+
+At most one provider request runs for an agent. No ordinary message is inserted
+between a tool call and its result. Queuing input is neither cancellation nor a
+reason to synthesize a failure, a pending receipt, or a `NeverRan`/`MayHaveRun`
+result. No operation is executed again merely to resume observation.
+
+## Work admission and ownership
+
+The tool/runtime seam distinguishes accepted work from observing its result.
+Background eligibility is a semantic capability, not a guess based on a tool
+name, elapsed time, pending future, or incoming message text.
+
+| Work or call | Required behaviour |
+|---|---|
+| `agents.spawn` called without observing its result, or `agents.send` | Create/enqueue exactly once without awaiting the child's turn. A script still settles creation/admission before ending and releases an unobserved spawn's answer to the inbox; `send` immediately acknowledges queue acceptance. |
+| A `script` that awaits agents (`agents.spawn` with a task, `agents.ask`) | Foreground awaits the final script result. With explicit `background: true`, return a background task receipt; the answer resolves the script instead of entering the inbox ([scripting](scripting.md#awaiting-agents)). |
+| `tasks collect`, blocking form | Observe the named existing operation until its result is ready or the observer is explicitly cancelled. Queued input does not release it. |
+| `tasks collect` with `now:true` | Inspect immediately; never park. Its not-ready response is an inspection of an existing task, not a background kickoff. |
+| Work whose registered/admitted contract permits background ownership, such as `bash` | Foreground waits for completion; only explicit background execution returns a task receipt. |
+| Calls whose contract requires inline completion, such as an edit | Finish or explicitly cancel under their existing policy; input cannot detach them. |
+| Provider request, including streaming output | Finish or explicitly cancel under the provider policy; queued input does not restart or fork it. |
+
+Registration and any per-invocation admission must make background capability
+explicit. `Async` metadata alone does not provide operation ownership.
+`ToolOut::Deferred(Pending)` carries typed admission: foreground work, explicit
+background work, or collection of an existing operation. `Pending::map` preserves
+that contract through result wrappers. Core owns batch admission and observation
+in `scheduling.rs`, and owned work in `task.rs`. A `Never` tool does not gain
+background capability because it is slow. Waiting on an existing operation is not
+a second background execution of the `tasks` tool.
+
+An operation retains its original tool/catalog generation, arguments, permissions,
+working directory, execution target, leases and cleanup owner. Changing a model,
+working directory or tool catalog while it runs cannot retarget it. Admission,
+gating and resource acquisition must not run twice.
+
+Execution capacity and observers are accounted separately. A parked observer
+must not occupy a worker slot required by the operation it observes. Background
+ownership cannot acquire a second execution permit, queue already-running work
+behind another semaphore, or suspend supervision of its process. There is no
+agent-wide tool-execution lock: owned background work cannot exclude later tool
+calls merely because it is still running. Direct response batches retain their
+declared ordering; nested and cross-agent I/O remain optimistic rather than
+acquiring shared edit/file locks.
+
+## Foreground, background and wait deadlines
+
+`background:false` is the default and waits for the completed result, including
+when feedback was queued before admission or arrives while waiting. Tool
+advertisements must state this unconditional foreground contract, not promise to
+prefer a result or return early on input.
+
+`background:true` returns an operation receipt promptly after ownership is secured.
+Its result is retrieved through the same operation ID even if it becomes ready
+immediately. Work is not detached from the runtime or moved into an unmanaged
+shell process. Only an explicit background request creates this receipt; blocking
+collection never creates one.
+
+An operation execution deadline, such as `bash.timeout_ms`, remains an execution
+deadline. Queued input and collection do not extend, reset or reinterpret it.
+Agent messages have no wait timeout because sends never wait for an answer.
+
+A background receipt identifies the same operation throughout its life and
+clearly says that it acknowledges ownership, not completed work. For the existing
+tool vocabulary this means a `future_id` and a queued/running state. No
+`input_pending` receipt is produced. The `future_id` is an opaque string qualified
+by a fresh task-table UUID scope (`<uuid>:<local-id>`). Receipts, model completion
+notices and task listings use the scoped handle. Collection and cancellation,
+through direct tools or scripts, verify ownership before resolving the local
+numeric ID. Fresh task owners for independent sessions, forks and restarts cannot
+act on copied handles even when both tables allocate local task 1. Legacy bare
+numeric handles are explicitly rejected, not rebound to current work. Internal
+scheduling and display events retain table-local numeric IDs. A receipt is a
+successful kickoff (`is_error:false`), not successful work. The next
+result-bearing interaction is a new `tasks collect` invocation. Each invocation
+is settled once; later completion cannot overwrite its committed receipt.
+
+Cancellation ownership follows the named subject. A process-backed task's
+cancellation kills/reaps its owned process tree; how owners end their work —
+graceful with a deadline, then hard — is specified in [lifecycle](lifecycle.md).
+Agent turns are stopped through `agents stop`, not `tasks cancel`; no
+reply-observation task exists. Public tool semantics must state which subject is
+cancelled. Interrupting a blocking collection cancels its observer, not the named
+background task. Foreground work attached to the cancelled turn remains subject
+to the existing interruption and call-repair policy.
+
+## The scheduling transition
+
+For each model step:
+
+1. Accept eligible input before constructing the request, as in [input](input.md).
+2. Run one provider request with its immutable request/catalog snapshot. Input
+   arriving during it queues normally; it does not invalidate streamed output.
+3. Dispatch every returned tool call with existing gating and concurrency rules.
+   Consecutive parallel calls share a batch; exclusive calls retain their ordered
+   boundaries. Do not skip, cancel or background calls to reach input sooner.
+4. Wait for every foreground invocation and blocking collection to settle.
+   Explicit background calls settle with receipts after admission. Input remains
+   queued even if one parallel result is ready, another task completes, or a
+   later call in the response has not yet been admitted. Continue servicing
+   permitted immediate controls, plugin settlements and frontend events without
+   creating an early model boundary. Explicit interruption/cancellation retains
+   its existing semantics.
+5. Commit all invocation results in original call order. Invalidate completion
+   markers whose results were collected, then accept an eligible input slice and
+   construct the next provider request containing those results and messages.
+
+No queued input source can release a foreground wait. There is no wall-clock
+promise that a note interrupts a provider stream or tool operation. The liveness
+guarantee is boundary-based: once the current response's calls have settled,
+eligible input enters the next request rather than waiting for the whole tool
+loop to end. A child clarification can wake an idle parent or a parent whose
+awaiting coordinator was explicitly backgrounded; a foreground coordinator may
+have to finish, time out or be explicitly cancelled first. The UI identifies the
+actual active blocker rather than labelling queued input delivered.
+
+## Ordering and commands
+
+There is one core-owned input authority, not a frontend queue or a second root
+model. It has two **logical ordering classes**; no particular queue data structure
+is prescribed:
+
+1. **User intents:** human messages, human-prepared plugin input and idle-only
+   session commands retain their FIFO order. A model-selection command still
+   precedes human text submitted after it. Such a command is not applied halfway
+   through a provider request or tool step.
+2. **Current-work feedback:** agent requests/notes, task completion markers and
+   runtime conversation input are scoped to their owning conversation/lifetime.
+   Idle-only user commands do not block this feedback from helping the current
+   tool loop reach a safe end.
+
+Within each class, accepted order follows enqueue order. At a boundary, the
+eligible prefix of user intents and eligible current-work feedback are merged
+by their enqueue sequence. Feedback may pass an idle-only command; human input
+behind that command may not. This is a causal ownership rule, not a priority
+inferred from message text, sender name or a special case for one tool. The
+class and scope come from the typed, authenticated producer path; a human typing
+`[note from X]` does not acquire feedback privileges.
+
+At `Idle`, ready commands execute in user-intent order before starting another
+model step. They are not postponed by a stream of feedback solely to prolong the
+old turn. A pending command cannot promise delivery of a later human message to
+the old settings while the UI shows the new settings as pending.
+
+Cross-session input is not rescued by bypassing ordering. Old-generation child
+notes cannot enter a replacement conversation. Session replacement retains or
+invalidates runtime task markers according to the existing task-ownership policy;
+this spec does not make every old completion eligible in a new session. Invalidated
+queued inputs receive an explicit disposition for the frontend/sender rather than
+being described as delivered. No running operation is implicitly reassigned.
+
+The current bounded drain (32 entries / 64 KiB, with oversized-first-entry
+progress) still applies to accepted slices, including feedback text. Each pass
+must consume an eligible entry or wait for a real state change; ineligible
+commands, stale task markers and duplicate wakeups cannot cause a provider-request
+spin. Entries already queued cannot be overtaken by later entries of their class.
+No content-based dropping or coalescing of explicit agent notes is allowed.
+
+## Races, completion and failure
+
+Foreground and blocking collection observers settle only with their final result
+or their explicit cancellation outcome, never because an inbox notification
+arrived. Success and failure are treated identically for waiting and batch order.
+
+- Explicit background admission commits one receipt even if completion follows
+  immediately. Retain the final result and publish completion through the normal
+  task mechanism; do not return it again under the original tool-call ID.
+- Collecting a result atomically consumes it under existing collection semantics.
+  Its unaccepted completion marker becomes stale. An unrelated note queued beside
+  that marker remains eligible at the next boundary.
+- A marker whose result was collected, or whose notification was already accepted,
+  does not trigger an otherwise empty provider request.
+- Several waiters cannot consume the same final result twice. A losing collector
+  receives the normal already-collected outcome, not a new operation.
+- Child failure, stop or deletion delivers a failure message to affected
+  requesters through their inboxes, without creating a task.
+
+Waiting, execution, notification and delivery clocks are distinct. Collection
+does not reset the operation's start time or turn a lookup duration into execution
+time. Agent turn activity is separate from task timing; there are no per-request
+reply task durations. Usage and side effects are counted once. A background
+receipt is not a completed-operation accounting record.
+
+Explicit cancellation of a foreground turn keeps existing cancellation semantics
+for calls still attached to it, including interruption repair for outstanding
+calls. Ownership explicitly handed to the operation/task manager survives that
+turn's end until its own cancellation, deadline, deletion or session/runtime
+shutdown policy applies. Idle reclamation must not mistake a model turn ending
+for its operations ending: running background work and uncollected results remain
+owned. Read-only activity handles let frontends inspect that authority without
+keeping its owner alive after explicit shutdown.
+
+An implementation must linearize cancellation against background admission:
+exactly one owner retains responsibility for every future, lease, process and
+terminal outcome. A failed history commit after ownership transfer cannot drop
+supervision, re-execute the operation, or make an uncommitted receipt look
+delivered: the owner retains an inspectable outcome or performs explicit
+cancellation under its policy. Cleanup cannot depend on another model call
+eventually collecting a result.
+
+## Receipt, delivery and presentation
+
+These events are not interchangeable:
+
+1. **Queued:** the target inbox accepted a message. The sender's acknowledgement
+   must say queued/accepted, not imply the recipient model has seen it.
+2. **Accepted into conversation:** core committed its durable Item and emits
+   `Event::Item`. Only then is it part of the transcript, not a pending preview.
+3. **Submitted to the model:** the next provider snapshot includes the input (or
+   the normal explicit context transformation). This is not a read/understood
+   acknowledgement from the model.
+4. **Work completed:** the operation has a final result. A task display event can
+   report this immediately, independently of its notification/collection.
+
+The TUI and web may display queued agent messages and completed-task payloads
+before model delivery, but must label that distinction. Seeing a child's reply
+preview on screen does not mean the root has accepted it into conversation. Moving a preview into
+the transcript must not render it as a second newly arrived message.
+
+Core publishes enough state to correlate the input/operation ID, enqueue order,
+owner/session, pending reason, acceptance and current wait target. It must be
+possible to diagnose "queued behind a foreground call" versus "already in the
+provider request" without guessing from a timestamped line in the UI. Preserve
+the existing provenance of agent/runtime input; do not synthesize human messages.
+
+### Delivery ledger and active blockers
+
+Each inbox owns an ephemeral delivery ledger. Its owner UUID, conversation
+generation and monotonic enqueue sequence identify an input without parsing its
+text. Sequence numbers are never reused when the conversation changes. Human
+messages, text-bearing plugin input and task markers receive identities; controls
+and idle commands retain their existing typed identities rather than fabricating
+conversation inputs. Task markers additionally name their original operation ID.
+
+The ledger distinguishes queued, durably accepted, submitted and discarded.
+Acceptance is published only after the corresponding journal commit succeeds.
+Adjacent task markers may share one accepted Item but retain separate input IDs.
+Rejected plugin input, stale generations and obsolete task markers receive an
+explicit disposition. An input removed for acceptance is still queued until it
+commits; a failed commit must not leave it falsely labelled accepted. Queued
+previews disappear on acceptance, not on provider submission, so they cannot
+appear beside a second copy of their durable message.
+
+Submission means handing the main request projection to the provider seam, not
+network delivery or model acknowledgement. It is recorded at the actual leaf
+call, after request preparation, never just because middleware was entered. A
+short-circuiting interceptor does not submit input. Normal context transformations
+may represent an accepted input rather than send its original bytes. Retries of
+that snapshot do not create new input identities. Cancellation before dispatch
+leaves accepted input explicitly awaiting submission.
+
+Active waits are separately identified: request preparation, a provider request,
+foreground tool admission/execution, or a blocking collection naming its original
+operation. They are RAII-scoped to the work, so cancellation cannot leave a stale
+blocker. Input behind an idle command additionally names that command as its
+ordering blocker; feedback remains exempt under the ordering rules above.
+
+`Inbox::delivery()` and `Event::Delivery` carry the same typed state for plain
+event consumers, TUI and web. The ledger keeps all unresolved inputs and the
+latest 128 submitted/discarded inputs; previews are limited to 240 characters
+plus a truncation mark, independently of message size. The TUI's `:delivery`
+panel follows the root or selected child; its live region links pending input
+to this view. Web `Agent.delivery` snapshots and `AgentUpdate.delivery` changes
+carry this state separately from transcript entries. Reconnect reads
+the owning inbox even if display events are behind; revisions prevent an older
+change from regressing that snapshot. The append-only plain CLI renderer leaves
+these events to event consumers rather than repeating snapshots in its answer
+stream.
+It is not journaled, sent to models, or reconstructed as historical delivery after
+restart. Frontends label the diagnostic history separately from the transcript,
+including acceptance awaiting submission and submission without implying a read
+receipt. Browser reconnects receive the current snapshot, not guessed states.
+
+## Required verification
+
+Tests use scripted providers, barriers and owned fake operations, not live models
+or multi-minute sleeps. Timeouts are test watchdogs, never the delivery mechanism.
+The implementation is incomplete until these pass:
+
+1. **Foreground queueing:** human text, prepared human plugin input, child
+   notes/requests/replies, runtime input, task completions and accepted control
+   wakeups do not release a foreground tool or blocking collection. Cover input
+   queued before admission, during waiting and racing completion. The result is
+   final, never an automatic pending receipt.
+2. **Batches:** parallel A/B waits remain open until both settle. Completing A
+   cannot release B, including through A's completion marker. Exclusive and later
+   parallel batches still run in declared order despite queued input. Every call
+   receives exactly one result, committed in call order before any input Item or
+   next provider request. Errors do not bypass this rule.
+3. **Next-request delivery:** after the batch settles, the next provider snapshot
+   includes the completed results and eligible queued input in merge order. Input
+   need not wait for the tool loop's final answer. Provider streams and edits are
+   not replayed, cancelled or detached on input.
+4. **Explicit background:** only an explicit background request returns a receipt,
+   including when feedback is already queued or work completes immediately. The
+   original operation ID reaches task listing, completion and collection. Blocking
+   collection waits; `now:true` inspects immediately without creating a task.
+5. **Clarification cycle:** a parent sends without awaiting and goes idle, or
+   explicitly backgrounds its awaiting script. A child clarification wakes the
+   parent; its answer lets the child finish. Repeat through nested agents and
+   every frontend. A foreground awaiting script instead keeps feedback queued.
+6. **Command ordering:** an idle-only action followed by human input keeps that
+   order, while current-session child feedback can pass it at a safe boundary.
+   At idle the action applies before the subsequent human prompt. Session
+   replacement rejects stale child input and respects the lifetime of surviving
+   task markers.
+7. **No spin or duplication:** stale markers/notifications and duplicate wakes
+   cannot create empty provider requests; floods respect bounded drains and
+   per-class order; collection suppresses redundant model notifications without
+   dropping unrelated notes.
+8. **Interruption and ownership:** stop/cancel/delete/shutdown racing foreground
+   completion, blocking collection or explicit background admission leaves no
+   orphan, second execution permit, duplicate request or lost result. Foreground
+   interruption still repairs calls; cancelling collection leaves its task owned.
+   Include history-commit failure after background admission but before receipt
+   acceptance. Deadlines and captured cwd/catalog/target do not change.
+9. **Frontend parity:** queued, accepted and submitted input remain distinguishable
+   from task completion in TUI, web and plain event consumers. Active foreground
+   blockers are reported honestly. Display scheduling cannot delay or accelerate
+   model input acceptance; immediate controls and explicit stop remain responsive.
+
+Tests requiring foreground completion before queued-note acceptance are mandatory.
+They coexist with idle/background clarification tests and call/result pairing.
+
+## Scope and non-goals
+
+This specification defines tool scheduling and observation; direct agent replies
+are specified in [agents](agents.md). It does not change native tool execution
+permissions or the single-request provider interface. It does not introduce interrupting arbitrary provider streams,
+retrying tools, wall-clock polling, automatic summarization of notes, or durable
+cross-process operation recovery. Queued-input and task persistence remain as
+specified elsewhere. Runtime state must tell the truth while bruh is alive;
+restart recovery is a separate contract.

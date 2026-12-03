@@ -1,0 +1,141 @@
+# Terminal-Bench suites for bench/tbench.py: what runs, against what, pinned.
+#
+# Everything that decides a number lives here or in the job file a run writes
+# next to its results: dataset digest, task list, model, effort, attempts, and
+# every arm's version. Change one deliberately and the ledger says so.
+
+[defaults]
+# Held fixed across arms: a harness comparison with two models in it is a
+# model comparison. Same API key, same effort for every arm.
+model = "anthropic/claude-sonnet-5-5"
+effort = "medium"
+# The first arm is the baseline the others are compared against.
+arms = ["claude-code", "claude-code-codemode", "bruh", "bruh-script"]
+attempts = 2
+# Trials in flight. Both arms share one API key; past ~4 the run starts
+# measuring the rate limiter. Harbor interleaves arms per task, so whatever
+# load there is lands on both.
+concurrency = 4
+# Retries only for what Harbor's error policy calls transient (rate limits,
+# overload, dropped streams, environment start). A retried trial is re-run
+# from scratch, never resumed.
+max_retries = 2
+# Delete the task images this run pulled once its chunk is done.
+prune = false
+# Tasks per Harbor job; images are pruned between chunks. 0 = one job.
+chunk = 0
+
+# ---------------------------------------------------------------- datasets --
+
+[datasets.tb21]
+# Terminal-Bench 2.1, 89 tasks, none needing a GPU. Pinned by content digest:
+# a dataset tag moves, a digest does not.
+name = "terminal-bench/terminal-bench-2-1"
+version = "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a"
+
+[datasets.tb20]
+# Terminal-Bench 2.0, for comparison with published leaderboard numbers.
+name = "terminal-bench/terminal-bench-2"
+version = "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
+
+# ------------------------------------------------------------------ suites --
+
+[suites.smoke]
+# Wiring check: both arms start, authenticate, finish and get scored. Minutes.
+dataset = "tb21"
+attempts = 1
+tasks = ["fix-git", "overfull-hbox", "regex-log"]
+
+[suites.core]
+# The hill-climbing set: sixteen tasks over eight categories, small images,
+# agent timeouts of 20 minutes or less. Picked for spread and for the parts of
+# a harness they lean on, not for being easy:
+tasks = [
+    "fix-git",                   # software-engineering, easy   — the floor; should never fail
+    "overfull-hbox",             # debugging, easy              — constrained edits in LaTeX
+    "regex-log",                 # data-processing, medium      — write and test a regex
+    "log-summary-date-ranges",   # data-processing, medium      — data wrangling
+    "large-scale-text-editing",  # file-operations, medium      — many edits in big files
+    "db-wal-recovery",           # file-operations, medium      — binary formats, careful reads
+    "git-leak-recovery",         # software-engineering, medium — search through history
+    "build-pmars",               # software-engineering, medium — configure, compile, fix
+    "headless-terminal",         # software-engineering, medium — drive an interactive program
+    "code-from-image",           # software-engineering, medium — the task is in a picture
+    "cancel-async-tasks",        # software-engineering, hard   — async Python semantics
+    "sqlite-db-truncate",        # debugging, medium            — recover a damaged database
+    "nginx-request-logging",     # system-administration, medium — service configuration
+    "query-optimize",            # data-science, medium         — measure, then change
+    "fix-code-vulnerability",    # security, hard               — find a flaw in unfamiliar code
+    "password-recovery",         # security, hard               — forensics, long search
+]
+dataset = "tb21"
+
+[suites.full]
+# All of Terminal-Bench 2.1, one attempt. Overnight. Runs in chunks of 12
+# tasks; each chunk's ready images are built just before it runs, and kept
+# for the next sweep (the base images they replace are pruned).
+dataset = "tb21"
+tasks = "*"
+attempts = 1
+prune = true
+chunk = 12
+# Two Harbor jobs at once: one chunk's slow tail and the next one's image
+# builds overlap with the other's trials. Trials in flight: lanes x -n.
+lanes = 2
+
+# -------------------------------------------------------------------- arms --
+# An arm is one agent configuration. Two arms may share an agent and differ in
+# kwargs: that is how a variant is measured against its baseline in one job.
+
+[arms.bruh]
+agent = "bench.harbor.bruh_agent:Bruh"
+
+[arms.bruh-script]
+# Script-first: the model gets `script` and reaches the other tools through it.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script" }
+
+[arms.bruh-minimal]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "minimal" }
+
+[arms.bruh-goal]
+# The task checked as a session goal before bruh stops (bruh --goal): an
+# evidence-based checker either confirms or sends it back with a next step.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { goal = true }
+
+[arms.bruh-script-goal]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", goal = true }
+
+[arms.bruh-script-pinned]
+# bruh-script with a separately built binary: the A/B baseline for a change.
+# `BRUH_BUILD_REV=<commit> ./bench/build.sh` also writes bench/dist/bruh-<commit>;
+# copy or link it to the path below. The plain bruh-script arm measures the
+# current checkout (or BRUH_BINARY).
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-baseline" }
+
+[arms.bruh-lean-env]
+# bruh without Claude Code's package list in its container: ripgrep and python3
+# only. Measures how much the container's tools, rather than the harness, matter.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { toolchain = "minimal" }
+
+[arms.claude-code]
+# Pinned to the current CLI version when the suite was written;
+# Harbor installs exactly this release into each task container. Bump it on
+# purpose and re-run the baseline. Code Mode explicitly off, so a release that
+# changes the default cannot change this arm silently.
+# Harbor's adapter, taking the release from the ready image instead of downloading it.
+agent = "bench.harbor.claude_code:ClaudeCode"
+kwargs = { version = "2.1.332", config = { env = { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "0" } } }
+
+[arms.claude-code-codemode]
+# Claude Code's Code Mode: the model gets REPL (JavaScript that calls the tools)
+# and Poll instead of the tools themselves, the counterpart of bruh-script.
+# Headless runs take the opt-in only from the --settings layer, which is what
+# Harbor's `config` kwarg writes; the variable in the shell is refused there.
+agent = "bench.harbor.claude_code:ClaudeCode"
+kwargs = { version = "2.1.332", config = { env = { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "1" } } }

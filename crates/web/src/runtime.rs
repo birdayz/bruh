@@ -1,0 +1,51 @@
+//! What the application gives the web frontend for each conversation.
+
+use std::sync::Arc;
+
+use crate::Resources;
+use bruh_core::Agent;
+
+pub struct SessionAgent {
+    pub agent: Agent,
+    pub resources: Option<Box<dyn Resources>>,
+    /// The conversation's other agents, with the root's `agents` tool already
+    /// registered; `None` where the application offers none.
+    pub agents: Option<bruh_agents::Agents>,
+    /// The browsers of the root and its agents, for the live browser pane
+    /// (RFC 0026); `None` where the application registers no browser.
+    pub browsers: Option<bruh_browser::BrowserCatalog>,
+    /// Per-conversation secret broker (RFC 0029); `None` when secrets are
+    /// disabled or unconfigured.
+    pub secrets: Option<Arc<bruh_secrets::SecretBroker>>,
+    /// Its MCP servers, for attached terminals; `None` where the application
+    /// exposes none.
+    pub mcp: Option<Arc<dyn crate::McpServers>>,
+    /// Where its agents run their machine tools; `None` where they cannot
+    /// attach a computer.
+    pub computers: Option<Arc<dyn crate::Computers>>,
+}
+
+impl SessionAgent {
+    pub(crate) async fn close(mut self) {
+        // Its processes get SIGTERM and a grace before what is left is dropped.
+        self.agent.tasks().shutdown(bruh_core::process::GRACE).await;
+        let _ = self.agent.interrupt("Conversation closed");
+        if let Some(secrets) = self.secrets.take() {
+            secrets.revoke_by_ref(None);
+        }
+        if let Some(resources) = self.resources.take() {
+            resources.close().await;
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ModelInfo {
+    pub default_model: String,
+    pub models: Vec<String>,
+    pub context_window: Option<u64>,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub display_name: Option<String>,
+    pub unavailable_models: Vec<bruh_core::provider::UnavailableModel>,
+}

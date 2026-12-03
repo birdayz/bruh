@@ -1,0 +1,39 @@
+[package]
+name = "bruh-compute-substrate"
+version.workspace = true
+edition.workspace = true
+license = "MIT AND Apache-2.0"
+
+[dependencies]
+bruh-compute.workspace = true
+bruh-sandbox-api.workspace = true
+bruh-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid = { version = "1", features = ["v4"] }
+tokio.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+prost = "0.14"
+prost-types = "0.14"
+tonic = { version = "0.14", features = ["tls-ring", "tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+webpki-roots = "1"
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+http = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3"
+bruh-sandbox-guestd.workspace = true
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server"] }
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

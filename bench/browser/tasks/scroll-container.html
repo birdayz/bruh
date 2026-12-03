@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>scroll-container</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px;overflow:hidden}
+ #box{height:300px;width:520px;overflow-y:auto;border:2px solid #888;padding:12px}
+ .row{padding:14px;border-bottom:1px solid #eee}
+ button{padding:12px 20px;font-size:16px}</style>
+<h2>Terms (in a box)</h2>
+<div id=box>
+  <div class=row>The page itself does not scroll. This box does.</div>
+  <script>for (var i=0;i<30;i++) document.write('<div class=row>clause '+i+'</div>')</script>
+  <button onclick="done('ok')">Accept</button>
+</div>

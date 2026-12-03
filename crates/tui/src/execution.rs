@@ -1,0 +1,574 @@
+//! Code execution is one exchange: source, returned value, diagnostics, activity.
+//! Bounds are display-only; the full literal result remains in the journal.
+use bruh_core::tool::CodeExecution;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+
+use crate::command::Places;
+use crate::syntax::SyntaxPalette;
+use crate::view::{TOOL, clip_line, dim};
+
+const SOURCE_LINES: usize = 12;
+pub(crate) const SOURCE_LINES_WITH_FILES: usize = 4;
+const RESULT_LINES: usize = 12;
+/// Call rows shown, at most this many of them failures.
+const CALLS: usize = 8;
+const FAILED_CALLS: usize = 3;
+const WIDTH: usize = 120;
+
+pub(crate) fn source_from_args(name: &str, args: &str) -> Option<String> {
+    if name != "script" {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(args)
+        .ok()?
+        .get("source")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+pub(crate) fn source(source: &str, language: &str, palette: &SyntaxPalette) -> Vec<Line<'static>> {
+    source_bounded(source, language, SOURCE_LINES, palette)
+}
+
+pub(crate) fn source_bounded(
+    source: &str,
+    language: &str,
+    max_lines: usize,
+    palette: &SyntaxPalette,
+) -> Vec<Line<'static>> {
+    let path = match language {
+        "typescript" => "script.ts".to_string(),
+        "javascript" => "script.js".to_string(),
+        other => format!("script.{other}"),
+    };
+    let shown = source
+        .lines()
+        .take(max_lines)
+        .map(|line| crate::view::clip(line, WIDTH))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows = crate::highlight::lines(&path, &shown, palette).unwrap_or_else(|| {
+        shown
+            .lines()
+            .map(|line| vec![Span::raw(line.to_string())])
+            .collect()
+    });
+    let mut out: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, spans)| {
+            let mut row = vec![Span::styled(format!("    {:>2} │ ", i + 1), dim())];
+            row.extend(spans);
+            clip_line(Line::from(row), WIDTH)
+        })
+        .collect();
+    if source.lines().count() > max_lines {
+        out.push(Line::styled(
+            format!("       … {} more lines", source.lines().count() - max_lines),
+            dim(),
+        ));
+    }
+    out
+}
+
+/// One titled block of literal text, bounded.
+fn section(title: &str, text: &str, error: bool) -> Vec<Line<'static>> {
+    let style = if error {
+        Style::default().fg(Color::Red)
+    } else {
+        dim()
+    };
+    let rows = text
+        .lines()
+        .map(|line| vec![Span::styled(line.to_owned(), style)])
+        .collect();
+    titled(Line::styled(format!("  ⎿ {title}"), style), rows, style)
+}
+
+/// A heading and its rows behind a gutter, the rows bounded.
+fn titled(
+    heading: Line<'static>,
+    rows: Vec<Vec<Span<'static>>>,
+    gutter: Style,
+) -> Vec<Line<'static>> {
+    let total = rows.len();
+    let mut out = vec![heading];
+    for spans in rows.into_iter().take(RESULT_LINES) {
+        let mut row = vec![Span::styled("    │ ", gutter)];
+        row.extend(spans);
+        out.push(clip_line(Line::from(row), WIDTH));
+    }
+    if total > RESULT_LINES {
+        out.push(Line::styled(
+            format!("    … {} more lines", total - RESULT_LINES),
+            dim(),
+        ));
+    }
+    out
+}
+
+/// Widest value shown on one row instead of pretty-printed.
+const COMPACT_VALUE: usize = 72;
+
+/// JSON on one row with a space after separators: `{ "ok": true, "n": 4 }`.
+fn compact_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Array(items) if items.is_empty() => "[]".into(),
+        serde_json::Value::Object(fields) if fields.is_empty() => "{}".into(),
+        serde_json::Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(compact_json)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        serde_json::Value::Object(fields) => format!(
+            "{{ {} }}",
+            fields
+                .iter()
+                .map(|(key, value)| format!(
+                    "{}: {}",
+                    serde_json::Value::String(key.clone()),
+                    compact_json(value)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        scalar => scalar.to_string(),
+    }
+}
+
+/// What the script returned: text as it is, anything else as highlighted JSON.
+/// A script that returned nothing shows nothing.
+fn value(value: &serde_json::Value, syntax: &SyntaxPalette) -> Vec<Line<'static>> {
+    let heading = Line::styled("  ⎿ Return value", dim());
+    let rows = match value {
+        serde_json::Value::Null => return Vec::new(),
+        serde_json::Value::String(text) => text
+            .lines()
+            .map(|line| vec![Span::raw(line.to_owned())])
+            .collect(),
+        value => {
+            // A small value reads best on one row, as it would be written.
+            let compact = compact_json(value);
+            let json = if compact.chars().count() <= COMPACT_VALUE {
+                compact
+            } else {
+                serde_json::to_string_pretty(value).unwrap_or_default()
+            };
+            crate::highlight::lines("value.json", &json, syntax).unwrap_or_else(|| {
+                json.lines()
+                    .map(|line| vec![Span::raw(line.to_owned())])
+                    .collect()
+            })
+        }
+    };
+    titled(heading, rows, dim())
+}
+
+/// The calls a script made, in order: failures first in line for the rows
+/// shown, the rest counted where they were left out.
+fn calls(report: &CodeExecution, places: &Places) -> Vec<Line<'static>> {
+    let total = report.calls.len() + report.omitted.calls;
+    if total == 0 {
+        return Vec::new();
+    }
+    let failed = report.calls.iter().filter(|call| call.is_error).count() + report.omitted.failed;
+    let mut heading = vec![Span::styled(
+        format!("  ⎿ {total} tool call{}", if total == 1 { "" } else { "s" }),
+        dim(),
+    )];
+    if failed > 0 {
+        heading.push(Span::styled(
+            format!(" · {failed} failed"),
+            Style::default().fg(Color::Red),
+        ));
+    }
+    let mut out = vec![Line::from(heading)];
+    // Repeats read as one row each, so the rows go further.
+    let runs = crate::view::call_runs(&report.calls, places);
+    let firsts: Vec<_> = runs
+        .iter()
+        .map(|&(start, _)| report.calls[start].clone())
+        .collect();
+    let shown = bruh_core::fmt::sample_calls(&firsts, CALLS, FAILED_CALLS);
+    let skipped = |count: usize| {
+        Line::styled(
+            format!(
+                "    … {count} more call{}",
+                if count == 1 { "" } else { "s" }
+            ),
+            dim(),
+        )
+    };
+    let mut next = 0;
+    for run in shown {
+        let (start, len) = runs[run];
+        if start > next {
+            out.push(skipped(start - next));
+        }
+        out.extend(
+            crate::view::call_run_lines(&report.calls[start..start + len], places)
+                .into_iter()
+                .map(|line| clip_line(line, WIDTH)),
+        );
+        next = start + len;
+    }
+    if total > next {
+        out.push(skipped(total - next));
+    }
+    out
+}
+
+/// Code execution as it happened: the calls it made, its logs, then its
+/// outcome — the returned value, or the error that ended it.
+pub(crate) fn diff_stat_styles(syntax: &SyntaxPalette) -> (Style, Style) {
+    let added = syntax.get("Added");
+    let removed = syntax.get("Removed");
+    (
+        if added == Style::default() {
+            Style::default().fg(Color::Green)
+        } else {
+            added
+        },
+        if removed == Style::default() {
+            Style::default().fg(Color::Red)
+        } else {
+            removed
+        },
+    )
+}
+
+pub(crate) fn result_with_syntax(
+    report: &CodeExecution,
+    places: &Places,
+    syntax: &SyntaxPalette,
+) -> Vec<Line<'static>> {
+    let mut out = calls(report, places);
+    let (added_style, removed_style) = diff_stat_styles(syntax);
+    // What it did to files, one diff per file, as an edit shows its change.
+    for diff in &report.files {
+        out.push(Line::from(vec![
+            Span::styled("  ⎿ ", dim()),
+            Span::styled("✎ ", Style::default().fg(TOOL)),
+            Span::styled(
+                diff.path.clone().unwrap_or_default(),
+                Style::default().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" +{}", diff.added), added_style),
+            Span::styled(format!(" -{}", diff.removed), removed_style),
+        ]));
+        out.extend(crate::view::presentation_lines(diff, syntax));
+    }
+    if !report.logs.is_empty() {
+        out.extend(section("Logs", &report.logs.join("\n"), false));
+    }
+    if let Some(returned) = &report.value {
+        out.extend(value(returned, syntax));
+    }
+    if let Some(error) = &report.error {
+        out.extend(section("Error", error, true));
+    }
+    out
+}
+
+#[cfg(test)]
+pub(crate) fn result(report: &CodeExecution, places: &Places) -> Vec<Line<'static>> {
+    result_with_syntax(report, places, &places.markdown.syntax)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bruh_core::tool::{ExecutionCall, OmittedCalls};
+
+    fn call(name: &str, arguments: &str, result: &str, is_error: bool) -> ExecutionCall {
+        ExecutionCall {
+            name: name.into(),
+            computer: None,
+            arguments: arguments.into(),
+            result: result.into(),
+            is_error,
+            elapsed_ms: Some(12),
+            images: 0,
+        }
+    }
+
+    fn report(calls: Vec<ExecutionCall>) -> CodeExecution {
+        CodeExecution {
+            language: "typescript".into(),
+            source: String::new(),
+            value: None,
+            logs: Vec::new(),
+            error: None,
+            calls,
+            omitted: Default::default(),
+            files: Vec::new(),
+        }
+    }
+
+    fn text(report: &CodeExecution) -> Vec<String> {
+        result(report, &Places::default())
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn changed_files_show_as_diffs_after_the_calls() {
+        use bruh_core::tool::{Diff, PresentationKind, PresentationLine};
+        let line = |kind, text: &str, line| PresentationLine {
+            kind,
+            text: text.into(),
+            line,
+        };
+        let mut report = report(vec![call(
+            "fs.open",
+            r#"{"path":"/w/a.ts"}"#,
+            "\"ok\"",
+            false,
+        )]);
+        report.files = vec![Diff {
+            added: 1,
+            removed: 1,
+            lines: vec![
+                line(PresentationKind::Hunk, "@@ -1,1 +1,1 @@", None),
+                line(PresentationKind::Removed, "old", Some(1)),
+                line(PresentationKind::Added, "new", Some(1)),
+            ],
+            path: Some("a.ts".into()),
+        }];
+        let lines = text(&report);
+        let at = lines
+            .iter()
+            .position(|l| l.contains("a.ts +1 -1"))
+            .expect("a file header");
+        assert!(lines[at].contains("✎ a.ts +1 -1"), "{lines:#?}");
+        assert!(
+            lines[..at].iter().any(|l| l.contains("fs.open")),
+            "{lines:#?}"
+        );
+        assert!(lines[at..].iter().any(|l| l.contains("old")), "{lines:#?}");
+        assert!(lines[at..].iter().any(|l| l.contains("new")), "{lines:#?}");
+
+        // Full exchange: script heading summarizes changed files, inline source is
+        // bounded tightly to keep diffs prominent, and diff rows carry DiffAdd/DiffDelete tints.
+        report.source = (1..=10)
+            .map(|n| format!("const line{n} = {n};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut done = bruh_core::tool::Done::ok("{}");
+        done.presentation = Some(bruh_core::tool::ToolPresentation::CodeExecution(Box::new(
+            report,
+        )));
+        let exchange = crate::view::tool_exchange_lines(
+            "script",
+            r#"{"source":"x"}"#,
+            &done,
+            &SyntaxPalette::default(),
+            &Places::default(),
+        );
+        let heading = exchange[0].line.to_string();
+        assert!(heading.contains("· ✎ 1 file +1 -1"), "{heading}");
+        assert!(
+            exchange
+                .iter()
+                .any(|r| r.line.to_string().contains("… 6 more lines"))
+        );
+        assert!(exchange.iter().any(|r| r.line.style.bg.is_some()));
+    }
+
+    #[test]
+    fn source_is_numbered_highlighted_and_bounded() {
+        let code = "const answer: number = 42;\n".repeat(40);
+        let lines = source(&code, "typescript", &SyntaxPalette::default());
+        assert_eq!(lines.len(), SOURCE_LINES + 1);
+        assert!(lines[0].to_string().contains("1 │ const answer"));
+        assert!(lines[0].spans.iter().any(|span| span.style.fg.is_some()));
+        assert_eq!(lines.last().unwrap().to_string().trim(), "… 28 more lines");
+    }
+
+    #[test]
+    fn nested_calls_read_like_transcript_calls_one_level_in() {
+        let report = report(vec![
+            call(
+                "calendar.get_holidays",
+                // Alphabetical: the order is the same with or without
+                // serde_json's `preserve_order`.
+                r#"{"end_date":"2026-12-31","start_date":"2026-10-16"}"#,
+                r#"{"holidays":[]}"#,
+                false,
+            ),
+            call("bash", r#"{"command":"printf hello"}"#, r#""hello""#, false),
+            call(
+                "edit",
+                r#"{"path":"src/main.rs","old":"a","new":"b"}"#,
+                r#""ok""#,
+                false,
+            ),
+            call(
+                "read",
+                r#"{"path":"/nonexistent/file.txt"}"#,
+                "/nonexistent/file.txt: No such file or directory (os error 2)",
+                true,
+            ),
+        ]);
+        assert_eq!(
+            text(&report),
+            [
+                "  ⎿ 4 tool calls · 1 failed",
+                "    • 12ms calendar.get_holidays end_date=2026-12-31 start_date=2026-10-16",
+                "    ❯ 12ms bash printf hello",
+                "    ✎ 12ms edit src/main.rs",
+                "    ✘ 12ms read /nonexistent/file.txt",
+                "      /nonexistent/file.txt: No such file or directory (os error 2)",
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_computer_badges_and_legacy_failure_envelopes() {
+        let mut failed = call(
+            "read",
+            r#"{"path":"x"}"#,
+            r#"{"text":"[computer: literal]\nmissing","is_error":true}"#,
+            true,
+        );
+        failed.computer = Some("devbox".into());
+        failed.elapsed_ms = None;
+        let mut report = report(vec![failed]);
+        let lines = text(&report);
+        assert_eq!(lines[1], "    ✘ ⌁devbox read x");
+        assert_eq!(&lines[2..], ["      [computer: literal]", "      missing"]);
+        report.calls[0].computer = Some("local".into());
+        assert_eq!(text(&report)[1], "    ✘ read x");
+    }
+
+    #[test]
+    fn a_call_cut_off_by_the_script_ending_is_marked_stopped() {
+        let mut unsettled = call(
+            "bash",
+            r#"{"command":"sleep 100"}"#,
+            "[uncertain: operation did not settle before execution ended]",
+            true,
+        );
+        unsettled.elapsed_ms = None;
+        let report = report(vec![unsettled]);
+        let lines = text(&report);
+        assert_eq!(lines[1], "    ⏹ bash sleep 100");
+        assert_eq!(lines[2], "      did not finish before the script ended");
+    }
+
+    #[test]
+    fn calls_then_logs_then_the_outcome() {
+        let mut report = report(vec![call("read", r#"{"path":"x"}"#, "missing file", true)]);
+        report.value = Some(serde_json::json!({"answer":42}));
+        report.logs = vec!["hello".into()];
+        report.error = Some("Error: bad\n at script.ts:2:4".into());
+        let lines = text(&report);
+        let at = |needle: &str| {
+            lines
+                .iter()
+                .position(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle}: {lines:#?}"))
+        };
+        assert!(at("1 tool call · 1 failed") < at("⎿ Logs"));
+        assert!(at("⎿ Logs") < at("⎿ Return value"));
+        assert!(at("⎿ Return value") < at("⎿ Error"));
+        for expected in ["missing file", "│ hello", "\"answer\": 42", "script.ts:2:4"] {
+            at(expected);
+        }
+        // JSON is highlighted; a returned null is not shown at all.
+        let lines = result(&report, &Places::default());
+        let answer = lines
+            .iter()
+            .find(|l| l.to_string().contains("\"answer\""))
+            .unwrap();
+        assert!(answer.spans.iter().any(|span| span.style.fg.is_some()));
+        report.value = Some(serde_json::Value::Null);
+        report.error = None;
+        assert!(
+            !text(&report)
+                .iter()
+                .any(|line| line.contains("Return value"))
+        );
+    }
+
+    #[test]
+    fn long_traces_keep_failures_in_view_and_count_the_rest() {
+        let mut calls: Vec<_> = (0..40)
+            .map(|i| {
+                call(
+                    "bash",
+                    &format!(r#"{{"command":"echo {i}"}}"#),
+                    r#""""#,
+                    false,
+                )
+            })
+            .collect();
+        calls[23] = call("read", r#"{"path":"gone"}"#, "gone: not found", true);
+        let mut report = report(calls);
+        report.omitted = OmittedCalls {
+            calls: 1500,
+            failed: 2,
+        };
+        let lines = text(&report);
+        assert_eq!(lines[0], "  ⎿ 1540 tool calls · 3 failed");
+        assert_eq!(lines[1], "    ❯ 12ms bash echo 0");
+        assert_eq!(lines[7], "    ❯ 12ms bash echo 6");
+        assert_eq!(lines[8], "    … 16 more calls");
+        assert_eq!(lines[9], "    ✘ 12ms read gone");
+        assert_eq!(lines[10], "      gone: not found");
+        assert_eq!(lines[11], "    … 1516 more calls");
+        assert_eq!(lines.len(), 12);
+    }
+
+    #[test]
+    fn repeated_calls_read_as_one_row_and_leave_room_for_the_rest() {
+        let mut calls: Vec<_> = (0..20)
+            .map(|n| {
+                call(
+                    "read",
+                    &format!(r#"{{"path":"Cargo.toml","offset":{n}}}"#),
+                    "ok",
+                    false,
+                )
+            })
+            .collect();
+        calls.push(call("bash", r#"{"command":"cargo test"}"#, "ok", false));
+        // A failure is never folded into the run before it.
+        calls.push(call("read", r#"{"path":"Cargo.toml"}"#, "gone", true));
+        calls.push(call("read", r#"{"path":"Cargo.toml"}"#, "ok", false));
+        let lines = text(&report(calls));
+        assert_eq!(
+            lines,
+            vec![
+                "  ⎿ 23 tool calls · 1 failed",
+                "    • 240ms read Cargo.toml ×20",
+                "    ❯ 12ms bash cargo test",
+                "    ✘ 12ms read Cargo.toml",
+                "      gone",
+                "    • 12ms read Cargo.toml",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_small_value_is_one_row_and_a_large_one_is_pretty() {
+        let mut small = report(Vec::new());
+        // Keys in order whether or not serde_json preserves it.
+        small.value = Some(serde_json::json!({"crates": [1, 2], "none": {}, "ok": true}));
+        assert_eq!(
+            text(&small),
+            vec![
+                "  ⎿ Return value",
+                r#"    │ { "crates": [1, 2], "none": {}, "ok": true }"#
+            ]
+        );
+        let mut large = report(Vec::new());
+        large.value = Some(serde_json::json!({"text": "x".repeat(80)}));
+        assert_eq!(text(&large)[1], "    │ {");
+    }
+}

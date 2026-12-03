@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>hover-menu</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}
+ #top{display:inline-block;padding:12px 20px;background:#eee;font-size:18px}
+ #sub{display:none;border:1px solid #bbb;width:200px}
+ #wrap:hover #sub{display:block}
+ .item{padding:12px}.item:hover{background:#def}</style>
+<h2>Mailbox</h2>
+<div id=wrap>
+  <div id=top>Actions ▾</div>
+  <div id=sub>
+    <div class=item onclick="done('wrong:reply')">Reply</div>
+    <div class=item onclick="done('ok')">Archive</div>
+    <div class=item onclick="done('wrong:spam')">Mark spam</div>
+  </div>
+</div>

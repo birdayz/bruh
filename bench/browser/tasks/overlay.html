@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>overlay</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}
+ button{padding:14px 22px;font-size:16px}
+ #notice{position:fixed;inset:0;background:rgba(255,255,255,.04);z-index:9}
+ #card{position:fixed;left:50%;top:70%;transform:translateX(-50%);background:#fff;
+       border:1px solid #999;padding:16px;box-shadow:0 2px 12px rgba(0,0,0,.2)}</style>
+<h2>Publish</h2>
+<button id="go" onclick="done('ok')">Publish now</button>
+<!-- A nearly invisible full-page veil, of the kind a consent banner leaves
+     behind. Clicking the button through it hits the veil. -->
+<div id="notice">
+  <div id="card">
+    We use cookies.
+    <button id="dismiss" onclick="document.getElementById('notice').remove()">Got it</button>
+  </div>
+</div>

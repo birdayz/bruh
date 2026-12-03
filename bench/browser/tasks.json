@@ -1,0 +1,92 @@
+[
+  {
+    "task": "click-button",
+    "instruction": "Publish the account settings on this page. Do not delete anything.",
+    "timeout": 120
+  },
+  {
+    "task": "enter-text",
+    "instruction": "Set the nickname to exactly: marmalade",
+    "timeout": 120
+  },
+  {
+    "task": "click-checkboxes",
+    "instruction": "Order a pizza with anchovy and chorizo, and nothing else.",
+    "timeout": 150
+  },
+  {
+    "task": "login",
+    "instruction": "Sign in as username ada with password hunter2, and ask it to remember you.",
+    "timeout": 150
+  },
+  {
+    "task": "scroll-find",
+    "instruction": "Accept the terms on this page.",
+    "timeout": 150
+  },
+  {
+    "task": "dialog",
+    "instruction": "Delete the archive, confirming if you are asked to.",
+    "timeout": 120
+  },
+  {
+    "task": "new-tab",
+    "instruction": "Find the confirmation code on the receipt and acknowledge it by typing it into the field next to it.",
+    "timeout": 180
+  },
+  {
+    "task": "search-select",
+    "instruction": "Add Barbara Liskov as a member.",
+    "timeout": 150
+  },
+  {
+    "task": "read-number",
+    "instruction": "Count the red squares and submit the count. Answer from what you can see, not from the page source.",
+    "timeout": 150
+  },
+  {
+    "task": "two-step",
+    "instruction": "Return a parcel because it was the wrong size, refunded to the original payment method.",
+    "timeout": 180
+  },
+  {
+    "task": "select-option",
+    "instruction": "Set the shipping country to Belgium and continue.",
+    "timeout": 180
+  },
+  {
+    "task": "iframe",
+    "instruction": "Turn off notifications using the control on this page.",
+    "timeout": 180
+  },
+  {
+    "task": "drag-slider",
+    "instruction": "Set the volume slider to roughly the middle (about 50) and save.",
+    "timeout": 180
+  },
+  {
+    "task": "hover-menu",
+    "instruction": "Archive the message using the Actions menu.",
+    "timeout": 180
+  },
+  {
+    "task": "late-content",
+    "instruction": "Download the export. It is still being prepared, so it may not be there yet.",
+    "timeout": 180
+  },
+  {
+    "task": "scroll-container",
+    "instruction": "Accept the terms. The button is at the bottom of the scrollable box.",
+    "timeout": 180
+  },
+  {
+    "task": "overlay",
+    "instruction": "Publish now. Something may be in the way.",
+    "timeout": 180
+  },
+  {
+    "task": "dense-grid",
+    "instruction": "Book seat K7 on the seat map.",
+    "timeout": 180
+  }
+]

@@ -1,0 +1,18 @@
+import util from 'node:util';
+console.log(util.format('%s:%d:%i:%f:%j:%o:%%', 'a', 42.5, 42.5, '1.5', { x: 1 }, [1]));
+console.log(util.inspect({ a: 1, b: 'two', c: [1, 2, { d: new Map([['k', new Set([1])]]) }] }, { depth: 4 }));
+console.log(util.inspect(new Error('bad').message), util.inspect(Symbol('s')), util.inspect(10n), util.inspect(-0));
+console.log(util.inspect('x'.repeat(5)), util.inspect([undefined, null, NaN]), util.inspect(function named() {}));
+console.log(util.inspect({ nested: { deeper: { deepest: { gone: 1 } } } }));
+const circular = { name: 'c' };
+circular.self = circular;
+console.log(util.inspect(circular));
+console.log(util.inspect(new Date(0)), util.inspect(/re/g), util.inspect(Promise.resolve(3)));
+console.log(util.inspect(Object.create(null)), util.inspect(new (class Foo {})()), util.inspect([1, , 3]));
+console.log(util.isDeepStrictEqual({ a: [1, { b: 2 }] }, { a: [1, { b: 2 }] }), util.isDeepStrictEqual([1], ['1']));
+console.log(util.types.isPromise(Promise.resolve()), util.types.isRegExp(/x/), util.types.isDate(new Date()), util.types.isMap(new Map()));
+const p = util.promisify((x, cb) => cb(null, x * 2));
+p(21).then((v) => console.log('promisified', v));
+console.log(util.inspect(new Proxy({ t: 1 }, {}), { showProxy: true }));
+console.log(util.styleText('red', 'text') === '\u001b[31mtext\u001b[39m');
+console.log(util.inspect('a\nb'), util.inspect(new Uint8Array([1, 2])), util.inspect(Buffer.from('ab')));

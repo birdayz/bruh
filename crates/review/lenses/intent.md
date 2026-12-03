@@ -1,0 +1,43 @@
+---
+lens: intent
+---
+Does the change do what it says, everything it says, and follow the project's own rules?
+
+Procedure, before applying the rules:
+1. List every claim in the description and commit messages, one per line.
+2. Read the repository's instruction files (`AGENTS.md`, `CLAUDE.md`, and every file they
+   point to for code, comments, tests, validation and documentation) in the reviewed
+   version. List each rule that could apply to this kind of change, quoting it.
+3. Go through the diff hunk by hunk and check each hunk against every listed rule, and
+   each claim against the diff. Rules about comment length and style, test placement,
+   validation lanes, compatibility records and trackers count; they are easy to skip and
+   reviewers in this project enforce them.
+
+### intent/claim — The change does what it claims
+Severity: high
+Check: every claim in the PR description or commit messages (behaviour fixed, cases
+covered, tests added, measurements, "no behaviour change") is backed by the diff or by
+evidence the change includes; nothing the description promises is missing; the change
+does not do something significant the description hides.
+Verify: quote the claim and show the code or test that contradicts or fails to support it.
+Not a finding: claims about follow-up work the description marks as not done.
+
+### intent/project-rules — The repository's own rules
+Severity: medium
+Check: read the repository's instruction files (`AGENTS.md`, `CLAUDE.md`, and the files
+they point to, such as contribution or validation guides) and check the change against
+the rules there: required tests and validation, forbidden patterns, error-handling and
+comment conventions, documentation that must be updated, compatibility records that must
+be kept. Cite the rule.
+Verify: quote the rule and the hunk that breaks it.
+Not a finding: a rule the instruction files mark as not applying to this kind of change;
+personal style not written down anywhere.
+
+### intent/docs — Records kept in step with behaviour
+Severity: medium
+Check: user-visible behaviour, configuration, compatibility or limits changed without
+updating the places the repository records them (README, docs, changelog, compatibility
+or divergence lists, TODO or status trackers the project keeps current); a tracker marked
+done for work the change does not finish.
+Verify: name the record and what it now says wrongly.
+Not a finding: internal changes with no documented surface.

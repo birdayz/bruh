@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>search-select</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}input{font-size:18px;padding:8px;width:320px}li{font-size:18px;margin:8px 0;cursor:pointer}</style>
+<h2>Add a member</h2>
+<input id=q placeholder="search people" oninput="filter()">
+<ul id=out></ul>
+<script>
+  var people = ["Ada Lovelace","Grace Hopper","Barbara Liskov","Radia Perlman","Karen Sparck Jones"];
+  function filter() {
+    var q = document.getElementById('q').value.toLowerCase();
+    document.getElementById('out').innerHTML = people
+      .filter(p => q && p.toLowerCase().includes(q))
+      .map(p => '<li onclick="pick(\'' + p + '\')">' + p + '</li>').join('');
+  }
+  function pick(p) { done(p === "Barbara Liskov" ? 'ok' : 'wrong:' + p) }
+</script>

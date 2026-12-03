@@ -1,0 +1,21 @@
+[package]
+name = "bruh-compute-docker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-compute.workspace = true
+bruh-sandbox-api.workspace = true
+bruh-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net"] }
+libc = "0.2"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"

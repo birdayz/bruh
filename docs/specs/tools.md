@@ -1,0 +1,236 @@
+# Tools
+
+A registered tool source publishes its complete current tool set. Core owns how
+that value becomes provider advertisement and executable routing.
+
+## Publication
+
+An ordinary registration returns a cloneable `Definition` handle. A producer may
+push its current definition from any thread or task:
+
+```rust
+let definition = registry.register(tool, initial)?;
+definition.set(current)?;
+```
+
+The executor is fixed for that handle; only the `ToolDef` is pushed. A producer
+of a complete dynamic set uses the same contract in plural:
+
+```rust
+let definitions = registry.register_set(initial_set)?;
+definitions.set(current_set)?;
+```
+
+`set` is state replacement, not an event. Absence from a new set removes a tool.
+Intermediate values need not be observed; the latest accepted complete set is
+authoritative. An MCP server uses one source for its entire `tools/list`, so
+additions, removals, and schema changes become visible atomically.
+
+`Definitions::close` explicitly revokes the source and its whole current set.
+Every clone refers to the same source: closing through one closes them all, and
+a stale clone receives `SourceClosed` instead of resurrecting it. Dropping a
+publisher is not cleanup because ordinary constant registrations intentionally
+discard their handle; resource owners close dynamic sources during reconciliation
+and await that shutdown.
+
+A `ToolBinding` pairs one `ToolDef` with the `Arc<dyn Tool>` that executes calls
+advertised by that definition. `Tool` itself is execution-only. A source may
+reuse one executor across publications or publish a generation-bound executor.
+
+A publication is all-or-nothing. Duplicate model-visible names, whether inside
+the source or against another source, reject the new set and leave the previous
+catalog current. A publisher whose registry no longer exists is rejected. Tool
+selection is a persistent catalog policy: a later publication cannot reintroduce
+a name removed by `Registry::retain`.
+
+## Results
+
+A settled call is a `Done`. Its body (`text` with `output_kind`) is the
+model-facing content and is what history stores: plain text, declared JSON, or
+raw text with read metadata. Malformed encodings fail explicitly. Images are
+attachments beside the body; `is_error` marks a failure, whose body is the
+failure text.
+
+A tool may declare an output schema (`Tool::output_schema`). It describes the
+tool's success value only — never a failure branch — and core validates every
+successful result against it before any consumer sees it; a violation becomes a
+failure. A tool without one makes no promise about its value's shape.
+
+Code — a coordinator's nested calls — receives a call's **value**, which core
+derives from the `Done` by one rule for every tool:
+
+1. A failure is not a value: the call fails with the body as its message.
+2. An explicit value (`Done::with_value`) — structured output whose
+   model-facing body differs from it, such as one an output cap shortened.
+3. A declared-JSON body, decoded; a raw read as `{text, read}`.
+4. Plain text, when the tool declares no output schema and the text is a JSON
+   object or array: the parsed JSON. Producers that mean JSON should still
+   declare it; this is for tools that print JSON as text.
+5. Otherwise the text, or `null` when it is empty.
+
+The value is ephemeral: it is never journaled and never sent to a model, which
+receives the body. A wrapper that bounds model-facing output (MCP's
+`max_output_bytes`) keeps a structured value of up to 1 MiB as the explicit
+value while cutting the body; larger values, and plain text, reach code as the
+cut body with its saved-file notice, exactly as the model sees them.
+
+Where a result came from — a built-in, a plugin, an MCP server — is the
+producer's detail. Each producer maps its protocol onto this contract at its
+own boundary; nothing downstream sees the protocol.
+
+## Exposure
+
+A source requests an exposure: `Direct` (the default) or `Nested`. A direct tool
+is advertised to the provider and callable directly; compatible leaf executors
+are also callable from a coordinator. A nested tool is not advertised as a
+provider tool; it is an operation of every coordinator in the catalog (the
+`script` tool), and a direct call to it fails as
+tool-failure data that names the coordinator to call it from. Nested exposure
+moves a large or fast-changing catalog — every MCP server's tools — out of the
+provider's tool list without removing any capability.
+
+`Definitions::set_exposure` replaces the source's exposure atomically, like a
+publication: it rebuilds the catalog, keeps the source's current set and applies
+from the next model step. It is a property of the source, so a later `set` keeps
+it. Selection (`retain`) and exposure are independent.
+
+Nested tools are discovered, never listed. When a snapshot holds nested tools,
+core appends a short pointer, rendered by the coordinator, to that coordinator's
+advertised description: that more tools exist, in which namespaces, and how to
+find and call them from inside it. It never enumerates the tools, so its size
+does not grow with the catalog; the model searches for what it needs and reads
+one tool's contract on demand. Core composes the advertisement; the coordinator
+owns the syntax. The pointer is part of the snapshot, so it changes exactly when
+the nested namespaces do.
+
+A nested tool is never unreachable. When a snapshot holds no coordinator — none
+registered, or a selection excluded it — nested tools are advertised directly.
+
+An application may additionally supply a managed registry-wide exposure policy:
+source exposure (the default), or a set of names eligible for direct exposure.
+The latter makes every other nestable leaf tool nested without removing its
+definition or executor. Coordinators and executors that refuse nested invocation
+remain eligible for direct exposure; application policy must not strand them
+behind a coordinator. A source's nested request is preserved separately from
+effective exposure: nestable leaves stay nested, but an incompatible request for
+a coordinator or non-nestable executor remains effectively direct. Only
+coordinators with effective direct exposure carry hidden tools; when none is
+reachable, the no-coordinator fallback applies. The policy applies per tool,
+including mixed-name sources, later publications and session-owned registrations. A snapshot pins both source and effective exposure; changing the
+policy rebuilds the next snapshot, not an in-flight request. An unchanged policy
+does not publish a revision, and a closed policy retains the last accepted value.
+Selection, source exposure and application exposure remain independent. The
+no-coordinator fallback still applies.
+
+A child agent's catalog copies its parent's sources with their source exposure
+and shares the managed application policy, rather than copying its current
+effective exposure. Existing children therefore follow later policy changes,
+including returning to source exposure, and their own late registrations obey it.
+Executors are shared by default. A stateful tool may implement
+`Tool::fork_for_agent` to supply a fresh executor when inherited by a child;
+the hook receives the child's name, so a frontend can address that child's
+executor state (the browser's live viewer catalog does). Wrappers forward this
+hook and preserve their routing and policy around the replacement. Forking copies configuration, not live state, and must remain
+lightweight: processes, tasks and other external resources start only on use.
+
+## Request boundary
+
+Core takes one immutable `CatalogSnapshot` immediately before each model step.
+The snapshot supplies the request's `ToolSpec`s and remains alive until every
+tool call in the response is settled.
+
+A definition published while a provider request is in flight does not mutate or
+cancel that request. Calls from its response resolve against the snapshot that
+was advertised, including its executor, `Async`, `Concurrency`, and renderer.
+An executor may resolve live state itself; computer-routed tools see attachments
+made after the snapshot ([computers](computers.md#attachment)).
+The next model step observes the newest accepted snapshot.
+
+A definition change does not itself wake an idle model and does not become a
+conversation item. A producer that also needs model attention uses the ordinary
+input inbox separately.
+
+## Turn-start refresh
+
+A producer whose definitions can go stale without it noticing (an MCP server
+that cannot send `list_changed`) may register a `CatalogRefresher` on the
+registry. Registration is weak: dropping the refresher, as its owner does at
+shutdown, unregisters it.
+
+A turn begins when the agent leaves `Idle`: accepted input, human or not, or a
+plugin control's requested step. At that boundary, after the input is accepted
+and before the turn's first snapshot, core awaits every live refresher
+concurrently. A refresher publishes through its ordinary `Definitions`, so the
+first snapshot holds whatever it published; there is no separate path into the
+catalog. Later model steps of the same turn do not call refreshers, so a turn's
+catalog changes only through ordinary publications, exactly as before.
+
+A refresher must bound its own wait and must not fail the turn: it returns
+human-only diagnostics, which core emits as `Notice` events under the
+refresher's registered source name, never as conversation items or tool results.
+Controls are serviced while refreshers run. A child agent's copied catalog has
+no refreshers.
+
+## Turn execution and thread mobility
+
+`Agent` is exclusively owned while a turn runs. `run` (with a `Send` input),
+`run_pending`, and `compact` produce `Send` futures, so a frontend can schedule
+an owned agent on a multithreaded executor. This does not make `Agent` shared
+mutable state: plugin handlers and model interceptors remain `Send`, not `Sync`.
+
+Tool invocation synchronously captures the pinned executor, gate handles, latest
+accepted user request, working directory, arguments and task-table handle before
+returning its future. No shared reference to the whole agent survives into that
+future. Parallel batches await these independently owned invocations, then the
+single turn owner commits their results in request order. Cancellation, panic
+handling, tool failure data, and deferred-task ownership are unchanged.
+
+`Concurrency` is a direct-response ordering policy: consecutive `Parallel` calls
+share a batch, and each `Exclusive` call forms its own ordered batch. It is not
+an execution lock. Once an explicit background invocation settles with a receipt,
+continuing work does not exclude later calls. Nested calls and other agents may also run
+concurrently. Tool I/O, including edits, is optimistic: no agent-wide or per-file
+execution lock supplies isolation, and agents inspect and reconcile overlapping
+changes themselves. Explicit sequencing expresses dependencies; execution-capacity
+limits and short internal-state synchronization remain separate concerns.
+
+## Owned operations and observation
+
+[Agent scheduling](scheduling.md) uses a typed tool/runtime seam separating
+accepted work from observing its result. Registration and, where needed,
+per-invocation admission declare whether an operation permits explicit background
+execution. Foreground work waits for its completed result; queued input never
+settles its observer early. Only explicit background execution returns an
+operation receipt without dropping, cancelling or rerunning the work. An opaque
+awaited `Tool::run` future and `Async` metadata alone do not provide this ownership.
+`ToolOut::Deferred(Pending)` carries the typed admission,
+including whether it starts work or observes an existing task. `Pending::map`
+preserves that admission through renderers, target routing and output caps. Tool
+names, elapsed time and incoming message text cannot supply the capability.
+
+A receipt settles the invocation, not the operation. The operation keeps its
+original executor, catalog-generation data, arguments, cwd, execution target,
+permissions, leases and cleanup ownership even after the originating request ends
+or the registry changes. It cannot be rerouted to a new definition or gated and
+admitted a second time. Execution limits count the operation once; explicit
+background ownership cannot acquire a second execution slot or suspend
+already-running work behind a new queue.
+
+Observing an existing task is a separate capability from executing a new
+background tool: blocking `tasks collect` waits for that task's final result,
+without creating another task or returning an input-driven receipt. `now:true`
+inspects immediately. A tool that requires inline completion does not gain
+background capability merely because its future is pending. Providers still see
+exactly one result per invocation, committed in call order before input is
+accepted; only the runtime owns scheduling. Explicit interruption and
+cancellation retain their existing call-repair and ownership semantics.
+
+## Ownership
+
+A producer only publishes its current `ToolSet` and executes calls. It does not
+manage catalog revisions, provider timing, name merging, allowlists, stale
+request routing, or wakeups. Those belong to core.
+
+Tool failure remains data. If an external service removes a tool after an older
+snapshot advertised it, the pinned executor returns an ordinary error result;
+core never reroutes the call to a newer definition sharing its name.

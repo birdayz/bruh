@@ -1,0 +1,350 @@
+use super::*;
+use bruh_core::stop::{StopDecision, StopPolicy, StopProposal, StopSnapshot};
+use tokio::sync::{broadcast, mpsc};
+
+const CANDIDATE: &str = "Committed work before the joining input.";
+const CONTINUED: &str = "Completed the continuing turn.";
+
+struct CandidateGate {
+    checking: Arc<Notify>,
+    first: bool,
+}
+
+#[async_trait]
+impl StopPolicy for CandidateGate {
+    fn enabled(&self, _: &[SessionRecord]) -> Result<bool> {
+        Ok(true)
+    }
+
+    async fn check(
+        &mut self,
+        _: StopSnapshot,
+        _: &mut dyn bruh_core::InterceptorCx,
+    ) -> Result<StopProposal> {
+        if std::mem::take(&mut self.first) {
+            self.checking.notify_one();
+            // Incoming input cancels this check after the candidate has committed.
+            std::future::pending::<()>().await;
+        }
+        Ok(StopProposal {
+            records: Vec::new(),
+            decision: StopDecision::Finish,
+            message: "finished".into(),
+        })
+    }
+
+    fn pause(&self, _: &[SessionRecord], _: &str) -> Result<Vec<bruh_core::PluginRecord>> {
+        Ok(Vec::new())
+    }
+}
+
+struct CandidateFactory {
+    inner: Fixture,
+    checking: Arc<Notify>,
+}
+
+#[async_trait]
+impl Factory for CandidateFactory {
+    async fn build(&self, build: Build) -> Result<Agent> {
+        let helper = build.spec.name == "helper";
+        let agent = self.inner.build(build).await?;
+        if helper {
+            agent.with_plugin("candidate-gate", |host| {
+                host.stop_policy(CandidateGate {
+                    checking: self.checking.clone(),
+                    first: true,
+                })
+            })
+        } else {
+            Ok(agent)
+        }
+    }
+
+    fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
+        self.inner.create_journal(path, meta)
+    }
+
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+        self.inner.open_journal(path)
+    }
+}
+
+struct CandidateSession {
+    session: Session,
+    provider: Arc<awaits::Gated>,
+    entered: mpsc::UnboundedReceiver<String>,
+    events: broadcast::Receiver<(String, Event)>,
+    checking: Arc<Notify>,
+}
+
+impl CandidateSession {
+    fn new(steps: serde_json::Value) -> Self {
+        let (provider, entered) = awaits::Gated::new(steps, &["helper"]);
+        let checking = Arc::new(Notify::new());
+        let agents = Agents::new(
+            Arc::new(CandidateFactory {
+                inner: Fixture {
+                    provider: provider.clone(),
+                },
+                checking: checking.clone(),
+            }),
+            Registry::new(),
+            Vec::new(),
+            Limits {
+                depth: 3,
+                ..Limits::default()
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = Agent::new(
+            provider.clone(),
+            Registry::new(),
+            ToolCtx {
+                cwd: dir.path().into(),
+            },
+        );
+        let journal = dir.path().join("sessions").join("root.jsonl");
+        agents.attach_root(root.inbox(), Some(&journal));
+        let events = agents.events();
+        Self {
+            session: Session {
+                agents,
+                root,
+                _dir: dir,
+                journal,
+            },
+            provider,
+            entered,
+            events,
+            checking,
+        }
+    }
+
+    async fn observe(&mut self, predicate: impl Fn(&Event) -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (name, event) = self.events.recv().await.expect("agent events remain live");
+                if name == "helper" && predicate(&event) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("helper never emitted the committed event");
+    }
+
+    async fn start(&mut self) -> Answer {
+        let agents = &self.session.agents;
+        agents.create(ROOT, create_request("lead")).await.unwrap();
+        agents
+            .create("lead", create_request("helper"))
+            .await
+            .unwrap();
+        let first = agents.ask(ROOT, "helper", "first").unwrap();
+        awaits::entered(&mut self.entered, "helper").await;
+        self.provider.open("helper");
+        self.observe(
+            |event| matches!(event, Event::FinalResponse { text: Some(text) } if text == CANDIDATE),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), self.checking.notified())
+            .await
+            .expect("helper never checked its committed candidate");
+        self.running();
+        first
+    }
+
+    async fn continuing(&mut self, input: &str) {
+        awaits::entered(&mut self.entered, "helper").await;
+        self.observe(|event| {
+            matches!(event, Event::Item(Item::Message {
+                role: Role::User,
+                origin: Some(MessageOrigin::Agent),
+                text,
+                ..
+            }) if text == input)
+        })
+        .await;
+        self.running();
+    }
+
+    fn running(&self) {
+        let entry = self.session.agents.entry("helper").unwrap();
+        assert!(matches!(entry.state, State::Running), "{entry:?}");
+        assert_eq!(entry.turns, 0, "the candidate must not settle the turn");
+        assert!(self.session.root.inbox().pending_users().is_empty());
+    }
+
+    async fn settled(&self) {
+        idle(&self.session.agents).await;
+        let entry = self.session.agents.entry("helper").unwrap();
+        assert_eq!(entry.turns, 1);
+        assert!(entry.waiting.is_empty(), "{entry:?}");
+        assert!(matches!(entry.state, State::Idle), "{entry:?}");
+        assert_eq!(self.session.agents.entry("lead").unwrap().turns, 0);
+    }
+
+    fn history(&self, name: &str) -> Vec<String> {
+        said(&self.session.agents.entry(name).unwrap().journal.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn joining_requests_deliver_the_continuing_final_once_to_each_requester() {
+    let mut s = CandidateSession::new(serde_json::json!([
+        { "agent": "helper", "text": CANDIDATE },
+        { "agent": "helper", "text": CONTINUED },
+    ]));
+    let first = s.start().await;
+    let first_id = first.request();
+    let Sent::Request { id: second_id } = s.session.agents.send(ROOT, "helper", "second").unwrap()
+    else {
+        panic!("the joining message is a request");
+    };
+    let third = s.session.agents.ask("lead", "helper", "third").unwrap();
+    let third_id = third.request();
+    assert_ne!(first_id, second_id);
+    assert_ne!(second_id, third_id);
+    assert_ne!(first_id, third_id);
+    let third_input = format!("[request #{third_id} from lead]\nthird");
+    s.continuing(&third_input).await;
+    assert_eq!(
+        s.session.agents.entry("helper").unwrap().waiting,
+        ["lead", "root"]
+    );
+    s.provider.open("helper");
+    let (first, third) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(first, third)
+    })
+    .await
+    .expect("joined requests never received their answers");
+    assert_eq!(first.unwrap(), CONTINUED);
+    assert_eq!(third.unwrap(), CONTINUED);
+    s.settled().await;
+    assert_eq!(
+        s.session.root.inbox().pending_users(),
+        [format!("[reply from helper]\n{CONTINUED}")]
+    );
+    assert_eq!(
+        s.session
+            .agents
+            .entry("helper")
+            .unwrap()
+            .last_reply
+            .as_deref(),
+        Some(CONTINUED)
+    );
+    assert_eq!(
+        s.history("helper"),
+        [
+            format!("[request #{first_id} from root]\nfirst"),
+            CANDIDATE.into(),
+            format!("[request #{second_id} from root]\nsecond"),
+            third_input,
+            CONTINUED.into(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_joining_a_failing_turn_keeps_committed_partial_work() {
+    let mut s = CandidateSession::new(serde_json::json!([
+        { "agent": "helper", "text": CANDIDATE },
+        { "agent": "helper", "error": "continuation failed" },
+    ]));
+    let first = s.start().await;
+    let first_id = first.request();
+    let second = s.session.agents.ask("lead", "helper", "second").unwrap();
+    let second_id = second.request();
+    assert_ne!(first_id, second_id);
+    let second_input = format!("[request #{second_id} from lead]\nsecond");
+    s.continuing(&second_input).await;
+    assert_eq!(s.session.agents.entry("helper").unwrap().waiting.len(), 2);
+    s.provider.open("helper");
+    let (first, second) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .expect("joined requests never received their failure");
+    let first = first.unwrap_err().0;
+    assert_eq!(second.unwrap_err().0, first);
+    assert!(first.starts_with("helper failed:"), "{first}");
+    assert!(first.contains("continuation failed"), "{first}");
+    assert!(
+        first.ends_with(&format!("\n\nIts last message before that:\n{CANDIDATE}")),
+        "{first}"
+    );
+    s.settled().await;
+    assert!(s.session.root.inbox().pending_users().is_empty());
+    assert!(
+        s.session
+            .agents
+            .entry("helper")
+            .unwrap()
+            .last_reply
+            .is_none()
+    );
+    assert_eq!(
+        s.history("helper"),
+        [
+            format!("[request #{first_id} from root]\nfirst"),
+            CANDIDATE.into(),
+            second_input,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_descendant_reply_joins_the_running_turn_before_its_final_delivery() {
+    let mut s = CandidateSession::new(serde_json::json!([
+        { "agent": "helper", "text": CANDIDATE },
+        { "agent": "digger", "text": "Found the missing detail." },
+        { "agent": "helper", "text": CONTINUED },
+    ]));
+    let first = s.start().await;
+    let first_id = first.request();
+    s.session
+        .agents
+        .create("helper", create_request("digger"))
+        .await
+        .unwrap();
+    let Sent::Request { id: digger_id } = s
+        .session
+        .agents
+        .send("helper", "digger", "find the detail")
+        .unwrap()
+    else {
+        panic!("the descendant receives a request");
+    };
+    let reply = "[reply from digger]\nFound the missing detail.";
+    s.continuing(reply).await;
+    s.provider.open("helper");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), first)
+            .await
+            .expect("the resumed turn never answered")
+            .unwrap(),
+        CONTINUED
+    );
+    s.settled().await;
+    assert!(s.session.root.inbox().pending_users().is_empty());
+    let digger = s.session.agents.entry("digger").unwrap();
+    assert_eq!(digger.turns, 1);
+    assert!(digger.waiting.is_empty());
+    assert_eq!(
+        s.history("helper"),
+        [
+            format!("[request #{first_id} from root]\nfirst"),
+            CANDIDATE.into(),
+            reply.into(),
+            CONTINUED.into(),
+        ]
+    );
+    assert_eq!(
+        s.history("digger"),
+        [
+            format!("[request #{digger_id} from helper]\nfind the detail"),
+            "Found the missing detail.".into(),
+        ]
+    );
+}

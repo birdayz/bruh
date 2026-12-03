@@ -1,0 +1,42 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "threads_query",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    reviewThreads(first: 100, after: $after) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated bogusField viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id databaseId body url pullRequestReview { body } } } }\n    } } } }",
+    "variables": {
+      "owner": "octo-org",
+      "name": "example",
+      "pr": 42
+    }
+  },
+  "status": 200,
+  "response": {
+    "errors": [
+      {
+        "path": [
+          "query",
+          "repository",
+          "pullRequest",
+          "reviewThreads",
+          "nodes",
+          "bogusField"
+        ],
+        "extensions": {
+          "code": "undefinedField",
+          "typeName": "PullRequestReviewThread",
+          "fieldName": "bogusField"
+        },
+        "locations": [
+          {
+            "line": 5,
+            "column": 40
+          }
+        ],
+        "message": "Field 'bogusField' doesn't exist on type 'PullRequestReviewThread'"
+      }
+    ]
+  }
+}

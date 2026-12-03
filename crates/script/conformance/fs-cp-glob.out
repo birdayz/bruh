@@ -1,0 +1,49 @@
+[
+  'a.txt=A',
+  'rel-link@<root>/src/a.txt',
+  'sub/',
+  'sub/b.js=B',
+  'sub/deep/',
+  'sub/deep/c.txt=C'
+]
+755
+[ 'a.txt=A', 'rel-link@a.txt', 'sub/', 'sub/b.js=B' ]
+[ 'nested/', 'nested/a.txt=A' ]
+changed
+A
+SystemError | ERR_FS_CP_EEXIST | Target already exists: cp returned EEXIST (<root>/dst1 already exists) <root>/dst1
+Error | ERR_FS_EISDIR | Recursive option not enabled, cannot copy a directory: <root>/src/
+Error | ERR_FS_CP_EINVAL | Cannot copy <root>/src/ to a subdirectory of self <root>/src/sub/inside
+Error | ERR_FS_CP_EINVAL | src and dest cannot be the same <root>/src/a.txt
+Error | ERR_FS_CP_DIR_TO_NON_DIR | Cannot overwrite non-directory <root>/src/a.txt with directory <root>/src
+[
+  'a.txt=A',
+  'rel-link@<root>/src/a.txt',
+  'sub/',
+  'sub/b.js=B',
+  'sub/deep/',
+  'sub/deep/c.txt=C'
+]
+[
+  'a.txt=A',
+  'rel-link@<root>/src/a.txt',
+  'sub/',
+  'sub/deep/',
+  'sub/deep/c.txt=C'
+]
+SystemError | ERR_FS_CP_EEXIST | Target already exists: cp returned EEXIST (<root>/dst3 already exists) <root>/dst3
+[ 'a.txt', 'sub/deep/c.txt' ]
+[ 'a.txt', 'sub/b.js', 'sub/deep' ]
+[ 'src', 'src/a.txt', 'src/rel-link', 'src/sub', 'src/sub/b.js' ]
+[
+  'a.txt:false',
+  'b.js:false',
+  'c.txt:false',
+  'deep:true',
+  'rel-link:false',
+  'sub:true'
+]
+[ 'a.txt', 'sub/b.js', 'sub/deep/c.txt' ]
+[ 'sub/deep/c.txt' ]
+true
+[exit 0]

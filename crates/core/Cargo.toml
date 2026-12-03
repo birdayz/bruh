@@ -1,0 +1,36 @@
+[package]
+name = "bruh-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Reusable data-only fixtures and controlled fake providers for adapter/consumer tests.
+test-support = []
+
+[dependencies]
+bruh-shell.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid = { version = "1", features = ["v4"] }
+tokio.workspace = true
+futures-util.workspace = true
+similar = "2"
+rand = "0.9"
+jsonschema = { version = "0.33", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Oversized model-facing output is saved 0600 in the shared temp directory.
+tempfile = "3"
+
+# For killing a process group: the only way to reach what a shell started.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+# Unix FIFO barriers exercise real subprocess ownership without network I/O.
+tokio = { workspace = true, features = ["test-util", "net"] }

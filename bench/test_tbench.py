@@ -1,0 +1,469 @@
+"""Offline tests for bench/tbench.py's reading and arithmetic.
+
+    uv run --offline --no-project python -m unittest bench.test_tbench
+
+Synthetic Harbor trial directories, shaped like the real ones: a bruh trial with
+the adapter's metadata, a Claude Code trial with an ATIF trajectory.
+"""
+
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("tbench", HERE / "tbench.py")
+tbench = importlib.util.module_from_spec(spec)
+sys.modules["tbench"] = tbench  # dataclasses resolve annotations through it
+spec.loader.exec_module(tbench)
+
+T0 = "2026-11-29T10:00:00+00:00"
+
+
+def at(seconds):
+    return f"2026-11-29T10:{seconds // 60:02d}:{seconds % 60:02d}+00:00"
+
+
+STREAM = [
+    {"type": "system", "subtype": "init"},
+    {"type": "assistant", "timestamp": "2026-11-29T10:00:01Z",
+     "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash"}]}},
+    {"type": "user", "timestamp": "2026-11-29T10:00:05Z",
+     "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True,
+                              "content": "Exit code 1\nnope"}]}},
+    {"type": "assistant", "timestamp": "2026-11-29T10:00:06Z",
+     "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit"}]}},
+    {"type": "user", "timestamp": "2026-11-29T10:00:07Z",
+     "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "is_error": True,
+                              "content": [{"type": "text", "text": "<tool_use_error>String to replace not found</tool_use_error>"}]}]}},
+    {"type": "result", "duration_ms": 9000, "duration_api_ms": 4000, "num_turns": 2},
+]
+
+
+def write_trial(job, name, arm, task, reward, *, agent_sec=60, exception=None, started=True,
+                metadata=None, tokens=(1000, 800, 100), trajectory=None):
+    trial = job / name
+    (trial / "agent").mkdir(parents=True)
+    result = {
+        "task_name": f"terminal-bench/{task}",
+        "trial_name": name,
+        "config": {"agent": {"env": {"BENCH_ARM": arm}}, "task": {}},
+        "agent_info": {"name": "bruh" if arm.startswith("bruh") else "claude-code", "version": "v1"},
+        "verifier_result": {"rewards": {"reward": reward}} if reward is not None else None,
+        "exception_info": {"exception_type": exception} if exception else None,
+        "started_at": T0,
+        "finished_at": at(agent_sec + 30),
+        "agent_execution": {"started_at": T0, "finished_at": at(agent_sec)} if started else None,
+        "agent_result": {
+            "n_input_tokens": tokens[0], "n_cache_tokens": tokens[1], "n_output_tokens": tokens[2],
+            "metadata": metadata or {},
+        },
+    }
+    (trial / "result.json").write_text(json.dumps(result))
+    if trajectory is not None:
+        (trial / "agent" / "trajectory.json").write_text(json.dumps(trajectory))
+        (trial / "agent" / "claude-code.txt").write_text("\n".join(json.dumps(e) for e in STREAM) + "\n")
+
+
+def bruh_meta(steps=5, calls=None, errors=None, nested=None, nested_errors=None, timing=True):
+    calls = calls or {"bash": 4}
+    errors = errors or {}
+    return {
+        "model_ms": 30000 if timing else None, "tool_ms": 20000,
+        "error_kinds": {"timeout": sum(errors.values())} if errors else {},
+        "steps": steps, "cache_write": 100, "reasoning": 10, "auxiliary": {"cache_write": 0},
+        "tool_calls": calls, "tool_errors": errors,
+        "tool_call_total": sum(calls.values()), "tool_error_total": sum(errors.values()),
+        "nested_calls": nested or {}, "nested_errors": nested_errors or {},
+        "compactions": 0, "context_peak": 5000,
+    }
+
+
+ATIF = {
+    "steps": [
+        {"source": "user"},
+        {"source": "agent", "llm_call_count": 1, "metrics": {
+            "prompt_tokens": 10, "extra": {"cache_creation": {"ephemeral_1h_input_tokens": 100}}},
+         "tool_calls": [{"function_name": "Bash"}, {"function_name": "Read"}],
+         "observation": {"results": [{"extra": {"tool_result_is_error": True}}, {"extra": {}}]}},
+        {"source": "agent", "llm_call_count": 1, "metrics": {
+            "prompt_tokens": 20, "extra": {"cache_creation": {"ephemeral_1h_input_tokens": 50}}}},
+    ],
+    "final_metrics": {"total_steps": 4, "extra": {"total_cache_creation_input_tokens": 150}},
+}
+
+
+class Reading(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.run = self.tmp / "20261129-100000-core"
+        job = self.run / "job"
+        # bruh solves a and b, fails c; Claude Code solves a only.
+        write_trial(job, "a__1", "bruh", "a", 1.0, agent_sec=100, metadata=bruh_meta(
+            calls={"script": 2}, errors={"script": 1}, nested={"bash": 3, "edit": 2}, nested_errors={"edit": 1}))
+        write_trial(job, "a__2", "claude-code", "a", 1.0, agent_sec=200, trajectory=ATIF)
+        write_trial(job, "b__1", "bruh", "b", 1.0, agent_sec=50, metadata=bruh_meta())
+        write_trial(job, "b__2", "claude-code", "b", 0.0, agent_sec=400, trajectory=ATIF)
+        write_trial(job, "c__1", "bruh", "c", None, agent_sec=900, exception="AgentTimeoutError",
+                    metadata=bruh_meta())
+        write_trial(job, "c__2", "claude-code", "c", None, exception="ApiRateLimitError", trajectory=ATIF)
+        # The environment never came up: reported, not scored.
+        write_trial(job, "d__1", "bruh", "d", None, exception="EnvironmentStartTimeoutError", started=False)
+        # Neither is a verifier that hung after the agent finished.
+        write_trial(job, "e__1", "bruh", "e", None, exception="VerifierTimeoutError", metadata=bruh_meta())
+        (job / "result.json").write_text(json.dumps({"id": "job-level, not a trial"}))
+        (self.run / "manifest.json").write_text(json.dumps({
+            "suite": "core", "dataset": {"name": "tb", "version": "sha256:x"}, "model": "m", "effort": "medium",
+            "attempts": 1, "arms": {"claude-code": {}, "bruh": {}}, "source": {"commit": "abc"},
+        }))
+
+    def test_trials_read_both_shapes(self):
+        trials = {(t.arm, t.task): t for t in tbench.load_trials(self.run)}
+        self.assertEqual(len(trials), 8)
+        self.assertFalse(trials[("bruh", "e")].valid)
+        bruh = trials[("bruh", "a")]
+        self.assertEqual(bruh.tokens, {"input": 1000, "cache_read": 800, "output": 100,
+                                       "cache_write": 100, "reasoning": 10})
+        self.assertEqual(bruh.calls_by_tool, {"script": 2, "script>bash": 3, "script>edit": 2})
+        self.assertEqual(bruh.errors_by_tool, {"script": 1, "script>edit": 1})
+        self.assertEqual(bruh.agent_sec, 100)
+        claude = trials[("claude-code", "a")]
+        self.assertEqual(claude.steps, 2)
+        self.assertEqual(claude.tokens["cache_write_1h"], 150)
+        self.assertEqual(claude.calls_by_tool, {"Bash": 1, "Read": 1})
+        self.assertEqual(claude.errors_by_tool, {"Bash": 1})
+        self.assertEqual(claude.tokens["cache_write"], 150)
+        self.assertFalse(trials[("bruh", "d")].valid)
+        # Model time is each harness's own measure; tool time result minus call.
+        self.assertEqual((bruh.model_sec, bruh.tool_sec), (30.0, 20.0))
+        self.assertEqual((claude.model_sec, claude.tool_sec), (4.0, 5.0))
+        self.assertEqual(claude.failures, {"exit": 1, "edit": 1})
+        self.assertEqual(bruh.failures, {"timeout": 1})
+
+    def test_cost_units_weigh_cache_and_output(self):
+        trial = tbench.Trial(run="r", arm="a", task="t", reward=1, valid=True, exception=None,
+                             agent_sec=1, total_sec=1,
+                             tokens={"input": 1000, "cache_read": 800, "cache_write": 100, "output": 100})
+        self.assertAlmostEqual(trial.cost_units, 100 * 1 + 800 * 0.1 + 100 * 1.25 + 100 * 5)
+        trial.tokens["cache_write_1h"] = 60  # one-hour entries cost more to write
+        self.assertAlmostEqual(trial.cost_units, 100 * 1 + 800 * 0.1 + 40 * 1.25 + 60 * 2.0 + 100 * 5)
+
+    def test_summary_scores_only_trials_that_ran(self):
+        report = tbench.build_report([self.run])
+        self.assertEqual(list(report["arms"]), ["claude-code", "bruh"])  # declared order
+        bruh = report["arms"]["bruh"]
+        self.assertEqual((bruh["trials"], bruh["valid"], bruh["infra_failures"]), (5, 3, 2))
+        self.assertAlmostEqual(bruh["solve_rate"], 2 / 3)
+        self.assertAlmostEqual(bruh["timeout_rate"], 1 / 3)
+        self.assertEqual(bruh["error_rate"], 0)
+        claude = report["arms"]["claude-code"]
+        self.assertAlmostEqual(claude["solve_rate"], 1 / 3)
+        self.assertAlmostEqual(claude["error_rate"], 1 / 3)
+        self.assertEqual(claude["tool_error_rate"], 0.5)
+        self.assertAlmostEqual(bruh["model_share"], 90 / (100 + 50 + 900))
+        self.assertEqual(claude["failures"]["edit"], 3)  # three trials ran, one each
+        lo, hi = bruh["solve_ci95"]
+        self.assertLessEqual(lo, bruh["solve_rate"])
+        self.assertGreaterEqual(hi, bruh["solve_rate"])
+
+    def test_paired_comparison_against_the_first_arm(self):
+        report = tbench.build_report([self.run])
+        (name, c), = report["comparisons"].items()
+        self.assertEqual(name, "bruh vs claude-code")
+        self.assertEqual(c["tasks"], 3)
+        self.assertAlmostEqual(c["delta_solve"], 1 / 3)
+        self.assertEqual((c["better"], c["worse"]), (["b"], []))
+        self.assertEqual(c["sign_test_p"], 1.0)
+        # bruh: 100s and 50s against 200s and 400s on a and b; c is 900 against 60.
+        self.assertLess(c["time_ratio"], 1.5)
+
+    def test_intervals_are_repeatable(self):
+        self.assertEqual(tbench.build_report([self.run])["arms"]["bruh"]["solve_ci95"],
+                         tbench.build_report([self.run])["arms"]["bruh"]["solve_ci95"])
+
+    def test_two_runs_compare_as_baseline_and_candidate(self):
+        other = self.tmp / "20261129-120000-core"
+        write_trial(other / "job", "a__1", "bruh", "a", 0.0, metadata=bruh_meta())
+        write_trial(other / "job", "b__1", "bruh", "b", 0.0, metadata=bruh_meta())
+        report = tbench.build_report([self.run, other], ["bruh"])
+        self.assertEqual(list(report["arms"]), [f"{self.run.name}:bruh", f"{other.name}:bruh"])
+        (name, c), = report["comparisons"].items()
+        self.assertTrue(name.startswith(other.name))
+        self.assertEqual(c["worse"], ["a", "b"])
+
+    def test_render_does_not_fail_on_partial_data(self):
+        text = tbench.render(tbench.build_report([self.run]))
+        self.assertIn("| solve rate |", text)
+        self.assertIn("bruh vs claude-code", text)
+        self.assertIn("script>edit 2 (1 err)", text)
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        self.assertIn("no trials yet", tbench.render(tbench.build_report([empty])))
+
+
+class Rereading(unittest.TestCase):
+    def test_bruh_numbers_come_from_the_journal_when_it_is_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "run" / "job"
+            # Metadata from an adapter that predates timing and failure kinds.
+            old = {k: v for k, v in bruh_meta().items() if k not in ("model_ms", "tool_ms", "error_kinds")}
+            write_trial(job, "a__1", "bruh", "a", 1.0, metadata=old)
+            journal = job / "a__1" / "agent" / "bruh" / "session.jsonl"
+            journal.parent.mkdir(parents=True)
+            records = [
+                {"kind": "batch", "data": [
+                    {"kind": "item", "data": {"type": "tool_call", "id": "c1", "name": "bash", "args": "{}"}},
+                    {"kind": "usage", "data": {"input": 10, "output": 2, "elapsed_ms": 2500, "ttft_ms": 400}},
+                ]},
+                {"kind": "item", "data": {"type": "tool_result", "id": "c1", "is_error": True,
+                                          "output": "timed out after 120000ms",
+                                          "elapsed": {"secs": 120, "nanos": 0}}},
+            ]
+            journal.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+            (trial,) = tbench.load_trials(Path(tmp) / "run")
+        self.assertEqual((trial.model_sec, trial.tool_sec), (2.5, 120.0))
+        self.assertEqual(trial.failures, {"timeout": 1})
+        self.assertEqual(trial.steps, 1)
+
+
+class BruhFailures(unittest.TestCase):
+    def test_buckets(self):
+        from bench.harbor.journal import error_kind
+        cases = {
+            ("bash", "timed out after 120000ms"): "timeout",
+            ("bash", "building\n(timed out after 400ms and was stopped)"): "timeout",
+            ("bash", "(timed out after 150ms and was stopped, no output)"): "timeout",
+            ("bash", "ModuleNotFoundError: No module named 'run'\n(exit 1)"): "exit",
+            ("bash", "(exit 2, no output)"): "exit",
+            ("bash", "out of memory\n(killed by signal)"): "exit",
+            ("edit", "src/a.rs: `old` not found"): "edit",
+            ("bash", "bad arguments: missing field `command`"): "rejected",
+            ("read", "no such file"): "other",
+            ("bash", "total 4\ndrwxr-xr-x . .."): "exit",  # clipped nested excerpt
+            ("script", "Error: Traceback ... No module named 'run' (exit 1) at script.ts"): "exit",
+            ("script", "Error: timed out after 120000ms at script.ts:19:14"): "timeout",
+            ("script", "Error [ERR_NO_CRYPTO]: Node.js is not compiled with OpenSSL crypto"): "unsupported",
+            ("script", " x Invalid characters after number ,---- 1 | return 8X.length"): "syntax",
+            ("script", "Error: ENOENT: no such file or directory, open '/app/main.db-wal'"): "other",
+        }
+        for (name, output), kind in cases.items():
+            with self.subTest(output=output):
+                self.assertEqual(error_kind(name, output), kind)
+
+
+class ClaudeCodeMode(unittest.TestCase):
+    def test_scripts_are_direct_and_their_calls_nested(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "run" / "job"
+            write_trial(job, "a__1", "claude-code-codemode", "a", 1.0, trajectory=ATIF)
+            projects = job / "a__1" / "agent" / "sessions" / "projects" / "-app"
+            projects.mkdir(parents=True)
+            transcript = [
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "toolu_01A", "name": "REPL", "input": {"code": "await $`false`"}}]}},
+                {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_01A", "content": "(dispatched #1)"}]}},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "toolu_cc_1", "name": "Bash", "input": {"command": "false"}}]}},
+                {"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_cc_1", "is_error": True, "content": "Exit code 1"}]}},
+            ]
+            (projects / "s.jsonl").write_text("\n".join(json.dumps(e) for e in transcript) + "\n")
+            (trial,) = tbench.load_trials(Path(tmp) / "run")
+        self.assertEqual(trial.calls_by_tool, {"REPL": 1, "REPL>Bash": 1})
+        self.assertEqual((trial.tool_calls, trial.tool_errors), (1, 0))
+        self.assertEqual(trial.failures, {"script>exit": 1})
+
+
+class ClaudeFailures(unittest.TestCase):
+    def test_buckets_match_bruhs(self):
+        cases = {
+            ("Bash", "Exit code 127\nxxd: command not found"): "exit",
+            ("Bash", "Command timed out after 2m 0.0s"): "timeout",
+            ("Bash", "<tool_use_error>Blocked: sleep 100</tool_use_error>"): "rejected",
+            ("Edit", "<tool_use_error>String to replace not found</tool_use_error>"): "edit",
+            ("Read", "file is a directory"): "other",
+        }
+        for (name, content), kind in cases.items():
+            with self.subTest(content=content):
+                self.assertEqual(tbench.claude_failure(name, content), kind)
+
+
+class Pruning(unittest.TestCase):
+    def test_only_new_images_that_a_task_named_are_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            task = run / "cache" / "fix-git"
+            task.mkdir(parents=True)
+            (task / "task.toml").write_text('[environment]\ndocker_image = "alexgshaw/fix-git:1"\n')
+            (run / "job" / "fix-git__1").mkdir(parents=True)
+            (run / "job" / "fix-git__1" / "config.json").write_text(json.dumps({"task": {"path": str(task)}}))
+            before = {"sha256:old": "alexgshaw/fix-git:1"}
+            after = {"sha256:old": "alexgshaw/fix-git:1", "sha256:new": "alexgshaw/fix-git:1",
+                     "sha256:other": "postgres:17"}
+            with mock.patch.object(tbench, "docker_images", return_value=after), \
+                 mock.patch.object(tbench.subprocess, "run") as run_cmd:
+                tbench.prune(run, before)
+            # The image that was here first keeps its ID: only the new pull goes,
+            # and nothing a task did not name.
+            self.assertEqual(run_cmd.call_args.args[0], ["docker", "image", "rm", "alexgshaw/fix-git:1"])
+
+    def test_nothing_new_removes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(tbench, "docker_images", return_value={"sha256:a": "x:1"}), \
+             mock.patch.object(tbench.subprocess, "run") as run_cmd:
+            tbench.prune(Path(tmp), {"sha256:a": "x:1"})
+        run_cmd.assert_not_called()
+
+
+class GuestKeyOptIn(unittest.TestCase):
+    def test_runs_that_pass_the_key_into_containers_need_the_opt_in(self):
+        import argparse
+        with self.assertRaisesRegex(SystemExit, "allow-key-in-guest"):
+            tbench.cmd_resume(argparse.Namespace(run="x", prune=False, lanes=None, allow_key_in_guest=False))
+        tbench.require_guest_key_opt_in(argparse.Namespace(allow_key_in_guest=True))
+
+
+class Execute(unittest.TestCase):
+    def test_a_ready_run_records_its_images_per_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "manifest.json").write_text(json.dumps({
+                "jobs": ["job"], "ready": True, "ready_images": None, "suite": "core", "model": "m",
+                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+            (run / "job.json").write_text(json.dumps({"datasets": [{"task_names": ["tb/a"]}]}))
+            ready = {"recipe": "r1", "images": {"a": {"base": "x:1", "ready": "tbench-ready-x:1", "id": "sha"}}}
+            with mock.patch.object(tbench, "api_key", return_value=("k", "s")), \
+                 mock.patch.object(tbench, "prepare_images", return_value=ready) as prepare, \
+                 mock.patch.object(tbench, "harbor", return_value=0), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "append_ledger"):
+                self.assertEqual(tbench.execute(run, False), 0)
+            self.assertEqual(prepare.call_args.args[1], ["a"])
+            manifest = json.loads((run / "manifest.json").read_text())
+            self.assertEqual(manifest["ready_images"]["images"]["a"]["ready"], "tbench-ready-x:1")
+
+
+    def test_lanes_run_jobs_side_by_side_and_prune_only_their_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "manifest.json").write_text(json.dumps({
+                "jobs": ["job-01", "job-02"], "ready": False, "lanes": 2, "suite": "full", "model": "m",
+                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+            import threading
+            both = threading.Barrier(2, timeout=5)
+
+            def harbor(args, env):
+                both.wait()  # deadlocks unless the two jobs run at once
+                return 0
+            with mock.patch.object(tbench, "api_key", return_value=("k", "s")), \
+                 mock.patch.object(tbench, "harbor", side_effect=harbor), \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "prune") as prune, \
+                 mock.patch.object(tbench, "append_ledger"):
+                self.assertEqual(tbench.execute(run, True), 0)
+            self.assertEqual(sorted(c.args[0].name for c in prune.call_args_list), ["job-01", "job-02"])
+
+
+    def test_a_finished_job_is_not_run_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "job-01"
+            (job / "a__1").mkdir(parents=True)
+            (job / "result.json").write_text(json.dumps({"finished_at": "t", "n_total_trials": 2}))
+            (job / "a__1" / "result.json").write_text("{}")
+            self.assertFalse(tbench.job_done(job))
+            (job / "b__1").mkdir()
+            (job / "b__1" / "result.json").write_text("{}")
+            self.assertTrue(tbench.job_done(job))
+            self.assertFalse(tbench.job_done(Path(tmp) / "job-02"))
+
+
+    def test_cancelled_trials_are_dropped_for_a_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp)
+            for name, kind in (("a__1", "CancelledError"), ("b__1", "AgentTimeoutError"), ("c__1", None)):
+                (job / name).mkdir()
+                info = {"exception_type": kind} if kind else None
+                (job / name / "result.json").write_text(json.dumps({"exception_info": info}))
+            tbench.drop_cancelled(job)
+            self.assertEqual(sorted(p.name for p in job.iterdir()), ["b__1", "c__1"])
+
+
+    def test_a_job_whose_image_will_not_build_does_not_stop_the_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "manifest.json").write_text(json.dumps({
+                "jobs": ["job-01", "job-02"], "ready": True, "ready_images": None, "suite": "full", "model": "m",
+                "effort": "medium", "attempts": 1, "source": {"commit": "abc"},
+                "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
+            for name in ("job-01", "job-02"):
+                (run / f"{name}.json").write_text(json.dumps({"datasets": [{"task_names": [f"tb/{name}"]}]}))
+            ready = {"recipe": "r", "images": {}}
+
+            def prepare(plan, tasks, env, parallel):
+                if tasks == ["job-01"]:
+                    raise tbench.ReadyImageError("mirror down")
+                return ready
+            with mock.patch.object(tbench, "api_key", return_value=("k", "s")), \
+                 mock.patch.object(tbench, "prepare_images", side_effect=prepare), \
+                 mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
+                 mock.patch.object(tbench, "docker_images", return_value={}), \
+                 mock.patch.object(tbench, "append_ledger"):
+                self.assertEqual(tbench.execute(run, False), 1)
+            self.assertEqual([c.args[0][2] for c in harbor.call_args_list], [str(run / "job-02.json")])
+
+
+class ReadyPrune(unittest.TestCase):
+    def test_only_images_this_job_built_go_and_none_while_another_run_is_active(self):
+        before = {"sha256:old": "tbench-ready-x:1"}
+        after = {"sha256:old": "tbench-ready-x:1", "sha256:new": "tbench-ready-y:1"}
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(stdout="", returncode=0)
+        with mock.patch.object(tbench, "docker_images", return_value=after), \
+             mock.patch.object(tbench, "other_runs_active", return_value=False), \
+             mock.patch.object(tbench.subprocess, "run", side_effect=run):
+            tbench.prune_ready(["tbench-ready-x:1", "tbench-ready-y:1"], before)
+        self.assertIn(["docker", "image", "rm", "tbench-ready-y:1"], calls)
+        calls.clear()
+        with mock.patch.object(tbench, "docker_images", return_value=after), \
+             mock.patch.object(tbench, "other_runs_active", return_value=True), \
+             mock.patch.object(tbench.subprocess, "run", side_effect=run):
+            tbench.prune_ready(["tbench-ready-y:1"], before)
+        self.assertEqual(calls, [])
+
+
+class BuildCache(unittest.TestCase):
+    def test_only_our_unshared_ready_image_steps_are_pruned(self):
+        listing = (
+            "ID:           ours1\nShared:       false\n"
+            "Description:  mount / from exec /bin/sh -c if command -v curl; then for v in ${CLAUDE_VERSIONS}; do x; done; fi\n\n"
+            "ID:           shared1\nShared:       true\n"
+            "Description:  mount / from exec /bin/sh -c apt-get install -y ${PACKAGES}\n\n"
+            "ID:           theirs\nShared:       false\n"
+            "Description:  mount / from exec /bin/sh -c cargo build --release\n")
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append(cmd)
+            return mock.Mock(stdout=listing if cmd[:3] == ["docker", "buildx", "du"] else "", returncode=0)
+        with mock.patch.object(tbench.subprocess, "run", side_effect=run):
+            self.assertEqual(tbench.prune_build_cache(), 1)
+        self.assertEqual([c for c in calls if "prune" in c],
+                         [["docker", "buildx", "prune", "-f", "--filter", "id=ours1"]])
+
+
+class Staleness(unittest.TestCase):
+    def test_binary_paths_leave_bench_out(self):
+        self.assertEqual(tbench.BINARY_PATHS, (".", ":!bench"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>enter-text</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}input{font-size:18px;padding:8px;width:320px}button{padding:10px 18px;font-size:16px;margin-left:8px}</style>
+<h2>Nickname</h2>
+<input id="n" placeholder="nickname">
+<button onclick="if(document.getElementById('n').value.trim()==='marmalade') done('ok'); else done('wrong:'+document.getElementById('n').value)">Save</button>

@@ -1,0 +1,7 @@
+# Run each task's main service from its tbench-ready image, the task's own
+# image with the agents' packages baked in (bench/images/Dockerfile). Harbor
+# merges this after its prebuilt-image file, so only the image changes: the
+# task, its tests and its verifier are the dataset's.
+services:
+  main:
+    image: tbench-ready-${PREBUILT_IMAGE_NAME}

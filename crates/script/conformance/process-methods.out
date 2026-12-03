@@ -1,0 +1,25 @@
+true 2 number bigint
+true true
+rss:number heapTotal:number heapUsed:number external:number arrayBuffers:number
+number true
+user:number system:number
+true true
+userCPUTime systemCPUTime maxRSS sharedMemorySize unsharedDataSize unsharedStackSize minorPageFault majorPageFault swappedOut fsRead fsWrite ipcSent ipcReceived signalsCount voluntaryContextSwitches involuntaryContextSwitches
+number true
+number number
+number true
+string true
+number number true
+number true number
+nodeTiming timeOrigin eventLoopUtilization
+number
+hrtime TypeError ERR_INVALID_ARG_TYPE The "time" argument must be an instance of Array. Received type number (1)
+hrtime length RangeError ERR_OUT_OF_RANGE The value of "time" is out of range. It must be 2. Received 1
+cpuUsage RangeError ERR_INVALID_ARG_VALUE The property 'prevValue.user' is invalid. Received -1
+exitCode TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type number. Received type string ('x')
+kill TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received type string ('x')
+kill signal TypeError ERR_UNKNOWN_SIGNAL Unknown signal: SIGNOPE
+true object boolean
+function function function
+exit 0
+[exit 0]

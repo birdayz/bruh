@@ -1,0 +1,65 @@
+"https://user:pw@例え.jp:8080/a/../b?x=1#h" "https://user:pw@xn--r8jz45g.jp:8080/b?x=1#h" "https://xn--r8jz45g.jp:8080" 6,12,15,30,35,37,41,8080,2 ok true
+"http://u:p@a:1/b?c#d" "http://u:p@a:1/b?c#d" "http://a:1" 5,8,10,12,14,16,18,1,0 ok true
+"http://user@host/" "http://user@host/" "http://host" 5,11,11,16,16,4294967295,4294967295,4294967295,0 ok true
+"http://:pw@host/" "http://:pw@host/" "http://host" 5,7,10,15,15,4294967295,4294967295,4294967295,0 ok true
+"http://user:@host/" "http://user@host/" "http://host" 5,11,11,16,16,4294967295,4294967295,4294967295,0 ok true
+"HTTP://EXAMPLE.COM:80/./a/%2e%2E/b" "http://example.com/b" "http://example.com" 5,7,7,18,18,4294967295,4294967295,4294967295,0 ok true
+"https://example.com:443" "https://example.com/" "https://example.com" 6,8,8,19,19,4294967295,4294967295,4294967295,2 ok true
+"ws://x:81" "ws://x:81/" "ws://x:81" 3,5,5,6,9,4294967295,4294967295,81,3 ok true
+"wss://x/" "wss://x/" "wss://x" 4,6,6,7,7,4294967295,4294967295,4294967295,5 ok true
+"ftp://x:21/f" "ftp://x/f" "ftp://x" 4,6,6,7,7,4294967295,4294967295,4294967295,4 ok true
+"ftp://x:22/f" "ftp://x:22/f" "ftp://x:22" 4,6,6,7,10,4294967295,4294967295,22,4 ok true
+"file:///etc/passwd" "file:///etc/passwd" "null" 5,7,7,7,7,4294967295,4294967295,4294967295,6 ok true
+"file://host/share/x" "file://host/share/x" "null" 5,7,7,11,11,4294967295,4294967295,4294967295,6 ok true
+"file:c:\\foo\\bar" "file:///c:/foo/bar" "null" 5,7,7,7,7,4294967295,4294967295,4294967295,6 ok true
+"file:///C:/x/../../y" "file:///C:/y" "null" 5,7,7,7,7,4294967295,4294967295,4294967295,6 ok true
+"file://localhost/x" "file:///x" "null" 5,7,7,7,7,4294967295,4294967295,4294967295,6 ok true
+"mailto:someone@example.com?subject=hi" "mailto:someone@example.com?subject=hi" "null" 7,7,7,7,7,26,4294967295,4294967295,1 ok true
+"data:text/plain,hello world#frag" "data:text/plain,hello world#frag" "null" 5,5,5,5,5,4294967295,27,4294967295,1 ok true
+"javascript:alert(1)  " "javascript:alert(1)" "null" 11,11,11,11,11,4294967295,4294967295,4294967295,1 ok true
+"blob:https://example.com:8443/uuid" "blob:https://example.com:8443/uuid" "https://example.com:8443" 5,5,5,5,5,4294967295,4294967295,4294967295,1 ok true
+"blob:ftp://x/y" "blob:ftp://x/y" "null" 5,5,5,5,5,4294967295,4294967295,4294967295,1 ok true
+"blob:foo" "blob:foo" "null" 5,5,5,5,5,4294967295,4294967295,4294967295,1 ok true
+"web+demo:/.//not-a-host/" "web+demo:/.//not-a-host/" "null" 9,9,9,9,11,4294967295,4294967295,4294967295,1 ok true
+"web+demo://h/p" "web+demo://h/p" "null" 9,11,11,12,12,4294967295,4294967295,4294967295,1 ok true
+"foo://" "foo://" "null" 4,6,6,6,6,4294967295,4294967295,4294967295,1 ok true
+"foo:///x" "foo:///x" "null" 4,6,6,6,6,4294967295,4294967295,4294967295,1 ok true
+"foo:/x?" "foo:/x?" "null" 4,4,4,4,4,6,4294967295,4294967295,1 ok true
+"foo:x#" "foo:x#" "null" 4,4,4,4,4,4294967295,5,4294967295,1 ok true
+"foo://u@h:5/" "foo://u@h:5/" "null" 4,7,7,9,11,4294967295,4294967295,5,1 ok true
+"http://[::1]:3000/x" "http://[::1]:3000/x" "http://[::1]:3000" 5,7,7,12,17,4294967295,4294967295,3000,0 ok true
+"http://[2001:db8::1]/" "http://[2001:db8::1]/" "http://[2001:db8::1]" 5,7,7,20,20,4294967295,4294967295,4294967295,0 ok true
+"http://192.168.0.1/" "http://192.168.0.1/" "http://192.168.0.1" 5,7,7,18,18,4294967295,4294967295,4294967295,0 ok true
+"http://0x7f.1/" "http://127.0.0.1/" "http://127.0.0.1" 5,7,7,16,16,4294967295,4294967295,4294967295,0 ok true
+"http://4294967295/" "http://255.255.255.255/" "http://255.255.255.255" 5,7,7,22,22,4294967295,4294967295,4294967295,0 ok true
+"http://example.com/ä?ö#ü" "http://example.com/%C3%A4?%C3%B6#%C3%BC" "http://example.com" 5,7,7,18,18,25,32,4294967295,0 ok true
+"http://example.com/a b?c d#e f" "http://example.com/a%20b?c%20d#e%20f" "http://example.com" 5,7,7,18,18,24,30,4294967295,0 ok true
+"http://example.com/?q='\"<>`" "http://example.com/?q=%27%22%3C%3E`" "http://example.com" 5,7,7,18,18,19,4294967295,4294967295,0 ok true
+"  http://example.com/\t\n  " "http://example.com/" "http://example.com" 5,7,7,18,18,4294967295,4294967295,4294967295,0 ok true
+"http://ex\tam\nple.com/" "http://example.com/" "http://example.com" 5,7,7,18,18,4294967295,4294967295,4294967295,0 ok true
+"http://xn--nxasmq6b.com/" "http://xn--nxasmq6b.com/" "http://xn--nxasmq6b.com" 5,7,7,23,23,4294967295,4294967295,4294967295,0 ok true
+"http://ÉXAMPLE.com/" "http://xn--xample-9ua.com/" "http://xn--xample-9ua.com" 5,7,7,25,25,4294967295,4294967295,4294967295,0 ok true
+"http://faß.de/" "http://xn--fa-hia.de/" "http://xn--fa-hia.de" 5,7,7,20,20,4294967295,4294967295,4294967295,0 ok true
+"?x" "http://a/b/c" "http://a/b/c?x" "http://a" 5,7,7,8,8,12,4294967295,4294967295,0 ok true
+"#y" "http://a/b/c?q" "http://a/b/c?q#y" "http://a" 5,7,7,8,8,12,14,4294967295,0 ok true
+"../d" "http://a/b/c" "http://a/d" "http://a" 5,7,7,8,8,4294967295,4294967295,4294967295,0 ok true
+"//other/p" "https://a/" "https://other/p" "https://other" 6,8,8,13,13,4294967295,4294967295,4294967295,2 ok true
+"/abs" "file:///C:/dir/" "file:///C:/abs" "null" 5,7,7,7,7,4294967295,4294967295,4294967295,6 ok true
+"x" "mailto:a" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"x","base":"mailto:a","keys":["code","input","base"]} null false
+"" "http://a/b?c#d" "http://a/b?c" "http://a" 5,7,7,8,8,10,4294967295,4294967295,0 ok true
+"http://a/\ud800" "http://a/%EF%BF%BD" "http://a" 5,7,7,8,8,4294967295,4294967295,4294967295,0 ok true
+"http://a/?\udc00" "http://a/?%EF%BF%BD" "http://a" 5,7,7,8,8,9,4294967295,4294967295,0 ok true
+"not a url" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"not a url","keys":["code","input"]} null false
+"http://" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"http://","keys":["code","input"]} null false
+"http://a:99999/" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"http://a:99999/","keys":["code","input"]} null false
+"http://[::1/" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"http://[::1/","keys":["code","input"]} null false
+"https://exa mple.com/" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"https://exa mple.com/","keys":["code","input"]} null false
+"http://a%00b/" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"http://a%00b/","keys":["code","input"]} null false
+"x" "not a base" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"x","base":"not a base","keys":["code","input","base"]} null false
+"" "" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"","base":"","keys":["code","input","base"]} null false
+"http://a/" "not a base" throws {"name":"TypeError","message":"Invalid URL","code":"ERR_INVALID_URL","input":"http://a/","base":"not a base","keys":["code","input","base"]} null false
+https:|user|pw|example.com:8443|example.com|8443|/p/q|?s=1|#h
+false true true true
+true http://a/y
+ERR_MISSING_ARGS The "url" argument must be specified
+[exit 0]

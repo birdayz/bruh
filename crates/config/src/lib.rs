@@ -1,0 +1,29 @@
+//! Live, source-neutral application configuration.
+//!
+//! Loaders own where values come from. The hub owns validation, last-known-good
+//! state, and process-local revisions. Consumers only see immutable snapshots.
+
+mod file;
+mod hub;
+mod memory;
+pub mod runtime;
+mod schema;
+
+pub use file::FileLoader;
+pub use hub::{
+    ConfigHandle, ConfigHub, ConfigLoader, ConfigOrigin, ConfigSnapshot, Diagnostic,
+    DiagnosticKind, LoadError, Loaded, LoaderEvent, SourceVersion, ValidationError,
+};
+pub use memory::MemoryLoader;
+pub use schema::{
+    AgentSettings, BitwardenVaultSettings, COLORSCHEMES, CatalogTtl, Config,
+    DEFAULT_MCP_CATALOG_TTL, DEFAULT_MCP_MAX_OUTPUT_BYTES, DEFAULT_SECRETS_TTL_SECS,
+    ExposeUsernamesMode, FeatureFlags, Highlight, HttpMcpServer, MAX_SECRETS_TTL_SECS,
+    MarkdownPalette, Mcp, McpServer, Palette, ResizeScrollback, Retired, Rgb, ScriptSettings,
+    SecretsSettings, Selection, SpeechServer, SpeechSettings, StatePalette, StateStylePalette,
+    StatusPalette, StdioMcpServer, SyntaxPalette, ToolMode, ToolsSettings, Tui, TurnPalette,
+    VaultSettings, default_path, forget_sandbox, load, load_sandboxes, mcp_url,
+    remove_computer_provider, reserve_sandbox, reserve_sandbox_with_spec,
+    reserve_sandbox_with_spec_and_id, sandboxes_path, save_computer_provider, save_mcp_enabled,
+    save_selection, validate,
+};

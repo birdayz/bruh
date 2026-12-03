@@ -1,0 +1,22 @@
+Legacy W3C provenance qualification for Node's copied WPT MIME fixtures:
+crates/script/node/test/fixtures/mime-whatwg.js and mime-whatwg-generated.js
+cite https://github.com/w3c/web-platform-tests/blob/88b75886e/url/urltestdata.json
+and http://www.w3.org/Consortium/Legal/2008/04-testsuite-copyright.html.
+
+On 2026-11-04, the historical W3C policy URL redirected to
+https://www.w3.org/copyright/test-suites-licenses/, whose restrictive option
+now links to the 2023 test suite license. The accompanying legal texts are
+plain-text renderings of W3C's official archived 2008 test suite license
+(in effect between 20 August 2008 and 31 December 2022) and the W3C BSD test
+suite license (in effect since 20 August 2008). The policy presents these as
+alternative licenses for different uses, not cumulative requirements.
+
+Sources:
+https://www.w3.org/copyright/test-suite-license-2008/
+https://www.w3.org/copyright/3-clause-bsd-license-2008/
+
+These notices preserve the licensing material referenced by the legacy
+headers. They do not establish that the headers identify the exact source
+and authorship of every copied fixture. No copyright holder or date has
+been invented; the license's example copyright placeholder remains a
+placeholder, not an attribution assigned to the fixtures.

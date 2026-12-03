@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>late-content</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}#slow{display:none}button{padding:12px 20px;font-size:16px}</style>
+<h2>Export</h2>
+<p id=wait>Preparing your export…</p>
+<div id=slow><button onclick="done('ok')">Download export</button></div>
+<script>
+  setTimeout(function () {
+    document.getElementById('wait').textContent = 'Your export is ready.';
+    document.getElementById('slow').style.display = 'block';
+  }, 3000);
+</script>

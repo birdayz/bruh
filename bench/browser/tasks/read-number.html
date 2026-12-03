@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>read-number</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}
+ .grid{display:grid;grid-template-columns:repeat(6,90px);gap:10px;margin:20px 0}
+ .cell{height:70px;border-radius:8px}
+ input{font-size:18px;padding:8px;width:120px}</style>
+<h2>How many red squares?</h2>
+<div class=grid id=g></div>
+<input id=n placeholder="count">
+<button onclick="done(n.value.trim()==='7' ? 'ok' : 'wrong:'+n.value)">Answer</button>
+<script>
+  // Seven red, the rest grey, in a fixed arrangement so the answer is stable.
+  var red = [1,4,5,9,12,16,20];
+  var g = document.getElementById('g');
+  for (var i = 0; i < 24; i++) {
+    var d = document.createElement('div');
+    d.className = 'cell';
+    d.style.background = red.includes(i) ? '#d81e05' : '#d8d8d8';
+    g.appendChild(d);
+  }
+</script>

@@ -1,0 +1,17 @@
+[package]
+name = "bruh-eval-browser-mcp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bruh-browser = { path = "../../../crates/browser" }
+bruh-core = { path = "../../../crates/core" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[patch.crates-io]
+rquickjs-sys = { path = "../../../third_party/rquickjs-sys" }

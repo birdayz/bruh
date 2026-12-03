@@ -1,0 +1,25 @@
+"hello\nwörld\n"
+<Buffer 68 65 6c 6c 6f 0a 77 c3 b6 72 6c 64 0a>
+aGVsbG8Kd8O2cmxkCg== 68656c6c6f0a77c3b6726c640a
+13 true false false 644 number true
+bigint 13n bigint
+true false undefined
+x undefined
+[ 'b.bin', 'e', 'link', 'moved.txt' ]
+moved.txt true true
+d/moved.txt d/moved.txt
+2 13
+600
+1000000 2000000 1970-01-01T00:33:20.000Z
+<Buffer 00 01>
+number 6 2
+6 aXYdef
+6 4
+8 aXY def12
+4 640 6000
+[ 'a.txt', 'fd.txt', 'x' ]
+number true
+8 true
+8
+false
+[exit 0]

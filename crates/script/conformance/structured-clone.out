@@ -1,0 +1,29 @@
+{ x: 1 }
+[ 1, <1 empty item>, 3, extra: 'e' ]
+Map(2) { 1 => { a: [ 1n, 'x' ] }, 'k' => Set(2) { 1, 2 } }
+1970-01-01T00:00:00.000Z
+/a+b/giu
+[ [BigInt: 1n], [Boolean: false], [String: 's'] ]
+[ true, true ]
+[ true, true, 4 ]
+[ true, 'bad', { why: 1 }, undefined, [] ]
+Error
+symbol DataCloneError 25 Symbol(s) could not be cloned. true
+function DataCloneError 25 function anonymous(a
+) {
+return a
+} could not be cloned. true
+weakmap DataCloneError 25 #<WeakMap> could not be cloned. true
+promise DataCloneError 25 #<Promise> could not be cloned. true
+nested DataCloneError 25 Symbol() could not be cloned. true
+[ 0, 4 ]
+detached DataCloneError 25 Cannot transfer object of unsupported type. true
+not transferable DataCloneError 25 Found invalid value in transferList. true
+duplicate DataCloneError 25 Transfer list contains duplicate ArrayBuffer true
+missing TypeError ERR_MISSING_ARGS The "The value argument must be specified" argument must be specified false
+posted
+message {"n":1}
+message [2,"two"]
+message "last"
+close
+[exit 0]

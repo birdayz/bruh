@@ -1,0 +1,30 @@
+import path from 'node:path';
+const cases = [
+  path.join('a', '..', 'b', './c.txt'),
+  path.join('/a/', '//b', '..'),
+  path.join(''),
+  path.resolve('/x/y', '../z'),
+  path.normalize('/a//b/../c/.'),
+  path.normalize(''),
+  path.relative('/a/b/c', '/a/d'),
+  path.relative('/a', '/a'),
+  path.dirname('/a/b/c.txt'),
+  path.dirname('a'),
+  path.basename('/a/b/c.tar.gz'),
+  path.basename('/a/b/c.tar.gz', '.gz'),
+  path.extname('x.tar.gz'),
+  path.extname('.bashrc'),
+  path.extname('a.'),
+  path.isAbsolute('/a'),
+  path.isAbsolute('a/b'),
+  path.sep,
+  path.delimiter,
+  JSON.stringify(path.parse('/home/u/file.txt')),
+  path.format({ dir: '/x', name: 'y', ext: '.z' }),
+  path.posix === path,
+  path.win32.join('C:\\a', '..', 'b'),
+  path.matchesGlob('src/a.ts', 'src/*.ts'),
+  path.toNamespacedPath('/a'),
+];
+for (const value of cases) console.log(String(value));
+try { path.join(1); } catch (e) { console.log(e.code, e.message); }

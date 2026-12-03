@@ -1,0 +1,17 @@
+function function true false number
+microtask
+queueMicrotask
+tick 1
+tick 2
+tick from microtask
+nested tick
+microtask in tick
+timeout 1
+interval
+interval
+interval
+timeout 300
+immediate after timeout
+timeout after timeout
+promise timer value
+[exit 0]

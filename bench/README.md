@@ -1,0 +1,270 @@
+# bench
+
+Four of them, in order of how much they cost to run.
+
+[`session-store/`](session-store/README.md) compares a pluggable session-store
+prototype against the current JSONL loader: indexed listing, keyset pagination,
+FTS versus real ripgrep, and full versus compacted replay. It uses generated data
+and no models; SQLite-only and indexed JSONL are both measured.
+
+[`browser/`](browser/README.md) scores the browser tool on eighteen local pages
+that check their own outcome — cheap, hermetic, and it fails for reasons that can
+be fixed. It also runs Claude Code with Playwright MCP over the same pages, so
+the comparison holds the model fixed and varies only the tool surface.
+
+[`osworld/`](osworld/README.md) scores the desktop tool on [OSWorld][osw]: 369
+tasks in a real Ubuntu desktop, each graded by a verifier its author wrote.
+bruh runs *inside* the guest rather than host-side, because the host-side shape
+OSWorld ships measures a model's ability to emit `pyautogui` calls, which is not
+what bruh is. It runs Claude Code in the same guest for comparison, and bruh a
+second time with `--only desktop` — three columns that each mean something
+different, because Claude Code has no desktop tool and a score reached through
+the shell says nothing about one.
+
+[osw]: https://os-world.github.io
+
+This one is the general harness comparison.
+
+## Terminal-Bench: bruh against Claude Code
+
+[Terminal-Bench][tb] tasks, run by [Harbor][hb], the harness Terminal-Bench
+itself runs on. Harbor brings up a fresh container from the task's image,
+installs the agent into it, hands it the instruction, throws the agent away and
+scores what is left on disk with the task's own verifier. That is the isolation:
+every trial is a new container, the host is touched only through the logs
+directory. Claude Code's adapter ships with Harbor;
+[`harbor/bruh_agent.py`](harbor/bruh_agent.py) is ours.
+
+One command:
+
+```
+just bench smoke --allow-key-in-guest  # wiring check: 3 tasks, both arms, minutes
+just bench core --allow-key-in-guest   # core: 16 tasks x 2 attempts, both arms
+just bench core --allow-key-in-guest --arms bruh,bruh-script -k 3 --label script-first
+```
+
+`just bench` rebuilds the static binary (`bench/build.sh`) and then runs
+`uv run bench/tbench.py run <suite> ...`. Everything Python comes through uv:
+`tbench.py` is a PEP 723 script whose dependencies (Harbor, pinned) are locked
+in `tbench.py.lock`, and nothing is installed into the checkout. Docker is the
+only other requirement.
+
+### What is held fixed
+
+**Hold the model fixed, or the number means nothing.** With the same model on
+every arm, the difference between two runs is the system prompt, the tool set,
+the edit tool's hit rate, context management and error recovery: the harness.
+
+[`tbench.toml`](tbench.toml) pins everything else that decides a number:
+
+- the dataset by content digest (Terminal-Bench 2.1, 89 tasks, no GPUs), and the
+  task list of each suite;
+- the model and the reasoning effort, the same for every arm;
+- Claude Code's release (Harbor installs exactly that one into each container);
+- Harbor's version, in the script header and the lockfile.
+
+bruh is the binary `build.sh` produced, which records the commit and a hash of
+any uncommitted diff it was built from (`dist/bruh.json`). `tbench.py` refuses to
+run a binary that does not match the checkout, unless told `--allow-stale`.
+
+Both arms run in **one Harbor job**, which orders trials attempt, then task, then
+arm: the two harnesses alternate on each task, share the pulled image, and meet
+the same API load at the same time of day. Both authenticate with the same
+Anthropic API key (`ANTHROPIC_API_KEY`).
+
+### Suites and arms
+
+| suite | tasks | attempts | for |
+|---|---|---|---|
+| `smoke` | 3 | 1 | does it work at all |
+| `core` | 16, eight categories | 2 | hill climbing |
+| `full` | all 89 | 1 | overnight; pulled images are pruned in chunks of 12, two chunks at a time (`lanes`) |
+
+`core` is picked for spread and for what each task leans on in a harness
+(many edits, searching history, an interactive program, an image as input,
+long careful forensics); `tbench.toml` says which task is there for what.
+
+An arm is one agent configuration. `bruh`, `bruh-script` (`tools.mode: script`),
+`bruh-minimal` and `claude-code` are defined; a new variant is a new
+`[arms.<name>]` entry with `kwargs`: `tool_mode`, `only` (an `--only` tool list),
+`config` (a bruh config file or inline object, written to the guest's
+`~/.bruh/config.yaml`), `binary` (a different static build), or `toolchain`
+(below). Several arms of
+one agent in one job is how a variant is measured against its baseline.
+
+### What comes back
+
+Each run is a directory, `bench/runs/<timestamp>-<suite>[-label]/`, holding the
+Harbor job file(s) it ran, `manifest.json` (every version and setting above,
+the checkout state, the host), Harbor's trials, and `report.md`/`report.json`.
+Per arm:
+
+| | |
+|---|---|
+| solve rate | mean over tasks of the per-task success rate, with a 95% bootstrap interval over tasks |
+| pass@k / pass^k | a task solved in any / every attempt: capability against consistency |
+| timeouts, agent errors | trials that hit the task timeout; trials that ended in a harness or API error |
+| agent time | wall clock of the agent phase: median, mean, and median over solved trials |
+| agent install | wall clock of putting the agent into the container. Not part of agent time: Claude Code's (Node from apt, then its installer) takes minutes, bruh's upload seconds |
+| tokens | prompt (cache read and cache write broken out) and output, mean per trial |
+| cost units | input-token equivalents at Anthropic's relative prices: cache read 0.1, five-minute cache write 1.25, one-hour cache write 2, output 5. Comparable across arms on one model, without depending on a price list. Claude Code writes one-hour entries, bruh five-minute ones |
+| model time, tool time | wall time waiting on the model (Claude Code's own `duration_api_ms`; for bruh the sum of each request's journaled `elapsed_ms`) and inside tool calls (summed per call). The rest of agent time is the harness |
+| model steps, tool calls, tool error rate | round trips; calls (bruh's nested `script` calls too, as `script>bash` and so on) and the share that failed |
+| failures | why calls failed, bucketed the same for both harnesses: `timeout` (the harness stopped a running command), `exit` (it ran and exited non-zero, which includes a grep that matched nothing), `rejected` (the harness refused the call), `edit` (an edit it could not apply), `other`; and the same for calls made inside `script` |
+| compactions | context compactions bruh performed |
+
+and a per-task table. Trials whose environment never came up are reported but not
+scored: they say nothing about either harness.
+
+bruh's numbers are re-read from each trial's journal (`agent/bruh/session.jsonl`)
+by [`harbor/journal.py`](harbor/journal.py) whenever a report is made, so a metric
+added there applies to every earlier run too; `report` on an old run refreshes
+it. A journal written before bruh recorded request timing reports no model time,
+not zero.
+
+Each bruh trial also gets an ATIF `agent/trajectory.json`, the format Claude
+Code's adapter writes: `harbor view bench/runs` shows the two harnesses' runs of
+a task side by side, and `harbor analyze` reads either.
+
+With two arms (or two runs) the report adds a **paired comparison** over the
+tasks both ran: the solve-rate difference with its bootstrap interval, the tasks
+that got better and worse, an exact sign test, and cost, time and step ratios
+(geometric mean of per-task medians).
+
+### Hill climbing
+
+```
+just bench core --allow-key-in-guest --label baseline   # once, or after a big change
+# change something
+just bench core --allow-key-in-guest --arms bruh --label edit-retry
+uv run bench/tbench.py compare bench/runs/<baseline> bench/runs/<edit-retry> --arm bruh
+uv run bench/tbench.py history --suite core --arm bruh
+```
+
+`compare` takes the first run as the baseline. `history` reads
+`bench/runs/ledger.jsonl`, one line per arm per run with the commit it measured.
+
+Task containers start from **ready images**: the task's image plus everything
+the agents would otherwise install at the start of every trial (Claude Code's
+packages, bruh's baseline, Claude Code's pinned release kept off PATH), built
+once by [`images/Dockerfile`](images/Dockerfile) and cached. Agent setup drops
+from about four minutes per trial to seconds; what the agents find in the
+container is unchanged. `run` builds missing ones itself, `uv run
+bench/tbench.py prepare <suite>` builds them ahead, `--no-ready` installs per
+trial as before. An image is rebuilt when its recipe (the Dockerfile, the package
+list, the Claude Code versions) changes.
+
+`BRUH_BUILD_REV=<commit> ./bench/build.sh` builds a commit exported clean rather
+than the working tree: an old commit as a baseline, or HEAD while the checkout
+has uncommitted work that a benchmark binary should not carry. A clean build of
+HEAD passes the staleness check, with a note that uncommitted changes are not in
+it, and also writes `bench/dist/bruh-<commit>`; link that to
+`bench/dist/bruh-baseline` to run it as the `bruh-script-pinned` arm. The
+`bruh-lean-env` arm runs bruh in a container with only ripgrep and python3.
+`resume <run>` finishes an interrupted run: Harbor keeps finished trials and
+runs only the rest.
+
+**Fix the general problem, never the task.** A failing task is a symptom; the
+change it leads to must make sense for a user who never heard of the task.
+Before committing one, check:
+
+- Its text (prompt, tool description, error message) names nothing from the task:
+  not its files, its tools, its data, its phrasing. An example taken from the
+  task teaches the model the benchmark, not the lesson.
+- It is something another harness, or a careful engineer, would also want: the
+  same behaviour in Claude Code or Codex is good evidence, a special case for
+  one command is bad.
+- It is measured on tasks other than the one that found it: the full sweep
+  (`grind`), or a handful of tasks of the same kind that played no part in
+  finding it, not just a re-run of the original task.
+
+The task that found a problem can confirm the fix works; only tasks that did not
+find it can show it generalises.
+
+Read the numbers the way they deserve. Sixteen tasks means one task is six points
+of solve rate, and agents are not deterministic: a difference whose interval
+spans zero is not a result, and a three-point gap never is. Tokens, cost, time
+and steps are much lower-variance and are where a harness change usually shows
+first; the tool error rate (and `script>edit` failures in particular) is the
+sharpest single signal of harness quality. For a decision, run `-k 3` or more,
+and confirm on `full`.
+
+### Known distortions
+
+Read these before quoting a number at anyone.
+
+- **One API key.** Every trial is billed to it, and both arms share its rate
+  limits. Four trials in flight is the default; much more and the run measures
+  the rate limiter. Harbor retries what its error policy calls transient (rate
+  limit, overload, a dropped stream) up to twice, from scratch.
+- **The key goes into the container**, as `ANTHROPIC_API_KEY` in the trial's
+  environment (never in a command line), and the container then runs whatever
+  the model asks it to. `run` and `resume` therefore refuse to start without
+  `--allow-key-in-guest`. Use a separate key for benchmarks, with a spending
+  limit, and revoke it after the run. `tbench.py` reads it from its own
+  environment and nowhere else.
+- **Claude Code has web tools, bruh does not.** `WebSearch` and `WebFetch` are
+  on, as Claude Code ships; bruh reaches the network only through `bash`. Most
+  tasks do not care. Add `disable_web_search = true` to the `claude-code` arm's
+  `kwargs` to take them out.
+- **Neither side has a step cap.** Both run until they stop or the task's own
+  timeout ends them; a timed-out trial is still verified and usually fails.
+- **bruh's container gets Claude Code's packages.** Harbor installs
+  `curl bash nodejs npm procps` before Claude Code, and on Debian that npm brings
+  a build toolchain: gcc, make, python3, xz, dpkg-dev. Left alone, the two agents
+  worked in different machines built from one image; on `build-pmars` that was
+  the whole gap (Claude Code's `apt-get source` unpacked and built at once, bruh
+  spent two minutes installing a compiler and hit a timeout doing it). So by
+  default (`toolchain = "claude-code"`) bruh gets the same list, plus ripgrep,
+  since its search is `bash` running rg and Claude Code bundles its own. That
+  erases a real bruh advantage, running in a bare container, which is not what
+  these tasks measure: `toolchain = "minimal"` (ripgrep, python3) or `"none"`
+  measures it. Each trial's metadata records `toolchain_present`, what was
+  actually on PATH.
+- **Disk.** Task images are pulled once and kept between runs (`--prune` deletes
+  what a run pulled, never an image that was there before). `full` prunes by
+  itself; it would not fit otherwise.
+
+### Single trials by hand
+
+The adapter is an ordinary Harbor agent, for when a trajectory needs looking at:
+
+```
+PYTHONPATH=. uvx --from harbor==0.27.0 harbor run \
+    -d terminal-bench/terminal-bench-2-1 -i fix-git -n 1 \
+    --agent bench.harbor.bruh_agent:Bruh --model anthropic/claude-sonnet-5-5 \
+    --ak reasoning_effort=medium -o bench/runs/scratch
+uvx --from harbor==0.27.0 harbor view bench/runs
+```
+
+`harbor view` browses trajectories. bruh's own session journal is in each
+trial's `agent/bruh/session.jsonl`, its ATIF form in `agent/trajectory.json`, its
+output in `agent/bruh.txt`; the adapter's numbers are in `result.json` under
+`agent_result.metadata`.
+
+The adapter's offline tests run against the real Harbor from uv's cache:
+
+```
+uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
+```
+
+## Adding a provider
+
+`_PROVIDERS` maps Harbor's `<vendor>/<model>` to a structured bruh provider
+identity (`type` and `name`), and `_API_KEY_ENV` names the environment variable
+that provider type reads its API key from. Both are in the adapter.
+
+Select a named instance with `BRUH_PROVIDER=anthropic/work` in an arm's `env` (or
+`--ae` by hand). It must be a full `type/name` pair; credentials still follow the
+type, and trial metadata retains the exact pair. The adapter writes a guest
+`~/.bruh/config.yaml` declaring the non-default instance with empty settings,
+together with the arm's `tool_mode` and `config`, using the API key from the
+environment rather than copying host instance settings. With none of those, the
+guest config is not touched.
+
+An existing guest config is never read, merged or replaced: if one is there and
+the arm needs to write its own, the trial fails rather than run on settings the
+job file does not name.
+
+[tb]: https://www.tbench.ai
+[hb]: https://harborframework.com/docs

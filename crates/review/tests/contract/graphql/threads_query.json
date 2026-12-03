@@ -1,0 +1,80 @@
+{
+  "recorded": "2026-10-24",
+  "source": "synthetic: in the shape of gh api against octo-org/example#42",
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "document": "threads_query",
+    "query": "query($owner: String!, $name: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $name) { pullRequest(number: $pr) {\n    reviewThreads(first: 100, after: $after) {\n      pageInfo { hasNextPage endCursor }\n      nodes { id isResolved isOutdated viewerCanResolve viewerCanReply path line originalLine\n        comments(first: 50) { totalCount\n          nodes { id databaseId body url pullRequestReview { body } } } }\n    } } } }",
+    "variables": {
+      "owner": "octo-org",
+      "name": "example",
+      "pr": 42
+    }
+  },
+  "status": 200,
+  "response": {
+    "data": {
+      "repository": {
+        "pullRequest": {
+          "reviewThreads": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "Y3Vyc29yOnYyOjIwMjYtMTAtMjNUMTU6MDE6MTdaOjI="
+            },
+            "nodes": [
+              {
+                "id": "PRRT_kwDOKbLx0c5aB1cD",
+                "isResolved": true,
+                "isOutdated": true,
+                "viewerCanResolve": false,
+                "viewerCanReply": true,
+                "path": "internal/cache/lru.go",
+                "line": null,
+                "originalLine": 43,
+                "comments": {
+                  "totalCount": 1,
+                  "nodes": [
+                    {
+                      "id": "PRRC_kwDOKbLx0c6Xy1aB",
+                      "databaseId": 5000000001,
+                      "body": "**<sub><sub>![LOW](https://img.shields.io/badge/LOW-lightgrey?style=flat)</sub></sub> Doc comment does not say what Put evicts (unverified)**\n\n`maintainability/docs` · lens maintainability · F1\n\nThe comment on Put says only that it adds a value; since this change Put also evicts the least recently used entry when the cache is full, which a caller relying on Len cannot tell from the doc.\n\n**Fix:** Say that Put evicts the least recently used entry when the cache is at capacity.",
+                      "url": "https://github.com/octo-org/example/pull/42#discussion_r5000000001",
+                      "pullRequestReview": {
+                        "body": "### bruh code review\n\n**ACK** on `a1b2c3d4e5f6` · 2 open findings (2 inline) · blocking severity: medium\n\nSpend: 2 min · 1.2M tokens (1.1M input, 88% cached, 40k output) · 4 agents, 52 model calls\n\n<details><summary>Lenses</summary>\n\n| Lens | Reviewer | Files | Notes |\n|---|---|---|---|\n| correctness | core | 2 | Put can evict on an update of a present key. |\n\n</details>\n\n<!-- bruh-code-review sha=a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 report=6d7e8f9012345678 -->"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "PRRT_kwDOKbLx0c5aB2eF",
+                "isResolved": false,
+                "isOutdated": false,
+                "viewerCanResolve": true,
+                "viewerCanReply": true,
+                "path": "internal/cache/lru.go",
+                "line": 48,
+                "originalLine": 48,
+                "comments": {
+                  "totalCount": 1,
+                  "nodes": [
+                    {
+                      "id": "PRRC_kwDOKbLx0c6Xy2cD",
+                      "databaseId": 5000000002,
+                      "body": "**<sub><sub>![LOW](https://img.shields.io/badge/LOW-lightgrey?style=flat)</sub></sub> Put evicts when updating a key that is already present (unverified)**\n\n`correctness/logic` · lens correctness · F1\n\nThe capacity check runs before the lookup, so Put on a full cache evicts the oldest entry even when key is already present and the size would not grow. lru.go:48-50.\n\n**Fix:** Check whether key is present first and evict only when inserting a new key.",
+                      "url": "https://github.com/octo-org/example/pull/42#discussion_r5000000002",
+                      "pullRequestReview": {
+                        "body": "### bruh code review\n\n**ACK** on `c0ffee00d15e` · 1 open finding (1 inline) · blocking severity: medium\n\nSpend: 2 min · 1.2M tokens (1.1M input, 88% cached, 40k output) · 4 agents, 52 model calls\n\n<details><summary>Lenses</summary>\n\n| Lens | Reviewer | Files | Notes |\n|---|---|---|---|\n| correctness | core | 2 | The eviction test covers a full cache; no new findings. |\n\n</details>\n\n<!-- bruh-code-review sha=c0ffee00d15ea5e5ba5eba11deadbeef01234567 report=deadbeef01234567 -->"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

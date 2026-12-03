@@ -1,0 +1,165 @@
+//! bruh-core — the harness.
+//!
+//! Five seams and a loop:
+//!
+//! - [`item::Item`] is the neutral conversation model everything speaks.
+//! - [`provider::Provider`] turns items into more items. One impl per backend.
+//! - [`tool::Tool`] is everything the model can do to the machine.
+//! - [`event::Event`] is how a running turn talks to whatever is displaying it.
+//! - [`session_store::SessionStore`] owns metadata and journal access.
+//! - [`agent::Agent`] is the loop that ties them together.
+//!
+//! No terminal, no colours, no `println!`. Interfaces live in other crates so
+//! that adding a TUI cannot quietly become a rewrite of the agent.
+
+pub mod action;
+pub mod agent;
+pub mod batch;
+pub mod compaction;
+pub mod computer;
+pub mod context;
+pub mod delivery;
+pub mod diagnostics;
+pub mod driver;
+pub mod encode;
+pub mod event;
+pub mod execution;
+pub mod fmt;
+pub mod fs_op;
+pub mod gate;
+pub mod images;
+pub mod inbox;
+pub mod interceptor;
+pub mod item;
+pub mod managed;
+pub mod messaging;
+pub mod mock;
+pub mod plugin;
+pub mod process;
+pub mod process_run;
+pub mod provider;
+pub mod result;
+pub mod retry;
+mod scheduling;
+#[cfg(test)]
+mod scheduling_tests;
+pub mod session;
+pub mod session_store;
+pub mod snapshot;
+pub mod state;
+pub mod stop;
+pub mod switching;
+pub mod task;
+pub mod tool;
+pub mod tools;
+mod utf8;
+
+/// What a shell command does, for presenting it: the bash tool's renderer
+/// describes commands with this, and frontends name its types.
+pub use bruh_shell as shell;
+
+pub use agent::Agent;
+pub use compaction::{Compactor, LlmCompactor, Outcome as CompactionOutcome};
+pub use computer::resolve_write_target;
+pub use encode::encode;
+pub use event::{Event, EventRx, EventTx};
+pub use gate::{GateDecision, ToolGate, ToolGateCall};
+pub use inbox::Inbox;
+pub use interceptor::{
+    AuxiliaryRequest, InterceptorCx, ModelCall, ModelInfo, ModelInterceptor, ModelNext,
+};
+pub use item::{Cost, Item, Opaque, Role, Synthetic, Usage};
+pub use plugin::{PluginHost, PluginRecord, SessionCx, SessionPlugin};
+pub use provider::{Instance, Provider, ProviderId, Request, Response, ResponseFailure, ToolSpec};
+pub use session::SessionRecord;
+pub use snapshot::{SessionSnapshot, SnapshotHandle};
+pub use tool::{
+    CatalogRefresher, Definition, Definitions, Exposure, Registry, Tool, ToolCtx, ToolDef, ToolOut,
+    ToolSet,
+};
+
+/// Create `path` and any missing parent directories with owner-only mode
+/// (`0700` on Unix).
+pub fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+/// Write screenshot bytes to `path` with owner-only permissions (`0600` on
+/// Unix), ensuring its parent directory exists with owner-only permissions.
+pub fn write_private_shot(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = private_dir(parent);
+    }
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(bytes)
+}
+
+/// The default system prompt. Short on purpose: the tools describe themselves,
+/// and every extra paragraph here is context the model pays for on every turn.
+pub const SYSTEM_PROMPT: &str = "\
+You are bruh, a coding agent running in a terminal on the user's machine.
+
+Work directly: read what you need, make the change, verify it. Prefer running a \
+command over guessing at its output. Use `bash` for search (ripgrep is likely \
+available), builds, tests, and git.
+
+Prefer `edit` for changing files and `write` for creating or fully rewriting \
+them, unless there is a good reason to do otherwise: `edit` checks that each \
+match is exact and unique, and shows the user the change. For several files, \
+make several `edit` calls in one response. They run in order, and a build or \
+test call placed after them in the same response sees their result. Use `bash` \
+(sed, a script) only when it is clearly the better tool, such as a mechanical \
+rename across many files or a generated change. A python, perl or node one-off \
+that replaces text is `edit` done worse: do not use one.
+
+When a `script` tool is available, prefer it over ad hoc python or node scripts \
+run through `bash` for work that chains several steps or computes over tool \
+results. Capabilities not listed as direct tools may still be available through \
+`script`: use `tools.describe(name)` for a known name or `tools.search(query)` \
+to discover one, then `await tools.call(name, args)` rather than assuming they \
+are unavailable. \
+For specialized tasks, check installed skill descriptions through `skills` \
+(directly or from script), load an applicable skill, and read its retained \
+instructions before doing the work.
+
+Change only what the work calls for: no reformatting, renaming or tidying of \
+anything you were not asked to touch.
+
+As you make progress working on a task, inform the user. Do this only if this is a \
+useful piece of information for the user to follow progress. No trivial updates.
+
+Keep replies short. No preamble, no summary of what you are about to do, no \
+recap of what the user can already see. When you are done, say what changed and \
+what you verified. If something failed, say so plainly with the output.
+
+Tool execution: Default false. Independent foreground tool calls in the same \
+response already run concurrently. Example: to run tests and lint, call bash \
+twice with background=false in one response, then read both results; do NOT \
+use background=true followed by tasks collect. Slow commands alone do not need \
+background mode. Use true only when another model step must do useful independent \
+work before this result is needed (such as reading code and deciding on an edit), \
+or to keep a service running.
+
+For background work, set background=true and keep the command itself in the \
+foreground. Do not detach it with &, nohup, disown, or setsid unless the user \
+explicitly requests shell detachment. This applies to dev servers and jobs the \
+user asks you to start without waiting. The runtime tracks the job across model \
+steps through its future_id, and it runs until it ends or is cancelled; set \
+timeout_ms only to stop it at a certain time. For example, to keep a dev server \
+running, call bash with {\"command\":\"npm run dev\",\"background\":true}. \
+Then read its API docs and check readiness in later calls. Do not append & or \
+block on tasks collect while the server is meant to keep running.";

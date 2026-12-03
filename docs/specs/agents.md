@@ -1,0 +1,447 @@
+# Agents
+
+A session can run several agents at once. The agent the user talks to is the
+**root**; every other agent is an ordinary `Agent` with its own model, tools,
+working directory, conversation and journal, kept in the session's table rather
+than dropped after one answer. It is idle between turns and costs nothing then;
+a message in its inbox starts a turn. The design and its alternatives are
+argued in [RFC 0016](../rfcs/0016-agents.md). Agent communication is asynchronous
+inbox messaging: sending never waits for a reply. Native code and scripts may
+await an answer instead ([Awaiting an answer](#awaiting-an-answer), RFC 0022).
+Foreground awaiting holds the current model step until completion; explicit
+background execution does not. Input follows the [scheduling contract](scheduling.md):
+queued messages never release a foreground tool or blocking collection.
+Core-owned delivery diagnostics distinguish per-input state and active blockers
+in the TUI and web.
+
+Status markers: **implemented** — the code does this and there is a test.
+**intended** — specified, not yet built.
+
+## Script operations
+
+**implemented.** Every agent with a script coordinator, the root included, has its
+own nested `agents.*` operations knowing whose they are (`crates/agents`). The
+standalone `agents` tool is retired. Operations:
+
+| operation | does |
+|---|---|
+| `spawn` | `name` (lowercase letters, digits, `-`, `_`), optional `task`, `wait`, `provider`, `model`, `effort`, `computer`, `cwd`, `tools`. Creates the agent and queues the first request like `send`, then settles: `await agents.spawn(...)` returns the creation summary and `Request #N queued for NAME. Its final reply will arrive in your inbox.`, and the answer arrives in the inbox. It never waits for the task, so a long task cannot hold a script past its wall time. `wait: true` (with a task, in a script) instead awaits the answer, as `ask` does. This is the only creation operation; there is no `agents.create` alias. |
+| `ask` | `name`, `message`. Sends a request to a descendant and resolves to its answer. |
+| `send` | `to`, `message`. A request or a note, by direction (below). |
+| `list` | every live agent in tree order: state, model, turns, who it is answering, the first line of its last reply; then names still being created and saved agents that could not be reopened, with why. |
+| `models` | what agents can run on: every provider (ready, or why not), its default model, and each model's context window and effort levels, marking the caller's own; optional `provider` narrows it to one and lists all its models (otherwise 40 per provider). |
+| `stop` | cancels the agent's current turn and the calls attached to it; it keeps its conversation and every operation already handed off (background tasks keep running). |
+| `delete` | removes the agent and every agent below it at once, then ends them gracefully: their processes get `SIGTERM` and a grace, then `SIGKILL`, then their drivers stop ([lifecycle](lifecycle.md)); their journals stay. |
+
+Every selectable provider is the structured pair `{type, name}`. `spawn` inputs,
+`models` filters/results, manifests, journal metadata and restored agent specs
+retain both components. A bare type or slash-separated string is not an API
+provider reference; `type/name` is only display/CLI syntax. Two instances of the
+same type remain independently selectable and inherit no other account's
+credentials, metadata or availability. A missing saved instance is an error,
+never permission to choose another account.
+
+`spawn` defaults to the creator's current effective provider instance, model, effort
+and working directory, or to a named provider's default model. `computer` attaches
+the new agent to a computer connected in this session, including `local`, and pins
+it there ([computers](computers.md#attachment)); omission inherits a creator's pinned
+target, or starts the agent on `local` whatever its creator attached.
+A `cwd` on the same target resolves against the creator's directory; selecting a
+different target resolves it against that target's working directory (and
+omission uses that directory). Remote paths are resolved lexically, never checked
+against or mounted into the controller's filesystem. Local paths retain local
+directory validation. A computer not connected in this session refuses creation rather than
+connecting or choosing another computer.
+
+A pinned agent's shell and file tools always use that computer and its own
+resolved directory when `computer` is omitted. An explicit different computer on
+those calls is refused, and the agent cannot detach or attach another computer;
+changing a target is an explicit `agents.spawn` choice, not a side effect of
+inventory changes or a forgotten argument. The same scope
+applies to Node filesystem and child-process operations: unsupported remote
+operations fail with guidance to the selected target's shell/file tools, never
+run on the controller or an SSHFS path. Deactivation, replacement and removal
+revoke future calls through old snapshots without changing their target.
+Children inherit the pin and directory unless explicitly overridden; tool
+filters and each agent's process/operation ownership still apply. The scope
+routes tools, not provider credentials, controller-side skills, session storage,
+or management services. Remote agents load only controller-global startup
+instructions automatically, labelled as controller context; project instructions
+must be read explicitly on the selected computer. A remote path is never used
+for controller-side project context discovery.
+
+Which models exist is for `models` to say, not the tool description: it is always current (a provider signed in mid-session shows up)
+and costs nothing on requests that do not ask. A model that is not in the
+provider's catalog is refused with the catalog in the error and a pointer to
+`models`, so a model that guesses a name corrects itself on the next call (seen
+live). The host offers its providers through the factory; one that offers none
+refuses `models` and agents stay on their creator's. `tools` is
+optional and can only narrow: left out, the agent gets all of its creator's
+tools; given, it is a deliberate subset by exact name, and an agent never has a
+tool its creator lacks. A name no agent could have is refused with the
+available names in the error, so `Bash` for `bash` fails instead of building an
+agent with no shell (seen live). Children get the root's
+tools as they were when created (MCP tools included), less `tasks` and
+`skills`, which every agent installs for itself, and with `sudo` removed from
+`bash`: an authentication prompt for work the user did not start is the wrong
+thing to answer. Stateful tools may supply a fresh executor through the
+[tool inheritance hook](tools.md#exposure). In particular, every agent gets its
+own [lazy browser](browser.md#the-session-outlives-the-call): startup settings
+are shared, but tabs, live logins and browser state are not. An unused browser
+starts no process or task and creates no profile copy. Each agent's system
+prompt is the ordinary one, its own
+working-directory line and context files, and a preamble naming it, its
+creator, and how its messages work.
+
+A `tools` list that leaves out `skills` removes the capability and its catalog;
+name `skills` to keep them. When directly exposed, the skill catalog is one of
+the largest tool descriptions sent with each request. Minimal exposure keeps
+skills callable through script without advertising that catalog. Reviewers and
+other narrow workers rarely load skills.
+
+## Requests, notes and replies
+
+**implemented.** Direction decides the kind:
+
+- To one of the sender's **descendants**: a **request**. The target's inbox gets
+  `[request #N from SENDER]` and the body; the final assistant message of the
+  turn that consumes it is the answer. A blank final message answers
+  `(no reply)`; earlier commentary in the turn is never promoted to the answer. Request numbers are unique within a
+  session and continue past every restored journal's highest.
+- To **anyone else** — the creator, a sibling, the root: a **note**,
+  `[note from SENDER]`. Nothing comes back.
+
+Requests point down the tree, but sending does not wait for a recipient's turn.
+`spawn` starts work immediately and settles once the request is queued; only `wait: true` or `ask` waits for an answer.
+`send` returns a queue acknowledgement immediately. A child can ask its parent
+for clarification while working. A parent that sends without awaiting and goes
+idle, or explicitly backgrounds an awaiting script, can receive and answer
+without first waiting for the child to finish. A foreground await instead keeps
+that clarification queued until the script settles. The messages are user-role items
+with `origin: agent`, never human input: they start no human turn, and tool gates
+and compaction look past them for the human's request. If a child's base history
+has no human input, compaction preserves its latest non-checkpoint user-role
+input instead, allowing agent-only conversations to checkpoint long tool loops.
+
+Delivery uses the target's inbox ([input](input.md)): at its next safe step
+boundary if running, as a new turn if idle. Queue acceptance is not model
+delivery; acknowledgements say queued. Foreground tools and blocking collection
+postpone that boundary until they settle, regardless of incoming notes, requests
+or replies. Every call in the current response receives one result committed in
+call order before queued input enters the next provider request; explicit
+background receipts count as results. See [scheduling](scheduling.md).
+Agent sends themselves never establish a wait. At turn end the child drains the
+turn's buffered events before routing the answer. It must not wait for detached
+work to finish or for that work to drop a clone of the turn's event sender.
+
+A message that arrives while its target is mid-turn joins that turn. The turn's
+final message is delivered as `[reply from NAME]` **once per distinct requester**
+whose requests it consumed, regardless of how many follow-ups that requester sent.
+It enters the requester's inbox directly with agent origin. Replies are not
+requests and are never automatically answered back to the replying child. If a
+turn consumes a descendant's reply after its original request was already answered,
+its final goes to its creator when there are no current requesters. This lets nested
+agents delegate, go idle, and report the eventual result upward without a polling
+turn or an explicit forwarding send. The fallback only applies to descendant-reply
+turns, not ordinary notes or human messages; routing always moves up the tree.
+
+Every accepted request gets exactly one reply, and a request that has been
+answered never runs. A turn that is stopped or fails answers every request the
+agent holds with that outcome, once per requester, whether or not the turn had
+read it; unread ones are withdrawn from its queue. The answer carries the turn's
+last assistant message, if it said anything, so partial work is not lost. Notes
+and human input stay queued. Deleting an agent refuses everything queued for it. Requests to a paused
+agent must report the pause immediately rather than promise an eventual answer. Consumed
+request identities are tracked from committed input events independently of
+compacted history. Old-generation replies cannot enter a replacement conversation.
+A child's `agents` tool acts only while that agent is live: once it is deleted
+or its session replaced, every action through it is refused, even if a new agent
+has taken the same name. The check and the action share one critical section.
+
+The table is owned by the frontend's `Agents` handle, not by the drivers and
+tools that reference it: when the last owning handle drops, every agent is
+stopped and dropped with its operations and processes, and `Agents::shutdown`
+does the same gracefully and admits no new agent ([lifecycle](lifecycle.md)).
+
+## Other sessions
+
+A different session is not an agent-tree descendant. Cross-session messaging uses
+an explicit [session-messaging grant](session-messaging.md), with the same inbox,
+agent-origin input, safe delivery boundaries and final-only request answers.
+Ordinary `sessions.send` sends a note; `sessions.ask` or an explicit request opts
+into a correlated answer. This does not broaden `agents.ask`, assign ancestry,
+turn replies into requests or impersonate human input.
+
+## Failure diagnostics
+
+**implemented.** Runtime-generated failure replies and model-facing `last_problem`
+use core's model-safe error summary, not private connection/response reports.
+A failed child does not automatically send raw diagnostic bodies to its parent
+or requester, including when human UI/retry notices show those details. Private
+auxiliary diagnostic records may retain full reports for human inspection. Typed
+cause/accounting information survives context wrapping; presentation is not a
+string-prefix redaction scheme. See [provider.md](provider.md#human-diagnostics-and-model-safe-failures)
+for the typed summary/report boundary. Explicit user-authorized reading of a log
+as source material remains allowed.
+
+## Idle and reply delivery
+
+The `agents` namespace has no `background`, `timeout_ms`, `future_id`, `collect`,
+or reply-observer cancellation. The `tasks` tool manages background tool work,
+not agents. `stop` cancels a child's turn; `delete` removes it. The one
+exception to inbox delivery is an answer something holds an `Answer` for
+([below](#awaiting-an-answer)); everything else in this section is unchanged by it.
+
+After sending work, the root can finish its turn and go idle. The child's reply
+queues an ordinary agent-origin inbox message, waking the idle root's loop. If
+the root is running, it accepts the reply at the next safe boundary instead.
+There is no separate task-completed event or notification to collect, and no
+requirement to poll, sleep, or keep a model turn alive until a child finishes.
+The same contract applies to nested agents and to every frontend. One-shot CLI
+runs and piped-stdin EOF drain accepted agent work and resulting root inbox turns
+before exiting. A one-shot run also waits for the root's own background tool work:
+the prompt is the whole task, each finished task's notification is delivered as a
+turn as in a live session, and the task's deadline bounds the wait; exiting first
+would kill that work and lose its result (a review run with `background: true` was
+cut off between its reviewers and its verifier). Piped-stdin EOF does not: closing
+input means quit, and background commands end ([lifecycle](lifecycle.md)).
+Idle child agents alone do not keep those runs alive; explicit quit/cancellation
+remains an exit, not an instruction to await replies.
+
+Replies and notes ask for no answer ([input](input.md#answers)). A parent may
+say nothing in response to one, for instance while other replies are still due;
+that turn ends quietly and a one-shot run keeps draining. A turn that said
+nothing forwards nothing uphill and keeps the agent's last reply. A request
+still needs an answer: a child that answers one with nothing fails it.
+
+Tests cover idle-root wakeup, clarification exchanges, multiple follow-ups
+producing one final reply per recipient, failure/stop/deletion, stale-generation
+rejection, and presentation of a single named reply rather than duplicate task
+completion payloads.
+
+## Awaiting an answer
+
+**implemented.** `crates/agents` offers the await as a Rust API; its doc comments
+(`Answer`, `Agents::ask`, `Agents::create_with_task`, `Owned`) are the contract.
+The script SDK ([scripting](scripting.md#awaiting-agents)) and native tools such as
+review are built on it. `agents.spawn({..., wait: true})` and `agents.ask(...)` use this
+answer contract; an unobserved waiting spawn releases its answer to the inbox.
+
+- `ask(from, to, message)` sends a request to one of `from`'s descendants, as
+  `send` does, and returns an `Answer`: a future for the final message of the
+  turn that consumes the request (`(no reply)` when it is blank), exactly the
+  text an inbox reply would carry. `create_with_task` creates the agent and asks
+  it its first request in one step. A note has no answer, so `ask` refuses a
+  recipient that is not a descendant; a paused recipient is refused as `send`
+  refuses it.
+- **One delivery.** Every request is answered exactly once, in exactly one
+  place. While its `Answer` is held and unresolved, the answer resolves it and is
+  not queued to the requester's inbox. Dropping an unresolved `Answer` releases
+  it: an answer that arrives afterwards — or arrived but was never taken — enters
+  the requester's inbox as an ordinary `[reply from NAME]`, as if nothing had
+  awaited it. Arrival and release are serialized on the answer, so there is no
+  window in which an answer reaches both places or neither. Requests of the same
+  turn from the same requester that nobody awaits still get one inbox reply.
+- **Failure rejects.** A turn that fails or is stopped, a deletion of the agent
+  or one above it, a pause, or the end of the session resolves the `Answer` to an
+  error whose reason is what the inbox reply would have said, partial work
+  included (`lead was stopped`, `lead failed: …`, `lead was deleted`).
+- **Ownership.** `Owned` (from `create_with_task`, or `own` for an agent created
+  otherwise) holds one incarnation of an agent for its creator: dropping it stops
+  that agent's current turn, whose requests are then answered as stopped;
+  `release` lets the agent go. It never deletes. The agents limits apply
+  unchanged.
+- **Acting as an agent.** `Agents::caller(name)` is that agent's authority as calls —
+  create, create with a task, ask, delete, its model selection, an agent's spend — refused
+  once that incarnation is gone, exactly like its `agents` tool. Native tools that act as
+  an agent (review) are given per agent through `Agents::add_agent_tools`: registered
+  nested beside its `agents` tool when its catalog has a coordinator, built from its own
+  `Caller`, never copied from its creator.
+- **Foreground and background.** Awaiting from a foreground script or tool holds
+  the current model step; a child's note reaches the creator's inbox but remains
+  queued until the response's calls settle. An explicitly backgrounded script or
+  tool holds no turn, allowing the creator to handle clarification while it
+  awaits the child. Sending without awaiting and going idle also permits that
+  handshake ([scripting](scripting.md#awaiting-agents)).
+
+Tests cover an answer resolving its `Answer` and never the inbox, a released
+`Answer` (before and after arrival) delivering to the inbox once, unawaited
+requests in the same turn, stop/failure/deletion/session end rejecting, and
+`Owned` stopping a turn on drop but not after `release`.
+
+## Limits
+
+**implemented.** By default, at most 50 live child agents per session, excluding
+the root. Idle agents count too. `agents.max_live` in
+[`config.yaml`](config.md#agents) sets a positive integer limit and applies to
+subsequent creation without restarting. Raising it permits more agents;
+lowering it preserves existing and restored agents, but blocks new ones until
+the live count is below the limit.
+
+Depth is 2 (the root's children may create agents, theirs may not). There is no
+budget of turns: an agent runs whenever its inbox has input and goes idle after
+its final message, however long it has been since the user last spoke. A message
+from its creator, a descendant's reply or any other agent's note wakes it again.
+`stop` and `delete` end runaway work.
+
+An agent pauses instead of running only when running again could only repeat a
+failure: its session cannot accept input (a failed repair or poisoned journal),
+or a turn failed before reading any of its queued input. It never retries in a
+loop. A paused agent refuses its pending requests with a reply to each requester,
+withdrawing them from its queue; its creator gets a runtime message if not
+already notified by that reply. It runs again when the user next submits input; a
+poisoned journal stays paused until the session is reopened. All limits are
+reported as tool errors a model can read.
+
+## Persistence
+
+**implemented.** An agent's journal is created with it at
+`~/.bruh/sessions/agents/<root journal stem>/<name>-<created>.jsonl`, outside
+the directory any session catalog lists, and written like any session's. Beside
+the journals, `agents.json` lists every agent the root has had — provider,
+model, effort, optional pinned computer, working directory, tools, parent,
+journal, and whether it was deleted — replaced atomically on every create,
+delete and successful model or effort selection unless the existing manifest on
+disk was unreadable. If `agents.json` exists but cannot be read or parsed on
+restore, that error is returned in `restore`'s failure list (surfaced as a
+startup notice in the CLI and logged to `stderr` in web) and the manifest is
+marked unreadable for the rest of that session attachment: `agents.json` is
+preserved and never rewritten (including on create, delete, selection changes,
+reattach, or close). Agents can still be created, deleted, and updated in
+memory during that window, but those changes (including newly created agents)
+are not persisted to `agents.json`; each refused save — like any write
+failure — emits `Event::Error` on the agents event stream (`Agents::events()`,
+which web surfaces as an error notice). The live agent's effective inbox settings are authoritative for
+its provider, model and effort: entries, delegation defaults and manifest saves
+project that one selection, rather than retaining creation-time settings or
+applying a possibly stale turn-event payload. Queued or failed selections do not
+change it. An event from a deleted incarnation or an older session cannot rewrite
+the current manifest. Reattaching or closing the table flushes its current
+selection before retiring the live agents (unless the manifest is unreadable).
+
+A command an agent's tools start finds that agent's own journal in
+`BRUH_SESSION` ([bash](core-tools.md#bash)): a created agent's names its file
+beside `agents.json`, the root's names the root journal, whose agents directory
+is `agents/<root journal stem>/` next to it. That is how a tool reports what a
+tree of agents has used without being told where the session lives.
+
+Each persisted child session has a distinct [scratchpad](scratchpad.md); reusing
+a display name does not reuse an earlier incarnation's root. Actor deletion does
+not remove its scratch files. Agents share explicit paths, not implicit ownership,
+and same-user agents are not filesystem-isolated.
+
+Starting or resuming a session (including an in-process session-picker resume)
+attaches the agents table to that root's journal and reopens every live agent
+from its journal, idle, parents first, using the exact provider instance,
+model, effort, pinned computer and directory saved in its manifest, with its usage
+replayed and its last reply and message count recovered. Last-reply recovery uses
+the durable main-response records, not compacted conversation text: a response
+ends at its usage record, and any response containing tool calls is ineligible.
+The effective provider and model classify its final assistant messages; the last
+classified message in a response wins, including a blank one. A response with no
+classified final, or with a blank final, leaves the preceding nonblank reply
+intact. Unfinished record tails and compaction replacements do not supply replies.
+This recovers committed response text, not an unrecorded whole-turn success or
+failure outcome; live request completion and failure handling remain turn-based.
+Creation-time journal headers and current startup
+defaults do not override that effective saved selection. An unavailable saved
+instance or computer is reported without replacing it or dropping its spec from
+the manifest.
+
+An agent that could not be reopened keeps its name. `list` shows it with the
+reason, `stop` of it succeeds (it has no turn), `delete` removes it, and `spawn`
+of its name is refused with that reason. `send` and `ask` to it first retry
+reopening it (a computer that was down may be back) and queue the message once
+it reopens, or fail with why it still cannot.
+
+One table decides whether a name exists, for every operation. A name is
+reserved from the moment `spawn` admits it until its agent is installed or the
+build fails or is abandoned; meanwhile `spawn`, `send`, `stop` and `delete` of
+it report that it is still being created, and `list` shows it.
+
+An [attached terminal's session picker](daemon.md#the-attached-terminal) joins an
+already hosted root without reopening its agents. Switching away leaves that
+root's agents, queued input and running work unchanged; selecting the current
+session is a no-op.
+
+Old manifests without `computer` remain unpinned and keep their local behavior.
+A pin is reauthorized on resume: the agent reopens once its computer is connected
+in the session again. A saved pin never connects a target by itself or permits
+fallback to another target.
+A turn cut off by the process exiting is
+repaired like any interrupted session; nothing was waiting on it any more. A
+session with no journal (`--no-session`) runs agents in memory only.
+
+## Terminal
+
+**implemented.** Everything below follows the [panel](panels.md) language and
+the configured palette: each agent's colour comes from `palette.agents`
+([config](config.md#agent-colours)) by its name, so an agent has the same colour
+in every view and after every restart, and the root has its own.
+
+- **Status bar:** with room, every agent with its state glyph (spinner running,
+  `·` idle, `‼` paused); otherwise `3 agents (1 running)`; absent without agents.
+- **Live strip:** above the prompt, one row per running agent showing what it
+  is doing now: the active tool call (described as the transcript would, with
+  `(+N)` when additional parallel calls are running) or its current step
+  (`awaiting provider`, `retry N/M in …`, `reasoning`, `responding`, auxiliary
+  progress such as compaction, or `checking stop`), with the current step's age
+  and (when earlier steps have already run) the turn's total age, tool count,
+  and any running background tasks. At most three rows, then `… N more agents
+  running · Ctrl-T`. Never in scrollback.
+- **Transcript:** an `agents` call is headed by who it reaches, in that agent's
+  colour (`⇄ new lead · bash, read  task…`, `⇄ → lead  message…`), and its
+  result acknowledges queue acceptance, not completion. The eventual answer
+  appears once as a separate `── tests · REPLY` message, never as a task result.
+  A message from another agent is headed `── tests · NOTE`, `── tests · REPLY`,
+  or `── root · REQUEST #4`. The sender is bold and accented; separators, kind
+  labels and the inset body gutter are muted. Notes and replies share the same
+  Markdown layout, with at most 100 content columns and a repeated four-column
+  `  │ ` gutter. Narrow terminals reduce the gutter before sacrificing content;
+  Markdown indentation is preserved. These are display-only choices, shared by
+  live delivery, resume and resize replay. Queued messages distinguish `note`,
+  `reply` and `request #N` in their preview. A child's own tool calls never
+  appear in the root's transcript. A resumed session lists its restored agents
+  once.
+- **Panel:** `Ctrl-T` or `:agents`. The root first, as the tree's top row
+  (its activity is what the root is doing, or "your conversation"), then the
+  tree with guides, state, model, tokens
+  spent, and activity (the current tool call or live step with its age, the
+  last error if its last turn failed, or the last reply quoted and flattened);
+  the selection's creator, directory, tools, live step/turn summary or last
+  error, pending answers and last reply below. `r` jumps to the next running
+  agent; `s` stops the selected agent's turn; `d` asks first, naming
+  how many agents go with it; neither applies to the root. Every row is live
+  while the panel is open, the root's included: its state, spend and current
+  call keep coming from its turn running behind the panel (see the TUI's
+  `panel_wake`: what is on screen never decides what the UI knows). Enter views the
+  selected agent, the root included; the panel opens on whichever is shown.
+- **Viewing an agent:** Enter in the panel, or `:agent NAME`, replaces the main
+  view with that agent's conversation: scrollback is rebuilt from its journal,
+  headed by its name, model, directory and creator, with its replies headed by
+  its name rather than `BRUH`, and it grows as the journal does — whole items,
+  not streamed text; the call it is making shows live above the prompt. A row
+  above the prompt says whose conversation it is, the computer it is attached
+  to unless that is `local` ([computers](computers.md#indicator)), its own
+  current state (running step, paused reason, or last failure), and what the
+  root is doing.
+  What is typed there goes to that agent's queue, exactly as the prompt's
+  input goes to the root's: plain, without a header (its preamble says a
+  headerless message is the user), answering nobody, and counting as the human
+  speaking, so paused agents resume. Esc or `:root`
+  returns, rebuilding the root's scrollback from its ledger with whatever it
+  did meanwhile; Esc here never cancels the root's turn, which is not on
+  screen. A deleted agent, a session switch, or quitting returns to the root.
+  What is shown is the frontend's alone; the agents crate offers only
+  `from_human`, which any frontend uses the same way.
+
+## Web
+
+**implemented.** Web conversations have agents too ([web](web.md#agents)): each
+agent's status, transcript and live output are on the conversation's `Watch`
+stream, the browser lists them as a tree and shows any one's conversation, and
+the human can type to and stop any agent and delete any but the root. Agents
+publish every event of their turns, named (`Agents::events`), for a frontend
+that shows them live; a frontend that falls behind rebuilds from the journals.
+
+**intended.** `fork` and `worktree` on `create`.

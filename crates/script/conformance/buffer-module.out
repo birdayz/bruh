@@ -1,0 +1,6 @@
+true true true true
+true false true false
+false true false
+Bc aBcd 2 0
+ERR_BUFFER_OUT_OF_BOUNDS "offset" is outside of buffer bounds
+[exit 0]

@@ -1,0 +1,764 @@
+//! Scripts awaiting agents, end to end: the root runs the real `script` tool
+//! on mock providers, and its agents answer from the same script of steps.
+use super::awaits::{Gated, entered};
+use super::*;
+use bruh_core::task::State as TaskState;
+
+/// A root with `script`, its `agents` tool and the nested operations behind
+/// a script's `agents.spawn` and `agents.ask`.
+fn scripted(provider: Arc<Gated>, limits: bruh_script::Limits) -> Session {
+    let dir = tempfile::tempdir().unwrap();
+    let base = Registry::new();
+    let script_tool = Arc::new(bruh_script::TypeScriptTool::new(limits));
+    base.register(script_tool.clone(), script_tool.definition())
+        .unwrap();
+    let agents = Agents::new(
+        Arc::new(Fixture {
+            provider: provider.clone(),
+        }),
+        base.clone(),
+        vec!["tasks".into()],
+        Limits::default(),
+    );
+    agents.register_tools(&base, ROOT).unwrap();
+    let root = Agent::new(
+        provider,
+        base,
+        ToolCtx {
+            cwd: dir.path().into(),
+        },
+    )
+    .with_system("base prompt");
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    agents.attach_root(root.inbox(), Some(&journal));
+    Session {
+        agents,
+        root,
+        _dir: dir,
+        journal,
+    }
+}
+
+/// The root's call running `source` as a script.
+fn run_script(id: &str, source: &str, background: bool) -> serde_json::Value {
+    serde_json::json!({
+        "calls": [{
+            "id": id,
+            "name": "script",
+            "args": serde_json::json!({ "source": source, "background": background }).to_string(),
+        }]
+    })
+}
+
+/// The root's call collecting the background script `id` started.
+fn collect(id: &str, from: &str) -> serde_json::Value {
+    serde_json::json!({
+        "calls": [{
+            "id": id,
+            "name": "tasks",
+            "args": r#"{"action":"collect"}"#,
+            "future_id_from": from,
+        }]
+    })
+}
+
+fn result_of(agent: &Agent, call: &str) -> serde_json::Value {
+    let output = agent
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult { id, output, .. } if id == call => Some(output.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no result for {call}"));
+    // A collected result ends with its task's duration.
+    let body = output.split("\n\nTask duration:").next().unwrap();
+    serde_json::from_str(body).unwrap_or_else(|_| serde_json::Value::String(body.to_owned()))
+}
+
+/// The script's own value: a string as the model reads it, anything else
+/// parsed from its JSON.
+fn script_value(agent: &Agent, call: &str) -> serde_json::Value {
+    let is_error = agent
+        .items()
+        .iter()
+        .any(|item| matches!(item, Item::ToolResult { id, is_error: true, .. } if id == call));
+    let value = result_of(agent, call);
+    assert!(!is_error, "script failed: {value}");
+    value
+}
+
+/// The background script's task, from the receipt its call returned.
+fn task_of(s: &Session, call: &str) -> u64 {
+    let receipt = result_of(&s.root, call);
+    s.root
+        .tasks()
+        .parse_public_id(receipt["future_id"].as_str().expect("a receipt"))
+        .unwrap()
+}
+
+async fn finished(s: &Session, task: u64) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while matches!(
+            s.root.tasks().state(task),
+            Some(TaskState::Queued | TaskState::Running)
+        ) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the script never finished");
+}
+
+fn agent_messages(items: &[Item], prefix: &str) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Message {
+                text,
+                origin: Some(MessageOrigin::Agent),
+                ..
+            } if text.starts_with(prefix) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn replies_anywhere(s: &Session) -> Vec<String> {
+    let mut replies = agent_messages(s.root.items(), "[reply from");
+    replies.extend(
+        s.root
+            .inbox()
+            .pending_users()
+            .into_iter()
+            .filter(|text| text.starts_with("[reply from")),
+    );
+    replies
+}
+
+#[tokio::test]
+async fn a_child_replies_before_its_background_script_finishes() {
+    let mut launch = run_script(
+        "bg",
+        "return await agents.spawn({name: 'leaf', wait: true, task: 'Work.'});",
+        true,
+    );
+    launch["agent"] = serde_json::json!("helper");
+    let (provider, mut rounds) = Gated::new(
+        serde_json::json!([
+            launch,
+            {"agent": "helper", "text": "Delegated."},
+            {"agent": "leaf", "text": "Finished."},
+            {"agent": "helper", "text": "Saw the completion."},
+        ]),
+        &["leaf"],
+    );
+    let s = scripted(provider.clone(), bruh_script::Limits::default());
+    s.agents
+        .create(ROOT, create_request("helper"))
+        .await
+        .unwrap();
+    let reply = s.agents.ask(ROOT, "helper", "Delegate this.").unwrap();
+    entered(&mut rounds, "leaf").await;
+    // The test releases the leaf *after* the answer: if the watcher needs
+    // the background script to drop its event sender, none can progress.
+    let answer = tokio::time::timeout(Duration::from_secs(10), reply).await;
+    let mut changes = s.agents.subscribe();
+    provider.open("leaf");
+    assert_eq!(
+        answer.expect("child waited for background work").unwrap(),
+        "Delegated."
+    );
+    // Closing a turn's event stream must not cancel the detached script:
+    // its completion wakes the helper for a new turn.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s.agents.entry("helper").unwrap().last_reply.as_deref() != Some("Saw the completion.")
+        {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("background completion never reached the helper");
+}
+
+#[tokio::test]
+async fn an_awaited_answer_resolves_the_script_once_and_never_reaches_the_inbox() {
+    let (provider, _entered) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "return await agents.spawn({name: 'helper', wait: true, task: 'What is it?'});",
+                true,
+            ),
+            { "text": "Started; I will collect it." },
+            { "agent": "helper", "text": "It is the answer." },
+            collect("c1", "s1"),
+            { "text": "done" },
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "c1"), "It is the answer.");
+    assert!(
+        replies_anywhere(&s).is_empty(),
+        "{:?}",
+        replies_anywhere(&s)
+    );
+    assert_eq!(
+        s.agents.entry("helper").unwrap().last_reply.as_deref(),
+        Some("It is the answer.")
+    );
+}
+
+#[tokio::test]
+async fn a_spawned_task_settles_once_queued_and_its_answer_reaches_the_inbox() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "return await agents.spawn({name: 'helper', task: 'Take your time.'});",
+                false,
+            ),
+            { "text": "Queued; the reply will wake me." },
+            { "agent": "helper", "text": "Finished after all." },
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    entered(&mut entered_rx, "helper").await;
+    // The foreground script settled while the helper's turn is still held.
+    let value = script_value(&s.root, "s1");
+    let text = value.as_str().unwrap();
+    assert!(text.starts_with("Created helper ("), "{text}");
+    assert!(
+        text.ends_with("Request #1 queued for helper. Its final reply will arrive in your inbox."),
+        "{text}"
+    );
+    assert_eq!(s.agents.entry("helper").unwrap().state, State::Running);
+    provider.open("helper");
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from helper]\nFinished after all."]
+    );
+}
+
+#[tokio::test]
+async fn waiting_on_a_spawn_needs_a_task() {
+    let (provider, _entered) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "try { await agents.spawn({name: 'helper', wait: true}); return 'spawned'; } \
+                 catch (error) { return error.message + ' / ' + (await agents.list()); }",
+                false,
+            ),
+            { "text": "done" },
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let value = script_value(&s.root, "s1");
+    let text = value.as_str().unwrap();
+    assert!(text.contains("wait: true needs a task"), "{text}");
+    assert!(text.contains("No agents"), "{text}");
+}
+
+#[tokio::test]
+async fn a_script_that_ends_first_leaves_the_answer_in_the_inbox() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "agents.spawn({name: 'helper', wait: true, task: 'Take your time.'}); return 'not waiting';",
+                false,
+            ),
+            { "text": "It runs on its own." },
+            { "agent": "helper", "text": "Finished after all." },
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "s1"), "not waiting");
+    entered(&mut entered_rx, "helper").await;
+    provider.open("helper");
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from helper]\nFinished after all."]
+    );
+}
+
+#[tokio::test]
+async fn an_unawaited_spawn_keeps_fast_success_and_failure_for_the_inbox() {
+    for failed in [false, true] {
+        let helper = if failed {
+            serde_json::json!({"agent": "helper", "error": "deliberate failure"})
+        } else {
+            serde_json::json!({"agent": "helper", "text": "Finished first."})
+        };
+        let (provider, mut entered_rx) = Gated::new(
+            serde_json::json!([
+                run_script(
+                    "s1",
+                    "agents.spawn({name: 'helper', wait: true, task: 'Finish first.'});\
+                     return await agents.spawn({name: 'blocker', wait: true, task: 'Wait.'});",
+                    true,
+                ),
+                {"text": "Waiting."},
+                helper,
+                {"agent": "blocker", "text": "Blocker finished."},
+                collect("c1", "s1"),
+                {"text": "done"},
+            ]),
+            &["helper", "blocker"],
+        );
+        let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+        let (tx, _rx) = bruh_core::event::channel();
+        s.root.run("go", &tx).await.unwrap();
+        let task = task_of(&s, "s1");
+        let mut waiting: BTreeSet<String> = ["helper".into(), "blocker".into()].into();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !waiting.is_empty() {
+                waiting.remove(&entered_rx.recv().await.unwrap());
+            }
+        })
+        .await
+        .expect("both agents start, including the unobserved spawn");
+        let mut changed = s.agents.subscribe();
+        provider.open("helper");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let helper = s.agents.entry("helper").unwrap();
+                if helper.state != State::Running && helper.waiting.is_empty() {
+                    break;
+                }
+                changed.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the helper finishes while the script is still awaiting the blocker");
+        assert_eq!(s.root.tasks().state(task), Some(TaskState::Running));
+        assert!(
+            replies_anywhere(&s).is_empty(),
+            "held until the script ends"
+        );
+        provider.open("blocker");
+        finished(&s, task).await;
+        idle(&s.agents).await;
+        let replies = replies_anywhere(&s);
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert!(
+            replies[0].starts_with("[reply from helper]\n"),
+            "{replies:?}"
+        );
+        assert!(
+            replies[0].contains(if failed {
+                "deliberate failure"
+            } else {
+                "Finished first."
+            }),
+            "{replies:?}"
+        );
+        s.root.run_pending(&tx).await.unwrap();
+        assert_eq!(script_value(&s.root, "c1"), "Blocker finished.");
+        assert_eq!(replies_anywhere(&s).len(), 1, "no duplicate inbox delivery");
+    }
+}
+
+#[tokio::test]
+async fn a_finished_spawn_can_be_awaited_later_and_repeatedly_without_an_inbox_reply() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "const helper = agents.spawn({name: 'helper', wait: true, task: 'Finish first.'});\
+                 await agents.spawn({name: 'blocker', wait: true, task: 'Wait.'});\
+                 const concurrent = await Promise.all([helper, helper, helper.then(x => x)]);\
+                 return {concurrent, again: await helper};",
+                true,
+            ),
+            {"text": "Waiting."},
+            {"agent": "helper", "text": "Stored answer."},
+            {"agent": "blocker", "text": "Blocker finished."},
+            collect("c1", "s1"),
+            {"text": "done"},
+        ]),
+        &["blocker"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    entered(&mut entered_rx, "blocker").await;
+    let mut changed = s.agents.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s
+            .agents
+            .entry("helper")
+            .and_then(|entry| entry.last_reply)
+            .as_deref()
+            != Some("Stored answer.")
+        {
+            changed.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the helper finishes before its result is observed");
+    assert_eq!(s.root.tasks().state(task), Some(TaskState::Running));
+    assert!(replies_anywhere(&s).is_empty());
+    provider.open("blocker");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(
+        script_value(&s.root, "c1"),
+        serde_json::json!({
+            "concurrent": ["Stored answer.", "Stored answer.", "Stored answer."],
+            "again": "Stored answer.",
+        })
+    );
+    assert_eq!(s.agents.entry("helper").unwrap().turns, 1);
+    assert!(replies_anywhere(&s).is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_the_script_stops_the_agents_it_created() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "agents.spawn({name: 'one', wait: true, task: 'Work.'});\
+                 return await agents.spawn({name: 'two', wait: true, task: 'Work.'});",
+                true,
+            ),
+            { "text": "Waiting." },
+        ]),
+        &["one", "two"],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    // Both turns are in flight.
+    let mut waiting: BTreeSet<String> = ["one".into(), "two".into()].into();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !waiting.is_empty() {
+            waiting.remove(&entered_rx.recv().await.unwrap());
+        }
+    })
+    .await
+    .expect("both agents start");
+    assert!(s.root.tasks().cancel(task));
+    idle(&s.agents).await;
+    let mut replies = s.root.inbox().pending_users();
+    replies.sort();
+    assert_eq!(
+        replies,
+        [
+            "[reply from one]\none was stopped",
+            "[reply from two]\ntwo was stopped",
+        ]
+    );
+    for name in ["one", "two"] {
+        let entry = s.agents.entry(name).unwrap();
+        assert_eq!(entry.state, State::Idle, "{name}");
+        assert!(entry.waiting.is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn failed_and_deleted_agents_reject_the_script() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "const out = [];\
+                 for (const name of ['failing', 'doomed']) {\
+                   try { out.push(await agents.spawn({name, wait: true, task: 'Work.'})); }\
+                   catch (error) { out.push('rejected: ' + error.message); }\
+                 }\
+                 return out;",
+                true,
+            ),
+            { "text": "Waiting." },
+            { "agent": "failing", "error": "deliberate failure" },
+            collect("c1", "s1"),
+            { "text": "done" },
+        ]),
+        &["doomed"],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    entered(&mut entered_rx, "doomed").await;
+    s.agents.delete(Some(ROOT), "doomed").unwrap();
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    let value = script_value(&s.root, "c1");
+    let out: Vec<&str> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(out[0].starts_with("rejected: failing failed:"), "{out:?}");
+    assert!(out[0].contains("deliberate failure"), "{out:?}");
+    assert_eq!(out[1], "rejected: doomed was deleted");
+    assert!(
+        replies_anywhere(&s).is_empty(),
+        "{:?}",
+        replies_anywhere(&s)
+    );
+}
+
+#[tokio::test]
+async fn promise_all_over_several_agents_and_asking_one_again() {
+    let (provider, _entered) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "const names = ['a', 'b', 'c'];\
+                 const first = await Promise.all(names.map(name => agents.spawn({name, wait: true, task: 'Your name?'})));\
+                 const again = await agents.ask('b', 'Once more?');\
+                 await agents.delete('c');\
+                 return {first, again};",
+                true,
+            ),
+            { "text": "Waiting." },
+            { "agent": "a", "text": "I am a." },
+            { "agent": "b", "text": "I am b." },
+            { "agent": "c", "text": "I am c." },
+            { "agent": "b", "text": "Still b." },
+            collect("c1", "s1"),
+            { "text": "done" },
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(
+        script_value(&s.root, "c1"),
+        serde_json::json!({
+            "first": ["I am a.", "I am b.", "I am c."],
+            "again": "Still b.",
+        })
+    );
+    assert!(s.agents.entry("c").is_none(), "deleted by name");
+    assert!(
+        replies_anywhere(&s).is_empty(),
+        "{:?}",
+        replies_anywhere(&s)
+    );
+}
+
+#[tokio::test]
+async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
+    // The foreground limit must outlast the spawn: it is wall-clock time from
+    // the script's start, and a spawn still building when it hits is cancelled
+    // with the script, so no agent is let go. A loaded machine can take far
+    // longer than a few hundred milliseconds to start the interpreter.
+    let wall_time = Duration::from_secs(2);
+    let limits = bruh_script::Limits {
+        wall_time,
+        background_wall_time: Duration::from_secs(60),
+        ..Default::default()
+    };
+    let source = "return await agents.spawn({name: NAME, wait: true, task: 'Slowly.'});";
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script("fg", &source.replace("NAME", "'quick'"), false),
+            run_script("bg", &source.replace("NAME", "'slow'"), true),
+            { "text": "Waiting." },
+            { "agent": "quick", "text": "Too late for the script." },
+            { "agent": "slow", "text": "Worth the wait." },
+            collect("c1", "bg"),
+            { "text": "done" },
+        ]),
+        &["quick", "slow"],
+    );
+    let mut s = scripted(provider.clone(), limits);
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    // The foreground script hit its wall limit; its agent was let go.
+    let fg = result_of(&s.root, "fg");
+    assert!(
+        fg.as_str()
+            .is_some_and(|error| error.contains("wall time limit exceeded")),
+        "{fg}"
+    );
+    let task = task_of(&s, "bg");
+    entered(&mut entered_rx, "slow").await;
+    // Well past the foreground limit: the background script started with the
+    // foreground one, which has already run its full limit.
+    tokio::time::sleep(wall_time).await;
+    assert_eq!(s.root.tasks().state(task), Some(TaskState::Running));
+    provider.open("slow");
+    provider.open("quick");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    assert_eq!(
+        s.root.inbox().pending_users(),
+        ["[reply from quick]\nToo late for the script."],
+        "the abandoned answer goes to the inbox, the awaited one does not"
+    );
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "c1"), "Worth the wait.");
+}
+
+#[tokio::test]
+async fn a_childs_note_reaches_the_parent_while_its_script_awaits_the_child() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "return await agents.spawn({name: 'helper', wait: true, task: 'Build it.'});",
+                true,
+            ),
+            { "text": "Waiting for the helper." },
+            {
+                "agent": "helper",
+                "calls": [{
+                    "id": "question",
+                    "name": "script",
+                    "args": serde_json::json!({"source": "return await agents.send('root', 'Owned or borrowed?');"}).to_string()
+                }],
+            },
+            { "text": "Borrowed; it will hear from me." },
+            { "agent": "helper", "text": "Built with borrowed strings." },
+            collect("c1", "s1"),
+            { "text": "done" },
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    // The helper's first round trip asks its creator.
+    entered(&mut entered_rx, "helper").await;
+    provider.open("helper");
+    let inbox = s.root.inbox();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !inbox
+            .pending_users()
+            .iter()
+            .any(|text| text.starts_with("[note from helper]"))
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the note never reached the root");
+    // The script still awaits; the root handles the note meanwhile.
+    assert_eq!(s.root.tasks().state(task), Some(TaskState::Running));
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(
+        agent_messages(s.root.items(), "[note from helper]"),
+        ["[note from helper]\nOwned or borrowed?"]
+    );
+    entered(&mut entered_rx, "helper").await;
+    provider.open("helper");
+    finished(&s, task).await;
+    idle(&s.agents).await;
+    s.root.run_pending(&tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "c1"), "Built with borrowed strings.");
+    assert!(
+        replies_anywhere(&s).is_empty(),
+        "{:?}",
+        replies_anywhere(&s)
+    );
+}
+
+#[tokio::test]
+async fn spawn_send_list_models_and_stop_operate_directly_in_the_agents_namespace() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "agents.spawn({name: 'worker', wait: true, task: 'Start working.'});\
+                 const idle = await agents.spawn({name: 'spare'});\
+                 const sent = await agents.send('spare', 'Second job.');\
+                 const listed = await agents.list();\
+                 const models = await agents.models({provider:{type:'mock',name:'default'}});\
+                 const stopped = await agents.stop('spare');\
+                 const deleted = await agents.delete('spare');\
+                 return {idle, sent, listed, models, stopped, deleted};",
+                true,
+            ),
+            { "text": "Spawned in background." },
+            { "agent": "worker", "text": "Worker finished in background." },
+            collect("c1", "s1"),
+            { "text": "done" },
+        ]),
+        &["worker", "spare"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    let task = task_of(&s, "s1");
+    finished(&s, task).await;
+    s.root.run_pending(&tx).await.unwrap();
+    let v = script_value(&s.root, "c1");
+    assert!(
+        v["idle"]
+            .as_str()
+            .unwrap()
+            .contains("Created spare (mock/default/mock-1). It is idle"),
+        "{v}"
+    );
+    assert!(
+        v["sent"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("Request #")
+            .and_then(|value| value.split_once(" queued for spare"))
+            .is_some_and(|(id, _)| id.parse::<u64>().is_ok()),
+        "{v}"
+    );
+    assert!(v["listed"].as_str().unwrap().contains("worker —"), "{v}");
+    assert!(
+        v["models"]
+            .as_str()
+            .unwrap()
+            .contains("mock/default/mock-1"),
+        "{v}"
+    );
+    assert!(
+        v["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("Stopping spare's turn"),
+        "{v}"
+    );
+    assert_eq!(v["deleted"], "Deleted spare.");
+    entered(&mut entered_rx, "worker").await;
+    provider.open("worker");
+    idle(&s.agents).await;
+    let pending = s.root.inbox().pending_users();
+    assert!(
+        pending
+            .iter()
+            .any(|m| m == "[reply from worker]\nWorker finished in background."),
+        "{pending:?}"
+    );
+}

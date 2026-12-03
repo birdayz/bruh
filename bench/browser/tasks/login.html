@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>login</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}input{display:block;font-size:18px;padding:8px;width:300px;margin:10px 0}button{padding:10px 18px}</style>
+<h2>Sign in</h2>
+<input id=u placeholder="username">
+<input id=p type=password placeholder="password">
+<label><input type=checkbox id=r> remember me</label>
+<button onclick="done(u.value==='ada'&&p.value==='hunter2'&&r.checked ? 'ok' : 'wrong:'+u.value+'/'+p.value+'/'+r.checked)">Sign in</button>

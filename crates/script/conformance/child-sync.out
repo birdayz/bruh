@@ -1,0 +1,167 @@
+{
+  status: 3,
+  signal: null,
+  output: [ null, <Buffer 6f 75 74 0a>, <Buffer 65 72 72 0a> ],
+  pid: 'number',
+  stdout: <Buffer 6f 75 74 0a>,
+  stderr: <Buffer 65 72 72 0a>,
+  error: undefined
+}
+{
+  status: 0,
+  signal: null,
+  output: [ null, 'piped', '' ],
+  pid: 'number',
+  stdout: 'piped',
+  stderr: '',
+  error: undefined
+}
+{
+  error: [ 'ETIMEDOUT', 'spawnSync sleep', 'spawnSync sleep ETIMEDOUT' ],
+  status: null,
+  signal: 'SIGTERM',
+  output: [ null, <Buffer >, <Buffer > ],
+  pid: 'number',
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+{
+  error: [ 'ETIMEDOUT', 'spawnSync sleep', 'spawnSync sleep ETIMEDOUT' ],
+  status: null,
+  signal: 'SIGINT',
+  output: [ null, <Buffer >, <Buffer > ],
+  pid: 'number',
+  stdout: <Buffer >,
+  stderr: <Buffer >
+}
+{
+  status: null,
+  signal: 'SIGKILL',
+  output: [ null, <Buffer >, <Buffer > ],
+  pid: 'number',
+  stdout: <Buffer >,
+  stderr: <Buffer >,
+  error: undefined
+}
+{
+  error: [
+    'ENOENT',
+    'spawnSync bruh-no-such-program',
+    'spawnSync bruh-no-such-program ENOENT'
+  ],
+  status: null,
+  signal: null,
+  output: null,
+  pid: 'number',
+  stdout: undefined,
+  stderr: undefined
+}
+{
+  status: 0,
+  signal: null,
+  output: [ null, 'x\n', null ],
+  pid: 'number',
+  stdout: 'x\n',
+  stderr: null,
+  error: undefined
+}
+{
+  status: 0,
+  signal: null,
+  output: [ null, '/bin/sh\n', '' ],
+  pid: 'number',
+  stdout: '/bin/sh\n',
+  stderr: '',
+  error: undefined
+}
+{ value: <Buffer 6f 6b> }
+{ value: 'ok' }
+{ value: 'bytes' }
+{
+  name: 'Error',
+  message: 'Command failed: printf out; printf err >&2; exit 4\nerr',
+  keys: [ 'status', 'signal', 'output', 'pid', 'stdout', 'stderr' ],
+  code: undefined,
+  status: 4,
+  signal: null,
+  stdout: 'out',
+  stderr: 'err',
+  syscall: undefined,
+  path: undefined,
+  spawnargs: undefined
+}
+{
+  name: 'Error',
+  message: 'spawnSync /bin/sh ETIMEDOUT',
+  keys: [
+    'errno',     'code',
+    'syscall',   'path',
+    'spawnargs', 'error',
+    'status',    'signal',
+    'output',    'pid',
+    'stdout',    'stderr'
+  ],
+  code: 'ETIMEDOUT',
+  status: null,
+  signal: 'SIGTERM',
+  stdout: '',
+  stderr: '',
+  syscall: 'spawnSync /bin/sh',
+  path: '/bin/sh',
+  spawnargs: [ '-c', 'sleep 10' ]
+}
+{
+  name: 'Error',
+  message: 'spawnSync /bin/sh ENOBUFS',
+  keys: [
+    'errno',     'code',
+    'syscall',   'path',
+    'spawnargs', 'error',
+    'status',    'signal',
+    'output',    'pid',
+    'stdout',    'stderr'
+  ],
+  code: 'ENOBUFS',
+  status: null,
+  signal: 'SIGTERM',
+  stdout: true,
+  stderr: '',
+  syscall: 'spawnSync /bin/sh',
+  path: '/bin/sh',
+  spawnargs: [ '-c', 'yes' ]
+}
+{ value: 'file' }
+{
+  name: 'Error',
+  message: 'Command failed: sh -c exit 6',
+  keys: [ 'status', 'signal', 'output', 'pid', 'stdout', 'stderr' ],
+  code: undefined,
+  status: 6,
+  signal: null,
+  stdout: '',
+  stderr: '',
+  syscall: undefined,
+  path: undefined,
+  spawnargs: undefined
+}
+{
+  name: 'Error',
+  message: 'spawnSync bruh-no-such-program ENOENT',
+  keys: [
+    'errno',     'code',
+    'syscall',   'path',
+    'spawnargs', 'error',
+    'status',    'signal',
+    'output',    'pid',
+    'stdout',    'stderr'
+  ],
+  code: 'ENOENT',
+  status: null,
+  signal: null,
+  stdout: undefined,
+  stderr: undefined,
+  syscall: 'spawnSync bruh-no-such-program',
+  path: 'bruh-no-such-program',
+  spawnargs: []
+}
+[exit 0]

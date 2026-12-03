@@ -1,0 +1,23 @@
+a:42.5:42:1.5:{"x":1}:[ 1, [length]: 1 ]:%
+{
+  a: 1,
+  b: 'two',
+  c: [
+    1,
+    2,
+    { d: Map(1) { 'k' => Set(1) { 1 } } }
+  ]
+}
+'bad' Symbol(s) 10n -0
+'xxxxx' [ undefined, null, NaN ] [Function: named]
+{ nested: { deeper: { deepest: [Object] } } }
+<ref *1> { name: 'c', self: [Circular *1] }
+1970-01-01T00:00:00.000Z /re/g Promise { 3 }
+[Object: null prototype] {} Foo {} [ 1, <1 empty item>, 3 ]
+true false
+true true true true
+Proxy [ { t: 1 }, {} ]
+false
+'a\nb' Uint8Array(2) [ 1, 2 ] <Buffer 61 62>
+promisified 42
+[exit 0]

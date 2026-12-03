@@ -1,0 +1,251 @@
+syntax = "proto3";
+
+package bruh.sandbox.v1;
+
+// The service a sandbox's guest daemon, bruh-sandbox-guestd, serves inside the
+// sandbox on /run/bruh/guest.sock.
+//
+// A host serves the same service as a proxy: a call carrying the
+// `bruh-sandbox-id` header (a sandbox ID or name) is admitted against that
+// sandbox's host-side fence and forwarded to its guest. The proxy refuses with
+// invalid_argument (missing or invalid bruh-sandbox-id), not_found (unknown
+// sandbox), failed_precondition (not running, or fenced by a lifecycle
+// operation) and resource_exhausted (too many calls to that sandbox). Hold and
+// Release are not proxied (permission_denied); the host owns that fence.
+//
+// Paths are absolute paths inside the sandbox. Processes run as the guest's
+// unprivileged user.
+service GuestService {
+  // Run a process interactively. The first request must carry `start`; later
+  // requests carry stdin, terminal resizes and signals. Half-closing the
+  // request stream closes the process's stdin. Responses are process events,
+  // ending with `exited`, which comes once the process has exited and its
+  // stdout and stderr have reached their end. Cancelling the call, its timeout
+  // or a failure kills the process group; under a terminal, every process in
+  // the process's session, whose job-control jobs may each have a process
+  // group of their own. A process that exits on its own releases its group
+  // (or session): background processes it left behind keep running. A
+  // background process that keeps stdout or stderr open keeps the call open
+  // too, until it closes them or the timeout kills it, so background work
+  // redirects its output.
+  // Needs HTTP/2 (gRPC, or the Connect protocol over HTTP/2).
+  rpc Exec(stream ExecRequest) returns (stream ExecResponse);
+
+  // Run a process whose stdin is given up front. The same events as Exec;
+  // works over HTTP/1.1. A terminal is not available.
+  rpc Run(RunRequest) returns (stream RunResponse);
+
+  // Read a file as a stream of chunks.
+  rpc ReadFile(ReadFileRequest) returns (stream ReadFileResponse);
+
+  // Write a file: the first request carries the header, later ones the data.
+  // Symlinks at the end of the path are followed, as by open(2): a write to a
+  // link writes its target, and a dangling link creates its target. Unless
+  // appending, the file is replaced atomically when the stream completes, by
+  // a new file (other hard links keep the old contents); a cancelled or
+  // failed write leaves it unchanged. An existing file that is writable in a
+  // directory that is not is instead overwritten in place once the stream
+  // completes: a cancelled write still leaves it unchanged, but the overwrite
+  // is not atomic, and other hard links see it.
+  rpc WriteFile(stream WriteFileRequest) returns (WriteFileResponse);
+
+  // Create a directory.
+  rpc MakeDirectory(MakeDirectoryRequest) returns (MakeDirectoryResponse);
+
+  // Open a TCP connection from inside the sandbox, for port forwarding. The
+  // first request carries `start`; later ones carry bytes to send. The first
+  // response is `connected`; later ones carry bytes received. Half-closing the
+  // request stream shuts down the connection's write side; the response stream
+  // ends when the peer closes. A refused or unreachable address fails with
+  // `unavailable`. Needs HTTP/2.
+  rpc Connect(stream ConnectRequest) returns (stream ConnectResponse);
+
+  // Version, active calls and the drain fence.
+  rpc GetGuest(GetGuestRequest) returns (GetGuestResponse);
+
+  // Close the guest to new work. Succeeds only when no other call is active
+  // and every finished call's cleanup is complete: a cancelled or timed-out
+  // call's process group (under a terminal, its session) is dead and its
+  // blocking file work has returned.
+  // Processes released by a call that exited on its own do not count. Fails with `unavailable` while
+  // calls are active, `failed_precondition` while held by another token.
+  // Repeating a hold with the held token succeeds.
+  rpc Hold(HoldRequest) returns (HoldResponse);
+
+  // Reopen the guest. Releasing an unheld guest succeeds; releasing with a
+  // different token fails with `failed_precondition`.
+  rpc Release(ReleaseRequest) returns (ReleaseResponse);
+}
+
+// What to run.
+message ProcessSpec {
+  // Exactly one of argv and shell. argv[0] is searched in PATH.
+  repeated string argv = 1;
+  // A command line run by `bash -c`.
+  string shell = 2;
+  // Absolute. Empty: /workspace.
+  string working_directory = 3;
+  // Added to the guest's default environment, replacing equal names.
+  map<string, string> environment = 4;
+  // Kill the process group (under a terminal, the session) after this long,
+  // even when the process itself has already exited; 0 means no limit.
+  uint64 timeout_ms = 5;
+  // Allocate a pseudo-terminal of this size. Exec only. stderr is then merged
+  // into stdout, as on a terminal.
+  TerminalSize terminal = 6;
+  // Stop forwarding output after this many bytes of stdout and stderr
+  // together; the process keeps running and `exited.output_truncated` is set.
+  // 0 means unlimited: output is streamed under flow control.
+  uint64 output_limit_bytes = 7;
+}
+
+message TerminalSize {
+  uint32 rows = 1;
+  uint32 columns = 2;
+  // The TERM value; empty: xterm-256color.
+  string term = 3;
+}
+
+// One event of a running process. Streams end with exactly one `exited`.
+message ProcessEvent {
+  oneof event {
+    ProcessStarted started = 1;
+    bytes stdout = 2;
+    bytes stderr = 3;
+    ProcessExited exited = 4;
+  }
+}
+
+message ProcessStarted {
+  // The process ID inside the sandbox.
+  uint32 pid = 1;
+}
+
+message ProcessExited {
+  // The exit status; 128 + the signal number when killed by a signal.
+  int32 exit_code = 1;
+  // The terminating signal, or 0.
+  int32 signal = 2;
+  // Killed because `timeout_ms` elapsed.
+  bool timed_out = 3;
+  // `output_limit_bytes` was reached and later output was discarded.
+  bool output_truncated = 4;
+}
+
+message ExecRequest {
+  oneof input {
+    // First message only.
+    ProcessSpec start = 1;
+    bytes stdin = 2;
+    TerminalSize resize = 3;
+    // A signal number, 1 to 64, delivered to the process group; under a
+    // terminal, to its foreground process group, as from a keyboard. Any
+    // other number fails the call with `invalid_argument`.
+    int32 signal = 4;
+  }
+}
+
+message ExecResponse {
+  ProcessEvent event = 1;
+}
+
+message RunRequest {
+  ProcessSpec process = 1;
+  // The complete stdin; closed after it is written.
+  bytes stdin = 2;
+}
+
+message RunResponse {
+  ProcessEvent event = 1;
+}
+
+message ReadFileRequest {
+  string path = 1;
+  uint64 offset = 2;
+  // 0: to the end of the file.
+  uint64 length = 3;
+}
+
+message ReadFileResponse {
+  bytes data = 1;
+}
+
+message WriteFileRequest {
+  oneof part {
+    // First message only.
+    WriteFileHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+message WriteFileHeader {
+  string path = 1;
+  // Permission bits for a new file; 0: 0644, or the replaced file's mode.
+  // A file overwritten in place keeps its mode.
+  uint32 mode = 2;
+  // Append to an existing file instead of replacing it. Not atomic.
+  bool append = 3;
+  // Create missing parent directories.
+  bool create_parents = 4;
+}
+
+message WriteFileResponse {
+  uint64 bytes_written = 1;
+}
+
+message MakeDirectoryRequest {
+  string path = 1;
+  // Create missing parents; an existing directory is then not an error.
+  bool parents = 2;
+}
+
+message MakeDirectoryResponse {}
+
+message ConnectRequest {
+  oneof part {
+    // First message only.
+    ConnectStart start = 1;
+    bytes data = 2;
+  }
+}
+
+message ConnectStart {
+  // An address as seen from inside the sandbox. Empty: try 127.0.0.1, then
+  // ::1 on failure, without DNS, sharing one 10-second connection deadline.
+  // An explicit host uses its normal resolution, without this default fallback.
+  string host = 1;
+  uint32 port = 2;
+}
+
+message ConnectResponse {
+  oneof part {
+    Connected connected = 1;
+    bytes data = 2;
+  }
+}
+
+message Connected {}
+
+message GetGuestRequest {}
+
+message GetGuestResponse {
+  string version = 1;
+  // Calls other than GetGuest, Hold and Release that have not finished their
+  // cleanup.
+  uint32 active_calls = 2;
+  // The holding token; empty when open.
+  string hold_token = 3;
+}
+
+message HoldRequest {
+  // A canonical UUID chosen by the holder.
+  string token = 1;
+}
+
+message HoldResponse {}
+
+message ReleaseRequest {
+  string token = 1;
+}
+
+message ReleaseResponse {}

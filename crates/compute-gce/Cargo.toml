@@ -1,0 +1,24 @@
+[package]
+name = "bruh-compute-gce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bruh-compute.workspace = true
+bruh-sandbox-api.workspace = true
+bruh-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ring = "0.17"
+
+[dev-dependencies]
+tempfile = "3"

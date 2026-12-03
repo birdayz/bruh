@@ -1,0 +1,188 @@
+int ff0f4902
+int2 ff0f4e000000000000e041
+neg ff0f4901
+negzero ff0f4e0000000000000080
+half ff0f4e000000000000e03f
+smimax ff0f49feffffff0f
+smimin ff0f49ffffffff0f
+nan ff0f4e000000000000f87f
+inf ff0f4e000000000000f0ff
+str ff0f2203616263
+latin1 ff0f2201e9
+twobyte ff0f6304e400ac20
+empty ff0f2200
+padded ff0f632a78007800780078007800780078007800780078007800780078007800780078007800780078007800ac20
+big ff0f5a107b00000000000000
+bigneg ff0f5a110100000000000000
+big64 ff0f5a2000000000000000000100000000000000
+big0 ff0f5a00
+bighuge ff0f5a31d11338cf557d94d675f7415b56683767ca53465a00000000
+obj ff0f6f22016149022201622201787b02
+objindex ff0f6f490022017a490222016122016249047b03
+objbigindex ff0f6f4e000000000000e04149064e0000c0ffffffef414902220a34323934393637323935490422023031490822022d31490a7b05
+arr ff0f4103490249044906240003
+arrdouble ff0f41024e000000000000f03f4e000000000000f83f240002
+arrmixed ff0f410349022201614e000000000000f83f240003
+holey ff0f61034900490249044906400203
+newarray ff0f6103400003
+empty_arr ff0f4100240000
+arrprops ff0f4102490249042201784902240102
+frozen ff0f61024900490249024904400202
+accessor ff0f61024900491249024904400202
+date ff0f440000000000000000
+baddate ff0f44000000000000f87f
+regexp ff0f522202612b3f
+unicodesets ff0f522201788002
+indices ff0f522201788001
+escaped ff0f522206615c2f625c6e00
+wrappers ff0f410679786e0000000000000840732202616273006302ac207a100500000000000000240006
+map ff0f3b49022201616f7b00410149042400013a04
+set ff0f2722017849022c02
+buffer ff0f4203000000
+u8 ff0f420201025642000200 default ff0f5c01020102
+dataview ff0f420400000000563f010200 default ff0f5c09020000
+i16 ff0f42040100ffff5677000400 default ff0f5c03040100ffff
+f64 ff0f4208000000000000e03f5646000800 default ff0f5c0808000000000000e03f
+b64 ff0f4208ffffffffffffffff5671000800 default ff0f5c0b08ffffffffffffffff
+u8c ff0f420200005643000200 default ff0f5c02020000
+subarray ff0f4204010203045642010200 default ff0f5c01020203
+f16 ff0f4202003e5668000200 default ff0f5c0d02003e
+resizable ff0f7e02080000
+tracking ff0f7e0408000000005642000003 default ff0f5c010400000000
+fixed ff0f7e0408000000005642000402 default ff0f5c010400000000
+error ff0f72546d22016d732201532e
+cause ff0f726d220178732202737463490a2e
+named ff0f726d220161732201732e
+nostack ff0f72532e
+cycle ff0f6f220473656c665e007b01
+repeated ff0f41026f7b005e01240002
+nested ff0f6f220161410249026f220162307b012400022201635f22016454220165467b04
+skipped ff0f6f22016b4904220167490e7b02
+inherited ff0f6f7b00
+nonenum ff0f6f22016149027b01
+protokey ff0f6f22095f5f70726f746f5f5f49027b01
+sameview ff0f410242010156420001005e02240002 default ff0f41025c0101015e01240002
+bufferthenview ff0f41024201015e015642000100240002 default ff0f41024201015c010101240002
+instance ff0f6f22017849027b01
+submap ff0f3b490249043a02
+refused arrow throws Error undefined <source> could not be cloned.
+refused symbol throws Error undefined Symbol(q) could not be cloned.
+refused weakmap throws Error undefined #<WeakMap> could not be cloned.
+refused promise throws Error undefined #<Promise> could not be cloned.
+refused proxy throws Error undefined #<Object> could not be cloned.
+refused shared throws Error undefined #<SharedArrayBuffer> could not be cloned.
+refused named throws Error undefined <source> could not be cloned.
+refused symbolobject throws Error undefined [object Symbol] could not be cloned.
+refused args throws Error undefined #<Object> could not be cloned.
+refused global throws Error undefined #<Object> could not be cloned.
+refused nested throws Error undefined #<WeakSet> could not be cloned.
+detached throws Error undefined An ArrayBuffer is detached and could not be cloned.
+roundtrip {
+  a: [ 1, { b: 'x' } ],
+  c: 1970-01-01T00:00:00.005Z,
+  d: /x/g,
+  e: Map(1) { 1 => Set(1) { 2 } },
+  f: [BigInt: 1n],
+  g: [String: 's'],
+  h: [ 1, <1 empty item>, 3 ],
+  i: 1180591620717411303424n,
+  j: -1180591620717411303424n,
+  k: '€',
+  l: undefined,
+  m: null,
+  n: -0,
+  o: Uint16Array(2) [ 1, 2 ],
+  p: <Buffer 68 69>,
+  q: DataView {
+    [byteLength]: 2,
+    [byteOffset]: 184,
+    [buffer]: ArrayBuffer {
+      [Uint8Contents]: <ff 0f 6f 22 01 61 41 02 49 02 6f 22 01 62 22 01 78 7b 01 24 00 02 22 01 63 44 00 00 00 00 00 00 14 40 22 01 64 52 22 01 78 01 22 01 65 3b 49 02 27 49 04 2c 01 3a 02 22 01 66 7a 10 01 00 00 00 00 00 00 00 22 01 67 73 22 01 73 22 01 68 61 03 49 00 49 02 49 04 49 06 40 02 03 22 01 69 5a 20 00 00 00 00 ... 98 more bytes>,
+      [byteLength]: 198
+    }
+  },
+  r: Float32Array(1) [ 0.5 ]
+}
+roundtrip again ff0f610249006102490049024902490440020249026f2201616101490049064001017b01400202
+error true|m|S|stack,message
+error without stack |stack,message|m|true
+error cause [{"a":1},{"value":{"a":1},"writable":true,"enumerable":false,"configurable":true}]
+cycle true,true
+views [
+  Uint8Array(2) [ 0, 0 ],
+  Int32Array(1) [ 0 ],
+  DataView {
+    [byteLength]: 6,
+    [byteOffset]: 2,
+    [buffer]: ArrayBuffer {
+      [Uint8Contents]: <00 00 00 00 00 00 00 00>,
+      [byteLength]: 8
+    }
+  }
+]|true
+length tracking 6,8
+shared ff0f7507 Unable to deserialize cloned data.
+transfer ff0f410274035e015642010200240002 true Uint8Array(2) [ 0, 0 ] true
+raw values ac028280808010ffffffffffffffffff01000000000000f83f6162 300 1,2 4294967295,4294967295 1.5 6162 27
+ids persist 6f7b005e00
+data clone error hook {"message":"Symbol() could not be cloned.","self":true}
+transfer default ff0f7400
+unserializable host object throws Error undefined Unserializable host object: {}
+shape [0,1,["writeHeader","writeValue","releaseBuffer","transferArrayBuffer","writeUint32","writeUint64","writeDouble","writeRawBytes","_setTreatArrayBufferViewsAsHostObjects","_getDataCloneError"],["readHeader","readValue","getWireFormatVersion","transferArrayBuffer","readUint32","readUint64","readDouble","_readRawBytes","readRawBytes"],false,0,true,[true,["buffer"]]]
+no header 1
+no header readHeader throws Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+version 16 throws Error undefined Unable to deserialize cloned data due to invalid or unsupported version.
+version 13 true,1,13
+version 13 view Uint8Array(2) [ 1, 2 ]
+version 13 broken view Uint8Array(2) [ 1, 2 ]
+truncated throws Error undefined Unable to deserialize cloned data.
+host object without hook throws Error undefined ReadUint32() failed
+host object not an object throws TypeError undefined readHostObject must return an object
+readUint32 past end throws Error undefined ReadUint32() failed
+readDouble past end throws Error undefined ReadDouble() failed
+readRawBytes past end throws Error undefined ReadRawBytes() failed
+readUint64 past end throws Error undefined ReadUint64() failed
+Serializer without new throws TypeError ERR_CONSTRUCT_CALL_REQUIRED Class constructor Serializer cannot be invoked without 'new'
+Deserializer without new throws TypeError ERR_CONSTRUCT_CALL_REQUIRED Class constructor Deserializer cannot be invoked without 'new'
+Deserializer of a string throws TypeError ERR_INVALID_ARG_TYPE buffer must be a TypedArray or a DataView
+transfer not a buffer throws TypeError ERR_INVALID_ARG_TYPE arrayBuffer must be an ArrayBuffer
+deserializer transfer not a buffer throws TypeError ERR_INVALID_ARG_TYPE arrayBuffer must be an ArrayBuffer or SharedArrayBuffer
+writeRawBytes of a string throws TypeError ERR_INVALID_ARG_TYPE source must be a TypedArray or a DataView
+regexp linear flag throws Error undefined Unable to deserialize cloned data.
+regexp u and v /x/dg
+dense hole [ 1, 1, <1 empty item> ],true,false
+duplicate key throws Error undefined Unable to deserialize cloned data.
+wrong property count throws Error undefined Unable to deserialize cloned data.
+trailing bytes 1
+legacy object { a: 1 }
+legacy array [ 1, <2 empty items> ]
+legacy utf8 €
+padding 5
+verify count 5
+uint32 4294967295
+varint overflow -2147483648
+bad reference throws Error undefined Unable to deserialize cloned data.
+unknown tag throws Error undefined Unable to deserialize cloned data.
+odd two-byte length throws Error undefined Unable to deserialize cloned data.
+object key throws Error undefined Unable to deserialize cloned data.
+dense array too long throws Error undefined Unable to deserialize cloned data.
+view out of bounds throws Error undefined Unable to deserialize cloned data.
+view misaligned throws Error undefined Unable to deserialize cloned data.
+host objects [
+  Uint16Array(2) [ 1, 2 ],
+  <Buffer 68 69>,
+  DataView {
+    [byteLength]: 2,
+    [byteOffset]: 19,
+    [buffer]: ArrayBuffer {
+      [Uint8Contents]: <ff 0f 41 04 5c 04 04 01 00 02 00 5c 0a 02 68 69 5c 09 02 00 00 5c 0c 08 05 00 00 00 00 00 00 00 24 00 04>,
+      [byteLength]: 35
+    }
+  },
+  BigUint64Array(1) [ 5n ]
+]
+date clipped NaN
+bigint -0 throws Error undefined Unable to deserialize cloned data.
+strings true
+numbers true,true,true,true,true,true,true,true
+[exit 0]

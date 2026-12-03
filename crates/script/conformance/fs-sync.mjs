@@ -1,0 +1,65 @@
+// Synchronous fs: files, directories, links, stats and descriptors in a
+// fresh temporary directory; only deterministic values are printed.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bruh-fs-sync-'));
+const p = (...parts) => path.join(root, ...parts);
+const rel = (x) => path.relative(root, x);
+try {
+  fs.writeFileSync(p('a.txt'), 'hello\n');
+  fs.appendFileSync(p('a.txt'), 'wörld\n');
+  console.log(JSON.stringify(fs.readFileSync(p('a.txt'), 'utf8')));
+  console.log(fs.readFileSync(p('a.txt')));
+  console.log(fs.readFileSync(p('a.txt'), 'base64'), fs.readFileSync(p('a.txt'), { encoding: 'hex' }));
+  const st = fs.statSync(p('a.txt'));
+  console.log(st.size, st.isFile(), st.isDirectory(), st.isSymbolicLink(), (st.mode & 0o777).toString(8), typeof st.mtimeMs, st.mtime instanceof Date);
+  const big = fs.statSync(p('a.txt'), { bigint: true });
+  console.log(typeof big.size, big.size, typeof big.mtimeNs);
+  console.log(fs.existsSync(p('a.txt')), fs.existsSync(p('nope')), fs.statSync(p('nope'), { throwIfNoEntry: false }));
+  fs.mkdirSync(p('d', 'e', 'f'), { recursive: true });
+  console.log(rel(fs.mkdirSync(p('x', 'y'), { recursive: true })), fs.mkdirSync(p('x', 'y'), { recursive: true }));
+  fs.writeFileSync(p('d', 'b.bin'), Buffer.from([0, 1, 2, 255]));
+  fs.copyFileSync(p('a.txt'), p('d', 'copy.txt'));
+  fs.renameSync(p('d', 'copy.txt'), p('d', 'moved.txt'));
+  fs.symlinkSync('moved.txt', p('d', 'link'));
+  fs.linkSync(p('a.txt'), p('hard'));
+  console.log(fs.readdirSync(p('d')));
+  console.log(fs.readlinkSync(p('d', 'link')), fs.lstatSync(p('d', 'link')).isSymbolicLink(), fs.statSync(p('d', 'link')).isFile());
+  console.log(rel(fs.realpathSync(p('d', 'link'))), rel(fs.realpathSync.native(p('d', 'link'))));
+  console.log(fs.statSync(p('hard')).nlink, fs.readFileSync(p('hard'), 'latin1').length);
+  fs.chmodSync(p('d', 'b.bin'), 0o600);
+  console.log((fs.statSync(p('d', 'b.bin')).mode & 0o777).toString(8));
+  fs.utimesSync(p('d', 'b.bin'), 1000, new Date(2000000));
+  const t = fs.statSync(p('d', 'b.bin'));
+  console.log(t.atimeMs, t.mtimeMs, t.mtime.toISOString());
+  fs.truncateSync(p('d', 'b.bin'), 2);
+  console.log(fs.readFileSync(p('d', 'b.bin')));
+  const fd = fs.openSync(p('fd.txt'), 'w+');
+  console.log(typeof fd, fs.writeSync(fd, 'abcdef'), fs.writeSync(fd, Buffer.from('XY'), 0, 2, 1));
+  const buf = Buffer.alloc(10);
+  console.log(fs.readSync(fd, buf, 0, 10, 0), buf.toString('utf8', 0, 6));
+  console.log(fs.fstatSync(fd).size, fs.writevSync(fd, [Buffer.from('12'), Buffer.from('34')], 6));
+  const a = Buffer.alloc(3), b = Buffer.alloc(5);
+  console.log(fs.readvSync(fd, [a, b], 0), a.toString(), b.toString());
+  fs.ftruncateSync(fd, 4);
+  fs.fsyncSync(fd);
+  fs.fdatasyncSync(fd);
+  fs.fchmodSync(fd, 0o640);
+  fs.futimesSync(fd, 5, 6);
+  console.log(fs.fstatSync(fd).size, (fs.fstatSync(fd).mode & 0o777).toString(8), fs.fstatSync(fd).mtimeMs);
+  fs.closeSync(fd);
+  fs.accessSync(p('a.txt'), fs.constants.R_OK | fs.constants.W_OK);
+  fs.unlinkSync(p('hard'));
+  fs.rmdirSync(p('x', 'y'));
+  fs.rmSync(p('d'), { recursive: true });
+  console.log(fs.readdirSync(root).sort());
+  const sfs = fs.statfsSync(root);
+  console.log(typeof sfs.bsize, sfs.blocks > 0);
+  const tmp = fs.mkdtempSync(p('t-'));
+  console.log(path.basename(tmp).length, path.basename(tmp).startsWith('t-'));
+  console.log(rel(fs.mkdtempSync(Buffer.from(p('u-'))).toString()).length);
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}
+console.log(fs.existsSync(root));

@@ -1,0 +1,12 @@
+true Linux true true true
+uid,gid,username,homedir,shell true number number string
+true true true
+true true true
+true true true
+true
+1
+[{"address":"127.0.0.1","netmask":"255.0.0.0","family":"IPv4","mac":"00:00:00:00:00:00","internal":true,"cidr":"127.0.0.1/8"}]
+true
+true true LE
+true,true
+[exit 0]

@@ -1,0 +1,2093 @@
+//! Conversation input and immediate session controls.
+//!
+//! Producers can enqueue while [`Agent`](crate::Agent) is mutably borrowed by a
+//! provider or tool future. The queue is not conversation history: only the
+//! agent drains it, through [`State`](crate::state::State), at a point where no
+//! tool call is missing its result. A separate control mailbox accepts plugin
+//! facts during asynchronous work, without adding conversation items.
+
+use crate::action::{Action, Desired, PendingAction, Settings, Snapshot};
+use crate::item::MessageOrigin;
+use crate::plugin::{PluginControl, PluginInput};
+use crate::provider::{EffortOptions, ProviderId};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::{Notify, watch};
+
+/// The most entries one provider request may acquire from the inbox.
+pub const MAX_DRAIN_ENTRIES: usize = 32;
+/// The most human/feedback text one provider request normally acquires from the inbox.
+pub const MAX_DRAIN_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Entry {
+    User(String),
+    Plugin { input: PluginInput, generation: u64 },
+    TaskFinished(u64),
+    Action(PendingAction),
+}
+
+impl Entry {
+    fn is_feedback(&self) -> bool {
+        matches!(
+            self,
+            Self::TaskFinished(_)
+                | Self::Plugin {
+                    input: PluginInput {
+                        origin: Some(MessageOrigin::Agent | MessageOrigin::Runtime),
+                        ..
+                    },
+                    ..
+                }
+        )
+    }
+
+    fn is_stale(&self, current_generation: u64) -> bool {
+        matches!(self, Self::Plugin { generation, .. } if *generation != current_generation)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Envelope {
+    pub input_id: Option<u64>,
+    pub entry: Entry,
+}
+
+impl std::ops::Deref for Envelope {
+    type Target = Entry;
+    fn deref(&self) -> &Entry {
+        &self.entry
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    entries: VecDeque<Envelope>,
+    delivery: crate::delivery::Ledger,
+    messages: crate::messaging::Ledger,
+    controls: VecDeque<PluginControl>,
+    settlements: VecDeque<crate::execution::FactSettlement>,
+    settlement_bytes: usize,
+    control_work: std::collections::BTreeSet<String>,
+    generation: u64,
+    next_action: u64,
+    revision: u64,
+    running: Option<PendingAction>,
+    running_base: Option<Settings>,
+    boundary_compaction: Option<u64>,
+    catalogs: std::collections::BTreeMap<(ProviderId, String), EffortOptions>,
+    settings: Option<Settings>,
+    session_path: Option<std::path::PathBuf>,
+    pending_switch: Option<crate::switching::SwitchRequest>,
+    sealed_for_switch: bool,
+    turn_from_handoff: bool,
+    next_switch: u64,
+}
+
+impl Queue {
+    fn enqueue(&mut self, entry: Entry) -> Option<u64> {
+        let input_id = match &entry {
+            Entry::User(text) => Some(self.delivery.enqueue(self.generation, None, text, None)),
+            Entry::Plugin { input, generation } => input
+                .text
+                .as_ref()
+                .map(|text| self.delivery.enqueue(*generation, input.origin, text, None)),
+            Entry::TaskFinished(id) => Some(self.delivery.enqueue(
+                self.generation,
+                Some(MessageOrigin::Runtime),
+                &format!("Task {id} completion"),
+                Some(*id),
+            )),
+            Entry::Action(_) => None,
+        };
+        self.entries.push_back(Envelope { input_id, entry });
+        input_id
+    }
+
+    fn delivery_snapshot(&self) -> crate::delivery::Snapshot {
+        let mut inputs: Vec<_> = self.delivery.inputs.iter().cloned().collect();
+        let mut blocked = self.running.as_ref().map(|action| action.id);
+        for envelope in &self.entries {
+            if let Entry::Action(action) = &envelope.entry {
+                blocked = blocked.or(Some(action.id));
+            }
+            if !envelope.is_feedback()
+                && let Some(input) = inputs
+                    .iter_mut()
+                    .find(|input| Some(input.id) == envelope.input_id)
+            {
+                input.blocked_by_action = blocked;
+            }
+        }
+        crate::delivery::Snapshot {
+            owner: self.delivery.owner.clone(),
+            generation: self.generation,
+            revision: self.delivery.revision,
+            inputs,
+            waits: self.delivery.waits.clone(),
+        }
+    }
+
+    fn publish_delivery(&mut self) {
+        self.delivery.prune();
+        self.delivery.revision += 1;
+        if let Some((_, tx)) = &self.delivery.reporter {
+            let _ = tx.send(crate::Event::Delivery(self.delivery_snapshot()));
+        }
+    }
+
+    /// Feedback cannot postpone an idle command, but preceding user intent can.
+    fn next_action_index(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| !entry.is_feedback() && !entry.is_stale(self.generation))
+            .filter(|(_, entry)| matches!(entry.entry, Entry::Action(_)))
+            .map(|(index, _)| index)
+    }
+
+    fn claim_action(&mut self, index: usize) -> PendingAction {
+        let Some(Envelope {
+            entry: Entry::Action(mut action),
+            ..
+        }) = self.entries.remove(index)
+        else {
+            unreachable!()
+        };
+        if self.boundary_compaction == Some(action.id) {
+            self.boundary_compaction = None;
+        }
+        action.running = true;
+        self.running_base = self.settings.clone();
+        self.running = Some(action.clone());
+        action
+    }
+
+    fn user_intents_blocked(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|action| action.generation == self.generation)
+    }
+
+    fn desired(&self) -> Option<Desired> {
+        // A running command may have published effective settings but not yet
+        // finished. Project it from its original base, never cycle it twice.
+        let running = self
+            .running
+            .as_ref()
+            .filter(|action| action.generation == self.generation);
+        let mut settings = running
+            .and(self.running_base.as_ref())
+            .or(self.settings.as_ref())?
+            .clone();
+        let mut model_pending = false;
+        let mut effort_pending = false;
+        let mut resolved = true;
+        for pending in running
+            .into_iter()
+            .chain(self.entries.iter().filter_map(|entry| {
+                if let Entry::Action(action) = &entry.entry {
+                    Some(action)
+                } else {
+                    None
+                }
+            }))
+        {
+            match &pending.action {
+                Action::Select {
+                    provider,
+                    model,
+                    effort,
+                } => {
+                    settings = Settings {
+                        provider: provider.clone(),
+                        model: model.clone(),
+                        effort: effort.clone(),
+                    };
+                    model_pending = true;
+                    effort_pending = true;
+                    resolved = true;
+                }
+                Action::Effort(Some(effort)) => {
+                    settings.effort = Some(effort.clone());
+                    effort_pending = true;
+                    resolved = true;
+                }
+                Action::CycleEffort => {
+                    effort_pending = true;
+                    if let Some(options) = self
+                        .catalogs
+                        .get(&(settings.provider.clone(), settings.model.clone()))
+                    {
+                        if resolved && !options.levels.is_empty() {
+                            let current = settings.effort.as_deref().or(options.default.as_deref());
+                            let next = current
+                                .and_then(|value| {
+                                    options.levels.iter().position(|level| level == value)
+                                })
+                                .map_or(0, |at| (at + 1) % options.levels.len());
+                            settings.effort = Some(options.levels[next].clone());
+                        } else {
+                            resolved = false;
+                        }
+                    } else {
+                        resolved = false;
+                    }
+                }
+                Action::Resume(_) => break,
+                _ => {}
+            }
+        }
+        let effort_label = resolved.then(|| {
+            settings
+                .effort
+                .clone()
+                .or_else(|| {
+                    self.catalogs
+                        .get(&(settings.provider.clone(), settings.model.clone()))
+                        .and_then(|options| options.default.clone())
+                })
+                .unwrap_or_else(|| "default".into())
+        });
+        Some(Desired {
+            settings,
+            effort_label,
+            model_pending,
+            effort_pending,
+        })
+    }
+}
+
+fn validate_message_identity(
+    queue: &Queue,
+    identity: &crate::messaging::Identity,
+) -> Result<(), String> {
+    if !queue.messages.live {
+        return Err("session owner has ended".into());
+    }
+    if queue.delivery.owner != identity.owner
+        || queue.generation != identity.generation
+        || queue.session_path != identity.session
+    {
+        return Err("session incarnation changed".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageSettlement {
+    Waiting,
+    Acquired,
+    Returned,
+}
+
+struct Inner {
+    queue: Mutex<Queue>,
+    message_settlement: Mutex<()>,
+    #[cfg(test)]
+    message_settlement_observer: Mutex<Option<std::sync::mpsc::Sender<MessageSettlement>>>,
+    wake: Notify,
+    control_wake: Notify,
+    changes: watch::Sender<u64>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            queue: Mutex::new(Queue::default()),
+            message_settlement: Mutex::new(()),
+            #[cfg(test)]
+            message_settlement_observer: Mutex::new(None),
+            wake: Notify::new(),
+            control_wake: Notify::new(),
+            changes: watch::channel(0).0,
+        }
+    }
+}
+
+/// Frontend projection, without exposing runtime task markers as chat text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingInput {
+    Message(String),
+    Action(PendingAction),
+}
+
+/// One agent's ordered user intents, current-work feedback and control mailbox.
+///
+/// Clone this handle before starting a turn. A frontend can then submit text
+/// while the turn future owns the agent, and can wait on the same handle while
+/// the agent is idle. Clones all address the same session.
+#[derive(Clone, Default)]
+pub struct Inbox {
+    inner: Arc<Inner>,
+}
+
+impl Inbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn recipient(&self) -> crate::messaging::Recipient {
+        crate::messaging::Recipient {
+            inbox: self.clone(),
+            identity: self.message_identity(),
+        }
+    }
+
+    pub fn sender(&self, agent: impl Into<String>) -> crate::messaging::Sender {
+        crate::messaging::Sender {
+            inbox: self.clone(),
+            source: crate::messaging::Source {
+                identity: self.message_identity(),
+                agent: agent.into(),
+            },
+        }
+    }
+
+    fn message_identity(&self) -> crate::messaging::Identity {
+        let queue = self.inner.queue.lock().unwrap();
+        crate::messaging::Identity {
+            owner: queue.delivery.owner.clone(),
+            generation: queue.generation,
+            session: queue.session_path.clone(),
+        }
+    }
+
+    pub(crate) fn validate_message_identity(
+        &self,
+        identity: &crate::messaging::Identity,
+    ) -> Result<(), String> {
+        let queue = self.inner.queue.lock().unwrap();
+        validate_message_identity(&queue, identity)
+    }
+
+    pub(crate) fn with_message_source<T>(
+        &self,
+        source: &crate::messaging::Source,
+        work: impl FnOnce(&crate::messaging::Source) -> T,
+    ) -> Result<T, String> {
+        #[cfg(test)]
+        let _settlement = self.lock_message_settlement();
+        #[cfg(not(test))]
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        {
+            let queue = self.inner.queue.lock().unwrap();
+            validate_message_identity(&queue, &source.identity)?;
+        }
+        Ok(work(source))
+    }
+
+    pub(crate) fn admit_message(
+        &self,
+        identity: &crate::messaging::Identity,
+        envelope: crate::messaging::Envelope,
+        observer: Arc<dyn crate::messaging::Observer>,
+    ) -> Result<crate::messaging::Receipt, String> {
+        use crate::messaging::{Kind, Receipt};
+        if envelope.request_id.is_empty() || envelope.message.trim().is_empty() {
+            return Err("session messages require an id and nonblank message".into());
+        }
+        let mut queue = self.inner.queue.lock().unwrap();
+        validate_message_identity(&queue, identity)?;
+        if envelope.source.identity == *identity {
+            return Err("a session cannot send a message to itself".into());
+        }
+        if queue.messages.contains(&envelope.request_id) {
+            return Err("this message is already queued; inspect its existing receipt".into());
+        }
+        let kind = match envelope.kind {
+            Kind::Note => "note",
+            Kind::Request => "request",
+        };
+        let mut input = PluginInput::new(
+            format!(
+                "[session {kind} #{} from {}@{}]\n{}",
+                envelope.request_id,
+                envelope.source.agent,
+                envelope.source.identity.owner,
+                envelope.message,
+            ),
+            Vec::new(),
+        );
+        input.origin = Some(MessageOrigin::Agent);
+        input.answer_optional = envelope.kind == Kind::Note;
+        let receipt = Receipt {
+            request_id: envelope.request_id,
+            recipient: identity.clone(),
+            kind: envelope.kind,
+        };
+        let generation = queue.generation;
+        let input_id = queue
+            .enqueue(Entry::Plugin { input, generation })
+            .expect("session messages carry text");
+        queue.messages.insert(input_id, receipt.clone(), observer);
+        queue.revision += 1;
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+        Ok(receipt)
+    }
+
+    pub(crate) fn commit_message_response(
+        &self,
+        records: &[crate::SessionRecord],
+        final_text: Option<Option<String>>,
+        commit: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        commit()?;
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.messages.record(records);
+        if let Some(final_text) = final_text {
+            queue.messages.response(final_text);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn silent_message_response(&self) {
+        self.inner.queue.lock().unwrap().messages.silent();
+    }
+
+    pub(crate) fn finish_message_turn(
+        &self,
+        status: crate::messaging::OutcomeStatus,
+        reason: &str,
+    ) {
+        self.settle_messages(status, reason, false, None);
+    }
+
+    pub(crate) fn revoke_messages(&self, identity: &crate::messaging::Identity) {
+        self.settle_messages(
+            crate::messaging::OutcomeStatus::Interrupted,
+            "recipient messaging owner closed before answering",
+            true,
+            Some(identity),
+        );
+    }
+
+    pub(crate) fn close_messages(&self) {
+        self.settle_messages(
+            crate::messaging::OutcomeStatus::Interrupted,
+            "recipient ended with its session before answering",
+            true,
+            None,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_message_settlement(
+        &self,
+        observer: std::sync::mpsc::Sender<MessageSettlement>,
+    ) {
+        *self.inner.message_settlement_observer.lock().unwrap() = Some(observer);
+    }
+
+    #[cfg(test)]
+    fn lock_message_settlement(&self) -> std::sync::MutexGuard<'_, ()> {
+        match self.inner.message_settlement.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let observer = self
+                    .inner
+                    .message_settlement_observer
+                    .lock()
+                    .unwrap()
+                    .take();
+                if let Some(observer) = &observer {
+                    let _ = observer.send(MessageSettlement::Waiting);
+                }
+                let guard = self.inner.message_settlement.lock().unwrap();
+                if let Some(observer) = observer {
+                    let _ = observer.send(MessageSettlement::Acquired);
+                }
+                guard
+            }
+            Err(std::sync::TryLockError::Poisoned(error)) => panic!("{error}"),
+        }
+    }
+
+    fn settle_messages(
+        &self,
+        status: crate::messaging::OutcomeStatus,
+        reason: &str,
+        close: bool,
+        identity: Option<&crate::messaging::Identity>,
+    ) {
+        #[cfg(test)]
+        let _settlement = self.lock_message_settlement();
+        #[cfg(not(test))]
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        if identity.is_some_and(|identity| validate_message_identity(&queue, identity).is_err()) {
+            return;
+        }
+        if close {
+            queue.messages.live = false;
+        }
+        let (ids, notices) = queue.messages.settle(
+            status,
+            reason,
+            status != crate::messaging::OutcomeStatus::Completed,
+            close,
+        );
+        queue
+            .entries
+            .retain(|entry| !entry.input_id.is_some_and(|id| ids.contains(&id)));
+        for input in &mut queue.delivery.inputs {
+            if ids.contains(&input.id) && input.state == crate::delivery::State::Queued {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some(reason.into());
+            }
+        }
+        if !ids.is_empty() {
+            queue.publish_delivery();
+        }
+        drop(queue);
+        for notice in notices {
+            notice.publish();
+        }
+        if close {
+            self.notify_changed();
+        }
+    }
+
+    /// Current runtime-only delivery state, including accepted input waiting
+    /// for dispatch. Reading it never drains input or schedules model work.
+    pub fn delivery(&self) -> crate::delivery::Snapshot {
+        self.inner.queue.lock().unwrap().delivery_snapshot()
+    }
+
+    pub(crate) fn report_delivery(&self, tx: crate::EventTx) -> crate::delivery::Reporting {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.delivery.next_reporter += 1;
+        let id = queue.delivery.next_reporter;
+        queue.delivery.reporter = Some((id, tx));
+        queue.publish_delivery();
+        crate::delivery::Reporting {
+            inbox: self.clone(),
+            id,
+        }
+    }
+
+    pub(crate) fn stop_reporting_delivery(&self, id: u64) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue
+            .delivery
+            .reporter
+            .as_ref()
+            .is_some_and(|(active, _)| *active == id)
+        {
+            queue.delivery.reporter = None;
+        }
+    }
+
+    pub(crate) fn accepted_delivery(&self, ids: &[u64], record: usize) {
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        for input in &mut queue.delivery.inputs {
+            if ids.contains(&input.id) && input.state == crate::delivery::State::Queued {
+                input.state = crate::delivery::State::Accepted;
+                input.record = Some(record as u64);
+                input.blocked_by_action = None;
+            }
+        }
+        let notices = queue.messages.accept(ids, record as u64);
+        queue.publish_delivery();
+        drop(queue);
+        for notice in notices {
+            notice.publish();
+        }
+    }
+
+    pub(crate) fn discard_unaccepted(&self, ids: &[u64], reason: &str) {
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        let mut changed = false;
+        for input in &mut queue.delivery.inputs {
+            if ids.contains(&input.id) && input.state == crate::delivery::State::Queued {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some(reason.into());
+                changed = true;
+            }
+        }
+        let notices = queue.messages.discard(ids, reason);
+        if changed {
+            queue.publish_delivery();
+        }
+        drop(queue);
+        for notice in notices {
+            notice.publish();
+        }
+    }
+
+    pub(crate) fn wait_delivery(
+        &self,
+        call_id: Option<&str>,
+        name: &str,
+    ) -> crate::delivery::Waiting {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.delivery.next_wait += 1;
+        let id = queue.delivery.next_wait;
+        queue.delivery.waits.push(crate::delivery::Wait {
+            id,
+            kind: if call_id.is_some() {
+                crate::delivery::WaitKind::Tool
+            } else {
+                crate::delivery::WaitKind::Preparing
+            },
+            name: name.into(),
+            call_id: call_id.map(str::to_owned),
+            operation_id: None,
+            request: None,
+        });
+        queue.publish_delivery();
+        crate::delivery::Waiting {
+            inbox: self.clone(),
+            id,
+        }
+    }
+
+    pub(crate) fn observe_delivery_wait(&self, id: u64, operation: u64) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if let Some(wait) = queue.delivery.waits.iter_mut().find(|wait| wait.id == id) {
+            wait.kind = crate::delivery::WaitKind::Observer;
+            wait.operation_id = Some(operation);
+        }
+        queue.publish_delivery();
+    }
+
+    pub(crate) fn prepare_delivery_wait(&self, id: u64) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if let Some(wait) = queue.delivery.waits.iter_mut().find(|wait| wait.id == id) {
+            wait.kind = if wait.call_id.is_some() {
+                crate::delivery::WaitKind::Tool
+            } else {
+                crate::delivery::WaitKind::Preparing
+            };
+            wait.operation_id = None;
+            wait.request = None;
+        }
+        queue.publish_delivery();
+    }
+
+    pub(crate) fn submit_delivery(&self, id: u64, model: &str) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.delivery.next_request += 1;
+        let request = queue.delivery.next_request;
+        for input in &mut queue.delivery.inputs {
+            if input.state == crate::delivery::State::Accepted {
+                input.state = crate::delivery::State::Submitted;
+                input.request = Some(request);
+            }
+        }
+        if let Some(wait) = queue.delivery.waits.iter_mut().find(|wait| wait.id == id) {
+            wait.kind = crate::delivery::WaitKind::Provider;
+            wait.name = model.into();
+            wait.request = Some(request);
+        }
+        queue.publish_delivery();
+    }
+
+    pub(crate) fn end_delivery_wait(&self, id: u64) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.delivery.waits.retain(|wait| wait.id != id);
+        queue.publish_delivery();
+    }
+
+    /// Queue one human-authored message, preserving its boundary.
+    pub fn push_user(&self, text: impl Into<String>) {
+        self.push(Entry::User(text.into()));
+    }
+
+    /// Queue prepared native input, not a string interpreted as plugin data.
+    /// Returns the queued message's delivery ID; record-only input has none.
+    pub fn push_plugin(&self, input: PluginInput) -> Option<u64> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let generation = input.generation.unwrap_or(queue.generation);
+        queue.revision += 1;
+        let id = queue.enqueue(Entry::Plugin { input, generation });
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+        id
+    }
+
+    /// Queue feedback for the conversation its producer belongs to, rather than
+    /// silently retargeting an old producer when this inbox changes session.
+    pub fn push_plugin_for(&self, generation: u64, input: PluginInput) -> Option<u64> {
+        self.push(Entry::Plugin { input, generation })
+    }
+
+    /// Remove still-queued input by delivery ID, so a producer can cancel work
+    /// it owns. Returns the IDs actually withdrawn; input the agent already
+    /// drained is not, and belongs to whatever turn took it.
+    pub fn withdraw(&self, ids: &[u64], reason: &str) -> Vec<u64> {
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        let mut withdrawn = Vec::new();
+        queue.entries.retain(|entry| match entry.input_id {
+            Some(id) if ids.contains(&id) => {
+                withdrawn.push(id);
+                false
+            }
+            _ => true,
+        });
+        if withdrawn.is_empty() {
+            return withdrawn;
+        }
+        queue.revision += 1;
+        for input in &mut queue.delivery.inputs {
+            if withdrawn.contains(&input.id) && input.state == crate::delivery::State::Queued {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some(reason.into());
+            }
+        }
+        let notices = queue.messages.discard(&withdrawn, reason);
+        drop(queue);
+        for notice in notices {
+            notice.publish();
+        }
+        self.notify_changed();
+        withdrawn
+    }
+
+    /// Submit a session control independently of conversation FIFO barriers.
+    pub fn push_control(&self, control: PluginControl) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if control.generation != queue.generation {
+            return;
+        }
+        queue.revision += 1;
+        queue.controls.push_back(control);
+        drop(queue);
+        self.notify_changed();
+        self.inner.control_wake.notify_one();
+        self.inner.wake.notify_one();
+    }
+
+    /// Trusted native facts bypass conversation FIFO barriers, but must be
+    /// acknowledged by the agent before their nested call can succeed.
+    pub(crate) fn push_settlement(
+        &self,
+        settlement: crate::execution::FactSettlement,
+    ) -> Result<(), String> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let error = if settlement.generation() != queue.generation {
+            Some("session changed")
+        } else if queue.settlements.len() >= crate::execution::MAX_PENDING
+            || queue.settlement_bytes.saturating_add(settlement.bytes)
+                > crate::execution::MAX_PENDING_BYTES
+        {
+            Some("native fact settlement queue is full")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            drop(queue);
+            settlement.finish(Err(error.into()));
+            return Err(error.into());
+        }
+        queue.settlement_bytes += settlement.bytes;
+        queue.settlements.push_back(settlement);
+        queue.revision += 1;
+        drop(queue);
+        self.notify_changed();
+        self.inner.control_wake.notify_one();
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
+    pub(crate) fn take_settlement(&self) -> Option<crate::execution::FactSettlement> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let settlement = queue.settlements.pop_front()?;
+        queue.settlement_bytes -= settlement.bytes;
+        if !queue.settlements.is_empty() {
+            self.inner.control_wake.notify_one();
+        }
+        Some(settlement)
+    }
+
+    pub(crate) async fn control_notified(&self) {
+        self.inner.control_wake.notified().await;
+    }
+
+    pub(crate) fn drain_controls(&self) -> Vec<PluginControl> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let count = queue.controls.len().min(MAX_DRAIN_ENTRIES);
+        let controls = queue.controls.drain(..count).collect();
+        if !queue.controls.is_empty() {
+            self.inner.control_wake.notify_one();
+        }
+        controls
+    }
+
+    pub(crate) fn control_applied(&self, owner: String, wake: bool) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if wake {
+            queue.control_work.insert(owner);
+        } else {
+            queue.control_work.remove(&owner);
+        }
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+    }
+
+    pub(crate) fn has_control_work(&self) -> bool {
+        !self.inner.queue.lock().unwrap().control_work.is_empty()
+    }
+
+    /// Owners whose controls asked for work no request has carried yet.
+    pub(crate) fn control_owners(&self) -> Vec<String> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue.control_work.iter().cloned().collect()
+    }
+
+    /// Consume the work controls asked for; whether there was any.
+    pub(crate) fn take_control_work(&self) -> bool {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let changed = !queue.control_work.is_empty();
+        queue.control_work.clear();
+        drop(queue);
+        if changed {
+            self.notify_changed();
+        }
+        changed
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.inner.queue.lock().unwrap().generation
+    }
+    pub(crate) fn new_session(&self) {
+        self.replace_session_identity(None);
+    }
+
+    pub(crate) fn new_session_at(&self, path: Option<std::path::PathBuf>) {
+        self.replace_session_identity(Some(path));
+    }
+
+    fn replace_session_identity(&self, path: Option<Option<std::path::PathBuf>>) {
+        #[cfg(test)]
+        let _settlement = self.lock_message_settlement();
+        #[cfg(not(test))]
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        if let Some(path) = path {
+            queue.session_path = path;
+        }
+        let (_, notices) = queue.messages.settle(
+            crate::messaging::OutcomeStatus::Discarded,
+            "conversation replaced; not delivered to the replacement",
+            true,
+            true,
+        );
+        queue.generation += 1;
+        queue.messages.live = true;
+        queue.revision += 1;
+        queue.boundary_compaction = None;
+        for input in &mut queue.delivery.inputs {
+            if input.state == crate::delivery::State::Accepted
+                || (input.state == crate::delivery::State::Queued && input.operation_id.is_none())
+            {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some("conversation replaced; not submitted".into());
+            }
+        }
+        queue.pending_switch = None;
+        queue.sealed_for_switch = false;
+        queue.turn_from_handoff = false;
+        queue.controls.clear();
+        queue.control_work.clear();
+        let settlements = std::mem::take(&mut queue.settlements);
+        queue.settlement_bytes = 0;
+        // Retain invalidated native input until the agent can publish its
+        // disposition. It is never eligible in the replacement conversation.
+        queue
+            .entries
+            .retain(|entry| matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. }));
+        drop(queue);
+        for notice in notices {
+            notice.publish();
+        }
+        for settlement in settlements {
+            settlement.finish(Err("session changed".into()));
+        }
+        self.wake_observers();
+    }
+
+    /// Enqueue a local command. Duplicate compaction requests share one ID.
+    pub fn push_action(&self, action: Action) -> u64 {
+        self.enqueue_action(None, action, false)
+            .expect("no generation constraint")
+    }
+
+    /// Submit a selection prepared against a particular session, or reject a
+    /// stale panel without changing the new session's queue.
+    pub fn push_action_for(&self, generation: u64, action: Action) -> Option<u64> {
+        self.enqueue_action(Some(generation), action, false)
+    }
+
+    /// Atomically queue a turn-end session switch bound to `generation`.
+    ///
+    /// Enforces generation currency, single pending switch per generation,
+    /// and the 1-hop handoff chain limit under the queue lock.
+    pub fn queue_switch_for(
+        &self,
+        generation: u64,
+        call_id: Option<String>,
+        target: crate::switching::SwitchTarget,
+        handoff: Option<String>,
+        stops: crate::switching::SwitchStops,
+    ) -> Result<crate::switching::SwitchRequest, String> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.generation != generation {
+            return Err("session changed".into());
+        }
+        if queue.sealed_for_switch || queue.pending_switch.is_some() {
+            return Err("pending: a session switch is already queued".into());
+        }
+        if handoff.is_some() && queue.turn_from_handoff {
+            return Err(
+                "handoff_limit: a turn started by a session handoff cannot queue another handoff"
+                    .into(),
+            );
+        }
+        queue.next_switch += 1;
+        let req = crate::switching::SwitchRequest {
+            switch_id: format!("sw-{}", queue.next_switch),
+            generation,
+            call_id,
+            target,
+            handoff,
+            stops,
+        };
+        queue.pending_switch = Some(req.clone());
+        queue.revision += 1;
+        drop(queue);
+        self.notify_changed();
+        Ok(req)
+    }
+
+    /// Withdraw a pending switch queued earlier in `generation`.
+    pub fn cancel_switch_for(&self, generation: u64) -> Result<bool, String> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.generation != generation {
+            return Err("session changed".into());
+        }
+        if queue.sealed_for_switch {
+            return Err("pending: switch is already in progress".into());
+        }
+        let cancelled = queue.pending_switch.take().is_some();
+        if cancelled {
+            queue.revision += 1;
+        }
+        drop(queue);
+        if cancelled {
+            self.notify_changed();
+        }
+        Ok(cancelled)
+    }
+
+    /// Withdraw a pending switch if it was queued by a failing coordinator call.
+    pub(crate) fn cancel_switch_by_call(&self, generation: u64, call_id: &str) -> bool {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.generation != generation || queue.sealed_for_switch {
+            return false;
+        }
+        let matches = queue
+            .pending_switch
+            .as_ref()
+            .is_some_and(|req| req.call_id.as_deref() == Some(call_id));
+        if !matches {
+            return false;
+        }
+        queue.pending_switch = None;
+        queue.revision += 1;
+        drop(queue);
+        self.notify_changed();
+        true
+    }
+
+    /// Cancel any unsealed pending switch (e.g. on Esc, turn error, or new human input).
+    pub fn cancel_pending_switch(&self) -> Option<crate::switching::SwitchRequest> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.sealed_for_switch {
+            return None;
+        }
+        let removed = queue.pending_switch.take();
+        if removed.is_some() {
+            queue.revision += 1;
+        }
+        drop(queue);
+        if removed.is_some() {
+            self.notify_changed();
+        }
+        removed
+    }
+
+    /// Atomically claim the pending switch at clean turn end and seal the inbox
+    /// so the driver neither starts a new turn nor runs idle maintenance until
+    /// the session owner finishes the switch or unseals after a prepare failure.
+    pub fn take_and_seal_switch(&self) -> Option<crate::switching::SwitchRequest> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let req = queue.pending_switch.take()?;
+        queue.sealed_for_switch = true;
+        queue.revision += 1;
+        drop(queue);
+        self.notify_changed();
+        Some(req)
+    }
+
+    /// Reopen an inbox sealed for a switch whose non-destructive preparation failed.
+    pub fn unseal_switch(&self) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if !queue.sealed_for_switch {
+            return;
+        }
+        queue.sealed_for_switch = false;
+        queue.revision += 1;
+        drop(queue);
+        self.wake_observers();
+    }
+
+    /// Whether the inbox is currently sealed waiting for its owner to complete a switch.
+    pub fn is_sealed_for_switch(&self) -> bool {
+        self.inner.queue.lock().unwrap().sealed_for_switch
+    }
+
+    /// Summary of any queued switch, exposed by `self.inspect`.
+    pub fn pending_switch_summary(&self) -> Option<crate::switching::PendingSwitchSummary> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue
+            .pending_switch
+            .as_ref()
+            .map(|req| crate::switching::PendingSwitchSummary {
+                switch_id: req.switch_id.clone(),
+                target_id: req.target.id.clone(),
+            })
+    }
+
+    /// Record whether the current turn was started by a session handoff.
+    pub(crate) fn set_turn_handoff(&self, handoff: bool) {
+        self.inner.queue.lock().unwrap().turn_from_handoff = handoff;
+    }
+
+    /// Whether the current turn originated from a session handoff.
+    pub fn is_handoff_turn(&self) -> bool {
+        self.inner.queue.lock().unwrap().turn_from_handoff
+    }
+
+    /// Request compaction at the next complete-history boundary, including
+    /// inside a tool loop. The ID acknowledges queuing, not completion. A queued
+    /// idle compaction is promoted; a running one already satisfies the request.
+    pub fn request_compaction_for(&self, generation: u64) -> Option<u64> {
+        self.enqueue_action(Some(generation), Action::Compact, true)
+    }
+
+    fn enqueue_action(
+        &self,
+        generation: Option<u64>,
+        action: Action,
+        at_boundary: bool,
+    ) -> Option<u64> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if generation.is_some_and(|generation| generation != queue.generation) {
+            return None;
+        }
+        if action == Action::Compact {
+            let existing = queue
+                .running
+                .iter()
+                .chain(queue.entries.iter().filter_map(|entry| {
+                    if let Entry::Action(action) = &entry.entry {
+                        Some(action)
+                    } else {
+                        None
+                    }
+                }))
+                .find(|pending| pending.action == Action::Compact)
+                .map(|pending| (pending.id, pending.running));
+            if let Some((id, running)) = existing {
+                if !at_boundary || running || queue.boundary_compaction == Some(id) {
+                    return Some(id);
+                }
+                queue.boundary_compaction = Some(id);
+                queue.revision += 1;
+                drop(queue);
+                self.notify_changed();
+                self.inner.wake.notify_one();
+                return Some(id);
+            }
+        }
+        queue.next_action += 1;
+        let pending = PendingAction {
+            id: queue.next_action,
+            generation: queue.generation,
+            action,
+            running: false,
+        };
+        let id = pending.id;
+        queue.revision += 1;
+        if at_boundary {
+            queue.boundary_compaction = Some(id);
+        }
+        queue.enqueue(Entry::Action(pending));
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+        Some(id)
+    }
+
+    /// Authoritative settings and command lifecycle, independent of event delivery.
+    pub fn snapshot(&self) -> Snapshot {
+        let queue = self.inner.queue.lock().unwrap();
+        Snapshot {
+            desired: queue.desired(),
+            generation: queue.generation,
+            session_path: queue.session_path.clone(),
+            settings: queue.settings.clone(),
+            actions: queue
+                .running
+                .iter()
+                .cloned()
+                .chain(queue.entries.iter().filter_map(|entry| {
+                    if let Entry::Action(action) = &entry.entry {
+                        Some(action.clone())
+                    } else {
+                        None
+                    }
+                }))
+                .collect(),
+        }
+    }
+
+    /// Publish observed provider metadata, without selecting or applying settings.
+    pub fn observe_effort_options(
+        &self,
+        provider: &ProviderId,
+        model: &str,
+        options: EffortOptions,
+    ) {
+        self.inner
+            .queue
+            .lock()
+            .unwrap()
+            .catalogs
+            .insert((provider.clone(), model.into()), options);
+    }
+
+    pub(crate) fn set_settings(&self, settings: Settings) {
+        self.inner.queue.lock().unwrap().settings = Some(settings);
+    }
+
+    pub(crate) fn set_session_path(&self, path: Option<std::path::PathBuf>) {
+        if self.inner.queue.lock().unwrap().session_path == path {
+            return;
+        }
+        #[cfg(test)]
+        let _settlement = self.lock_message_settlement();
+        #[cfg(not(test))]
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        let changed = queue.session_path != path;
+        queue.session_path = path;
+        drop(queue);
+        if changed {
+            self.notify_changed();
+        }
+    }
+
+    pub(crate) fn action_is_next(&self) -> bool {
+        self.inner
+            .queue
+            .lock()
+            .unwrap()
+            .next_action_index()
+            .is_some()
+    }
+
+    /// Only the idle agent may claim a command. Feedback may precede it, but a
+    /// command never overtakes preceding human or human-prepared plugin input.
+    pub(crate) fn start_action(&self) -> Option<PendingAction> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.running.is_some() {
+            return None;
+        }
+        let index = queue.next_action_index()?;
+        let action = queue.claim_action(index);
+        drop(queue);
+        self.notify_changed();
+        Some(action)
+    }
+
+    /// Claim only explicitly requested context compaction, without letting the
+    /// idle-command FIFO delay context management. The agent must be at a
+    /// complete-history boundary, with every returned tool call answered.
+    pub(crate) fn start_context_compaction(&self) -> Option<PendingAction> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.running.is_some() {
+            return None;
+        }
+        let id = queue.boundary_compaction?;
+        let index = queue.entries.iter().position(|entry| {
+            matches!(&entry.entry, Entry::Action(action)
+                if action.id == id && action.action == Action::Compact)
+        })?;
+        let action = queue.claim_action(index);
+        drop(queue);
+        self.notify_changed();
+        Some(action)
+    }
+
+    pub(crate) fn finish_action(&self, id: u64) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        if queue.running.as_ref().is_some_and(|action| action.id == id) {
+            queue.running = None;
+            queue.running_base = None;
+        }
+        let has_entries = !queue.entries.is_empty();
+        drop(queue);
+        self.notify_changed();
+        if has_entries {
+            self.inner.wake.notify_one();
+        }
+    }
+
+    /// Human messages waiting to be delivered, for frontend projection.
+    pub fn pending_users(&self) -> Vec<String> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_stale(queue.generation))
+            .filter_map(|entry| match &entry.entry {
+                Entry::User(text) => Some(text.clone()),
+                Entry::Plugin { input, .. } => input.text.clone(),
+                Entry::TaskFinished(_) | Entry::Action(_) => None,
+            })
+            .collect()
+    }
+
+    /// Input in delivery order, including a currently running command.
+    pub fn pending(&self) -> Vec<PendingInput> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue
+            .running
+            .iter()
+            .cloned()
+            .map(PendingInput::Action)
+            .chain(
+                queue
+                    .delivery
+                    .inputs
+                    .iter()
+                    .filter(|input| {
+                        input.state == crate::delivery::State::Queued
+                            && input.operation_id.is_none()
+                            && !queue
+                                .entries
+                                .iter()
+                                .any(|entry| entry.input_id == Some(input.id))
+                    })
+                    .map(|input| PendingInput::Message(input.preview.clone())),
+            )
+            .chain(
+                queue
+                    .entries
+                    .iter()
+                    .filter(|entry| !entry.is_stale(queue.generation))
+                    .filter_map(|entry| match &entry.entry {
+                        Entry::User(text) => Some(PendingInput::Message(text.clone())),
+                        Entry::Plugin { input, .. } => {
+                            input.text.clone().map(PendingInput::Message)
+                        }
+                        Entry::Action(action) => Some(PendingInput::Action(action.clone())),
+                        Entry::TaskFinished(_) => None,
+                    }),
+            )
+            .collect()
+    }
+
+    /// A stop decision may only be accepted against this exact quiet inbox.
+    pub(crate) fn quiet_revision(&self) -> Option<(u64, u64)> {
+        let queue = self.inner.queue.lock().unwrap();
+        (queue.entries.is_empty()
+            && queue.controls.is_empty()
+            && queue.settlements.is_empty()
+            && queue.control_work.is_empty()
+            && queue.running.is_none())
+        .then_some((queue.generation, queue.revision))
+    }
+
+    /// Serialize synchronous verdict acceptance with all input producers.
+    /// The callback must not access the inbox or await external work.
+    pub(crate) fn accept_if_quiet<T>(
+        &self,
+        revision: (u64, u64),
+        accept: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<Option<T>> {
+        let queue = self.inner.queue.lock().unwrap();
+        if (queue.generation, queue.revision) != revision
+            || !queue.entries.is_empty()
+            || !queue.controls.is_empty()
+            || !queue.settlements.is_empty()
+            || !queue.control_work.is_empty()
+            || queue.running.is_some()
+        {
+            return Ok(None);
+        }
+        accept().map(Some)
+    }
+
+    /// Producer-side input stamp for no-progress retry guards. Submissions,
+    /// clearing and session replacement advance it; draining input, observer
+    /// wakeups and delivery diagnostics do not. It is not a delivery receipt.
+    pub fn input_revision(&self) -> (u64, u64) {
+        let queue = self.inner.queue.lock().unwrap();
+        (queue.generation, queue.revision)
+    }
+
+    /// Whether any source has input waiting.
+    pub fn is_empty(&self) -> bool {
+        let queue = self.inner.queue.lock().unwrap();
+        queue.entries.is_empty()
+            && queue.controls.is_empty()
+            && queue.settlements.is_empty()
+            && queue.control_work.is_empty()
+    }
+
+    /// Register an observer synchronously, before checking authoritative input
+    /// eligibility. A change between the check and `changed().await` is retained
+    /// for every subscriber; no observer consumes another observer's wakeup.
+    /// Do not hold a watch borrow while checking eligibility.
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.inner.changes.subscribe()
+    }
+
+    fn notify_changed(&self) {
+        self.inner.queue.lock().unwrap().publish_delivery();
+        self.inner
+            .changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    /// Task eligibility can change without enqueueing a new marker, for example
+    /// when its last foreground observer releases a completed result. The task
+    /// table lock must already be released before publishing this wakeup.
+    pub(crate) fn wake_observers(&self) {
+        self.notify_changed();
+        self.inner.wake.notify_one();
+    }
+
+    /// Wait until a producer has queued something.
+    ///
+    /// This is an edge notification, not a claim. Callers must inspect or drive
+    /// the queue afterward; a permit may be stale because the active agent
+    /// drained the corresponding entry first.
+    pub async fn notified(&self) {
+        self.inner.wake.notified().await;
+    }
+
+    /// Discard human input and pending commands when changing conversations.
+    /// Task markers stay with the agent-owned task set.
+    pub fn clear_users(&self) {
+        let _settlement = self.inner.message_settlement.lock().unwrap();
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.revision += 1;
+        queue.boundary_compaction = None;
+        for input in &mut queue.delivery.inputs {
+            if input.state == crate::delivery::State::Queued && input.operation_id.is_none() {
+                input.state = crate::delivery::State::Discarded;
+                input.reason = Some("queued input cleared".into());
+            }
+        }
+        queue.controls.clear();
+        queue.control_work.clear();
+        let ids: Vec<_> = queue
+            .entries
+            .iter()
+            .filter_map(|entry| entry.input_id)
+            .collect();
+        let notices = queue.messages.discard(&ids, "queued input cleared");
+        queue
+            .entries
+            .retain(|entry| matches!(entry.entry, Entry::TaskFinished(_)));
+        drop(queue);
+        for notice in notices {
+            notice.publish();
+        }
+        self.wake_observers();
+    }
+
+    pub(crate) fn push_task_finished(&self, id: u64) {
+        self.push(Entry::TaskFinished(id));
+    }
+
+    fn push(&self, entry: Entry) -> Option<u64> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.revision += 1;
+        let id = queue.enqueue(entry);
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+        id
+    }
+
+    /// Acquire a bounded slice, merging eligible entries in enqueue order.
+    ///
+    /// Commands block subsequent user intent, not current-work feedback. Stale
+    /// native input is also acquired for disposition, never model delivery. The
+    /// first entry always moves even if it alone exceeds the byte budget.
+    pub(crate) fn drain_tracked(&self) -> (Vec<Envelope>, crate::delivery::Acceptance) {
+        let mut queue = self.inner.queue.lock().unwrap();
+        let mut user_blocked = queue.user_intents_blocked();
+        let generation = queue.generation;
+        let entries = &mut queue.entries;
+        let mut out = Vec::new();
+        let mut bytes: usize = 0;
+        let mut index = 0;
+
+        while out.len() < MAX_DRAIN_ENTRIES {
+            let Some(next) = entries.get(index) else {
+                break;
+            };
+            if matches!(next.entry, Entry::Action(_)) {
+                user_blocked = true;
+                index += 1;
+                continue;
+            }
+            let stale = next.is_stale(generation);
+            if user_blocked && !next.is_feedback() && !stale {
+                index += 1;
+                continue;
+            }
+            let next_bytes = match &next.entry {
+                Entry::User(text) => text.len(),
+                Entry::Plugin { input, .. } if !stale => input.text.as_ref().map_or(0, String::len),
+                Entry::Plugin { .. } | Entry::TaskFinished(_) => 0,
+                Entry::Action(_) => unreachable!(),
+            };
+            if !out.is_empty() && bytes.saturating_add(next_bytes) > MAX_DRAIN_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(next_bytes);
+            out.push(entries.remove(index).unwrap());
+        }
+        // Re-arm only after making progress. An ineligible command/human tail
+        // must not manufacture an endless stream of observer wakeups.
+        let has_tail = !entries.is_empty();
+        drop(queue);
+        if !out.is_empty() {
+            self.notify_changed();
+            if has_tail {
+                self.inner.wake.notify_one();
+            }
+        }
+        let acceptance = crate::delivery::Acceptance {
+            inbox: self.clone(),
+            ids: out.iter().filter_map(|entry| entry.input_id).collect(),
+        };
+        (out, acceptance)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain(&self) -> Vec<Entry> {
+        let (entries, _acceptance) = self.drain_tracked();
+        entries.into_iter().map(|envelope| envelope.entry).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod context_compaction;
+
+    fn settings(effort: Option<&str>) -> Settings {
+        Settings {
+            provider: ProviderId::default_instance("test"),
+            model: "model".into(),
+            effort: effort.map(str::to_owned),
+        }
+    }
+
+    fn configured() -> Inbox {
+        let inbox = Inbox::new();
+        inbox.set_settings(settings(None));
+        inbox.observe_effort_options(
+            &ProviderId::default_instance("test"),
+            "model",
+            EffortOptions {
+                levels: vec!["low".into(), "medium".into(), "high".into()],
+                default: Some("low".into()),
+            },
+        );
+        inbox
+    }
+
+    #[test]
+    fn stop_acceptance_requires_the_same_quiet_submission_revision() {
+        let inbox = Inbox::new();
+        let revision = inbox.quiet_revision().unwrap();
+        inbox.push_user("correction");
+        assert!(inbox.quiet_revision().is_none());
+        inbox.clear_users();
+        assert!(
+            inbox
+                .accept_if_quiet(revision, || -> anyhow::Result<()> {
+                    panic!("a discarded submission still invalidates the check")
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            inbox
+                .accept_if_quiet(inbox.quiet_revision().unwrap(), || Ok(42))
+                .unwrap(),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn input_producers_cannot_overtake_verdict_acceptance() {
+        let inbox = Inbox::new();
+        let producer = inbox.clone();
+        let (start_tx, start_rx) = std::sync::mpsc::channel();
+        let (attempt_tx, attempt_rx) = std::sync::mpsc::channel();
+        let pushed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pushed_by_worker = pushed.clone();
+        let worker = std::thread::spawn(move || {
+            start_rx.recv().unwrap();
+            attempt_tx.send(()).unwrap();
+            producer.push_user("after acceptance");
+            pushed_by_worker.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        inbox
+            .accept_if_quiet(inbox.quiet_revision().unwrap(), || {
+                start_tx.send(()).unwrap();
+                attempt_rx.recv().unwrap();
+                assert!(!pushed.load(std::sync::atomic::Ordering::SeqCst));
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
+        assert_eq!(inbox.pending_users(), ["after acceptance"]);
+    }
+
+    #[test]
+    fn desired_cycles_follow_fifo_without_double_counting_a_running_commit() {
+        let inbox = configured();
+        inbox.push_action(Action::CycleEffort);
+        inbox.push_user("between cycles");
+        inbox.push_action(Action::CycleEffort);
+        let snapshot = inbox.snapshot();
+        assert_eq!(snapshot.settings, Some(settings(None)));
+        assert_eq!(
+            snapshot.desired.unwrap().effort_label.as_deref(),
+            Some("high")
+        );
+        let first = inbox.start_action().unwrap();
+        inbox.set_settings(settings(Some("medium")));
+        assert_eq!(
+            inbox.snapshot().desired.unwrap().effort_label.as_deref(),
+            Some("high")
+        );
+        inbox.finish_action(first.id);
+        inbox.drain();
+        let second = inbox.start_action().unwrap();
+        inbox.set_settings(settings(Some("high")));
+        let desired = inbox.snapshot().desired.unwrap();
+        assert_eq!(desired.effort_label.as_deref(), Some("high"));
+        assert!(desired.effort_pending);
+        inbox.finish_action(second.id);
+        assert!(!inbox.snapshot().desired.unwrap().effort_pending);
+    }
+
+    #[test]
+    fn failing_or_cancelling_an_action_rebases_surviving_intent() {
+        let inbox = configured();
+        inbox.push_action(Action::Effort(Some("high".into())));
+        inbox.push_action(Action::CycleEffort);
+        assert_eq!(
+            inbox.snapshot().desired.unwrap().effort_label.as_deref(),
+            Some("low")
+        );
+        let failed = inbox.start_action().unwrap();
+        // Failure/cancellation publishes no new effective settings.
+        inbox.finish_action(failed.id);
+        assert_eq!(
+            inbox.snapshot().desired.unwrap().effort_label.as_deref(),
+            Some("medium")
+        );
+        let cancelled = inbox.start_action().unwrap();
+        inbox.finish_action(cancelled.id);
+        let snapshot = inbox.snapshot();
+        let desired = snapshot.desired.unwrap();
+        assert_eq!(Some(desired.settings), snapshot.settings);
+        assert_eq!(desired.effort_label.as_deref(), Some("low"));
+        assert!(!desired.effort_pending);
+    }
+
+    #[test]
+    fn model_selection_defaults_and_cycles_use_the_destination_catalog() {
+        let inbox = configured();
+        inbox.push_action(Action::Select {
+            provider: ProviderId::default_instance("other"),
+            model: "next".into(),
+            effort: None,
+        });
+        inbox.push_action(Action::CycleEffort);
+        assert!(inbox.snapshot().desired.unwrap().effort_label.is_none());
+        inbox.observe_effort_options(
+            &ProviderId::default_instance("other"),
+            "next",
+            EffortOptions {
+                levels: vec!["small".into(), "large".into()],
+                default: Some("small".into()),
+            },
+        );
+        let desired = inbox.snapshot().desired.unwrap();
+        assert_eq!(desired.effort_label.as_deref(), Some("large"));
+        assert_eq!(
+            desired.settings.provider,
+            ProviderId::default_instance("other")
+        );
+        assert!(desired.model_pending && desired.effort_pending);
+        assert_eq!(inbox.snapshot().settings, Some(settings(None)));
+    }
+
+    #[test]
+    fn effort_catalogs_are_isolated_between_instances_of_the_same_type() {
+        let inbox = Inbox::new();
+        let first = ProviderId::new("family", "first");
+        let second = ProviderId::new("family", "second");
+        inbox.set_settings(Settings {
+            provider: first.clone(),
+            model: "shared-model".into(),
+            effort: None,
+        });
+        inbox.observe_effort_options(
+            &first,
+            "shared-model",
+            EffortOptions {
+                levels: vec!["low".into(), "high".into()],
+                default: Some("low".into()),
+            },
+        );
+        inbox.observe_effort_options(
+            &second,
+            "shared-model",
+            EffortOptions {
+                levels: vec!["small".into(), "large".into()],
+                default: Some("large".into()),
+            },
+        );
+        assert_eq!(
+            inbox.snapshot().desired.unwrap().effort_label.as_deref(),
+            Some("low"),
+            "the second instance overwrote the first instance's default"
+        );
+        inbox.push_action(Action::Select {
+            provider: second.clone(),
+            model: "shared-model".into(),
+            effort: None,
+        });
+        inbox.push_action(Action::CycleEffort);
+        let desired = inbox.snapshot().desired.unwrap();
+        assert_eq!(desired.settings.provider, second);
+        assert_eq!(desired.settings.effort.as_deref(), Some("small"));
+        inbox.push_action(Action::Select {
+            provider: first.clone(),
+            model: "shared-model".into(),
+            effort: None,
+        });
+        inbox.push_action(Action::CycleEffort);
+        let desired = inbox.snapshot().desired.unwrap();
+        assert_eq!(desired.settings.provider, first);
+        assert_eq!(desired.settings.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn session_install_discards_old_intent_even_before_its_action_finishes() {
+        let inbox = configured();
+        inbox.push_action(Action::Resume("next.jsonl".into()));
+        inbox.push_action(Action::Effort(Some("high".into())));
+        assert!(!inbox.snapshot().desired.unwrap().effort_pending);
+        let resume = inbox.start_action().unwrap();
+        inbox.new_session();
+        let next = Settings {
+            provider: ProviderId::default_instance("other"),
+            model: "next".into(),
+            effort: Some("small".into()),
+        };
+        inbox.set_settings(next.clone());
+        assert_eq!(inbox.snapshot().desired.unwrap().settings, next);
+        inbox.finish_action(resume.id);
+        assert!(!inbox.snapshot().desired.unwrap().effort_pending);
+    }
+
+    #[test]
+    fn a_panel_from_an_old_session_cannot_submit_into_the_new_one() {
+        let inbox = Inbox::new();
+        let generation = inbox.snapshot().generation;
+        inbox.new_session();
+        assert!(
+            inbox
+                .push_action_for(generation, Action::Resume("old.jsonl".into()))
+                .is_none()
+        );
+        assert!(inbox.is_empty());
+        assert!(
+            inbox
+                .push_action_for(
+                    inbox.snapshot().generation,
+                    Action::Select {
+                        provider: ProviderId::default_instance("test"),
+                        model: "next".into(),
+                        effort: None,
+                    }
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn drain_is_fifo_and_keeps_message_boundaries() {
+        let inbox = Inbox::new();
+        inbox.push_user("one");
+        inbox.push_task_finished(7);
+        inbox.push_user("two");
+
+        assert_eq!(
+            inbox.drain(),
+            [
+                Entry::User("one".into()),
+                Entry::TaskFinished(7),
+                Entry::User("two".into()),
+            ]
+        );
+        assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn a_boundary_is_entry_bounded_without_dropping_the_tail() {
+        let inbox = Inbox::new();
+        for i in 0..MAX_DRAIN_ENTRIES + 3 {
+            inbox.push_user(i.to_string());
+        }
+
+        assert_eq!(inbox.drain().len(), MAX_DRAIN_ENTRIES);
+        assert_eq!(inbox.pending_users(), ["32", "33", "34"]);
+    }
+
+    #[test]
+    fn an_oversized_head_cannot_wedge_the_queue() {
+        let inbox = Inbox::new();
+        inbox.push_user("x".repeat(MAX_DRAIN_BYTES + 1));
+        inbox.push_user("after");
+
+        assert_eq!(inbox.drain().len(), 1);
+        assert_eq!(inbox.pending_users(), ["after"]);
+    }
+
+    fn feedback(text: impl Into<String>, origin: MessageOrigin) -> PluginInput {
+        PluginInput {
+            origin: Some(origin),
+            ..PluginInput::new(text, Vec::new())
+        }
+    }
+
+    fn plugin_entry(input: PluginInput) -> Entry {
+        Entry::Plugin {
+            input,
+            generation: 0,
+        }
+    }
+
+    #[test]
+    fn feedback_passes_commands_but_human_intent_keeps_its_order() {
+        let inbox = Inbox::new();
+        let before = feedback("before command", MessageOrigin::Agent);
+        let after = feedback("after command", MessageOrigin::Agent);
+        let runtime = feedback("runtime", MessageOrigin::Runtime);
+        let prepared = PluginInput::new("prepared human input", Vec::new());
+        let compaction = feedback("not current-work feedback", MessageOrigin::Compaction);
+        inbox.push_user("human before");
+        inbox.push_plugin(before.clone());
+        let first = inbox.push_action(Action::CycleEffort);
+        inbox.push_user("[note from child] still human");
+        inbox.push_plugin(prepared.clone());
+        inbox.push_plugin(compaction.clone());
+        inbox.push_plugin(after.clone());
+        inbox.push_task_finished(7);
+        let second = inbox.push_action(Action::CycleEffort);
+        inbox.push_plugin(runtime.clone());
+        inbox.push_user("human last");
+
+        assert!(inbox.start_action().is_none());
+        assert_eq!(
+            inbox.drain(),
+            [
+                Entry::User("human before".into()),
+                plugin_entry(before),
+                plugin_entry(after),
+                Entry::TaskFinished(7),
+                plugin_entry(runtime),
+            ]
+        );
+        assert_eq!(inbox.start_action().unwrap().id, first);
+        assert!(
+            inbox.drain().is_empty(),
+            "a running action is still a barrier"
+        );
+        inbox.finish_action(first);
+        assert!(inbox.start_action().is_none());
+        assert_eq!(
+            inbox.drain(),
+            [
+                Entry::User("[note from child] still human".into()),
+                plugin_entry(prepared),
+                plugin_entry(compaction),
+            ]
+        );
+        assert_eq!(inbox.start_action().unwrap().id, second);
+        inbox.finish_action(second);
+        assert_eq!(inbox.drain(), [Entry::User("human last".into())]);
+    }
+
+    #[test]
+    fn idle_commands_are_not_postponed_by_preceding_feedback() {
+        let inbox = Inbox::new();
+        inbox.push_task_finished(1);
+        let note = feedback("waiting for an answer", MessageOrigin::Agent);
+        inbox.push_plugin(note.clone());
+        let action = inbox.push_action(Action::CycleEffort);
+        inbox.push_user("after selection");
+
+        assert!(inbox.action_is_next());
+        assert_eq!(inbox.start_action().unwrap().id, action);
+        inbox.finish_action(action);
+        assert_eq!(
+            inbox.drain(),
+            [
+                Entry::TaskFinished(1),
+                plugin_entry(note),
+                Entry::User("after selection".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn prepared_human_input_also_precedes_an_idle_command() {
+        let inbox = Inbox::new();
+        let prepared = PluginInput::new("prepared first", Vec::new());
+        inbox.push_plugin(prepared.clone());
+        inbox.push_action(Action::CycleEffort);
+        assert!(!inbox.action_is_next());
+        assert!(inbox.start_action().is_none());
+        assert_eq!(inbox.drain(), [plugin_entry(prepared)]);
+        assert!(inbox.action_is_next());
+        assert!(inbox.start_action().is_some());
+    }
+
+    #[test]
+    fn bounded_feedback_drains_keep_both_class_orders() {
+        let inbox = Inbox::new();
+        let first = inbox.push_action(Action::CycleEffort);
+        inbox.push_user("human one");
+        for index in 0..MAX_DRAIN_ENTRIES + 3 {
+            inbox.push_plugin(feedback(index.to_string(), MessageOrigin::Agent));
+            if index == 10 {
+                inbox.push_action(Action::CycleEffort);
+                inbox.push_user("human two");
+            }
+        }
+        let first_slice = inbox.drain();
+        assert_eq!(first_slice.len(), MAX_DRAIN_ENTRIES);
+        for (index, entry) in first_slice.into_iter().enumerate() {
+            assert_eq!(
+                entry,
+                plugin_entry(feedback(index.to_string(), MessageOrigin::Agent))
+            );
+        }
+        assert_eq!(
+            inbox.drain(),
+            (MAX_DRAIN_ENTRIES..MAX_DRAIN_ENTRIES + 3)
+                .map(|index| plugin_entry(feedback(index.to_string(), MessageOrigin::Agent)))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(inbox.pending_users(), ["human one", "human two"]);
+        assert_eq!(inbox.start_action().unwrap().id, first);
+        inbox.finish_action(first);
+        assert_eq!(inbox.drain(), [Entry::User("human one".into())]);
+        let second = inbox.start_action().unwrap();
+        inbox.finish_action(second.id);
+        assert_eq!(inbox.drain(), [Entry::User("human two".into())]);
+    }
+
+    #[test]
+    fn feedback_text_counts_toward_the_merged_byte_budget() {
+        let inbox = Inbox::new();
+        inbox.push_user("x".repeat(MAX_DRAIN_BYTES - 1));
+        inbox.push_action(Action::CycleEffort);
+        let feedback = feedback("two bytes do not fit", MessageOrigin::Agent);
+        inbox.push_plugin(feedback.clone());
+        inbox.push_task_finished(4);
+        assert_eq!(inbox.drain().len(), 1);
+        assert_eq!(
+            inbox.drain(),
+            [plugin_entry(feedback), Entry::TaskFinished(4)]
+        );
+
+        let oversized = PluginInput::runtime("x".repeat(MAX_DRAIN_BYTES + 1), Vec::new());
+        inbox.push_plugin(oversized.clone());
+        inbox.push_plugin(PluginInput::runtime("after", Vec::new()));
+        assert_eq!(inbox.drain(), [plugin_entry(oversized)]);
+        assert_eq!(
+            inbox.drain(),
+            [plugin_entry(PluginInput::runtime("after", Vec::new()))]
+        );
+    }
+
+    #[test]
+    fn stale_native_input_drains_for_disposition_without_blocking_commands() {
+        let inbox = Inbox::new();
+        let old = feedback("old child note", MessageOrigin::Agent);
+        let human = PluginInput::new("old prepared input", Vec::new());
+        inbox.push_plugin(old.clone());
+        inbox.push_plugin(human.clone());
+        inbox.push_task_finished(4);
+        inbox.new_session();
+        let action = inbox.push_action(Action::CycleEffort);
+        assert!(inbox.pending_users().is_empty());
+        assert_eq!(inbox.pending().len(), 1, "only the new action is pending");
+        assert_eq!(inbox.start_action().unwrap().id, action);
+        inbox.finish_action(action);
+        assert_eq!(
+            inbox.drain(),
+            [
+                plugin_entry(old),
+                plugin_entry(human),
+                Entry::TaskFinished(4)
+            ]
+        );
+        assert!(inbox.is_empty());
+    }
+
+    #[test]
+    fn human_and_feedback_input_drain_in_enqueue_order() {
+        let inbox = Inbox::new();
+        let prepared = PluginInput::new("prepared human input", Vec::new());
+        inbox.push_user("[note from child] still human");
+        inbox.push_plugin(prepared.clone());
+        assert_eq!(
+            inbox.drain(),
+            [
+                Entry::User("[note from child] still human".into()),
+                plugin_entry(prepared),
+            ]
+        );
+
+        for origin in [MessageOrigin::Agent, MessageOrigin::Runtime] {
+            inbox.push_user("queued human");
+            let note = feedback("real feedback", origin);
+            inbox.push_plugin(note.clone());
+            assert_eq!(
+                inbox.drain(),
+                [Entry::User("queued human".into()), plugin_entry(note)]
+            );
+        }
+    }
+
+    #[test]
+    fn only_accepted_outstanding_controls_request_next_step() {
+        let inbox = Inbox::new();
+        inbox.push_action(Action::CycleEffort);
+        inbox.push_control(PluginControl::new(Vec::new(), true, "queued control"));
+        assert!(!inbox.has_control_work());
+        inbox.drain_controls();
+        assert!(!inbox.has_control_work());
+        inbox.control_applied("goal".into(), true);
+        assert!(inbox.has_control_work());
+        inbox.control_applied("goal".into(), false);
+        assert!(!inbox.has_control_work());
+        inbox.control_applied("goal".into(), true);
+        inbox.take_control_work();
+        assert!(!inbox.has_control_work());
+    }
+
+    #[tokio::test]
+    async fn observer_registration_has_no_check_subscribe_or_shared_permit_race() {
+        let inbox = Inbox::new();
+        inbox.push_plugin(feedback("already queued", MessageOrigin::Agent));
+        let mut first = inbox.subscribe_changes();
+        assert!(!inbox.is_empty());
+        assert!(
+            !first.has_changed().unwrap(),
+            "queued state needs no new edge"
+        );
+        inbox.drain();
+        first.borrow_and_update();
+        let mut second = inbox.subscribe_changes();
+        assert!(inbox.is_empty());
+        // Arrive after the authoritative check, before either await registers.
+        let producer = inbox.clone();
+        std::thread::spawn(move || {
+            producer.push_plugin(feedback("racing input", MessageOrigin::Agent));
+        })
+        .join()
+        .unwrap();
+        assert!(first.has_changed().unwrap());
+        assert!(second.has_changed().unwrap());
+        first.changed().await.unwrap();
+        second.changed().await.unwrap();
+        assert!(!inbox.is_empty());
+        inbox.drain();
+        first.changed().await.unwrap();
+        assert!(inbox.is_empty(), "a stale wake is not input");
+    }
+
+    #[test]
+    fn observers_see_controls_clears_session_changes_and_task_eligibility_changes() {
+        let inbox = Inbox::new();
+        let mut changes = inbox.subscribe_changes();
+        inbox.control_applied("goal".into(), true);
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        inbox.control_applied("goal".into(), false);
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        inbox.clear_users();
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        inbox.new_session();
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        inbox.wake_observers();
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn a_blocked_empty_drain_does_not_publish_another_change() {
+        let inbox = Inbox::new();
+        inbox.push_action(Action::CycleEffort);
+        inbox.push_user("behind the command");
+        let changes = inbox.subscribe_changes();
+        assert!(inbox.drain().is_empty());
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn clearing_a_session_queue_preserves_runtime_markers() {
+        let inbox = Inbox::new();
+        inbox.push_user("old conversation");
+        inbox.push_task_finished(4);
+
+        inbox.clear_users();
+
+        assert_eq!(inbox.drain(), [Entry::TaskFinished(4)]);
+    }
+}

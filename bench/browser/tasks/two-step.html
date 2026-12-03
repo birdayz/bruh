@@ -1,0 +1,23 @@
+<!doctype html><meta charset=utf-8><title>two-step</title>
+<script src="/bench.js"></script>
+<style>body{font:16px sans-serif;padding:40px}button{padding:12px 20px;font-size:16px;margin:6px}
+ .step{display:none}.on{display:block}</style>
+<h2>Return a parcel</h2>
+<div id=s1 class="step on">
+  <p>Step 1 of 2 — pick a reason.</p>
+  <button onclick="go('damaged')">Damaged</button>
+  <button onclick="go('wrong size')">Wrong size</button>
+  <button onclick="go('changed mind')">Changed mind</button>
+</div>
+<div id=s2 class="step">
+  <p>Step 2 of 2 — pick a refund method.</p>
+  <button onclick="finish('store credit')">Store credit</button>
+  <button onclick="finish('original payment')">Original payment</button>
+</div>
+<script>
+  var reason = null;
+  function go(r) { reason = r; s1.className='step'; s2.className='step on' }
+  function finish(m) {
+    done(reason === 'wrong size' && m === 'original payment' ? 'ok' : 'wrong:'+reason+'/'+m);
+  }
+</script>
