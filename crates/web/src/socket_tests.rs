@@ -50,6 +50,13 @@ fn the_local_transport_asks_the_daemon_for_no_compression() {
     assert_eq!(config.request_compression(), None);
 }
 
+#[test]
+fn the_local_transport_accepts_snapshots_beyond_the_rpc_default() {
+    let config = super::local_config(super::AUTHORITY.parse().unwrap());
+    assert!(config.default_max_message_size() >= Some(64 * 1024 * 1024));
+    assert!(config.default_element_memory_limit() >= Some(64 * 1024 * 1024));
+}
+
 fn wait_until_socket_closed(path: &Path) {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {

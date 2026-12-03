@@ -372,11 +372,19 @@ where
 /// gRPC over a socket on this machine. Accepting no compression keeps the
 /// daemon from gzipping every update and transcript page for a peer that is
 /// a memory copy away, and this end from inflating them.
+///
+/// The transcript window never splits an entry, so one tool result carrying
+/// many screenshots can make a snapshot far larger than connectrpc's 4 MiB
+/// default; the peer is our own daemon, so the limits only stop runaway sizes.
 fn local_config(authority: http::Uri) -> ClientConfig {
     ClientConfig::new(authority)
         .with_protocol(Protocol::Grpc)
         .with_compression(connectrpc::CompressionRegistry::new())
+        .with_default_max_message_size(LOCAL_MAX_MESSAGE)
+        .with_default_element_memory_limit(LOCAL_MAX_MESSAGE)
 }
+
+const LOCAL_MAX_MESSAGE: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Channel {
