@@ -9,3 +9,4 @@ core.[0-9]*
 /crates/web/ui/node_modules
 /node_modules
 /crates/web/ui/*.tsbuildinfo
+.worktrees/
