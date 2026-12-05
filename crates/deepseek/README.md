@@ -1,0 +1,91 @@
+# DeepSeek provider
+
+The seam it implements is specified in
+[`docs/specs/provider.md`](../../docs/specs/provider.md); this file and the doc
+comments in `src/` specify what is particular to this provider.
+
+## Access
+
+A pay-per-token API key from <https://platform.deepseek.com/api_keys>, sent as a
+bearer token to `https://api.deepseek.com` (OpenAI Chat Completions format).
+The account needs a positive balance; `402` reports that plainly and is not
+retried.
+
+## Instance settings
+
+`Settings` has optional `base_url`, `api_key` and `model` string fields;
+unknown fields are rejected, explicit values must not be blank, and `base_url`
+must be an absolute HTTP(S) URL. Omitted fields fall back to `DEEPSEEK_BASE_URL`
+(otherwise `https://api.deepseek.com`), `DEEPSEEK_API_KEY` (otherwise none) and
+`DEEPSEEK_MODEL` (otherwise `deepseek-v4-pro`). Construction is local; `ready()`
+reports a missing key.
+
+```yaml
+providers:
+  deepseek:
+    default:
+      api_key: sk-...
+```
+
+## Models
+
+`GET /models` (fetched once, cached) gives each model's `name` (display
+label), `context_window`, `input_modalities` (`image` means it takes images)
+and `effort.supported_levels`/`default_level`. Observed 2026-12-05:
+`deepseek-flash` takes text and images, `deepseek-v4-pro` text only, both
+1,048,576 tokens and `low`/`high`/`max` with `high` the default. When the
+catalog is unreachable or omits a field: 1,048,576 tokens, those three efforts,
+and images only for ids containing `flash`.
+
+## Thinking
+
+Thinking mode is DeepSeek's default and is always requested explicitly as
+`"thinking": {"type": "enabled"}`, with the selected effort as
+`reasoning_effort`. Offered efforts are the catalog's, plus `none`, which is
+ours: it sends `"thinking": {"type": "disabled"}` and no effort.
+
+When a request carries tools in thinking mode, DeepSeek answers `400` unless
+every earlier assistant turn carries `reasoning_content`. So streamed
+`reasoning_content` is kept as an `Item::Reasoning` whose opaque payload is
+bound to this provider and the exact model, and is replayed on its assistant
+turn only to that model. Assistant turns without one (another provider's or
+model's history, a non-thinking turn) get `"reasoning_content": ""`; another
+model's reasoning is never sent.
+
+## Images
+
+A `tool` message is text-only. For a vision model, tool-result images follow
+the run of tool messages as one `user` turn
+(`bruh_chat_completions::ToolResultImages`). For a model without vision the
+images are not sent; the tool message says how many were omitted.
+
+## Structured output
+
+DeepSeek has `json_object` mode but no JSON Schema, so `supports_json_schema`
+is false.
+
+## Usage, retries, and wire limits
+
+Usage comes from top-level `usage` (or `choices[0].usage`): `prompt_tokens`
+(the whole prompt), `completion_tokens`, `prompt_cache_hit_tokens` (falling
+back to `prompt_tokens_details.cached_tokens`) and
+`completion_tokens_details.reasoning_tokens`.
+
+Connect timeout 30 s, catalog timeout 30 s, per-chunk SSE idle timeout 600 s;
+`: keep-alive` comments sent while a request is queued are not events. The
+stream must end with `[DONE]` and a `finish_reason` of `stop` or `tool_calls`;
+anything else fails, keeping measured usage on a `ResponseFailure`.
+
+Connect/timeout/request errors, idle or truncated streams, `408`, `429` and
+`5xx` are retryable. DeepSeek's `429` is a concurrency limit that clears when
+in-flight requests finish, so it is retried even without `Retry-After`; a
+`Retry-After` of at most 300 s sets the retry deadline. `401`, `402`, `400`
+and `422` are terminal. Error bodies are capped at 64 KiB, 600 characters
+kept, the key redacted.
+
+Wire function names use `bruh_core::provider::wire_tool_name`; call ids outside
+`[A-Za-z0-9_-]{1,64}` hash deterministically to `call_<hash>`.
+
+## Request limits
+
+Not measured, so none are declared: only the token window triggers compaction.

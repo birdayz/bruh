@@ -1,0 +1,505 @@
+//! Translation between neutral items and DeepSeek's Chat Completions dialect.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages};
+use bruh_core::event::{Event, EventTx};
+use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
+pub(crate) use bruh_core::provider::wire_tool_name;
+use bruh_core::provider::{
+    Request, ResponseFailure, tool_names, valid_wire_identifier as valid_identifier,
+};
+use serde_json::{Value, json};
+
+pub const PROVIDER: &str = "deepseek";
+
+/// The effort that turns thinking mode off instead of choosing its depth.
+pub const NO_THINKING: &str = "none";
+
+/// What the request builder needs to know about the target model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// Whether the model accepts `image_url` parts.
+    pub vision: bool,
+}
+
+pub fn request_body(req: &Request<'_>, shape: Shape) -> Value {
+    let thinking = req.effort != Some(NO_THINKING);
+    let tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": wire_tool_name(&tool.name),
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+            })
+        })
+        .collect();
+    let mut body = json!({
+        "model": req.model,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "messages": messages(req.system, req.items, req.model, thinking, shape),
+        "thinking": { "type": if thinking { "enabled" } else { "disabled" } },
+    });
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools);
+        if req.output.tool_choice == bruh_core::provider::ToolChoice::None {
+            body["tool_choice"] = json!("none");
+        }
+    }
+    if thinking && let Some(effort) = req.effort {
+        body["reasoning_effort"] = json!(effort);
+    }
+    body
+}
+
+fn messages(system: &str, items: &[Item], model: &str, thinking: bool, shape: Shape) -> Vec<Value> {
+    let mut out = Vec::new();
+    if !system.trim().is_empty() {
+        out.push(json!({ "role": "system", "content": system }));
+    }
+    let mut pending_images = ToolResultImages::new();
+
+    for item in items {
+        if !matches!(item, Item::ToolResult { .. }) {
+            pending_images.flush_into(&mut out);
+        }
+        match item {
+            Item::Message {
+                role: Role::User,
+                text,
+                ..
+            } => out.push(json!({ "role": "user", "content": text })),
+            Item::Message {
+                role: Role::Assistant,
+                text,
+                ..
+            } => {
+                if let Some(message) = out.last_mut().filter(|m| m["role"] == "assistant") {
+                    match message.get("content").and_then(Value::as_str) {
+                        Some(existing) if !existing.is_empty() && !text.is_empty() => {
+                            message["content"] = json!(format!("{existing}\n\n{text}"));
+                        }
+                        Some(existing) if !existing.is_empty() => {}
+                        _ => message["content"] = json!(text),
+                    }
+                } else {
+                    out.push(json!({ "role": "assistant", "content": text }));
+                }
+            }
+            Item::Reasoning { .. } => {
+                // Only DeepSeek's own reasoning, and only to the model that
+                // produced it; another model's scratchpad is not ours to replay.
+                let Some(reasoning) = item
+                    .own_opaque(PROVIDER, model)
+                    .and_then(|opaque| opaque.get("reasoning_content"))
+                else {
+                    continue;
+                };
+                if let Some(message) = out
+                    .last_mut()
+                    .filter(|m| m["role"] == "assistant" && m.get("reasoning_content").is_none())
+                {
+                    message["reasoning_content"] = reasoning.clone();
+                } else {
+                    out.push(json!({ "role": "assistant", "reasoning_content": reasoning }));
+                }
+            }
+            Item::ToolCall { id, name, args, .. } => {
+                let call = json!({
+                    "id": wire_id(id),
+                    "type": "function",
+                    "function": { "name": wire_tool_name(name), "arguments": args },
+                });
+                if let Some(message) = out.last_mut().filter(|m| m["role"] == "assistant") {
+                    if message.get("tool_calls").is_none() {
+                        message["tool_calls"] = json!([]);
+                    }
+                    message["tool_calls"].as_array_mut().unwrap().push(call);
+                } else {
+                    out.push(json!({ "role": "assistant", "tool_calls": [call] }));
+                }
+            }
+            Item::ToolResult {
+                id, output, images, ..
+            } => {
+                let content = if shape.vision || images.is_empty() {
+                    output.clone()
+                } else {
+                    format!(
+                        "{output}\n\n[{} image(s) omitted: {model} does not accept images]",
+                        images.len()
+                    )
+                };
+                out.push(json!({
+                    "role": "tool",
+                    "tool_call_id": wire_id(id),
+                    "content": content,
+                }));
+                if shape.vision {
+                    pending_images.push(id, images);
+                }
+            }
+        }
+    }
+    pending_images.flush_into(&mut out);
+
+    // In thinking mode a request carrying tools must give every assistant turn
+    // its `reasoning_content`, or the API answers 400. Turns minted elsewhere
+    // (another provider, model, or a non-thinking request) have none to give.
+    if thinking {
+        for message in out.iter_mut().filter(|m| m["role"] == "assistant") {
+            if message.get("reasoning_content").is_none() {
+                message["reasoning_content"] = json!("");
+            }
+            if message.get("content").is_none() {
+                message["content"] = json!("");
+            }
+        }
+    }
+    out
+}
+
+fn wire_id(id: &str) -> String {
+    if valid_identifier(id) {
+        id.to_string()
+    } else {
+        format!("call_{}", short_hash(id))
+    }
+}
+
+pub struct Accumulator {
+    model: String,
+    tool_names: BTreeMap<String, String>,
+    text: String,
+    reasoning: String,
+    tools: ToolCallAccumulator,
+    pub usage: Usage,
+    measured_usage: bool,
+    finish_reason: Option<String>,
+    started: Instant,
+    pub ttft: Option<Duration>,
+}
+
+impl Accumulator {
+    pub fn new(model: &str, started: Instant) -> Self {
+        Self {
+            model: model.into(),
+            tool_names: BTreeMap::new(),
+            text: String::new(),
+            reasoning: String::new(),
+            tools: ToolCallAccumulator::new(),
+            usage: Usage::default(),
+            measured_usage: false,
+            finish_reason: None,
+            started,
+            ttft: None,
+        }
+    }
+
+    pub(crate) fn with_request_tools(mut self, req: &Request<'_>) -> Self {
+        self.tool_names = tool_names(req);
+        self
+    }
+
+    pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
+        if let Some(usage) = usage(value) {
+            self.measured_usage = true;
+            self.usage.input = usage["prompt_tokens"].as_u64().unwrap_or(0);
+            self.usage.output = usage["completion_tokens"].as_u64().unwrap_or(0);
+            self.usage.cached_input = usage["prompt_cache_hit_tokens"]
+                .as_u64()
+                .or_else(|| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
+                .unwrap_or(0);
+            self.usage.reasoning = usage["completion_tokens_details"]["reasoning_tokens"]
+                .as_u64()
+                .unwrap_or(0);
+        }
+        if let Some(error) = value.get("error") {
+            let message = format!("deepseek: provider error: {error}");
+            if self.measured_usage {
+                return Err(ResponseFailure::new(message, self.usage, self.ttft).into());
+            }
+            bail!("{message}");
+        }
+        let Some(choice) = value["choices"].as_array().and_then(|c| c.first()) else {
+            return Ok(());
+        };
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            self.finish_reason = Some(reason.into());
+        }
+        let Some(delta) = choice.get("delta") else {
+            return Ok(());
+        };
+        if let Some(text) = delta["reasoning_content"].as_str().filter(|s| !s.is_empty()) {
+            self.first_delta();
+            self.reasoning.push_str(text);
+            let _ = tx.send(Event::ReasoningDelta(text.into()));
+        }
+        if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
+            self.first_delta();
+            self.text.push_str(text);
+            let _ = tx.send(Event::TextDelta(text.into()));
+        }
+        if let Some(calls) = delta["tool_calls"].as_array()
+            && self.tools.push_deltas(calls, PROVIDER)?
+        {
+            self.first_delta();
+        }
+        Ok(())
+    }
+
+    fn first_delta(&mut self) {
+        if self.ttft.is_none() {
+            self.ttft = Some(self.started.elapsed());
+        }
+    }
+
+    pub fn finish(self) -> Result<Vec<Item>> {
+        let fail = |message: String| -> anyhow::Error {
+            if self.measured_usage {
+                ResponseFailure::new(message, self.usage, self.ttft).into()
+            } else {
+                anyhow::anyhow!(message)
+            }
+        };
+        match self.finish_reason.as_deref() {
+            Some("stop" | "tool_calls") => {}
+            Some(reason) => {
+                return Err(fail(format!("deepseek: response did not complete: {reason}")));
+            }
+            None => return Err(fail("deepseek: stream ended without a finish reason".into())),
+        }
+        if self.text.trim().is_empty() && self.tools.is_empty() {
+            let message = if self.reasoning.is_empty() {
+                "deepseek: response completed without usable output"
+            } else {
+                "deepseek: response contained reasoning but no answer or tool call"
+            }
+            .to_string();
+            if self.finish_reason.as_deref() == Some("stop") && self.measured_usage {
+                return Err(ResponseFailure::silent(message, self.usage, self.ttft).into());
+            }
+            return Err(fail(message));
+        }
+        for call in self.tools.calls() {
+            if call.name.is_empty() {
+                return Err(fail(
+                    "deepseek: malformed function_call: expected nonempty name".into(),
+                ));
+            }
+        }
+        let mut items = Vec::new();
+        if !self.reasoning.is_empty() {
+            items.push(Item::Reasoning {
+                text: self.reasoning.clone(),
+                opaque: Some(Opaque::new(
+                    PROVIDER,
+                    &self.model,
+                    json!({ "reasoning_content": self.reasoning }),
+                )),
+            });
+        }
+        if !self.text.is_empty() {
+            items.push(Item::assistant(self.text));
+        }
+        items.extend(self.tools.into_calls().into_iter().map(|call| {
+            let name = self
+                .tool_names
+                .get(&call.name)
+                .cloned()
+                .unwrap_or(call.name);
+            Item::ToolCall {
+                id: if call.id.is_empty() {
+                    format!("call_{}", uuid::Uuid::new_v4().simple())
+                } else {
+                    call.id
+                },
+                name,
+                args: call.args,
+                opaque: None,
+            }
+        }));
+        Ok(items)
+    }
+}
+
+fn usage(value: &Value) -> Option<&Value> {
+    value
+        .get("usage")
+        .filter(|v| v.is_object())
+        .or_else(|| value.pointer("/choices/0/usage").filter(|v| v.is_object()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bruh_core::provider::ToolSpec;
+
+    const TEXT: Shape = Shape { vision: false };
+
+    fn result(id: &str, output: &str, images: Vec<bruh_core::item::Image>) -> Item {
+        Item::ToolResult {
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            id: id.into(),
+            output: output.into(),
+            is_error: false,
+            presentation: None,
+            synthetic: None,
+            elapsed: None,
+            images,
+        }
+    }
+
+    fn request<'a>(items: &'a [Item], tools: &'a [ToolSpec], effort: Option<&'a str>) -> Request<'a> {
+        Request {
+            conversation_id: None,
+            output: Default::default(),
+            model: "deepseek-v4-pro",
+            effort,
+            system: "be terse",
+            items,
+            tools,
+        }
+    }
+
+    fn tools() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "bash".into(),
+            description: "run".into(),
+            parameters: json!({"type":"object"}),
+        }]
+    }
+
+    #[test]
+    fn thinking_is_explicit_and_effort_rides_alongside() {
+        let tools = tools();
+        let body = request_body(&request(&[Item::user("hi")], &tools, Some("max")), TEXT);
+        assert_eq!(body["thinking"], json!({"type":"enabled"}));
+        assert_eq!(body["reasoning_effort"], "max");
+        assert_eq!(body["tools"][0]["function"]["name"], "bash");
+
+        let body = request_body(&request(&[Item::user("hi")], &tools, Some(NO_THINKING)), TEXT);
+        assert_eq!(body["thinking"], json!({"type":"disabled"}));
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    /// With tools in thinking mode, DeepSeek refuses any assistant turn that
+    /// lacks `reasoning_content`, so the model's own is replayed verbatim.
+    #[test]
+    fn own_reasoning_replays_on_its_assistant_turn() {
+        let own = Item::Reasoning {
+            text: "thought".into(),
+            opaque: Some(Opaque::new(
+                PROVIDER,
+                "deepseek-v4-pro",
+                json!({"reasoning_content":"thought"}),
+            )),
+        };
+        let foreign = Item::Reasoning {
+            text: "secret".into(),
+            opaque: Some(Opaque::new(
+                PROVIDER,
+                "deepseek-flash",
+                json!({"reasoning_content":"secret"}),
+            )),
+        };
+        let items = [
+            Item::user("look"),
+            own,
+            Item::ToolCall {
+                id: "call_1".into(),
+                name: "bash".into(),
+                args: "{}".into(),
+                opaque: None,
+            },
+            result("call_1", "/tmp", Vec::new()),
+            foreign,
+            Item::assistant("done"),
+        ];
+        let tools = tools();
+        let body = request_body(&request(&items, &tools, None), TEXT);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages[2]["role"], "assistant");
+        assert_eq!(messages[2]["reasoning_content"], "thought");
+        assert_eq!(messages[2]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(messages[3]["role"], "tool");
+        assert_eq!(messages[4]["content"], "done");
+        assert_eq!(messages[4]["reasoning_content"], "");
+        assert!(!body.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn images_go_to_vision_models_and_are_named_for_the_rest() {
+        let image = bruh_core::item::Image {
+            media_type: "image/png".into(),
+            data: "QUJD".into(),
+        };
+        let items = [
+            Item::ToolCall {
+                id: "call_1".into(),
+                name: "browser".into(),
+                args: "{}".into(),
+                opaque: None,
+            },
+            result("call_1", "shot", vec![image]),
+        ];
+        let text = messages("", &items, "deepseek-v4-pro", true, TEXT);
+        assert_eq!(text.len(), 2);
+        assert!(text[1]["content"].as_str().unwrap().contains("1 image(s) omitted"));
+
+        let vision = messages("", &items, "deepseek-flash", true, Shape { vision: true });
+        assert_eq!(vision[1]["content"], "shot");
+        assert_eq!(vision[2]["role"], "user");
+        assert_eq!(vision[2]["content"][1]["type"], "image_url");
+    }
+
+    #[test]
+    fn stream_keeps_reasoning_text_tools_and_cache_usage() {
+        let (tx, _) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("deepseek-v4-pro", Instant::now());
+        for event in [
+            json!({"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":"think"}}]}),
+            json!({"choices":[{"delta":{"content":"ok"}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_00_x","type":"function","function":{"name":"bash","arguments":"{}"}}]}}]}),
+            json!({"choices":[{"delta":{"content":""},"finish_reason":"tool_calls"}],
+                   "usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_cache_hit_tokens":64,
+                            "prompt_cache_miss_tokens":36,"completion_tokens_details":{"reasoning_tokens":7}}}),
+        ] {
+            acc.event(&event, &tx).unwrap();
+        }
+        assert_eq!(acc.usage.input, 100);
+        assert_eq!(acc.usage.cached_input, 64);
+        assert_eq!(acc.usage.reasoning, 7);
+        let items = acc.finish().unwrap();
+        assert!(matches!(
+            &items[0],
+            Item::Reasoning { text, opaque: Some(o) } if text == "think"
+                && o.is_mine(PROVIDER, "deepseek-v4-pro")
+        ));
+        assert!(matches!(&items[1], Item::Message { text, .. } if text == "ok"));
+        assert!(matches!(&items[2], Item::ToolCall { id, name, .. } if id == "call_00_x" && name == "bash"));
+    }
+
+    #[test]
+    fn length_and_silence_fail() {
+        let (tx, _) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("m", Instant::now());
+        acc.event(&json!({"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}), &tx)
+            .unwrap();
+        assert!(acc.finish().is_err());
+
+        let mut acc = Accumulator::new("m", Instant::now());
+        acc.event(&json!({"choices":[{"delta":{"reasoning_content":"x"},"finish_reason":"stop"}]}), &tx)
+            .unwrap();
+        assert!(acc.finish().is_err());
+    }
+}

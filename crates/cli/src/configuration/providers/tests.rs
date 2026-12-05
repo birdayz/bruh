@@ -30,7 +30,7 @@ fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
             .is_err()
     );
     let providers = extensions.instances(&Config::default()).unwrap();
-    assert_eq!(providers.names().len(), 6);
+    assert_eq!(providers.names().len(), 7);
     assert!(
         providers
             .get(&ProviderId::default_instance("offline"))

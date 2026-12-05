@@ -521,6 +521,7 @@ dependencies = [
  "bruh-computers",
  "bruh-config",
  "bruh-core",
+ "bruh-deepseek",
  "bruh-desktop",
  "bruh-goal",
  "bruh-google-ai",
@@ -732,6 +733,23 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "bruh-deepseek"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bruh-chat-completions",
+ "bruh-core",
+ "bytes",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
  "tokio",
  "uuid",
 ]

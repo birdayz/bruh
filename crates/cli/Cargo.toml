@@ -28,6 +28,7 @@ bruh-config.workspace = true
 bruh-mcp.workspace = true
 bruh-anthropic.workspace = true
 bruh-kimi-code.workspace = true
+bruh-deepseek.workspace = true
 bruh-google-ai.workspace = true
 bruh-openai-compat.workspace = true
 bruh-browser.workspace = true

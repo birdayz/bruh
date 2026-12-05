@@ -21,6 +21,12 @@ pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
         .with_default_instance(),
     )?;
     extensions.register_provider(
+        ProviderKind::new("deepseek", |_, settings| {
+            bruh_deepseek::DeepSeek::from_settings(settings)
+        })
+        .with_default_instance(),
+    )?;
+    extensions.register_provider(
         ProviderKind::new(bruh_google_ai::PLAN_PROVIDER, |_, settings| {
             bruh_google_ai::GoogleAi::plan_from_settings(settings)
         })

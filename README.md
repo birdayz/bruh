@@ -148,6 +148,7 @@ Providers are configured per instance, as `type/name`:
 | `google-ai-ultra` | Gemini on a Google AI Ultra plan | Sign in with Google (`bruh providers google-ai-ultra/default login`). Not usable yet: sign-in works, but Google has not yet enabled bruh's client for plan requests |
 | `openai-compat` | Any OpenAI-compatible server, including Ollama and vLLM | Optional API key |
 | `kimi-code` | Kimi, for coding work as Kimi Code membership intends | Kimi Code Console key |
+| `deepseek` | DeepSeek V4 Pro and Flash, with thinking mode | `DEEPSEEK_API_KEY` (pay-per-token) |
 
 Configuration lives in `~/.bruh/config.yaml`; see [docs/specs/config.md](docs/specs/config.md).
 
@@ -203,7 +204,7 @@ crates/web       the web server and the embedded UI
 crates/script    the script tool: Oxc and QuickJS
 crates/browser   Firefox over WebDriver BiDi, live view
 crates/secrets   vault providers, handles, approval
-crates/anthropic, google-ai, openai-compat, kimi-code
+crates/anthropic, google-ai, openai-compat, kimi-code, deepseek
                  one crate per model provider
 docs/specs       behaviour specifications
 docs/rfcs        design records

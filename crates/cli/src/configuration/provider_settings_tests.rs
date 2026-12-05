@@ -23,7 +23,7 @@ fn config(providers: serde_json::Value) -> Config {
 #[test]
 fn omitted_types_have_explicit_default_instance_identities() {
     let registry = registry(&Config::default()).unwrap();
-    assert_eq!(registry.names().len(), 5);
+    assert_eq!(registry.names().len(), 6);
     for id in registry.names() {
         assert_eq!(id.name, "default");
         let provider = registry.get(id).unwrap();
@@ -148,16 +148,18 @@ fn all_provider_factories_decode_their_own_settings() {
     let config = config(serde_json::json!({
         "anthropic": {"work": {"api_key": "fixture", "model": "claude-test"}},
         "kimi-code": {"work": {"base_url": "https://example.invalid/v1", "api_key": "fixture", "model": "kimi-test"}},
+        "deepseek": {"work": {"base_url": "https://example.invalid", "api_key": "fixture", "model": "deepseek-test"}},
         "openai-compat": {"work": {"base_url": "https://example.invalid/v1", "api_key": "fixture", "model": "local-test"}},
         "google-ai-ultra": {"work": {"auth_path": "/accounts/work/google-ai-ultra.json", "model": "gemini-4-carbon"}},
         "gemini": {"work": {"api_key": "fixture"}}
     }));
     let registry = registry(&config).unwrap();
-    assert_eq!(registry.names().len(), 5);
+    assert_eq!(registry.names().len(), 6);
     assert!(registry.names().iter().all(|id| id.name == "work"));
     for (kind, model) in [
         ("anthropic", "claude-test"),
         ("kimi-code", "kimi-test"),
+        ("deepseek", "deepseek-test"),
         ("openai-compat", "local-test"),
     ] {
         assert_eq!(
@@ -171,6 +173,7 @@ fn all_provider_factories_decode_their_own_settings() {
     for kind in [
         "anthropic",
         "kimi-code",
+        "deepseek",
         "openai-compat",
         "google-ai-ultra",
         "gemini",
