@@ -7,6 +7,7 @@ mod forks;
 mod host;
 pub mod proto_conv;
 mod provider_identity;
+mod provider_login;
 pub mod quota;
 mod rpc;
 mod runtime;
@@ -31,7 +32,7 @@ use axum::{
     routing::{get, post},
 };
 use bruh_core::{
-    provider::{Provider, ProviderId},
+    provider::{Provider, ProviderId, ProviderLogin},
     session_store::SessionStore,
 };
 use serde::{Deserialize, Serialize};
@@ -154,6 +155,10 @@ pub trait Factory: Send + Sync {
     }
     fn provider(&self, id: Option<&ProviderId>) -> Result<Arc<dyn Provider>>;
     fn providers(&self) -> Vec<ProviderChoice>;
+    /// Login for configured provider instances; the frontend owns each attempt.
+    fn provider_login(&self) -> Option<Arc<dyn ProviderLogin>> {
+        None
+    }
     /// The host's MCP servers, which every conversation shares, for the home
     /// page; `None` where the host runs none.
     fn mcp(&self) -> Option<Arc<dyn McpServers>> {
@@ -228,6 +233,7 @@ pub struct Server {
     list_watchers: Arc<Semaphore>,
     /// Open `WatchHost` streams, bounded.
     host_watchers: Arc<Semaphore>,
+    provider_logins: provider_login::Attempts,
     catalog: catalog::Catalog,
     hub: conversation::Hub,
     forks: forks::Forks,
@@ -266,6 +272,7 @@ impl Server {
             watchers: Arc::new(Semaphore::new(32)),
             list_watchers: Arc::new(Semaphore::new(32)),
             host_watchers: Arc::new(Semaphore::new(32)),
+            provider_logins: provider_login::Attempts::default(),
             catalog: catalog::Catalog::default(),
             hub: conversation::Hub::default(),
             forks: forks::Forks::default(),

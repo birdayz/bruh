@@ -177,6 +177,8 @@ async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
             provider: provider.clone(),
             providers,
             provider_config: hub.handle().current().value.clone(),
+            session_plugins: Default::default(),
+            provider_login: None,
             config: hub.handle(),
             vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
             vault_settings: Arc::new(std::sync::Mutex::new(

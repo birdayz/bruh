@@ -12,6 +12,7 @@ import {
 import { client } from "@/lib/rpc";
 import { useProviderQuota } from "@/lib/provider-quota";
 import { providerKey, providerLabel, type ProviderId } from "@/lib/provider";
+import { ProviderSignIn } from "./provider-sign-in";
 import "./home-status.css";
 
 /**
@@ -32,18 +33,22 @@ function Providers() {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [providerRevision, setProviderRevision] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
     client
       .listProviders({}, { signal: abort.signal })
       .then((response) => {
-        if (!abort.signal.aborted) setProviders(response?.providers ?? []);
+        if (!abort.signal.aborted) {
+          setProviders(response?.providers ?? []);
+          setFailed(false);
+        }
       })
       .catch(() => {
         if (!abort.signal.aborted) setFailed(true);
       });
     return () => abort.abort();
-  }, []);
+  }, [providerRevision]);
   const ready = providers?.filter((p) => p.available).length ?? 0;
   return (
     <section className="status-panel" aria-label="Providers">
@@ -71,7 +76,8 @@ function Providers() {
         <ul className="status-list">
           {providers.map((p) => {
             const id: ProviderId = { type: p.id?.type ?? "", name: p.id?.name ?? "" };
-            return <ProviderRow key={providerKey(id)} id={id} provider={p} refresh={refresh} />;
+            return <ProviderRow key={providerKey(id)} id={id} provider={p} refresh={refresh}
+              onSignIn={() => setProviderRevision((n) => n + 1)} />;
           })}
         </ul>
       )}
@@ -79,7 +85,9 @@ function Providers() {
   );
 }
 
-function ProviderRow({ id, provider, refresh }: { id: ProviderId; provider: Provider; refresh: number }) {
+function ProviderRow({ id, provider, refresh, onSignIn }: {
+  id: ProviderId; provider: Provider; refresh: number; onSignIn: () => void;
+}) {
   const view = useProviderQuota(id, provider.available, refresh);
   const report = view.report;
   const meters = report?.snapshot?.meters.filter((m) => !m.disabled) ?? [];
@@ -108,6 +116,9 @@ function ProviderRow({ id, provider, refresh }: { id: ProviderId; provider: Prov
         </span>
       </div>
       {usage}
+      {!provider.available && provider.interactiveLogin && (
+        <ProviderSignIn id={id} notice={provider.loginNotice} onComplete={onSignIn} />
+      )}
     </li>
   );
 }

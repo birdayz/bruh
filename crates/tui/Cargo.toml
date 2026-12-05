@@ -21,7 +21,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Access our buffered writer to commit or discard complete inline updates.
 ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-backend-writer"] }
 # Level-triggered Unix polling keeps simultaneous resize/key wakes readable.
-crossterm = { version = "0.29", features = ["use-dev-tty"] }
+crossterm = { version = "0.29", features = ["use-dev-tty", "osc52"] }
 # Already in the tree via ratatui. Named directly because the prompt caret has
 # to be placed in terminal columns, and a char count is not one.
 unicode-width = "0.2"

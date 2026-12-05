@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use async_trait::async_trait;
 use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
 
+use crate::configuration::plugins::session::SessionPlugins;
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
 
 /// Owned outside-core resources (e.g. MCP subprocesses), closed after a session.
@@ -19,7 +20,10 @@ pub(crate) struct SessionAgent {
     pub resources: Option<Box<dyn Resources>>,
 }
 
-pub async fn run(mut opts: Opts, extensions: &crate::Extensions) -> Result<()> {
+pub async fn run(
+    mut opts: Opts,
+    process: &Arc<crate::configuration::plugins::ProcessPlugins>,
+) -> Result<()> {
     let daemon = matches!(opts.command, Some(crate::Command::Daemon));
     let listen = opts
         .listen
@@ -53,7 +57,8 @@ pub async fn run(mut opts: Opts, extensions: &crate::Extensions) -> Result<()> {
             }
         }
     }
-    let providers = crate::providers(extensions, &config)?;
+    let providers = crate::providers(process, &config)?;
+    let provider_login = process.providers.interactive_logins(&config, &providers)?;
     let provider = providers
         .get(&opts.provider)
         .cloned()
@@ -103,10 +108,18 @@ pub async fn run(mut opts: Opts, extensions: &crate::Extensions) -> Result<()> {
             return Err(error);
         }
     };
+    let provider_config = Arc::new(config);
+    let session_plugins = SessionPlugins::new(
+        process.clone(),
+        provider_config.clone(),
+        opts.only.as_deref(),
+    );
     let factory = Arc::new(CliFactory {
         provider,
         providers,
-        provider_config: Arc::new(config),
+        provider_login,
+        provider_config,
+        session_plugins,
         config: hub.handle(),
         vault_hub,
         vault_settings: Arc::new(std::sync::Mutex::new(vault_settings)),
@@ -310,8 +323,10 @@ static SPEECH: std::sync::OnceLock<Arc<bruh_speech::Engine>> = std::sync::OnceLo
 pub(crate) struct CliFactory {
     provider: Arc<dyn Provider>,
     providers: bruh_core::provider::Providers,
+    provider_login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>,
     // Provider clients are restart-only, even for sessions created after reload.
     provider_config: Arc<bruh_config::Config>,
+    session_plugins: SessionPlugins,
     config: bruh_config::ConfigHandle<bruh_config::Config>,
     vault_hub: Arc<bruh_secrets::VaultHub>,
     vault_settings: Arc<std::sync::Mutex<bruh_config::SecretsSettings>>,
@@ -378,6 +393,7 @@ impl CliFactory {
             provider,
             providers,
             provider_config,
+            SessionPlugins::default(),
             config,
             opts,
             vault_hub,
@@ -385,10 +401,12 @@ impl CliFactory {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_forks_with_vault_hub(
         provider: Arc<dyn Provider>,
         providers: bruh_core::provider::Providers,
         provider_config: Arc<bruh_config::Config>,
+        session_plugins: SessionPlugins,
         config: bruh_config::ConfigHandle<bruh_config::Config>,
         opts: Opts,
         vault_hub: Arc<bruh_secrets::VaultHub>,
@@ -397,7 +415,9 @@ impl CliFactory {
         Self {
             provider,
             providers,
+            provider_login: None,
             provider_config,
+            session_plugins,
             config,
             vault_hub,
             vault_settings,
@@ -405,6 +425,11 @@ impl CliFactory {
             host_mcp: None,
             desktop: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_provider_login(mut self, login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>) -> Self {
+        self.provider_login = login;
+        self
     }
 
     pub(crate) async fn terminal_fork(
@@ -573,9 +598,11 @@ impl CliFactory {
         fork: bool,
         watchable: bool,
     ) -> Result<TerminalSession> {
-        // Check the selected instance before metadata, tools, or other resources.
-        // A restored session need not authenticate the unused startup account.
-        self.provider.ready()?;
+        // A frontend can open an unauthenticated account solely to sign in.
+        // Other unready providers still fail before constructing resources.
+        if !self.provider_login.as_ref().is_some_and(|login| login.supports(&self.provider.id())) {
+            self.provider.ready()?;
+        }
         let terminal = terminal_notice.is_some();
         let notice: Notice = terminal_notice.unwrap_or_else(|| {
             Arc::new(|message| {
@@ -714,6 +741,7 @@ impl CliFactory {
         let session_agents = crate::agents::agents(
             crate::agents::Factory {
                 providers: self.providers.clone(),
+                session_plugins: self.session_plugins.clone(),
                 system: system.clone(),
                 retry: components.retry.clone(),
                 compactor: components.compactor.clone(),
@@ -748,7 +776,6 @@ impl CliFactory {
         session_agents.register_tools(&toolbox, bruh_agents::ROOT)?;
         let mut agent = Agent::new(self.provider.clone(), toolbox, ToolCtx { cwd: cwd.clone() })
             .with_automatic_names(crate::automatic_names::enabled())
-            .with_plugin("goal", bruh_goal::install)?
             .with_managed_retry(components.retry.clone())?
             .with_system(system)
             .with_context_files(&context)
@@ -776,9 +803,18 @@ impl CliFactory {
             for diagnostic in &catalog.diagnostics {
                 notice(format!("skills: {diagnostic}"));
             }
-            let _ = skills_catalog.set(catalog.clone());
-            agent = agent.with_plugin("skills", |host| bruh_skills::install(host, catalog))?;
+            let _ = skills_catalog.set(catalog);
         }
+        agent = self.session_plugins.install(
+            agent,
+            &self.providers,
+            true,
+            true,
+            skills_catalog.get(),
+            terminal_computers
+                .as_ref()
+                .map(|(_, catalog, _)| catalog.local_tool_router(bruh_agents::ROOT, None)),
+        )?;
         if let Some(only) = &opts.only {
             let keep: Vec<String> = only
                 .split(',')
@@ -1142,6 +1178,10 @@ impl bruh_web::Factory for CliFactory {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Unknown provider `{id}`"))
     }
+    fn provider_login(&self) -> Option<Arc<dyn bruh_core::provider::ProviderLogin>> {
+        self.provider_login.clone()
+    }
+
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
         self.providers
             .names()

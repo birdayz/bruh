@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
@@ -176,10 +177,9 @@ pub fn validate(file: &std::path::Path) -> Result<()> {
 pub async fn run(
     opts: crate::Opts,
     args: ReviewArgs,
-    extensions: &crate::Extensions,
+    process: &Arc<crate::configuration::plugins::ProcessPlugins>,
 ) -> Result<()> {
     use bruh_core::tool::ToolCtx;
-    use std::sync::Arc;
 
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let ci = detect(&env)?;
@@ -200,7 +200,12 @@ pub async fn run(
             }
         }
     }
-    let registry = crate::providers(extensions, &config)?;
+    let registry = crate::providers(process, &config)?;
+    let session_plugins = crate::configuration::plugins::session::SessionPlugins::new(
+        process.clone(),
+        Arc::new(config.clone()),
+        None,
+    );
     let Some(provider) = registry.get(&opts.provider).cloned() else {
         bail!(
             "unknown provider `{}` (have: {})",
@@ -240,6 +245,7 @@ pub async fn run(
     let agents = crate::agents::agents(
         crate::agents::Factory {
             providers: registry.clone(),
+            session_plugins: session_plugins.clone(),
             system: bruh_core::SYSTEM_PROMPT.to_string(),
             retry: components.retry.clone(),
             compactor: components.compactor.clone(),
@@ -264,6 +270,7 @@ pub async fn run(
     // what every reviewer and the verifier run on.
     let mut root = bruh_core::Agent::new(provider, toolbox, ToolCtx { cwd: cwd.clone() })
         .with_managed_retry(components.retry.clone())?;
+    root = session_plugins.install(root, &registry, true, false, None, None)?;
     if let Some(model) = &opts.model {
         root.switch_model(model)?;
     }

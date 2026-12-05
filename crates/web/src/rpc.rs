@@ -392,6 +392,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         _: RequestContext,
         _: ServiceRequest<'_, pb::ListProvidersRequest>,
     ) -> ServiceResult<pb::ListProvidersResponse> {
+        let login = self.0.factory.provider_login();
         Response::ok(pb::ListProvidersResponse {
             providers: self
                 .0
@@ -401,6 +402,12 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 .map(|p| pb::Provider {
                     id: pb::ProviderIdentity::from(&p.id).into(),
                     available: p.available,
+                    interactive_login: login.as_ref().is_some_and(|login| login.supports(&p.id)),
+                    login_notice: login
+                        .as_ref()
+                        .filter(|login| login.supports(&p.id))
+                        .and_then(|login| login.notice(&p.id))
+                        .filter(|notice| notice.len() <= 4096),
                     // Configured, not cataloged: an attaching terminal must
                     // not wait for every provider's model discovery.
                     default_model: self
@@ -414,6 +421,41 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 .collect(),
             ..Default::default()
         })
+    }
+
+    async fn start_provider_login(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::StartProviderLoginRequest>,
+    ) -> ServiceResult<ServiceStream<pb::StartProviderLoginResponse>> {
+        let id = provider_id(request.provider.as_option())?
+            .ok_or_else(|| invalid("A provider instance is required"))?;
+        if self.0.factory.provider(Some(&id)).is_err() {
+            return Err(ConnectError::not_found("Unknown provider instance"));
+        }
+        let login = self
+            .0
+            .factory
+            .provider_login()
+            .filter(|login| login.supports(&id))
+            .ok_or_else(|| failed("This provider instance does not support interactive sign-in"))?;
+        Response::stream_ok(self.0.provider_logins.start(
+            &*login,
+            &id,
+            self.1,
+            self.0.shutdown.clone(),
+        )?)
+    }
+
+    async fn submit_provider_login(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::SubmitProviderLoginRequest>,
+    ) -> ServiceResult<pb::SubmitProviderLoginResponse> {
+        self.0
+            .provider_logins
+            .submit(request.input_handle, request.value, self.1)?;
+        Response::ok(pb::SubmitProviderLoginResponse::default())
     }
 
     async fn get_model_info(

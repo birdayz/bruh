@@ -16,6 +16,8 @@ use bruh_core::{
 };
 use bruh_tui::{ForkFactory, HostedSession, SessionResources};
 
+use crate::configuration::plugins::session::SessionPlugins;
+
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +42,7 @@ pub(crate) struct Display {
     pub scrollback: tokio::sync::watch::Receiver<bruh_tui::Scrollback>,
     /// The process's one dictation engine, shared with every fork.
     pub speech: Arc<dyn bruh_speech::Dictate>,
+    pub provider_login: Option<Arc<dyn bruh_tui::ProviderLogin>>,
 }
 
 #[derive(Clone)]
@@ -48,6 +51,7 @@ pub(crate) struct Factory {
     providers: Providers,
     // Late forks must compose clients from the same startup generation.
     provider_config: Arc<bruh_config::Config>,
+    session_plugins: SessionPlugins,
     config: bruh_config::ConfigHandle<bruh_config::Config>,
     store: Option<Arc<dyn SessionStore>>,
     display: Display,
@@ -61,6 +65,7 @@ impl Factory {
         opts: crate::Opts,
         providers: Providers,
         provider_config: Arc<bruh_config::Config>,
+        session_plugins: SessionPlugins,
         config: bruh_config::ConfigHandle<bruh_config::Config>,
         store: Option<Arc<dyn SessionStore>>,
         display: Display,
@@ -71,6 +76,7 @@ impl Factory {
             opts,
             providers,
             provider_config,
+            session_plugins,
             config,
             store,
             display,
@@ -103,7 +109,9 @@ impl Factory {
                     snapshot.settings.provider
                 )
             })?;
-        provider.ready()?;
+        if !self.display.provider_login.as_ref().is_some_and(|login| login.supports(&provider.id())) {
+            provider.ready()?;
+        }
         let mut opts = self.opts.clone();
         opts.provider = snapshot.settings.provider.clone();
         // The captured effective settings are applied after fresh construction;
@@ -118,11 +126,12 @@ impl Factory {
             provider,
             self.providers.clone(),
             self.provider_config.clone(),
+            self.session_plugins.clone(),
             self.config.clone(),
             opts,
             self.vault_hub.clone(),
             self.vault_settings.clone(),
-        );
+        ).with_provider_login(self.display.provider_login.clone());
         let (notice_tx, notices) = tokio::sync::mpsc::unbounded_channel();
         let notice: crate::daemon::Notice = Arc::new(move |message| {
             let _ = notice_tx.send(message);
@@ -258,7 +267,7 @@ impl Factory {
         let options = bruh_tui::Options {
             providers: self.providers.clone(),
             sessions: Some(store),
-            provider_login: None,
+            provider_login: self.display.provider_login.clone(),
             save_selection: Some(Arc::new(move |provider, model, effort| {
                 bruh_config::save_selection(
                     &selection_path,
@@ -426,7 +435,9 @@ impl Factory {
                     loaded.meta.provider
                 )
             })?;
-        provider.ready()?;
+        if !self.display.provider_login.as_ref().is_some_and(|login| login.supports(&provider.id())) {
+            provider.ready()?;
+        }
         let mut opts = self.opts.clone();
         opts.provider = loaded.meta.provider.clone();
         opts.model = None;
@@ -439,11 +450,12 @@ impl Factory {
             provider,
             self.providers.clone(),
             self.provider_config.clone(),
+            self.session_plugins.clone(),
             self.config.clone(),
             opts,
             self.vault_hub.clone(),
             self.vault_settings.clone(),
-        );
+        ).with_provider_login(self.display.provider_login.clone());
         let (notice_tx, notices) = tokio::sync::mpsc::unbounded_channel();
         let notice: crate::daemon::Notice = Arc::new(move |message| {
             let _ = notice_tx.send(message);
@@ -532,7 +544,7 @@ impl Factory {
         let options = bruh_tui::Options {
             providers: self.providers.clone(),
             sessions: Some(store),
-            provider_login: None,
+            provider_login: self.display.provider_login.clone(),
             save_selection: Some(Arc::new(move |provider, model, effort| {
                 bruh_config::save_selection(
                     &selection_path,

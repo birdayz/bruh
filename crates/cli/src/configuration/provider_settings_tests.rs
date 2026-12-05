@@ -6,11 +6,11 @@ use bruh_core::provider::{ProviderId, Providers};
 use serde::de::DeserializeOwned;
 
 fn registry(config: &Config) -> Result<Providers> {
-    Extensions::default().instances(config)
+    Extensions::default().initialize()?.providers.instances(config)
 }
 
 fn settings<S: DeserializeOwned>(config: &Config, id: &ProviderId) -> Result<S> {
-    decode_settings(Extensions::default().settings(config, id)?)
+    decode_settings(Extensions::default().initialize()?.providers.settings(config, id)?)
 }
 
 fn config(providers: serde_json::Value) -> Config {

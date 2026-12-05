@@ -4,9 +4,10 @@ use anyhow::{Result, bail};
 use bruh_core::provider::ProviderId;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use super::{Extensions, ProviderKind};
+use super::{LoginFlow, ProviderKind};
+use crate::ProcessPluginHost;
 
-pub(super) fn register(extensions: &mut Extensions) -> Result<()> {
+pub(crate) fn register(extensions: &mut ProcessPluginHost<'_>) -> Result<()> {
     extensions.register_provider(
         ProviderKind::new("anthropic", |_, settings| {
             bruh_anthropic::Anthropic::from_settings(settings)
@@ -25,6 +26,8 @@ pub(super) fn register(extensions: &mut Extensions) -> Result<()> {
         })
         .with_default_instance()
         .with_login(google_ai_ultra_login)
+        .with_interactive_login(google_ai_ultra_interactive)
+        .with_login_notice(bruh_google_ai::DATA_USE_NOTICE)
         .with_logout(google_ai_ultra_logout),
     )?;
     extensions.register_provider(
@@ -83,6 +86,21 @@ async fn google_ai_ultra_login(id: ProviderId, settings: bruh_google_ai::Setting
              Run `bruh providers {id} login` again and allow it on Google's consent screen."
         );
     }
+    Ok(())
+}
+
+async fn google_ai_ultra_interactive(
+    id: ProviderId,
+    settings: bruh_google_ai::Settings,
+    mut flow: LoginFlow,
+) -> Result<()> {
+    let login = bruh_google_ai::begin_login(&settings).await?;
+    flow.show_url(login.url())?;
+    let signed_in = login.complete_with_manual(flow.manual_input()).await?;
+    anyhow::ensure!(
+        signed_in.plan_granted,
+        "The Google AI Ultra plan permission was not granted; allow it on Google's consent screen for {id}."
+    );
     Ok(())
 }
 

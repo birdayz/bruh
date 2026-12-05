@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use bruh_compute::Provider;
 use bruh_core::{
     computer::{Computer, ExecOutput, ExecRequest},
+    plugin::MachineToolRouter,
     tool::{
         Definitions, Done, Registry, ShellExit, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer,
         ToolSet,
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ssh::SshConfig;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
@@ -752,7 +753,7 @@ impl State {
 
 struct Inner {
     state: Mutex<State>,
-    capabilities: String,
+    capabilities: Mutex<BTreeSet<String>>,
     /// Bumped whenever an agent's target or a computer's connection changes.
     changes: tokio::sync::watch::Sender<u64>,
 }
@@ -868,27 +869,12 @@ impl Catalog {
                 closed: false,
             }),
             changes: tokio::sync::watch::Sender::new(0),
-            capabilities: originals
-                .iter()
-                .map(|(_, d): &(Arc<dyn Tool>, ToolDef)| d.name.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
+            capabilities: Mutex::new(originals.iter().map(|(_, def)| def.name.clone()).collect()),
         });
         let mut set = ToolSet::new();
-        for (local, original) in originals {
-            let mut def = original.clone();
-            def.parameters["properties"]["computer"] = json!({"type":"string", "description":"Optional: the computer this agent runs on (local unless it attached one with compute.attach inside script). Naming any other computer is refused; there is no fallback."});
-            def.description.push_str("\nRuns on this agent's attached computer (local unless compute.attach was called inside script); paths and localhost belong to it.");
-            set.push(
-                Arc::new(Routed {
-                    name: original.name.clone(),
-                    local,
-                    inner: inner.clone(),
-                    agent: root.clone(),
-                    scope: None,
-                }),
-                def,
-            );
+        for (local, def) in originals {
+            let (tool, def) = Routed::bind(inner.clone(), root.clone(), None, false, local, def);
+            set.push(tool, def);
         }
         let definitions = registry.register_set(set)?;
         Ok(Arc::new(Self {
@@ -896,6 +882,39 @@ impl Catalog {
             root,
             definitions,
         }))
+    }
+
+    /// Wrap local-only plugin bindings in this agent's existing machine route.
+    /// The supplied pin is from its validated spawn spec; it cannot connect to
+    /// a new computer or cause a fallback on connection failure.
+    pub fn local_tool_router(
+        &self,
+        agent: &str,
+        pinned: Option<(&str, &Path)>,
+    ) -> MachineToolRouter {
+        let root = agent == ROOT_AGENT;
+        let agent = self.agent(agent);
+        let inner = self.inner.clone();
+        let scope = pinned.map(|(computer, cwd)| Scope {
+            computer: computer.to_owned(),
+            cwd: cwd.to_path_buf(),
+        });
+        Arc::new(move |local, def| {
+            if root && inner.capabilities.lock().unwrap().insert(def.name.clone()) {
+                inner.changed();
+            }
+            if let Some(scope) = &scope {
+                inner.pin(&agent, &scope.computer);
+            }
+            Routed::bind(
+                inner.clone(),
+                agent.clone(),
+                scope.clone(),
+                true,
+                local,
+                def,
+            )
+        })
     }
 
     /// The root agent's attachment.
@@ -1080,7 +1099,15 @@ impl Catalog {
             connected: state.local_enabled && !state.closed,
             connecting: false,
             agents: agents.remove("local").unwrap_or_default(),
-            capabilities: self.inner.capabilities.clone(),
+            capabilities: self
+                .inner
+                .capabilities
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
             runtime: None,
             effective_resources: None,
             error: None,
@@ -1273,8 +1300,36 @@ struct Routed {
     inner: Arc<Inner>,
     agent: Arc<Attachment>,
     scope: Option<Scope>,
+    local_only: bool,
 }
 impl Routed {
+    fn bind(
+        inner: Arc<Inner>,
+        agent: Arc<Attachment>,
+        scope: Option<Scope>,
+        local_only: bool,
+        local: Arc<dyn Tool>,
+        mut def: ToolDef,
+    ) -> (Arc<dyn Tool>, ToolDef) {
+        def.parameters["properties"]["computer"] = json!({"type":"string", "description":"Optional: the computer this agent runs on (local unless it attached one with compute.attach inside script). Naming any other computer is refused; there is no fallback."});
+        def.description.push_str(if local_only {
+            "\nRuns only when the agent's attached computer is local; remote agents cannot call it."
+        } else {
+            "\nRuns on this agent's attached computer (local unless compute.attach was called inside script); paths and localhost belong to it."
+        });
+        (
+            Arc::new(Self {
+                name: def.name.clone(),
+                local,
+                inner,
+                agent,
+                scope,
+                local_only,
+            }),
+            def,
+        )
+    }
+
     /// Every entry point (tools, Node fs and Node processes) uses this same
     /// selection: the agent's one computer, never another and never a fallback.
     fn target(&self, requested: Option<&str>) -> std::result::Result<Target, String> {
@@ -1323,7 +1378,7 @@ impl Routed {
                 "computer {expected} was disconnected; no new calls are accepted until compute.attach({{computer:'{expected}'}}) or compute.detach({{}}); no local fallback"
             ));
         };
-        if !matches!(self.name.as_str(), "bash" | "read" | "write" | "edit") {
+        if self.local_only || !matches!(self.name.as_str(), "bash" | "read" | "write" | "edit") {
             return Err(format!(
                 "{} runs only on the local computer, and this agent is attached to {expected}; no local fallback",
                 self.name
@@ -1377,6 +1432,7 @@ impl Tool for Routed {
             inner: self.inner.clone(),
             agent: attachment,
             scope: self.scope.clone(),
+            local_only: self.local_only,
         }))
     }
     fn scoped_to_computer(&self, computer: &str, cwd: &Path) -> Option<Arc<dyn Tool>> {
@@ -1390,6 +1446,7 @@ impl Tool for Routed {
                 computer: computer.to_owned(),
                 cwd: cwd.to_path_buf(),
             }),
+            local_only: self.local_only,
         }))
     }
     fn output_schema(&self) -> Option<Value> {
@@ -1729,6 +1786,88 @@ mod tests {
             .unwrap();
         computer
     }
+    struct LocalProbe(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl Tool for LocalProbe {
+        async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
+            assert_eq!(args, json!({}), "the route consumes the computer argument");
+            self.0.fetch_add(1, Ordering::SeqCst);
+            ToolOut::ok("local")
+        }
+    }
+
+    #[tokio::test]
+    async fn machine_plugin_tool_uses_its_own_attachment_and_never_falls_back() {
+        let (dir, registry, catalog) = fixture(true);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let install = |tools: &Registry, agent, pin| {
+            let provider = Arc::new(bruh_core::mock::Mock::new(
+                serde_json::from_value(json!({"steps": []})).unwrap(),
+            ));
+            bruh_core::Agent::new(
+                provider,
+                tools.clone(),
+                ToolCtx {
+                    cwd: dir.path().into(),
+                },
+            )
+            .with_plugin_tool_routing(
+                "test-machine",
+                Some(catalog.local_tool_router(agent, pin)),
+                |host| {
+                    host.machine_tool(
+                        Arc::new(LocalProbe(calls.clone())),
+                        ToolDef {
+                            name: "local_probe".into(),
+                            description: "Return whether the executor ran".into(),
+                            parameters: json!({"type":"object"}),
+                            asyncness: Default::default(),
+                            concurrency: Default::default(),
+                        },
+                    )
+                },
+            )
+            .unwrap()
+        };
+        let _root = install(&registry, ROOT_AGENT, None);
+        let def = registry
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "local_probe")
+            .unwrap();
+        assert_eq!(def.parameters["properties"]["computer"]["type"], "string");
+        assert!(catalog.session()[0].capabilities.contains("local_probe"));
+        let tool = registry.get("local_probe").unwrap();
+        let output = run(tool.clone(), json!({"computer": "local"})).await;
+        assert!(!output.is_error);
+        assert_eq!(output.metadata.computer.as_deref(), Some("local"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let _remote = remote(&catalog).await;
+        let child = Registry::new();
+        let _child = install(
+            &child,
+            "child",
+            Some(("remote", Path::new("/remote/workspace"))),
+        );
+        for routed in [tool.clone(), child.get("local_probe").unwrap()] {
+            let output = run(routed.clone(), json!({})).await;
+            assert!(output.is_error && output.text.contains("runs only on the local computer"));
+            let output = run(routed, json!({"computer": "local"})).await;
+            assert!(output.is_error && output.text.contains("no local fallback"));
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no remote call ran locally"
+        );
+
+        catalog.detach(&catalog.root()).unwrap();
+        assert!(!run(tool, json!({})).await.is_error);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
     /// Indicators reread the catalog when it says so: every move of an
     /// agent's target, and every connection outcome, is announced.
     #[tokio::test]
@@ -1989,6 +2128,7 @@ mod tests {
             inner: catalog.inner.clone(),
             agent: catalog.root(),
             scope: None,
+            local_only: false,
         };
         let args = serde_json::json!({ "command": "rg -n foo src", "computer": "local" });
         let done = tagged(Done::err("src/a.rs:1:foo\n(exit 2)"), "local");

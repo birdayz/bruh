@@ -1,0 +1,20 @@
+.provider-sign-in {
+  margin: 4px 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.provider-sign-in p { margin: 4px 0; }
+.provider-sign-in [role="alert"] { color: var(--destructive); }
+.provider-sign-in button, .provider-sign-in a { color: var(--primary); }
+.provider-sign-in a { text-decoration: underline; }
+.provider-sign-in button:disabled { opacity: 0.5; }
+.provider-sign-in form { display: flex; gap: 6px; margin: 4px 0; }
+.provider-sign-in input {
+  min-width: 0;
+  flex: 1;
+  padding: 2px 6px;
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}

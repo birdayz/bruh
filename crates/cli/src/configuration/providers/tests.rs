@@ -11,7 +11,7 @@ fn fixture(name: &str, kind: &'static str) -> ProviderKind<Value> {
 
 #[test]
 fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
-    let mut extensions = Extensions::default();
+    let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     let invalid = extensions.register_provider(fixture("bad/name", "bad"));
     assert!(invalid.is_err());
     let duplicate = extensions.register_provider(fixture("anthropic", "unexpected"));
@@ -40,7 +40,7 @@ fn invalid_or_duplicate_registration_cannot_replace_a_kind() {
 
 #[test]
 fn implicit_extension_default_is_suppressed_by_an_explicit_empty_map() {
-    let mut extensions = Extensions::default();
+    let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     extensions
         .register_provider(fixture("offline", "offline").with_default_instance())
         .unwrap();
@@ -56,7 +56,7 @@ fn implicit_extension_default_is_suppressed_by_an_explicit_empty_map() {
 
 #[test]
 fn a_factory_cannot_supply_another_kinds_instance() {
-    let mut extensions = Extensions::default();
+    let mut extensions = crate::Extensions::default().initialize().unwrap().providers;
     extensions
         .register_provider(fixture("offline", "anthropic").with_default_instance())
         .unwrap();
@@ -65,4 +65,81 @@ fn a_factory_cannot_supply_another_kinds_instance() {
         error.to_string(),
         "provider `offline/default` factory returned kind `anthropic`"
     );
+}
+
+#[test]
+fn rejects_duplicate_reserved_and_malformed_action_names() {
+    let mut kinds = ProviderKinds::default();
+    let handler = |_, _| async { Ok(()) };
+    for invalid in ["help", "logout", "-force", "bad action"] {
+        let registration =
+            fixture("offline", "offline").with_action(invalid, "Run a fixture", handler);
+        assert!(kinds.register_provider(registration).is_err());
+    }
+    let duplicate = fixture("offline", "offline")
+        .with_action("setup", "First action", handler)
+        .with_action("setup", "Second action", handler);
+    assert!(kinds.register_provider(duplicate).is_err());
+    assert!(
+        kinds
+            .register_provider(fixture("offline", "offline").with_action(
+                "setup",
+                "Run a fixture",
+                handler
+            ))
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn configured_login_binds_the_exact_account_and_releases_cancelled_flows() {
+    let mut kinds = ProviderKinds::default();
+    kinds
+        .register_provider(fixture("offline", "offline").with_interactive_login(
+            |id, settings, mut flow| async move {
+                assert_eq!(id, ProviderId::new("offline", "two"));
+                assert_eq!(settings, json!({"fixture": 2}));
+                flow.show_url("https://example.invalid/authorize")?;
+                assert_eq!(flow.manual_input().await?.as_deref(), Some("fixture-code"));
+                Ok(())
+            },
+        ))
+        .unwrap();
+    let config = Config {
+        providers: serde_json::from_value(
+            json!({"offline": {"one": {"fixture": 1}, "two": {"fixture": 2}}}),
+        )
+        .unwrap(),
+        ..Config::default()
+    };
+    let providers = kinds.instances(&config).unwrap();
+    let logins = kinds
+        .interactive_logins(&config, &providers)
+        .unwrap()
+        .unwrap();
+    let id = ProviderId::new("offline", "two");
+    assert!(logins.supports(&id));
+    assert!(!logins.supports(&ProviderId::default_instance("offline")));
+    let (url, link) = tokio::sync::oneshot::channel();
+    let (_manual, code) = tokio::sync::oneshot::channel();
+    let pending = tokio::spawn(logins.login(&id, url, code));
+    assert_eq!(link.await.unwrap(), "https://example.invalid/authorize");
+    let (url, _link) = tokio::sync::oneshot::channel();
+    let (_manual, code) = tokio::sync::oneshot::channel();
+    assert!(
+        logins
+            .login(&id, url, code)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("already signing in")
+    );
+    pending.abort();
+    let _ = pending.await;
+    let (url, link) = tokio::sync::oneshot::channel();
+    let (manual, code) = tokio::sync::oneshot::channel();
+    let login = tokio::spawn(logins.login(&id, url, code));
+    assert_eq!(link.await.unwrap(), "https://example.invalid/authorize");
+    manual.send("fixture-code".into()).unwrap();
+    login.await.unwrap().unwrap();
 }

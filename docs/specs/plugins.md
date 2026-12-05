@@ -1,11 +1,85 @@
-# Native session plugins
+# Native plugins
 
-The first plugin transport is statically linked Rust. A plugin has one installation
-entry point, identified by a stable namespace. `PluginHost` registers existing
-tools, commands, model interceptors, tool gates, a selected stop policy, and a selected compaction strategy,
-and factories for a session record handler. Registrations are independent objects:
-no mutable handler lock is held while a tool or interceptor awaits `next`.
-This is trusted code, not a sandbox or a dynamic-library ABI.
+Native plugins are statically linked Rust, identified by a stable namespace.
+There is no dynamic loading, sandbox or binary ABI: the plugin is trusted code
+in the bruh process. A CLI binary supplies `bruh_cli::Extensions`, the set of linked
+plugins, and calls the same startup entry point as the stock binary. The entry
+point removes inherited credentials before starting threads, so its call from
+`main` requires single-threaded startup (see the Rust safety contract).
+
+## Process registration
+
+A `NativePlugin` may register process capabilities once through
+`ProcessPluginHost` before any provider or session is constructed. Named provider
+kinds supply a Serde settings type, a per-instance factory, an explicit opt-in
+to an implicit `default` instance, and optional credential actions. Stock and
+out-of-tree kinds are registered here without precedence or fallback. Invalid
+and duplicate plugin namespaces or provider kinds are errors, never replacements.
+
+`bruh-config` validates the shared configuration shape without knowing provider
+kinds. The process registry validates kinds and decodes each
+`providers.<kind>.<name>` settings object. Null and implicit defaults decode as an
+empty object. Only omitting the entire kind enables its implicit default; a map
+(even empty) defines exactly its contained instances. The factory receives the
+exact identity, returns a provider with matching `Provider::kind()`, and does not
+check readiness or do network I/O. All frontend selection, catalogs, readiness
+and requests use those same [provider instances](provider.md). Changing provider
+settings or the set of linked plugins requires restarting the owning process;
+attached terminals use the daemon's instances.
+
+`bruh providers <kind>/<name> <action>` resolves the exact configured instance
+without requiring readiness. `help` lists registered actions and descriptions;
+`login` and `logout` are reserved credential actions. Additional named actions are
+kind-owned, receive the exact identity and decoded settings and do not receive
+other accounts or unspecified CLI arguments. Unknown actions are errors.
+
+An optional interactive sign-in hook uses the same identity and settings as
+CLI actions. The provider owns authorization protocol, state, timeouts and
+persistence. It can publish one browser authorization URL (HTTPS or HTTP on
+loopback) and wait for one user-entered redirect/code alongside any local
+callback. Frontends own presentation and cancellation, not credential
+protocol. URLs and manual input never enter model prompts or session history.
+The terminal CLI uses this hook for login when no explicit CLI login override
+exists; the picker and authenticated web UI use it without running a raw CLI
+command. Dropping the flow cancels it. Only one interactive flow may be active
+per exact instance within a process. A successful flow lets the existing
+provider use its ordinary credential reload mechanism; it does not switch
+models or accounts. See [daemon](daemon.md) for remote ownership.
+
+## Session installation
+
+`NativePlugin::install` installs fresh registrations through `PluginHost`
+before replay or execution on each agent, including child agents, resumed
+sessions, and forks. Terminal, daemon/web and review use the same installer.
+Built-in goal and skills adapters use it too, preserving their ordinary scope:
+goal is root-only and is not installed for the review harness; skills depend on
+the available catalog and the agent's tool selection.
+
+`SessionPluginContext` provides the agent's initial working directory and
+provider identity and the startup provider registry. Trusted plugin code can
+request typed settings for any exact configured instance, including an opted-in
+implicit default; there is no fallback to another account. One published tool
+may bind several exact instances. Credentials are not automatically published
+as tool arguments or output and plugins must not expose them there. The context
+is for construction, not a live view of the agent's mutable selection.
+
+Tools go through the ordinary catalog, exposure policy, admission and script
+paths. A plugin that uses the machine's files or other local resources registers
+its tool with `PluginHost::machine_tool`. On frontends with computer routing, a
+machine tool has the same optional `computer` argument and result metadata as
+ordinary machine tools. It has only a local implementation: a remote attachment
+or pin refuses the call before running the executor, with no controller fallback.
+Without a computer catalog the tool runs as an ordinary local tool. A tool whose
+implementation is independent of the selected computer uses `PluginHost::tool`.
+Child agents install their own plugin bindings rather than borrowing a
+root plugin executor. Both the process's explicit tool allow-list and the
+child's explicit tool selection also restrict later plugin tool publications;
+this does not disable commands, interceptors or journal handlers. The review
+harness retains its restricted reviewer and verifier tool selection.
+`PluginHost` registers tools, commands, model interceptors, tool gates, a selected
+stop policy, a selected compaction strategy, and factories for a session record
+handler. Registrations are independent objects: no mutable handler lock is held
+while a tool or interceptor awaits `next`.
 
 ## Journal authority
 

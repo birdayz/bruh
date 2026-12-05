@@ -1,39 +1,31 @@
 //! Startup composition of independently configured provider instances.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use bruh_config::Config;
-use bruh_core::provider::{Instance, Provider, ProviderId, Providers};
+use bruh_core::provider::{Instance, Provider, ProviderId, ProviderLogin, Providers};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-mod builtins;
+pub(super) mod builtins;
+mod login;
+
+use login::ConfiguredLogins;
+pub use login::LoginFlow;
 
 #[cfg(test)]
 mod tests;
 
-/// The statically linked components available to a bruh process.
-///
-/// Start with [`Extensions::default`] (the stock components), register additional
-/// kinds, then pass it to [`crate::run`]. No extensions are loaded at runtime.
-pub struct Extensions {
-    providers: Vec<Box<dyn Registration>>,
+#[derive(Default)]
+pub(crate) struct ProviderKinds {
+    providers: Vec<Arc<dyn Registration>>,
 }
 
-impl Default for Extensions {
-    fn default() -> Self {
-        let mut extensions = Self {
-            providers: Vec::new(),
-        };
-        builtins::register(&mut extensions).expect("valid built-in provider registrations");
-        extensions
-    }
-}
-
-impl Extensions {
+impl ProviderKinds {
     /// Register a new provider kind. Built-in registrations cannot be replaced.
     /// An invalid or duplicate name returns an error and leaves this set unchanged.
     pub fn register_provider<S: DeserializeOwned + 'static>(
@@ -46,15 +38,13 @@ impl Extensions {
             "provider type `{}` is already registered",
             kind.name
         );
-        self.providers.push(Box::new(kind));
+        kind.validate_actions()?;
+        self.providers.push(Arc::new(kind));
         Ok(())
     }
 
-    fn kind(&self, name: &str) -> Option<&dyn Registration> {
-        self.providers
-            .iter()
-            .map(Box::as_ref)
-            .find(|kind| kind.name() == name)
+    fn kind(&self, name: &str) -> Option<&Arc<dyn Registration>> {
+        self.providers.iter().find(|kind| kind.name() == name)
     }
 
     pub(crate) fn instances(&self, config: &Config) -> Result<Providers> {
@@ -114,22 +104,71 @@ impl Extensions {
         }
     }
 
-    pub(crate) async fn auth(
+    pub(crate) fn interactive_logins(
+        &self,
+        config: &Config,
+        providers: &Providers,
+    ) -> Result<Option<Arc<dyn ProviderLogin>>> {
+        let mut logins = ConfiguredLogins::default();
+        for id in providers.names() {
+            if let Some(kind) = self.kind(&id.kind).filter(|kind| kind.has_interactive()) {
+                // The deterministic mock overlay is not a configured account.
+                if has_instance(kind.as_ref(), config, id) {
+                    logins.insert(id.clone(), kind.clone(), self.settings(config, id)?);
+                }
+            }
+        }
+        Ok(logins.shared())
+    }
+
+    pub(crate) async fn action(
         &self,
         config: &Config,
         id: &ProviderId,
-        action: AuthAction,
+        action: &str,
     ) -> Result<()> {
-        let kind = self
-            .kind(&id.kind)
-            .with_context(|| unsupported_auth(id, action))?;
-        kind.auth(id, self.settings(config, id)?, action)?.await
+        let unsupported = || format!("provider `{id}` does not support {action}");
+        let kind = self.kind(&id.kind).with_context(unsupported)?;
+        let settings = self.settings(config, id)?;
+        if action == "help" {
+            println!("Actions for {id}:");
+            println!("  help  List available actions");
+            for (name, help) in kind.actions() {
+                println!("  {name}  {help}");
+            }
+            return Ok(());
+        }
+        if let Some(result) = kind.action(id, settings.clone(), action)? {
+            return result.await;
+        }
+        if action == "login" && kind.has_interactive() {
+            let mut configured = ConfiguredLogins::default();
+            configured.insert(id.clone(), kind.clone(), settings);
+            login::terminal(&configured, id).await?;
+            eprintln!("Signed in to {id}.");
+            return Ok(());
+        }
+        bail!("{}", unsupported());
     }
+}
+
+fn has_instance(kind: &dyn Registration, config: &Config, id: &ProviderId) -> bool {
+    config.providers.get(&id.kind).map_or_else(
+        || id.is_default() && kind.has_default(),
+        |instances| instances.contains_key(&id.name),
+    )
 }
 
 type AuthFuture = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 type Factory<S> = Box<dyn Fn(&ProviderId, S) -> Result<Arc<dyn Provider>> + Send + Sync>;
 type AuthHandler<S> = Box<dyn Fn(ProviderId, S) -> AuthFuture + Send + Sync>;
+type InteractiveHandler<S> = Box<dyn Fn(ProviderId, S, LoginFlow) -> AuthFuture + Send + Sync>;
+
+struct Action<S> {
+    name: String,
+    help: String,
+    handler: AuthHandler<S>,
+}
 
 /// Registers how one provider kind is configured, constructed and authenticated.
 /// The CLI decodes a Serde settings type independently for each instance.
@@ -140,6 +179,9 @@ pub struct ProviderKind<S> {
     build: Factory<S>,
     login: Option<AuthHandler<S>>,
     logout: Option<AuthHandler<S>>,
+    interactive: Option<InteractiveHandler<S>>,
+    login_notice: Option<String>,
+    actions: Vec<Action<S>>,
 }
 
 impl<S: DeserializeOwned + 'static> ProviderKind<S> {
@@ -156,6 +198,9 @@ impl<S: DeserializeOwned + 'static> ProviderKind<S> {
             build: Box::new(move |id, settings| Ok(Arc::new(build(id, settings)?))),
             login: None,
             logout: None,
+            interactive: None,
+            login_notice: None,
+            actions: Vec::new(),
         }
     }
 
@@ -190,20 +235,84 @@ impl<S: DeserializeOwned + 'static> ProviderKind<S> {
         self.logout = Some(Box::new(move |id, settings| Box::pin(logout(id, settings))));
         self
     }
-}
 
-#[derive(Clone, Copy)]
-pub(crate) enum AuthAction {
-    Login,
-    Logout,
-}
+    /// Run browser sign-in from the model picker, web UI or terminal CLI.
+    /// A separate [`Self::with_login`] handler takes precedence only on the CLI.
+    pub fn with_interactive_login<F>(
+        mut self,
+        login: impl Fn(ProviderId, S, LoginFlow) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.interactive = Some(Box::new(move |id, settings, flow| {
+            Box::pin(login(id, settings, flow))
+        }));
+        self
+    }
 
-impl AuthAction {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Login => "login",
-            Self::Logout => "logout",
+    /// Public guidance rendered before interactive authorization, never a secret.
+    pub fn with_login_notice(mut self, notice: impl Into<String>) -> Self {
+        self.login_notice = Some(notice.into());
+        self
+    }
+
+    /// Expose a named action under `bruh providers <kind>/<name>`.
+    /// Its one-line help is shown by `help`. The names `login`, `logout` and
+    /// `help` are reserved; invalid or repeated names fail at registration.
+    pub fn with_action<F>(
+        mut self,
+        name: impl Into<String>,
+        help: impl Into<String>,
+        action: impl Fn(ProviderId, S) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.actions.push(Action {
+            name: name.into(),
+            help: help.into(),
+            handler: Box::new(move |id, settings| Box::pin(action(id, settings))),
+        });
+        self
+    }
+
+    fn validate_actions(&self) -> Result<()> {
+        let mut names = BTreeSet::new();
+        for action in &self.actions {
+            let name = action.name.as_str();
+            ensure!(
+                name.as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+                "invalid provider action name `{name}`"
+            );
+            ensure!(
+                !matches!(name, "help" | "login" | "logout"),
+                "reserved provider action `{name}`"
+            );
+            ensure!(names.insert(name), "duplicate provider action `{name}`");
+            ensure!(
+                !action.help.trim().is_empty()
+                    && action.help.len() <= 256
+                    && !action.help.chars().any(char::is_control),
+                "provider action `{name}` help must be a nonempty line of at most 256 bytes"
+            );
         }
+        if let Some(notice) = &self.login_notice {
+            ensure!(
+                notice.len() <= 4096
+                    && !notice
+                        .chars()
+                        .any(|c| c.is_control() && c != '\n' && c != '\t'),
+                "invalid provider login notice"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -211,7 +320,11 @@ trait Registration: Send + Sync {
     fn name(&self) -> &str;
     fn has_default(&self) -> bool;
     fn build(&self, id: &ProviderId, settings: Value) -> Result<Arc<dyn Provider>>;
-    fn auth(&self, id: &ProviderId, settings: Value, action: AuthAction) -> Result<AuthFuture>;
+    fn actions(&self) -> Vec<(&str, &str)>;
+    fn action(&self, id: &ProviderId, settings: Value, action: &str) -> Result<Option<AuthFuture>>;
+    fn has_interactive(&self) -> bool;
+    fn login_notice(&self) -> Option<&str>;
+    fn interactive(&self, id: &ProviderId, settings: Value, flow: LoginFlow) -> Result<AuthFuture>;
 }
 
 impl<S: DeserializeOwned + 'static> Registration for ProviderKind<S> {
@@ -227,14 +340,54 @@ impl<S: DeserializeOwned + 'static> Registration for ProviderKind<S> {
         (self.build)(id, decode_settings(settings)?)
     }
 
-    fn auth(&self, id: &ProviderId, settings: Value, action: AuthAction) -> Result<AuthFuture> {
-        let handler = match action {
-            AuthAction::Login => self.login.as_ref(),
-            AuthAction::Logout => self.logout.as_ref(),
+    fn actions(&self) -> Vec<(&str, &str)> {
+        let mut actions = Vec::new();
+        if self.login.is_some() || self.interactive.is_some() {
+            actions.push(("login", "Sign in to this provider instance"));
         }
-        .with_context(|| unsupported_auth(id, action))?;
+        if self.logout.is_some() {
+            actions.push(("logout", "Sign out of this provider instance"));
+        }
+        actions.extend(
+            self.actions
+                .iter()
+                .map(|action| (action.name.as_str(), action.help.as_str())),
+        );
+        actions
+    }
+
+    fn action(&self, id: &ProviderId, settings: Value, action: &str) -> Result<Option<AuthFuture>> {
+        let handler = match action {
+            "login" => self.login.as_ref(),
+            "logout" => self.logout.as_ref(),
+            name => self
+                .actions
+                .iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| &entry.handler),
+        };
+        let Some(handler) = handler else {
+            return Ok(None);
+        };
         let settings = decode_settings(settings).with_context(|| settings_context(id))?;
-        Ok(handler(id.clone(), settings))
+        Ok(Some(handler(id.clone(), settings)))
+    }
+
+    fn has_interactive(&self) -> bool {
+        self.interactive.is_some()
+    }
+
+    fn login_notice(&self) -> Option<&str> {
+        self.login_notice.as_deref()
+    }
+
+    fn interactive(&self, id: &ProviderId, settings: Value, flow: LoginFlow) -> Result<AuthFuture> {
+        let handler = self
+            .interactive
+            .as_ref()
+            .with_context(|| format!("provider `{id}` does not support interactive login"))?;
+        let settings = decode_settings(settings).with_context(|| settings_context(id))?;
+        Ok(handler(id.clone(), settings, flow))
     }
 }
 
@@ -245,10 +398,6 @@ pub(super) fn decode_settings<S: DeserializeOwned>(settings: Value) -> Result<S>
         settings
     };
     Ok(serde_json::from_value(settings)?)
-}
-
-fn unsupported_auth(id: &ProviderId, action: AuthAction) -> String {
-    format!("provider `{id}` does not support {}", action.name())
 }
 
 fn settings_context(id: &ProviderId) -> String {

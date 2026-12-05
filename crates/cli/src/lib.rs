@@ -34,8 +34,10 @@ use bruh_core::{Agent, SYSTEM_PROMPT, tools};
 use is_terminal::IsTerminal;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use configuration::providers::AuthAction;
-pub use configuration::providers::{Extensions, ProviderKind};
+use configuration::plugins::ProcessPlugins;
+pub use configuration::plugins::session::SessionPluginContext;
+pub use configuration::plugins::{Extensions, NativePlugin, ProcessPluginHost};
+pub use configuration::providers::{LoginFlow, ProviderKind};
 
 const USAGE: &str = "\
 bruh — a coding agent
@@ -50,7 +52,7 @@ Usage:
   bruh licenses                    # embedded license and third-party notices
   bruh speech status               # dictation: configured server, a live check (JSON)
   bruh sandbox <command> [options]  # sandbox host, exec, mount/umount, snapshots
-  bruh providers <type/name> <login|logout>      # manage provider credentials
+  bruh providers <type/name> <action>            # use help to list available actions
   bruh storage migrate [path ...]   # experimental; backs up historical journals
   bruh session list [--json]        # saved sessions and live message owners
   bruh session send <id-or-name> <message> [--request|--wait] [--json]
@@ -178,7 +180,7 @@ enum Command {
     },
     Providers {
         provider: ProviderId,
-        action: AuthAction,
+        action: String,
     },
     Review(review_cmd::ReviewArgs),
     /// Internal, for reviewers: validate a result file.
@@ -461,17 +463,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             }
             o.command = Some(Command::Daemon);
         } else if rest.first().is_some_and(|arg| arg == "providers") {
-            if rest.len() != 3 || !matches!(rest[2].as_str(), "login" | "logout") {
-                bail!("usage: bruh providers <type/name> <login|logout>");
+            if rest.len() != 3 {
+                bail!("usage: bruh providers <type/name> <action> (use help to list actions)");
             }
             o.command = Some(Command::Providers {
                 provider: rest[1]
                     .parse()
                     .context("provider command needs type/name")?,
-                action: match rest[2].as_str() {
-                    "logout" => AuthAction::Logout,
-                    _ => AuthAction::Login,
-                },
+                action: rest[2].clone(),
             });
         } else if rest.first().is_some_and(|arg| arg == "storage") {
             if rest.get(1).is_none_or(|arg| arg != "migrate") {
@@ -512,8 +511,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
 }
 
 /// Construct each startup instance from the settings owned by its provider.
-fn providers(extensions: &Extensions, config: &bruh_config::Config) -> Result<Providers> {
-    let mut r = extensions.instances(config)?;
+fn providers(process: &ProcessPlugins, config: &bruh_config::Config) -> Result<Providers> {
+    let mut r = process.providers.instances(config)?;
     // Only when a script names it. Registered here rather than behind a build
     // flag because a frontend tested in a binary that was compiled differently
     // is a frontend nobody tested — see `bruh_core::mock`.
@@ -1116,6 +1115,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         return service::run(args).await;
     }
     let mut opts = parse()?;
+    let process = Arc::new(extensions.initialize()?);
     if let Some(command) = &opts.command {
         match command {
             Command::SpeechStatus => {
@@ -1141,10 +1141,10 @@ async fn app(extensions: Extensions) -> Result<()> {
                 }
                 return Ok(());
             }
-            Command::Web | Command::Daemon => return daemon::run(opts, &extensions).await,
+            Command::Web | Command::Daemon => return daemon::run(opts, &process).await,
             Command::Review(args) => {
                 let args = args.clone();
-                return review_cmd::run(opts, args, &extensions).await;
+                return review_cmd::run(opts, args, &process).await;
             }
             Command::ReviewValidate { file } => return review_cmd::validate(file),
             Command::StorageMigrate { paths } => {
@@ -1189,12 +1189,12 @@ async fn app(extensions: Extensions) -> Result<()> {
             }
             Command::Providers { provider, action } => {
                 let config = bruh_config::load(&bruh_config::default_path())?;
-                let registry = providers(&extensions, &config)?;
+                let registry = providers(&process, &config)?;
                 anyhow::ensure!(
                     registry.get(provider).is_some(),
                     "unknown provider `{provider}`"
                 );
-                return extensions.auth(&config, provider, *action).await;
+                return process.providers.action(&config, provider, action).await;
             }
         }
     }
@@ -1326,7 +1326,14 @@ async fn app(extensions: Extensions) -> Result<()> {
     }
 
     // Fail before the first request rather than after it.
-    let registry = providers(&extensions, &config)?;
+    let registry = providers(&process, &config)?;
+    let provider_login = process.providers.interactive_logins(&config, &registry)?;
+    let startup_config = Arc::new(config.clone());
+    let session_plugins = configuration::plugins::session::SessionPlugins::new(
+        process.clone(),
+        startup_config.clone(),
+        opts.only.as_deref(),
+    );
     let Some(provider) = registry.get(&opts.provider).cloned() else {
         bail!(
             "unknown provider `{}` (have: {})",
@@ -1339,8 +1346,11 @@ async fn app(extensions: Extensions) -> Result<()> {
                 .join(", ")
         );
     };
-    // Fail on a missing login before the first request rather than after it.
-    provider.ready()?;
+    // An interactive picker can recover an expired sign-in. Plain/headless
+    // callers still fail before constructing session resources or sending.
+    if !(interactive && provider_login.as_ref().is_some_and(|login| login.supports(&opts.provider))) {
+        provider.ready()?;
+    }
 
     let cwd = if let Some(metadata) = &resumed_fork {
         let cwd = PathBuf::from(&metadata.meta.cwd);
@@ -1427,6 +1437,7 @@ async fn app(extensions: Extensions) -> Result<()> {
     let session_agents = agents::agents(
         agents::Factory {
             providers: registry.clone(),
+            session_plugins: session_plugins.clone(),
             system: system.clone(),
             retry: components.retry.clone(),
             compactor: components.compactor.clone(),
@@ -1449,7 +1460,6 @@ async fn app(extensions: Extensions) -> Result<()> {
     session_agents.register_tools(&toolbox, bruh_agents::ROOT)?;
     let mut agent = Agent::new(provider.clone(), toolbox, ToolCtx { cwd: cwd.clone() })
         .with_automatic_names(automatic_names::enabled())
-        .with_plugin("goal", bruh_goal::install)?
         .with_managed_retry(components.retry.clone())?
         .with_system(system.clone())
         .with_plugin("compaction", |host| {
@@ -1476,9 +1486,16 @@ async fn app(extensions: Extensions) -> Result<()> {
         for diagnostic in &catalog.diagnostics {
             notice(format!("skills: {diagnostic}"));
         }
-        let _ = skills_catalog.set(catalog.clone());
-        agent = agent.with_plugin("skills", |host| bruh_skills::install(host, catalog))?;
+        let _ = skills_catalog.set(catalog);
     }
+    agent = session_plugins.install(
+        agent,
+        &registry,
+        true,
+        true,
+        skills_catalog.get(),
+        Some(computer_catalog.local_tool_router(bruh_agents::ROOT, None)),
+    )?;
     // Apply the process allow-list after native plugins are installed.
     if let Some(only) = &opts.only {
         let keep: Vec<String> = only
@@ -1737,7 +1754,8 @@ async fn app(extensions: Extensions) -> Result<()> {
     let fork_factory = Arc::new(forks::Factory::new(
         opts.clone(),
         registry.clone(),
-        Arc::new(config.clone()),
+        startup_config,
+        session_plugins,
         fork_config,
         base_session_store.clone(),
         forks::Display {
@@ -1745,6 +1763,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             palette: active_palette.clone(),
             scrollback: components.scrollback.clone(),
             speech: speech.clone(),
+            provider_login: provider_login.clone(),
         },
         vault_hub,
         vault_settings,
@@ -1844,7 +1863,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             options: bruh_tui::Options {
                 providers: registry.clone(),
                 sessions: session_store.clone(),
-                provider_login: None,
+                provider_login,
                 browser_profile: Some(Arc::new(browser_profile)),
                 save_selection: Some(Arc::new(move |provider, model, effort| {
                     bruh_config::save_selection(

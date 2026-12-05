@@ -674,6 +674,12 @@ impl Done {
 
 #[async_trait]
 pub trait Tool: Send + Sync {
+    /// A native plugin binding is installed afresh with its owning plugin in
+    /// agents that use that plugin. Such agents do not inherit this executor.
+    fn plugin_namespace(&self) -> Option<&str> {
+        None
+    }
+
     /// A fresh executor for a child agent, when this tool owns agent-local
     /// state. `None` shares the existing executor. Copy configuration only:
     /// processes, tasks and other external resources must remain lazy.

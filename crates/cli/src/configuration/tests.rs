@@ -194,6 +194,7 @@ async fn file_reload_changes_live_agent_admission_without_replacing_the_table() 
     let agents = crate::agents::agents(
         crate::agents::Factory {
             providers,
+            session_plugins: Default::default(),
             system: "fixture".into(),
             retry: components.retry.clone(),
             compactor: components.compactor.clone(),

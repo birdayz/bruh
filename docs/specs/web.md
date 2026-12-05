@@ -439,6 +439,23 @@ by the complete pair, never by type alone. Metadata requests may omit the
 provider to use the server's default instance; configuring a conversation requires
 both components. Sidecars without a provider use the journal's structured ID.
 Chats are retained on disk; destructive deletion is not offered.
+
+### Provider sign-in
+
+The home page’s provider rows and the model picker offer **Sign in** for a
+configured provider instance that is unavailable and supports interactive login.
+Sign-in runs on the host. Open the authorization link in your browser; if the
+redirect cannot reach the host (for example, when browsing from another
+machine), paste the final redirect URL or code in the sign-in form. Completion
+refreshes provider readiness and the picker’s catalog without changing the
+conversation’s selection or replaying a request. Cancel or leave the panel to
+stop waiting and cancel the attempt.
+
+Authorization links and pasted values are transient: they do not appear in
+conversation state, journals, cached views or diagnostics. The link opens in a
+new tab without a referrer. The flow uses the [same scoped RPCs as the
+attached terminal](daemon.md#provider-sign-in).
+
 ## Agents
 
 A conversation is a tree of [agents](agents.md): the root, and those agents create

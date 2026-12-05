@@ -114,6 +114,11 @@ pub trait Factory: Send + Sync {
     /// An idle agent, ready to run, with no session. Fails when the provider
     /// is not ready or does not offer the model.
     async fn build(&self, build: Build) -> Result<Agent>;
+    /// Whether this host installs the named native plugin instead of copying
+    /// bindings belonging to the root's installation.
+    fn installs_plugin(&self, _namespace: &str) -> bool {
+        false
+    }
     /// Resolve a spawn location on the selected target. Hosts with a computer
     /// catalog override this; the default retains local directory validation.
     /// Resolution must never stat remote paths on the controller.
@@ -1271,6 +1276,12 @@ impl Agents {
             let Some(implementation) = base.get(&tool.name) else {
                 continue;
             };
+            if implementation
+                .plugin_namespace()
+                .is_some_and(|namespace| self.shared.factory.installs_plugin(namespace))
+            {
+                continue;
+            }
             let implementation = implementation
                 .fork_for_agent(&spec.name)
                 .unwrap_or(implementation);

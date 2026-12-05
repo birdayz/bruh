@@ -114,13 +114,14 @@ rquickjs-sys = { path = "../bruh/third_party/rquickjs-sys" }
 
 Cargo only applies patches from the workspace root: add that patch to your own
 root manifest even though bruh's workspace already declares it. Implement
-`bruh_core::provider::Provider` and a Serde settings type, then register a
-`bruh_cli::ProviderKind` on `Extensions::default()`. Before starting any threads,
-return `unsafe { bruh_cli::run(extensions) }` from `main`: startup removes inherited
-credentials from the process environment before creating its runtime. See
-[the offline example](crates/cli/examples/extension/src/main.rs) for the factory and
-optional login/logout hooks and the [extension spec](docs/specs/extensions.md)
-for composition rules.
+`bruh_cli::NativePlugin` and link it with `Extensions::default().register_plugin(…)`.
+The plugin registers provider kinds through `ProcessPluginHost`; its optional
+session hook uses `bruh_core::PluginHost` to install tools and commands. Before
+starting any threads, return `unsafe { bruh_cli::run(extensions) }` from `main`:
+startup removes inherited credentials before creating its runtime. See
+[the offline example](crates/cli/examples/extension/src/main.rs) for a provider
+factory, browser sign-in, a named setup action and an instance-bound tool and
+command. The [native plugin spec](docs/specs/plugins.md) has the contracts.
 
 Use your executable (including when starting the daemon) and configure its
 provider under `providers.<kind>.<name>` in `~/.bruh/config.yaml`. For example,

@@ -307,11 +307,22 @@ impl Agent {
     /// Install a native plugin before replay or execution. This is the only
     /// registration path for model middleware, gates, and compaction strategies.
     pub fn with_plugin(
-        mut self,
+        self,
         namespace: &str,
         install: impl FnOnce(&mut PluginHost) -> Result<()>,
     ) -> Result<Self> {
+        self.with_plugin_tool_routing(namespace, None, install)
+    }
+
+    /// Install a native plugin using the frontend's ordinary machine tool router.
+    pub fn with_plugin_tool_routing(
+        mut self,
+        namespace: &str,
+        machine_tool_router: Option<crate::plugin::MachineToolRouter>,
+        install: impl FnOnce(&mut PluginHost) -> Result<()>,
+    ) -> Result<Self> {
         let mut host = PluginHost::new(namespace)?;
+        host.machine_tool_router = machine_tool_router;
         install(&mut host)?;
         anyhow::ensure!(
             host.compactor.is_none() || self.compactor.is_none(),

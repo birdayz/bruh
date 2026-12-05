@@ -144,6 +144,7 @@ impl Session {
         let factory = Arc::new(Recording {
             inner: Factory {
                 providers,
+                session_plugins: Default::default(),
                 system: "fixture".into(),
                 retry: Managed::fixed(RetryPolicy::default()),
                 compactor: Managed::fixed(compaction::build(Default::default())),

@@ -15,8 +15,11 @@ use bruh_core::tool::ToolCtx;
 
 use bruh_core::compaction;
 
+use crate::configuration::plugins::session::SessionPlugins;
+
 pub struct Factory {
     pub providers: Providers,
+    pub(crate) session_plugins: SessionPlugins,
     /// The root's system prompt before its working directory and context files,
     /// which each agent discovers from its own directory.
     pub system: String,
@@ -38,6 +41,10 @@ pub const EXCLUDE: &[&str] = &["tasks", "skills"];
 
 #[async_trait]
 impl bruh_agents::Factory for Factory {
+    fn installs_plugin(&self, namespace: &str) -> bool {
+        self.session_plugins.installs(namespace)
+    }
+
     fn resolve_location(
         &self,
         computer: Option<&str>,
@@ -111,6 +118,8 @@ impl bruh_agents::Factory for Factory {
             ),
             None => String::new(),
         };
+        self.session_plugins
+            .restrict_child_tools(&build.tools, spec.tools.as_deref());
         let mut agent = Agent::new(
             provider,
             build.tools,
@@ -141,14 +150,24 @@ impl bruh_agents::Factory for Factory {
         // A deliberate tool list without `skills` removes the capability.
         // When directly exposed, its large catalog is sent with every request;
         // minimal exposure keeps it callable without advertising the catalog.
-        let wants_skills = spec
-            .tools
-            .as_ref()
-            .is_none_or(|tools| tools.iter().any(|t| t == "skills"));
-        if let Some(skills) = self.skills.get().filter(|_| wants_skills) {
-            let skills = skills.clone();
-            agent = agent.with_plugin("skills", |host| bruh_skills::install(host, skills))?;
-        }
+        let wants_skills = self.session_plugins.allows_tool("skills")
+            && spec
+                .tools
+                .as_ref()
+                .is_none_or(|tools| tools.iter().any(|t| t == "skills"));
+        agent = self.session_plugins.install(
+            agent,
+            &self.providers,
+            false,
+            false,
+            self.skills.get().filter(|_| wants_skills),
+            self.computers.as_ref().map(|catalog| {
+                catalog.local_tool_router(
+                    &spec.name,
+                    spec.computer.as_deref().map(|id| (id, spec.cwd.as_path())),
+                )
+            }),
+        )?;
         agent.switch_model(model)?;
         if spec.effort.is_some() {
             agent.set_effort(spec.effort.clone())?;
@@ -247,6 +266,7 @@ mod tests {
         assert!(skills.set(bruh_skills::Catalog::default()).is_ok());
         let factory = Factory {
             providers,
+            session_plugins: Default::default(),
             system: "fixture".into(),
             retry: Managed::fixed(RetryPolicy::default()),
             compactor: Managed::fixed(compaction::build(Default::default())),

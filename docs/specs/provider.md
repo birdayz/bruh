@@ -97,7 +97,7 @@ Instance naming does not create authentication state, alter the leaf's settings
 or isolate a shared leaf's caches. Composition supplies independently configured
 leaves where separate accounts or caches are required. This seam introduces no
 automatic instance selection, failover or quota-based routing policy. The
-[CLI extension registry](extensions.md) composes both built-in and out-of-tree
+[native plugin process registry](plugins.md#process-registration) composes both built-in and out-of-tree
 provider kinds into these same instances.
 
 ## Subscription quota metadata

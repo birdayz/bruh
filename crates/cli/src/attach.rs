@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use bruh_core::event::{Event, EventTx};
 use bruh_core::inbox::PendingInput;
 use bruh_core::item::Usage;
 use bruh_core::plugin::{CommandOutput, PluginControl, PluginInput, PluginStatus};
-use bruh_core::provider::{EffortOptions, Provider, ProviderId, Providers};
+use bruh_core::provider::{EffortOptions, Provider, ProviderId, ProviderLogin, Providers};
 use bruh_core::session::{Loaded, Meta, SessionWriter};
 use bruh_core::session_store::{
     SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
@@ -37,7 +38,7 @@ use futures_util::future::BoxFuture;
 #[cfg(test)]
 use pb::__buffa::oneof::entry::Kind as EntryKind;
 use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::Opts;
 
@@ -265,7 +266,7 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
         pump_with(pump_link, stream, elsewhere, task_tx, switches).await;
     });
 
-    let providers = providers(&link, provider_list);
+    let (providers, provider_login) = providers(&link, provider_list);
     let (_palette_tx, palette) = watch::channel(crate::palette(&config.palette));
     let (_scrollback_tx, scrollback) = watch::channel(scrollback_policy);
     // The microphone is this terminal's; recognition is the daemon's.
@@ -298,7 +299,7 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
     let options = bruh_tui::Options {
         providers,
         sessions: Some(Arc::new(RemoteStore(link.clone()))),
-        provider_login: None,
+        provider_login,
         save_selection: None,
         show_reasoning: opts.think,
         scrollback,
@@ -3121,28 +3122,132 @@ async fn list_providers(
 /// The daemon's provider instances. Nothing here asks a provider for its
 /// catalog: on a cold daemon that is network work per provider, and the
 /// terminal must not wait for it to start.
-fn providers(link: &Arc<Link>, list: pb::ListProvidersResponse) -> Providers {
+fn providers(
+    link: &Arc<Link>,
+    list: pb::ListProvidersResponse,
+) -> (Providers, Option<Arc<dyn ProviderLogin>>) {
     let mut registry = Providers::new();
+    let mut interactive = HashMap::new();
     for entry in list.providers {
         let Some(id) = entry.id.as_option().map(ProviderId::from) else {
             continue;
         };
+        let available = Arc::new(AtomicBool::new(entry.available));
+        if entry.interactive_login {
+            interactive.insert(
+                id.clone(),
+                LoginProvider {
+                    available: available.clone(),
+                    notice: entry.login_notice,
+                },
+            );
+        }
         registry.register(Arc::new(RemoteProvider {
             link: link.clone(),
             kind: id.kind.to_string(),
             id,
-            available: entry.available,
+            available,
             default_model: entry.default_model,
         }));
     }
-    registry
+    let login = (!interactive.is_empty()).then(|| {
+        Arc::new(RemoteLogin {
+            link: link.clone(),
+            interactive,
+        }) as Arc<dyn ProviderLogin>
+    });
+    (registry, login)
+}
+
+struct LoginProvider {
+    available: Arc<AtomicBool>,
+    notice: Option<String>,
+}
+
+struct RemoteLogin {
+    link: Arc<Link>,
+    interactive: HashMap<ProviderId, LoginProvider>,
+}
+
+impl ProviderLogin for RemoteLogin {
+    fn supports(&self, provider: &ProviderId) -> bool {
+        self.interactive.contains_key(provider)
+    }
+
+    fn notice(&self, provider: &ProviderId) -> Option<String> {
+        self.interactive.get(provider)?.notice.clone()
+    }
+
+    fn login(
+        &self,
+        provider: &ProviderId,
+        url: oneshot::Sender<String>,
+        manual: oneshot::Receiver<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        use pb::__buffa::oneof::start_provider_login_response::Update;
+
+        let link = self.link.clone();
+        let available = self.interactive.get(provider).map(|p| p.available.clone());
+        let provider = pb::ProviderIdentity::from(provider);
+        Box::pin(async move {
+            let available =
+                available.context("This provider does not support interactive sign-in")?;
+            link.online()?;
+            // Canceling the TUI panel drops this future, and therefore the
+            // daemon response body. There is no background login to rejoin.
+            tokio::time::timeout(Duration::from_secs(310), async {
+                let mut stream = link.answer(link.client.start_provider_login(
+                    pb::StartProviderLoginRequest { provider: provider.clone().into(), ..Default::default() },
+                )).await?;
+                let first = stream.message().await.map_err(rpc_err)?
+                    .and_then(|frame| frame.to_owned_message().update);
+                let final_update = if let Some(Update::Authorization(auth)) = first {
+                    let input_handle = auth.input_handle;
+                    url.send(auth.url).map_err(|_| anyhow::anyhow!("Provider sign-in panel closed"))?;
+                    let submit = async {
+                        let Ok(value) = manual.await else { return std::future::pending().await };
+                        link.answer(link.client.submit_provider_login(pb::SubmitProviderLoginRequest {
+                            input_handle,
+                            value,
+                            ..Default::default()
+                        })).await
+                    };
+                    // A callback through the browser may complete even while
+                    // the terminal's optional submission is in flight.
+                    let frame = tokio::select! {
+                        biased;
+                        frame = stream.message() => frame,
+                        sent = submit => {
+                            if let Err(error) = sent
+                                && !error.downcast_ref::<RpcError>().is_some_and(|err| err.0.code == ErrorCode::NotFound)
+                            {
+                                return Err(error);
+                            }
+                            stream.message().await
+                        }
+                    }.map_err(rpc_err)?;
+                    frame.and_then(|frame| frame.to_owned_message().update)
+                } else {
+                    first
+                };
+                anyhow::ensure!(matches!(final_update, Some(Update::Completed(_))),
+                    "The daemon ended provider sign-in without a result");
+                let current = list_providers(&link.client).await?;
+                let ready = current.providers.iter().any(|entry| {
+                    entry.id.as_option() == Some(&provider) && entry.available
+                });
+                available.store(ready, Ordering::Relaxed);
+                Ok(())
+            }).await.context("Provider sign-in timed out")?
+        })
+    }
 }
 
 struct RemoteProvider {
     link: Arc<Link>,
     kind: String,
     id: ProviderId,
-    available: bool,
+    available: Arc<AtomicBool>,
     default_model: String,
 }
 
@@ -3239,7 +3344,7 @@ impl Provider for RemoteProvider {
         }
     }
     fn ready(&self) -> Result<()> {
-        if self.available {
+        if self.available.load(Ordering::Relaxed) {
             Ok(())
         } else {
             bail!("provider `{}` is not ready on the daemon", self.id)

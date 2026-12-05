@@ -917,6 +917,10 @@ fn paint_panel(
 /// can exercise the same loops without a controlling terminal.
 trait ProviderPanel {
     fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> Result<()>;
+
+    fn copy_url(&mut self, _url: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 struct TerminalProviderPanel {
@@ -941,23 +945,20 @@ impl ProviderPanel for TerminalProviderPanel {
     fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> Result<()> {
         paint_panel(&mut self.term, render)
     }
+
+    fn copy_url(&mut self, url: &str) -> Result<()> {
+        use crossterm::clipboard::CopyToClipboard;
+        crossterm::execute!(
+            std::io::stdout().lock(),
+            CopyToClipboard::to_clipboard_from(url)
+        )?;
+        Ok(())
+    }
 }
 
 pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> + Send + Sync;
 
-/// Frontend-owned authentication for providers that can log in interactively.
-/// The provider-specific protocol remains outside the TUI; this seam only lets
-/// Ctrl-P, or a request that failed because the provider stopped being ready,
-/// ask whether login exists and wait for it.
-pub trait ProviderLogin: Send + Sync {
-    fn supports(&self, provider: &ProviderId) -> bool;
-    fn login(
-        &self,
-        provider: &ProviderId,
-        url: tokio::sync::oneshot::Sender<String>,
-        manual: tokio::sync::oneshot::Receiver<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
-}
+pub use bruh_core::provider::ProviderLogin;
 
 pub use browser_profiles::{BrowserProfile, BrowserProfileEntry};
 
@@ -2325,15 +2326,17 @@ async fn sign_in(
     let mut authorization = Input::new();
     let mut authenticating = login.login(provider, url_tx, manual_rx);
     let title = format!("Sign in to {}", provider.label());
+    let notice = login.notice(provider);
+    let mut clipboard = None;
     loop {
         panel.draw(|f| {
             let area = panel::shell(
                 f,
                 &title,
                 "Model / browser authorization",
-                panel::hints(&[("Enter", "submit"), ("Esc", "cancel")]),
+                panel::hints(&[("Enter", "submit"), ("Ctrl-Y", "copy URL"), ("Esc", "cancel")]),
             );
-            let text = match &authorization_url {
+            let mut text = match &authorization_url {
                 None => vec![Line::styled("Starting sign-in…", panel::muted())],
                 Some(url) => vec![
                     Line::styled(
@@ -2342,7 +2345,7 @@ async fn sign_in(
                         panel::muted(),
                     ),
                     Line::styled(
-                        "The complete URL was sent to the terminal clipboard:",
+                        clipboard.unwrap_or("Open this authorization URL (Ctrl-Y copies it):"),
                         panel::muted(),
                     ),
                     Line::raw(url.as_str()),
@@ -2355,6 +2358,9 @@ async fn sign_in(
                     Line::raw(format!("> {}", authorization.text())),
                 ],
             };
+            if let Some(notice) = &notice {
+                text.splice(0..0, notice.lines().map(Line::raw).chain([Line::raw("")]));
+            }
             f.render_widget(
                 Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
                 area,
@@ -2375,6 +2381,15 @@ async fn sign_in(
                     match key.code {
                         KeyCode::Esc => return Ok(None),
                         KeyCode::Char('c') if ctrl => return Ok(None),
+                        KeyCode::Char('y') if ctrl => {
+                            if let Some(url) = &authorization_url {
+                                clipboard = Some(if panel.copy_url(url).is_ok() {
+                                    "Clipboard copy requested:"
+                                } else {
+                                    "Clipboard unavailable; open this URL manually:"
+                                });
+                            }
+                        }
                         KeyCode::Enter if authorization_url.is_some() && !authorization.is_empty() => {
                             if let Some(tx) = manual_tx.take() {
                                 let _ = tx.send(authorization.text().to_string());

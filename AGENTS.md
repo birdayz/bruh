@@ -36,9 +36,9 @@ The spec is the intent; the code is the current approximation. When they
 disagree, that is a bug in one of them — decide which, then fix that one. Change
 the spec first when changing behaviour on purpose.
 
-- [`docs/specs/plugins.md`](docs/specs/plugins.md) — native plugin installation, journal replay, and skills.
+- [`docs/specs/plugins.md`](docs/specs/plugins.md) — native process and session plugins, provider kinds, and journal replay.
 - [`docs/specs/provider.md`](docs/specs/provider.md) — the provider seam.
-- [`docs/specs/extensions.md`](docs/specs/extensions.md) — statically linked CLI extensions and provider kinds.
+- [`docs/specs/extensions.md`](docs/specs/extensions.md) — building a binary with native plugins.
 - [`docs/specs/core-tools.md`](docs/specs/core-tools.md) — the built-in tools.
 - [`docs/specs/tools.md`](docs/specs/tools.md) — reactive tool registration and
   request snapshots.

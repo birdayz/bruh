@@ -71,6 +71,8 @@ async fn web_factory_selects_and_describes_the_exact_same_kind_instance() {
         provider: second.clone(),
         providers,
         provider_config: hub.handle().current().value.clone(),
+        session_plugins: Default::default(),
+        provider_login: None,
         config: hub.handle(),
         vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
         vault_settings: Arc::new(std::sync::Mutex::new(

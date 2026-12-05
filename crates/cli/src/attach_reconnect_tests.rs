@@ -135,6 +135,14 @@ impl BruhService for Fake {
         Err(ConnectError::unimplemented("watch_conversations"))
     }
 
+    async fn start_provider_login(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::StartProviderLoginRequest>,
+    ) -> ServiceResult<ServiceStream<pb::StartProviderLoginResponse>> {
+        Err(ConnectError::unimplemented("start_provider_login"))
+    }
+
     async fn watch_host(
         &self,
         _: RequestContext,
@@ -146,6 +154,7 @@ impl BruhService for Fake {
     unsupported! {
         get_account(GetAccountRequest) -> GetAccountResponse,
         list_providers(ListProvidersRequest) -> ListProvidersResponse,
+        submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
         get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
         get_provider_quota(GetProviderQuotaRequest) -> GetProviderQuotaResponse,
         list_conversations(ListConversationsRequest) -> ListConversationsResponse,

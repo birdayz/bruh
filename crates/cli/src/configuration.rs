@@ -6,6 +6,7 @@ use bruh_config::{
 };
 use bruh_core::{compaction, managed::Managed, retry::RetryPolicy};
 
+pub(crate) mod plugins;
 pub(crate) mod providers;
 
 pub struct Components {

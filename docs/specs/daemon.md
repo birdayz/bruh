@@ -388,6 +388,25 @@ with an accepted `sessions.switch` request, a server-owned switch job runs:
 Commands are not silently retried or replayed after disconnect. The public
 service has no separate native `Call` or conversation `Close` RPC.
 
+### Provider sign-in
+
+`ListProviders` advertises interactive login and any nonsecret pre-consent
+guidance per configured `(type, name)` instance. `StartProviderLogin` owns one
+transient login attempt independently of any conversation; the daemon admits at
+most one at a time. Only its response stream receives the authorization link
+and an unguessable, single-use handle for optional `SubmitProviderLogin` input.
+A submission requires the same transport (authenticated same-origin web or
+same-UID socket) and that handle. Only the provider on the host interprets the
+pasted redirect URL or code, which the service bounds at 8 KiB.
+
+The attempt ends on success, failure, stream cancellation/disconnection,
+daemon shutdown, or a five-minute deadline; it is never retried automatically.
+Canceling or detaching does not stop any conversation. The attached terminal
+uses the same Ctrl-P sign-in panel as in process for an unavailable provider
+that advertises the capability. A conversation may be opened with such a
+provider before it is ready, but model requests still require readiness. No
+authorization material is stored in the journal or published via `Watch`.
+
 ## The attached terminal
 
 The terminal is the in-process renderer. It talks through `bruh_tui::link`
@@ -446,8 +465,8 @@ What differs from in-process:
   The target's snapshot replaces the display before its later updates arrive.
   Stale selection metadata and stop requests cannot cross the session boundary.
 - Not yet available attached: explicit `:detach`, live forks (Ctrl-F, `:live`),
-  `:computers`, `:browser-profile`, provider sign-in and configuration
-  diagnostics. The palette and scrollback settings are read once at attach.
+  `:computers`, `:browser-profile` and configuration diagnostics. The palette and
+  scrollback settings are read once at attach.
 - A model or effort chosen attached is not saved as the next startup
   `selection`. In process it is, and the configuration runtime then warns that
   `selection` needs a restart (a diagnostics badge attached terminals do not show).

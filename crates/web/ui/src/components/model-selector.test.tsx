@@ -31,6 +31,7 @@ vi.mock("@/lib/rpc", () => ({
   errorMessage: (error: unknown) => String(error),
   client: {
     listProviders: vi.fn(),
+    startProviderLogin: vi.fn(),
     getModelInfo: vi.fn(),
     getProviderQuota: vi.fn(),
   },
@@ -38,7 +39,7 @@ vi.mock("@/lib/rpc", () => ({
 import { client } from "@/lib/rpc";
 import { ModelSelector } from "./model-selector";
 import { providerKey, type ProviderId } from "@/lib/provider";
-import { GetModelInfoResponseSchema, ListProvidersResponseSchema, ProviderIdentitySchema, type GetModelInfoResponse } from "@/gen/bruh/web/v1/web_pb";
+import { GetModelInfoResponseSchema, ListProvidersResponseSchema, ProviderIdentitySchema, StartProviderLoginResponseSchema, type GetModelInfoResponse } from "@/gen/bruh/web/v1/web_pb";
 
 const firstProvider = { type: "customfutureprovider", name: "first" };
 const secondProvider = { type: "customfutureprovider", name: "second" };
@@ -115,6 +116,32 @@ it("keeps quota outside catalog validity and performs no quota reads on startup,
   expect(rpc.calls[2].provider).toMatchObject(secondProvider);
   await render(false);
   expect(rpc.calls[2].signal.aborted).toBe(true);
+});
+
+it("offers login for an unavailable configured instance and reloads its catalog without applying a selection", async () => {
+  vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema, { providers: [
+    { id: firstProvider, available: true },
+    { id: secondProvider, interactiveLogin: true, loginNotice: "Provider guidance" },
+  ] }));
+  vi.mocked(client.startProviderLogin).mockImplementation(async function* () {
+    yield create(StartProviderLoginResponseSchema, { update: { case: "completed", value: {} } });
+  });
+  const apply = vi.fn();
+  await act(async () => root.render(<ModelSelector provider={firstProvider} model="model-a" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={apply} />));
+  const select = document.querySelector('select[aria-label="Provider"]') as HTMLSelectElement;
+  expect(select.options[1].disabled).toBe(false);
+  expect(select.options[1].textContent).toContain("sign-in required");
+  await act(async () => {
+    select.value = providerKey(secondProvider);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(button("Use model").disabled).toBe(true);
+  await act(async () => button("Sign in").click());
+  expect(client.startProviderLogin).toHaveBeenCalledWith({ provider: expect.objectContaining(secondProvider) }, expect.anything());
+  expect(client.listProviders).toHaveBeenCalledTimes(2);
+  expect(client.getModelInfo).toHaveBeenLastCalledWith({ provider: expect.objectContaining(secondProvider), model: "" }, expect.anything());
+  expect(button("Use model").disabled).toBe(false);
+  expect(apply).not.toHaveBeenCalled();
 });
 
 it("selects and validates exact provider pairs without merging same-type instances or same-name types", async () => {

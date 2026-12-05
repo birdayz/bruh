@@ -38,6 +38,12 @@ pub mod __buffa {
         reg.register_json_any(super::__LIST_PROVIDERS_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__PROVIDER_IDENTITY_JSON_ANY);
         reg.register_json_any(super::__PROVIDER_JSON_ANY);
+        reg.register_json_any(super::__START_PROVIDER_LOGIN_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__START_PROVIDER_LOGIN_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__PROVIDER_LOGIN_AUTHORIZATION_JSON_ANY);
+        reg.register_json_any(super::__PROVIDER_LOGIN_COMPLETED_JSON_ANY);
+        reg.register_json_any(super::__SUBMIT_PROVIDER_LOGIN_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SUBMIT_PROVIDER_LOGIN_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__UNAVAILABLE_MODEL_JSON_ANY);
         reg.register_json_any(super::__GET_MODEL_INFO_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_MODEL_INFO_RESPONSE_JSON_ANY);
@@ -234,6 +240,30 @@ pub use self::__buffa::view::ProviderIdentityOwnedView;
 pub use self::__buffa::view::ProviderView;
 #[doc(inline)]
 pub use self::__buffa::view::ProviderOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::StartProviderLoginRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::StartProviderLoginRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::StartProviderLoginResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::StartProviderLoginResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ProviderLoginAuthorizationView;
+#[doc(inline)]
+pub use self::__buffa::view::ProviderLoginAuthorizationOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ProviderLoginCompletedView;
+#[doc(inline)]
+pub use self::__buffa::view::ProviderLoginCompletedOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SubmitProviderLoginRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::SubmitProviderLoginRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SubmitProviderLoginResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::SubmitProviderLoginResponseOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::UnavailableModelView;
 #[doc(inline)]

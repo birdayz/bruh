@@ -15,6 +15,7 @@ use std::time::Duration;
 
 mod id;
 mod instance;
+mod login;
 pub mod quota;
 #[cfg(any(test, feature = "test-support"))]
 pub mod quota_test_support;
@@ -22,6 +23,7 @@ pub mod sse;
 
 pub use id::ProviderId;
 pub use instance::Instance;
+pub use login::ProviderLogin;
 
 /// A tool as advertised to the model. Deliberately not the `Tool` trait: a
 /// provider must not be able to run anything.

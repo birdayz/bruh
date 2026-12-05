@@ -26,6 +26,8 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
             provider: provider.clone(),
             providers,
             provider_config: hub.handle().current().value.clone(),
+            session_plugins: Default::default(),
+            provider_login: None,
             config: hub.handle(),
             vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
             vault_settings: Arc::new(std::sync::Mutex::new(
@@ -204,6 +206,8 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
             provider: provider.clone(),
             providers,
             provider_config: hub.handle().current().value.clone(),
+            session_plugins: Default::default(),
+            provider_login: None,
             config: hub.handle(),
             vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
             vault_settings: Arc::new(std::sync::Mutex::new(

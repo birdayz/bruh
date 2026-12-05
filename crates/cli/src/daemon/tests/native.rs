@@ -78,6 +78,8 @@ fn factory(
             provider: daemon_instance,
             providers,
             provider_config: hub.handle().current().value.clone(),
+            session_plugins: Default::default(),
+            provider_login: None,
             config: hub.handle(),
             vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
             vault_settings: Arc::new(std::sync::Mutex::new(
@@ -526,6 +528,8 @@ async fn daemon_conversation_creation_defers_effort_validation_without_waiting_o
         provider,
         providers,
         provider_config: hub.handle().current().value.clone(),
+        session_plugins: Default::default(),
+        provider_login: None,
         config: hub.handle(),
         vault_hub: Arc::new(bruh_secrets::VaultHub::new()),
         vault_settings: Arc::new(std::sync::Mutex::new(

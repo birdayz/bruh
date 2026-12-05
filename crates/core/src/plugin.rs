@@ -53,6 +53,11 @@ impl PluginRecord {
     }
 }
 
+/// Validate the namespace used for process and session plugin registration.
+pub fn validate_namespace(name: &str) -> Result<()> {
+    valid_name(name)
+}
+
 fn valid_name(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
@@ -514,11 +519,17 @@ pub(crate) fn validate_owned(owner: &str, records: &[PluginRecord]) -> Result<()
 
 type Factory = Arc<dyn Fn() -> Box<dyn SessionPlugin> + Send + Sync>;
 
+/// Frontend composition for a plugin tool that requires the local machine.
+/// The wrapper must fail closed if the selected computer cannot run the tool.
+pub type MachineToolRouter =
+    Arc<dyn Fn(Arc<dyn Tool>, ToolDef) -> (Arc<dyn Tool>, ToolDef) + Send + Sync>;
+
 /// The sole plugin registration surface. Installations are startup-only. Runtime
 /// handlers, tools, and middleware are separate objects, not a shared &mut lock.
 pub struct PluginHost {
     pub(crate) owner: String,
     pub(crate) tools: Vec<(Arc<dyn Tool>, ToolDef)>,
+    pub(crate) machine_tool_router: Option<MachineToolRouter>,
     reactive_tools: Option<PluginTools>,
     pub(crate) commands: BTreeMap<String, Arc<dyn Command>>,
     pub(crate) factory: Option<Factory>,
@@ -534,6 +545,7 @@ impl PluginHost {
         Ok(Self {
             owner: owner.into(),
             tools: Vec::new(),
+            machine_tool_router: None,
             reactive_tools: None,
             commands: BTreeMap::new(),
             factory: None,
@@ -569,6 +581,29 @@ impl PluginHost {
         ));
         Ok(())
     }
+    /// Register a tool that uses local machine resources. When the frontend
+    /// routes machine tools, its selected computer and no-fallback policy
+    /// apply before the executor runs. The routing layer owns the `computer`
+    /// argument; the implementation never receives it.
+    pub fn machine_tool(&mut self, tool: Arc<dyn Tool>, definition: ToolDef) -> Result<()> {
+        let properties = definition.parameters.get("properties");
+        ensure!(
+            definition.parameters.is_object() && properties.is_none_or(serde_json::Value::is_object),
+            "machine tool `{}` requires an object argument schema",
+            definition.name,
+        );
+        ensure!(
+            properties.and_then(|value| value.get("computer")).is_none(),
+            "machine tool `{}` declares the reserved argument `computer`",
+            definition.name,
+        );
+        let (tool, definition) = match &self.machine_tool_router {
+            Some(route) => route(tool, definition),
+            None => (tool, definition),
+        };
+        self.tool(tool, definition)
+    }
+
     /// One owner-scoped source whose immutable schema/executor bindings can change.
     pub fn tools(&mut self, initial: crate::tool::ToolSet) -> Result<PluginTools> {
         ensure!(
@@ -706,10 +741,21 @@ struct OwnedTool {
 
 #[async_trait]
 impl Tool for OwnedTool {
+    fn plugin_namespace(&self) -> Option<&str> {
+        Some(&self.owner)
+    }
+
     fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
         Some(Arc::new(Self {
             owner: self.owner.clone(),
             inner: self.inner.fork_for_agent(agent)?,
+            immediate: self.immediate,
+        }))
+    }
+    fn scoped_to_computer(&self, computer: &str, cwd: &std::path::Path) -> Option<Arc<dyn Tool>> {
+        Some(Arc::new(Self {
+            owner: self.owner.clone(),
+            inner: self.inner.scoped_to_computer(computer, cwd)?,
             immediate: self.immediate,
         }))
     }

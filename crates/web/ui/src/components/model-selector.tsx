@@ -14,9 +14,10 @@ import { client, errorMessage } from "@/lib/rpc";
 import type { Info } from "@/lib/chat";
 import { providerKey, providerLabel, sameProvider, type ProviderId } from "@/lib/provider";
 import { ProviderQuota } from "./provider-quota";
+import { ProviderSignIn } from "./provider-sign-in";
 
 type Selection = { provider: ProviderId | undefined; model: string; effort: string | null };
-type ProviderChoice = { id: ProviderId; available: boolean };
+type ProviderChoice = { id: ProviderId; available: boolean; interactiveLogin: boolean; loginNotice?: string };
 type Catalog = { provider: ProviderId; model: string; info: Info };
 type Props = Selection & {
   open: boolean;
@@ -68,7 +69,8 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
       .then(({ providers }) => {
         if (!controller.signal.aborted)
           setProviders(
-            providers.flatMap(({ id, available }) => id ? [{ id, available }] : []),
+            providers.flatMap(({ id, available, interactiveLogin, loginNotice }) =>
+              id ? [{ id, available, interactiveLogin, loginNotice }] : []),
           );
       })
       .catch((e) => {
@@ -125,11 +127,12 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
         ?.scrollIntoView({ block: "nearest" });
   }, [open, selectedModel, info]);
 
+  const selectedProvider = providers.find((p) => sameProvider(p.id, selection.provider));
   const valid =
     currentInfo &&
     info.models.includes(selectedModel) &&
     (!selection.effort || info.efforts.includes(selection.effort)) &&
-    providers.some((p) => sameProvider(p.id, selection.provider) && p.available) &&
+    selectedProvider?.available &&
     !error &&
     !providerError;
 
@@ -198,15 +201,19 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
                   </option>
                 )}
                 {providers.map((p) => (
-                  <option key={providerKey(p.id)} value={providerKey(p.id)} disabled={!p.available}>
+                  <option key={providerKey(p.id)} value={providerKey(p.id)} disabled={!p.available && !p.interactiveLogin}>
                     {providerLabel(p.id)}
-                    {p.available ? "" : " · not configured"}
+                    {p.available ? "" : p.interactiveLogin ? " · sign-in required" : " · not configured"}
                   </option>
                 ))}
               </select>
             </label>
             <ChevronDown size={14} aria-hidden="true" />
           </div>
+          {open && selectedProvider?.interactiveLogin && !selectedProvider.available && (
+            <ProviderSignIn key={providerKey(selectedProvider.id)} id={selectedProvider.id}
+              notice={selectedProvider.loginNotice} onComplete={() => setRetry((value) => value + 1)} />
+          )}
           <ProviderQuota provider={selection.provider} pickerOpen={open} />
           <div className="model-search">
             <Search size={15} aria-hidden="true" />

@@ -23,6 +23,8 @@ mod compaction;
 mod mcp_tests;
 #[path = "rpc_metadata_tests.rs"]
 mod metadata_tests;
+#[path = "rpc_provider_login_tests.rs"]
+mod provider_login;
 #[path = "rpc_validation_tests.rs"]
 mod validation_tests;
 
@@ -35,6 +37,7 @@ struct Fixture {
     events: Arc<Mutex<Option<Vec<bruh_core::Event>>>>,
     agents_enabled: AtomicBool,
     mcp: Mutex<Option<Arc<dyn crate::McpServers>>>,
+    login: Mutex<Option<Arc<dyn bruh_core::provider::ProviderLogin>>>,
 }
 
 struct ChildFactory;
@@ -362,6 +365,10 @@ impl crate::Factory for Fixture {
         }]
     }
 
+    fn provider_login(&self) -> Option<Arc<dyn bruh_core::provider::ProviderLogin>> {
+        self.login.lock().unwrap().clone()
+    }
+
     fn mcp(&self) -> Option<Arc<dyn crate::McpServers>> {
         self.mcp.lock().unwrap().clone()
     }
@@ -380,6 +387,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Server>, Arc<Fixture>) {
         events: Arc::new(Mutex::new(None)),
         agents_enabled: AtomicBool::new(false),
         mcp: Mutex::new(None),
+        login: Mutex::new(None),
         held: Arc::new(Held {
             started: Semaphore::new(0),
             release: Semaphore::new(0),

@@ -23,6 +23,11 @@ service BruhService {
   // The workspace this server runs in, and the upload limit.
   rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
   rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
+  // Interactive sign-in independent of a conversation. Closing this stream
+  // cancels the attempt. Its response is private to the initiating caller.
+  rpc StartProviderLogin(StartProviderLoginRequest) returns (stream StartProviderLoginResponse);
+  // Optional, once per attempt: the final redirect URL or authorization code.
+  rpc SubmitProviderLogin(SubmitProviderLoginRequest) returns (SubmitProviderLoginResponse);
   // A provider's models, and a model's context window and effort levels.
   rpc GetModelInfo(GetModelInfoRequest) returns (GetModelInfoResponse);
   // Human-demand subscription metadata; independent of conversations and models.
@@ -143,7 +148,36 @@ message Provider {
   // The instance's configured default model, without consulting its catalog
   // (GetModelInfo resolves it against the catalog). Empty from older servers.
   string default_model = 3;
+  bool interactive_login = 4;
+  // Nonsecret guidance to show before authorization, when applicable.
+  optional string login_notice = 5;
 }
+
+message StartProviderLoginRequest {
+  ProviderIdentity provider = 1;
+}
+
+message StartProviderLoginResponse {
+  oneof update {
+    ProviderLoginAuthorization authorization = 1;
+    ProviderLoginCompleted completed = 2;
+  }
+}
+
+message ProviderLoginAuthorization {
+  string url = 1;
+  // Treat as a secret: authorizes one submission on the same transport.
+  string input_handle = 2;
+}
+
+message ProviderLoginCompleted {}
+
+message SubmitProviderLoginRequest {
+  string input_handle = 1;
+  string value = 2;
+}
+
+message SubmitProviderLoginResponse {}
 
 message UnavailableModel {
   string name = 1;

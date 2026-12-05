@@ -15,6 +15,7 @@ struct Source {
     report: Mutex<q::QuotaReport>,
     quota_calls: Mutex<Vec<q::QuotaRefresh>>,
     streams: AtomicUsize,
+    ready: AtomicBool,
 }
 
 impl Source {
@@ -29,6 +30,7 @@ impl Source {
             report: Mutex::new(q::QuotaReport::unsupported()),
             quota_calls: Mutex::new(Vec::new()),
             streams: AtomicUsize::new(0),
+            ready: AtomicBool::new(true),
         }
     }
 }
@@ -43,6 +45,10 @@ impl Provider for Source {
     }
     fn default_model(&self) -> &str {
         "model-b"
+    }
+    fn ready(&self) -> Result<()> {
+        anyhow::ensure!(self.ready.load(Ordering::Relaxed), "Sign in first");
+        Ok(())
     }
     async fn models(&self) -> Vec<String> {
         vec!["model-a".into(), "model-b".into()]
@@ -139,6 +145,7 @@ struct FixtureFactory {
     source: Arc<Source>,
     options: Mutex<Vec<pb::ConversationOptions>>,
     work: Option<Arc<HeldWork>>,
+    login: Mutex<Option<Arc<dyn ProviderLogin>>>,
 }
 
 #[async_trait]
@@ -229,8 +236,11 @@ impl bruh_web::Factory for FixtureFactory {
     fn providers(&self) -> Vec<bruh_web::ProviderChoice> {
         vec![bruh_web::ProviderChoice {
             id: self.source.id(),
-            available: true,
+            available: self.source.ready().is_ok(),
         }]
+    }
+    fn provider_login(&self) -> Option<Arc<dyn ProviderLogin>> {
+        self.login.lock().unwrap().clone()
     }
 }
 
@@ -252,6 +262,7 @@ impl Fixture {
             source: Arc::new(Source::new(steps)),
             options: Mutex::new(Vec::new()),
             work,
+            login: Mutex::new(None),
         });
         let options = bruh_web::Options::new(
             "127.0.0.1:7777".parse().unwrap(),
@@ -307,6 +318,97 @@ impl Fixture {
         self.serving.abort();
         let _ = self.serving.await;
     }
+}
+
+struct LoginFixture {
+    source: Arc<Source>,
+    dropped: Arc<Semaphore>,
+}
+
+impl ProviderLogin for LoginFixture {
+    fn supports(&self, id: &ProviderId) -> bool {
+        *id == self.source.id()
+    }
+
+    fn notice(&self, _: &ProviderId) -> Option<String> {
+        Some("Provider guidance".into())
+    }
+
+    fn login(
+        &self,
+        _: &ProviderId,
+        url: oneshot::Sender<String>,
+        manual: oneshot::Receiver<String>,
+    ) -> BoxFuture<'static, Result<()>> {
+        struct OnDrop(Arc<Semaphore>);
+        impl Drop for OnDrop {
+            fn drop(&mut self) {
+                self.0.add_permits(1);
+            }
+        }
+        let source = self.source.clone();
+        let dropped = OnDrop(self.dropped.clone());
+        Box::pin(async move {
+            let _guard = dropped;
+            url.send("https://identity.example/authorize".into())
+                .unwrap();
+            anyhow::ensure!(manual.await? == "callback-code", "bad code");
+            source.ready.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn attached_sign_in_submits_a_code_refreshes_readiness_and_cancels_on_drop() {
+    let fixture = Fixture::new(json!([]), None).await;
+    let source = fixture.factory.source.clone();
+    let dropped = Arc::new(Semaphore::new(0));
+    source.ready.store(false, Ordering::Relaxed);
+    *fixture.factory.login.lock().unwrap() = Some(Arc::new(LoginFixture {
+        source: source.clone(),
+        dropped: dropped.clone(),
+    }));
+    let id = fixture.create(fixture.dir.path(), None).await;
+    let attached = fixture.attach(&id).await;
+    let list = list_providers(&fixture.client).await.unwrap();
+    let (registry, login) = providers(&attached.link, list);
+    let login = login.unwrap();
+    let provider = source.id();
+    assert!(login.supports(&provider));
+    assert_eq!(
+        login.notice(&provider).as_deref(),
+        Some("Provider guidance")
+    );
+    assert!(registry.get(&provider).unwrap().ready().is_err());
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (url, received_url) = oneshot::channel();
+        let (_input, manual) = oneshot::channel();
+        let task = tokio::spawn(login.login(&provider, url, manual));
+        assert_eq!(
+            received_url.await.unwrap(),
+            "https://identity.example/authorize"
+        );
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        dropped.acquire().await.unwrap().forget();
+        assert!(registry.get(&provider).unwrap().ready().is_err());
+
+        let (url, received_url) = oneshot::channel();
+        let (input, manual) = oneshot::channel();
+        let task = tokio::spawn(login.login(&provider, url, manual));
+        assert_eq!(
+            received_url.await.unwrap(),
+            "https://identity.example/authorize"
+        );
+        input.send("callback-code".into()).unwrap();
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(registry.get(&provider).unwrap().ready().is_ok());
+    fixture.close().await;
 }
 
 struct Attached {
@@ -417,7 +519,8 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
     let id = fixture.create(fixture.dir.path(), None).await;
     let attached = fixture.attach(&id).await;
     let list = list_providers(&attached.link.client).await.unwrap();
-    let registry = providers(&attached.link, list);
+    let (registry, login) = providers(&attached.link, list);
+    assert!(login.is_none());
     let source = &fixture.factory.source;
     let remote = registry.get(&source.id()).unwrap();
     assert_eq!(remote.id(), ProviderId::new("proxy-fixture", "work"));
@@ -1364,6 +1467,14 @@ mod projections {
             Err(ConnectError::unimplemented("watch_conversations"))
         }
 
+        async fn start_provider_login(
+            &self,
+            _: RequestContext,
+            _: ServiceRequest<'_, pb::StartProviderLoginRequest>,
+        ) -> ServiceResult<ServiceStream<pb::StartProviderLoginResponse>> {
+            Err(ConnectError::unimplemented("start_provider_login"))
+        }
+
         async fn watch_host(
             &self,
             _: RequestContext,
@@ -1375,6 +1486,7 @@ mod projections {
         unsupported! {
             get_account(GetAccountRequest) -> GetAccountResponse,
             list_providers(ListProvidersRequest) -> ListProvidersResponse,
+            submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
             get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
             get_provider_quota(GetProviderQuotaRequest) -> GetProviderQuotaResponse,
             list_conversations(ListConversationsRequest) -> ListConversationsResponse,
