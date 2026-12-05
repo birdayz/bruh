@@ -6616,7 +6616,9 @@ fn session_picker_queues_the_switch_until_the_current_tool_loop_finishes() {
     pty.until_volatile(|vt| {
         vt.typed() == "draft kept"
             && vt.status().contains("TOOLCLL")
-            && vt.screen().contains("resume ~/target.jsonl (queued)")
+            && vt
+                .screen()
+                .contains("opening target session at the next idle boundary")
     });
     pty.until(|vt| {
         vt.typed() == "draft kept"
@@ -7044,7 +7046,11 @@ fn ctrl_s_says_why_a_session_open_elsewhere_cannot_be_resumed() {
     owner.send(key::ENTER);
     owner.until(|vt| vt.rows().iter().any(|r| r == "noted") && vt.prompt().is_some());
 
-    let mut pty = Session::new(&says("noted")).size(120, 16).session().start();
+    let mut pty = Session::new(&says("current session still usable"))
+        .size(120, 16)
+        .session()
+        .start();
+    pty.type_text("draft kept");
     pty.send(key::CTRL_S);
     pty.until_volatile(|vt| {
         vt.screen().contains("Resume session") && vt.rows().iter().any(|row| row.contains('❯'))
@@ -7052,19 +7058,26 @@ fn ctrl_s_says_why_a_session_open_elsewhere_cannot_be_resumed() {
     pty.send(key::ENTER);
     pty.until(|vt| {
         live_frame(vt)
+            && vt.typed() == "draft kept"
             && vt.rows().iter().any(|row| {
-                row.contains("can't resume ~/.bruh/sessions/")
-                    && row.ends_with(".jsonl: it is open in another bruh process")
+                row.starts_with("switch to ")
+                    && row.contains("failed:")
+                    && row.contains("open in another bruh process")
             })
     });
     assert!(
-        !pty.vt
-            .transcript()
-            .iter()
-            .any(|row| row.starts_with("session  ")),
+        !pty.vt.transcript().iter().any(|row| row == "noted"),
         "switched anyway: {:#?}",
         pty.vt.rows()
     );
+    pty.send(key::ENTER);
+    pty.until(|vt| {
+        vt.status().contains("WAITING")
+            && vt
+                .transcript()
+                .iter()
+                .any(|row| row == "current session still usable")
+    });
     drop(owner);
 }
 

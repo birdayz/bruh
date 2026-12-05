@@ -237,12 +237,18 @@ A provider/model/effort selection is one atomic queued action: core validates th
 whole selection before replacing any effective settings, and applies it only at
 `Idle`. The selected provider instance is retained in effective/desired settings
 and status; selecting another instance of the same type is a provider change.
-In an in-process terminal, a session selection likewise queues a path; core
-opens/loads and installs it at `Idle`, after the current assistant tool loop
-completes. Failure leaves the current conversation/selection in place. Successful
-session installation discards old-session pending input, preserves runtime task
-markers, and reports the new history and status for frontend projection. Both
-picker types use the same queued path while idle and busy in this mode.
+In an in-process terminal, choosing a different saved session that is not
+already hosted queues a switch for `Idle`, after the current assistant tool loop
+finishes normally. The terminal host opens the journal and prepares a fresh
+agent and its registrations before retiring the source; see
+[session installation](plugins.md#session-installation). Failure leaves the
+current conversation and draft in place, and the terminal shows why it could
+not open the destination. A successful switch discards old-session pending
+input. If the source is still focused, the terminal carries the unsent draft
+into the destination and displays its history and status. Otherwise the
+replacement does not change focus. Runtime task markers follow the
+[task-ownership policy](scheduling.md#ordering-and-commands). A switch to a
+saved journal uses the same queue while idle and busy.
 
 An [attached terminal](daemon.md#the-attached-terminal) instead changes only its
 own selection, immediately joining an already hosted session without replacing
