@@ -65,10 +65,10 @@ name, elapsed time, pending future, or incoming message text.
 | Work or call | Required behaviour |
 |---|---|
 | `agents.spawn` called without observing its result, or `agents.send` | Create/enqueue exactly once without awaiting the child's turn. A script still settles creation/admission before ending and releases an unobserved spawn's answer to the inbox; `send` immediately acknowledges queue acceptance. |
-| A `script` that awaits agents (`agents.spawn` with a task, `agents.ask`) | Foreground awaits the final script result. With explicit `background: true`, return a background task receipt; the answer resolves the script instead of entering the inbox ([scripting](scripting.md#awaiting-agents)). |
+| A `script` that awaits agents (`agents.spawn` with a task, `agents.ask`) | Foreground waits for the script under its normal deadline or handoff policy. With explicit `background: true`, return a receipt immediately; the answer resolves the script instead of entering the inbox ([scripting](scripting.md#awaiting-agents)). |
 | `tasks collect`, blocking form | Observe the named existing operation until its result is ready or the observer is explicitly cancelled. Queued input does not release it. |
-| `tasks collect` with `now:true` | Inspect immediately; never park. Its not-ready response is an inspection of an existing task, not a background kickoff. |
-| Work whose registered/admitted contract permits background ownership, such as `bash` | Foreground waits for completion; only explicit background execution returns a task receipt. |
+| `tasks collect` with `wait_ms` (or `now:true` for an immediate check) | Observe at most for that interval. If still pending, return the existing task ID and state without collecting a result or stopping the work. |
+| Work whose registered/admitted contract permits background ownership, such as `bash` | Foreground waits for completion or follows the tool's documented handoff policy. Explicit background execution returns a receipt immediately after admission. |
 | Calls whose contract requires inline completion, such as an edit | Finish or explicitly cancel under their existing policy; input cannot detach them. |
 | Provider request, including streaming output | Finish or explicitly cancel under the provider policy; queued input does not restart or fork it. |
 
@@ -97,20 +97,34 @@ acquiring shared edit/file locks.
 
 ## Foreground, background and wait deadlines
 
-`background:false` is the default and waits for the completed result, including
-when feedback was queued before admission or arrives while waiting. Tool
-advertisements must state this unconditional foreground contract, not promise to
-prefer a result or return early on input.
+`background:false` is the default and observes the operation until completion
+or its documented foreground handoff. This holds even when feedback was queued
+before admission or arrives while waiting. Advertisements must not promise a
+receipt triggered by incoming feedback.
 
 `background:true` returns an operation receipt promptly after ownership is secured.
 Its result is retrieved through the same operation ID even if it becomes ready
 immediately. Work is not detached from the runtime or moved into an unmanaged
-shell process. Only an explicit background request creates this receipt; blocking
-collection never creates one.
+shell process. Some foreground calls (such as `bash` and `script` without an
+explicit deadline) also hand off unfinished work to the background after a
+foreground wait, returning the same kind of receipt. Collection never creates
+a receipt of its own. A script that calls collection is still subject to the
+script's own wait and handoff policy.
 
 An operation execution deadline, such as `bash.timeout_ms`, remains an execution
 deadline. Queued input and collection do not extend, reset or reinterpret it.
 Agent messages have no wait timeout because sends never wait for an answer.
+
+An explicitly bounded collection inside a coordinator with an automatic
+foreground handoff uses the earlier of its requested wait and a cutoff just
+before that handoff. Both use the same monotonic start and window; the cutoff
+leaves time to deliver the observed state. Ending at the cutoff while work is
+pending reports the original ID, the foreground-window reason and advice to
+wait for the completion notice. It does not consume, restart or stop the work.
+The cutoff applies only during the automatic foreground window, not to
+unbounded collection, direct collection, explicit background work, or an
+explicit coordinator execution deadline. The coordinator can still hand off
+if it continues running after the cutoff.
 
 A background receipt identifies the same operation throughout its life and
 clearly says that it acknowledges ownership, not completed work. For the existing
@@ -332,8 +346,8 @@ The implementation is incomplete until these pass:
 1. **Foreground queueing:** human text, prepared human plugin input, child
    notes/requests/replies, runtime input, task completions and accepted control
    wakeups do not release a foreground tool or blocking collection. Cover input
-   queued before admission, during waiting and racing completion. The result is
-   final, never an automatic pending receipt.
+   queued before admission, during waiting and racing completion. Queued input
+   never turns the result into a pending receipt.
 2. **Batches:** parallel A/B waits remain open until both settle. Completing A
    cannot release B, including through A's completion marker. Exclusive and later
    parallel batches still run in declared order despite queued input. Every call
@@ -343,10 +357,12 @@ The implementation is incomplete until these pass:
    includes the completed results and eligible queued input in merge order. Input
    need not wait for the tool loop's final answer. Provider streams and edits are
    not replayed, cancelled or detached on input.
-4. **Explicit background:** only an explicit background request returns a receipt,
-   including when feedback is already queued or work completes immediately. The
-   original operation ID reaches task listing, completion and collection. Blocking
-   collection waits; `now:true` inspects immediately without creating a task.
+4. **Background and collection:** explicit background execution returns an
+   immediate receipt even if feedback is queued or work completes immediately. A
+   documented timed foreground handoff also returns a receipt without restarting
+   or stopping unfinished work. The original operation ID reaches task listing,
+   completion and collection. Blocking collection waits; `wait_ms` caps only the
+   observation and `now:true` inspects immediately, without creating a task.
 5. **Clarification cycle:** a parent sends without awaiting and goes idle, or
    explicitly backgrounds its awaiting script. A child clarification wakes the
    parent; its answer lets the child finish. Repeat through nested agents and

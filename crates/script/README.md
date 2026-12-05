@@ -134,6 +134,13 @@ implemented in `src/bootstrap.js` and declared in `src/browser.d.ts`
 Under `tools.mode: script`, `script` is the sole advertised provider tool and
 all built-ins, tasks, plugins and MCP servers execute through it.
 
+For an independent shell check, use `bash.nothrow` and inspect `ok`, `exitCode`,
+and `output`. A nonzero exit is then data you can return alongside other
+results. Use ordinary `bash` to stop dependent work on failure. Refusals and
+timeouts still throw in either form, and nonzero exits remain failures in the
+nested audit. On SSH and with native elevation, a launcher failure may not have
+an authoritative shell exit code; catch its rejection explicitly if needed.
+
 Every tool, whatever provides it, follows the
 [tool JS API](../../docs/specs/scripting.md#tool-calls): a call resolves to the
 tool's value — its declared or structured result, JSON text parsed when the tool

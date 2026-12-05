@@ -226,17 +226,21 @@ system prompt requires `background: true` with the command itself kept in the
 foreground, rather than detachment with `&`, `nohup`, `disown`, or `setsid`, unless
 the user explicitly requests shell detachment. This applies to dev servers and
 jobs the user asks to start without waiting. The runtime tracks the job through
-its `future_id`; it runs until it ends or is cancelled, and `timeout_ms` is only
-for stopping it at a certain time. A concrete example starts `npm run dev` with
-`background: true`, then reads docs and checks readiness in later calls without
-blocking on collection of the running server.
+its `future_id`; it runs until it ends, is cancelled, or loses its owner. A
+one-shot run stops unfinished root tasks at its end, so the model collects
+results it still needs before its final answer. For a service the user wants
+to keep running after the run, use local Bash's explicit `detach: true` instead.
+Ordinary dev servers used during a session remain owned background work. Where
+Bash offers `detach`, the `background` field description states the one-shot
+cutoff and points to local detachment only for services that must outlive the session.
 This is guidance, not enforcement: no runtime heuristic overrides `background: true`.
 
 [Agent scheduling](scheduling.md) separates operation ownership from foreground
-observation. `background: false` waits for the completed result. Queued human,
-agent or runtime input, task completions and control wakeups do not release that
-wait or change its result into a receipt. Only explicit `background: true` returns
-a prompt ID-based receipt for work that permits background execution. Queued
+observation. `background: false` waits for the completed result or a documented
+foreground handoff (as with `bash` and `script`). Queued human, agent or runtime
+input, task completions and control wakeups do not release that wait or change its
+result into a receipt. Only explicit `background: true` returns an immediate
+ID-based receipt for work that permits background execution. Queued
 input enters the next provider request after every call in the current response
 has one result committed in call order. This is not a requirement to background
 every slow call; execution deadlines, explicit interruption/cancellation and
@@ -252,9 +256,9 @@ model completion notices name that same scoped handle. `tasks status`,
 `tasks collect` and `tasks cancel` accept it as a string and verify the scope
 before looking up work. `tasks status` inspects a task's state, readiness,
 collection state and elapsed time without consuming its result. For nested
-callers (`script`), `list`, `status`, non-ready `collect` (`now: true`), and
-`cancel` also carry structured JSON values via `Done::with_value` while keeping
-compact text for direct model responses.
+callers (`script`), `list` and `cancel` also carry structured JSON values via
+`Done::with_value` while keeping compact text for direct model responses.
+`status` and pending `collect` return JSON in both modes.
 A handle copied into another task table, independently owned fork or restarted
 runtime fails explicitly, never collecting or cancelling a coincident local task.
 Replacing history on the same live agent does not replace its operation owner. Legacy bare numbers,
@@ -263,13 +267,19 @@ cannot be established; they do not alias current operations. This applies to
 direct calls and the script bridge alike. Internal task counters and display
 events may still use local numeric IDs under their owning table.
 
-That kickoff result says both ways back to the outcome: the model
-may block in `tasks collect` when it needs the answer now, or do nothing and be
-notified automatically when the work ends.
+A kickoff receipt or a foreground handoff is not a result. It names the original
+operation, which keeps running. The receipt points to the automatic completion
+notice rather than asking the model to start a wait for every receipt. The model
+can continue independent work or wait for that notice before collecting; use
+`tasks status` to inspect work without consuming its result.
 
-A blocking `tasks collect` waits for the named task's final result; queued input
-never releases it with a pending receipt. It creates no new task. `now: true`
-remains an immediate inspection, including when the result is not ready. Waiting
+A blocking `tasks collect` waits for the named task's final result by default.
+An optional nonnegative `wait_ms` limits only how long it observes, not how long
+the work may run. `now: true` is immediate (also when `wait_ms` is supplied), as
+is `wait_ms: 0`. If the result is still pending when observation ends, collection
+returns `{id, state, ready: false}` for the **original task**, not a new receipt.
+It does not consume an outcome or suppress its later completion notice. Queued
+input never ends the wait, and collection itself creates no new task. Waiting
 uses versioned state notifications, not polling. Result consumption stays atomic
 and suppresses the collected operation's redundant notification. Collecting a
 background task again returns the same result, prefixed with a line saying it
@@ -280,7 +290,9 @@ copy; inline foreground work is forgotten once answered. Explicitly
 interrupting collection cancels the observer, not the background task it observes.
 
 Completion or failure queues a runtime-authored user message naming the scoped task handle,
-tool, and final state. It does not copy process output into that message; the
+tool, and final state while the session is still running. A one-shot run does
+not wait for later notifications after its root and child turns are finished.
+The message does not copy process output; the
 model retrieves the bounded, typed result through `tasks collect`. If the model
 already collected the result when its marker reaches a boundary, no notification
 is delivered.
@@ -573,7 +585,51 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   with its code. How far a command got is what the next attempt needs. If
   something that left the group still holds the output pipes open, it is let go
   after the same 2 s drain, and the error says it was left running.
+- With `detach: true`, a local Unix launch starts the command in a new OS
+  session and returns immediately once the shell was spawned. It is not a
+  bruh task: it survives bruh's shutdown and is not collected or cancelled
+  through `tasks`. The result gives its process group ID and how to stop it
+  (`kill -- -PGID`). It does not report command exit or service readiness;
+  verify readiness separately. Standard input, output and error are connected
+  to the null device; redirect output in the command if a log is wanted. This
+  option cannot be combined with `background: true`, `timeout_ms` or `sudo: true`,
+  or used on a routed remote computer. It does not replace a service manager.
 - Non-zero exit is an error carrying the code, with the output.
+- A pipeline stage killed by a signal is reported, for local commands. Without
+  `pipefail` a pipeline's status, and `$?`, are its last command's, so
+  `./crashes | tail` succeeds and bash prints nothing about the crash; a model
+  reading such a call sees a program that works. The shell therefore records,
+  from `PIPESTATUS`, every stage but the last that ended with 128 + a signal
+  number, and the result begins with `(a command in a pipeline ended with a
+  signal's status: command 1 of 2, status 139 (SIGSEGV). …)`, first so no
+  truncation hides it. The note says *status*: a program that exits 139 on
+  purpose reads the same. The exit status is unchanged: the command ran as
+  written. SIGPIPE is not reported, because it is how a producer ends when its
+  reader stops (`| head`), and nothing is reported under `pipefail`, where
+  the status already shows it. The records come from a DEBUG trap, which runs
+  before each of the command's top-level commands, and an EXIT trap for the
+  last pipeline. Both preserve `$?`, `PIPESTATUS` and `$_`, use only
+  `__bruh_`-prefixed names, and keep their own lines out of an `xtrace` on
+  stderr (not out of one sent to another `BASH_XTRACEFD`). If the trap cannot
+  redirect stderr, it skips the check and disarms the DEBUG trap rather than
+  stopping the command. The record is written from a subshell so a write
+  failure (including a file-size limit) cannot terminate the caller. Recording
+  can generate extra `SIGCHLD` events. A DEBUG trap makes
+  bash several times slower per command, so it removes itself after the first
+  1000 top-level commands; a tight loop then runs at full speed and the EXIT
+  trap still checks the last pipeline. Only the shell that installed the traps
+  records, through a file bruh created and reads back by descriptor, so a
+  subshell that inherits them (`set -T`) and outlives the call writes nothing.
+  Not watched: pipelines in functions, subshells, `&` jobs and scripts the
+  command runs (unless `set -T` carries the trap into a function), pipelines
+  when `FUNCNEST` is set (the recorder itself uses a function frame), a trap
+  that login files already set (it is kept), commands that set their own
+  DEBUG or EXIT trap (theirs replaces the watch), elevated commands, and
+  commands routed to another computer, and Bash before 4.2 (including macOS's
+  `/bin/bash` 3.2). The note names at most three stages and counts the rest,
+  so it adds a few hundred bytes to the 60 KB cap. In `script`, the note is
+  part of the result text: `bash()` then returns a string rather than parsed
+  JSON, and a spilled result read back whole keeps the note in front.
 - Empty output is reported as `(no output)`, never as an empty string.
 - Capped at 60 KB for the model. Output beyond 60 KB streams directly to a new
   owner-only file on the controller, up to a 64 MiB combined stdout+stderr
@@ -609,7 +665,8 @@ Search is `bash` running ripgrep. There is no separate grep tool and there does
 not need to be: what a command read and searched is drawn from the command
 itself ([Shell commands](#shell-commands)).
 
-The command leads its own process group, owned by a `process::Group` taken
-before `child.wait()` and the stdout/stderr pipe capture tasks run: a timeout,
-exceeding the 64 MiB output ceiling, a cancellation or its agent's shutdown
+Unless explicitly detached, the command leads its own process group, owned by a
+`process::Group` taken before `child.wait()` and the stdout/stderr pipe capture
+tasks run: a timeout, exceeding the 64 MiB output ceiling, a cancellation or
+its agent's shutdown
 reaches everything it started. See [lifecycle](lifecycle.md).

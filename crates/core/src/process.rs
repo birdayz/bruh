@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-/// How long a graceful shutdown waits after `SIGTERM` before `SIGKILL`.
+/// How long a graceful shutdown waits after its first signal before `SIGKILL`.
 pub const GRACE: Duration = Duration::from_secs(2);
 
 /// How often a graceful wait checks whether its groups have gone.
@@ -212,8 +212,12 @@ impl Scope {
     /// The guards are not consumed; they release or kill as they normally
     /// would when their owners finish or are dropped afterwards.
     pub async fn terminate(&self, grace: Duration) {
+        self.terminate_with(TERM, grace).await;
+    }
+
+    pub(crate) async fn terminate_with(&self, signal: i32, grace: Duration) {
         self.close();
-        terminate_groups(&self.groups(), TERM, grace).await;
+        terminate_groups(&self.groups(), signal, grace).await;
     }
 
     /// `SIGKILL` every group this scope owns, now. For a path that cannot wait.
@@ -307,6 +311,10 @@ pub fn kill_all() {
 pub(crate) const KILL: i32 = libc::SIGKILL;
 #[cfg(not(unix))]
 pub(crate) const KILL: i32 = 9;
+#[cfg(unix)]
+pub(crate) const INT: i32 = libc::SIGINT;
+#[cfg(not(unix))]
+pub(crate) const INT: i32 = 2;
 #[cfg(unix)]
 const TERM: i32 = libc::SIGTERM;
 #[cfg(not(unix))]

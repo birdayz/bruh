@@ -64,7 +64,7 @@ impl Batch {
             maps,
             yield_after,
         } = work;
-        let (tasks, id, owned, maps) = match mode {
+        let (tasks, id, owned, maps, collection) = match mode {
             WaitMode::Coordinate { background } => {
                 let work = async move { apply_maps(future.await, maps).await };
                 let id = self.tasks.spawn_coordinator(name, args, work, started);
@@ -72,7 +72,7 @@ impl Batch {
                     self.arrived();
                     return self.tasks.promote(id);
                 }
-                (self.tasks.clone(), id, true, Default::default())
+                (self.tasks.clone(), id, true, Default::default(), None)
             }
             WaitMode::New { background } => {
                 let work = async move { apply_maps(future.await, maps).await };
@@ -82,14 +82,9 @@ impl Batch {
                     return self.tasks.promote(id);
                 }
                 let id = self.tasks.spawn_foreground(name, args, work, started);
-                (self.tasks.clone(), id, true, Default::default())
+                (self.tasks.clone(), id, true, Default::default(), None)
             }
-            WaitMode::Collect { tasks, id } => {
-                // The underlying future is an unpolled table lookup. Keep only
-                // its result transformations; collection itself is atomic here.
-                drop(future);
-                (tasks, id, false, maps)
-            }
+            WaitMode::Collect { tasks, id, .. } => (tasks, id, false, maps, Some(future)),
         };
         waiting.observe(id);
         let mut cancellation = Attached {
@@ -106,9 +101,10 @@ impl Batch {
             }
         }
 
-        let done = match yield_after.filter(|_| owned) {
-            None => tasks.wait_result(id).await,
-            Some(after) => {
+        let done = match (collection, yield_after) {
+            (Some(wait), _) => wait.await,
+            (None, None) => tasks.wait_result(id).await,
+            (None, Some(after)) => {
                 let remaining = after.saturating_sub(started.elapsed());
                 tokio::select! {
                     done = tasks.wait_result(id) => done,

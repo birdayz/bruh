@@ -91,8 +91,8 @@ cancelled. A retired `cpu_time_ms` is accepted and ignored. Both are pinned per
 execution exactly like the source limits below.
 
 `script` may run as background tool work (`background: true`): the call returns
-a `future_id` at once, the agent's turn is free, and a task notification brings
-the result. A background script's wall deadline is the task's, not the turn's:
+a `future_id` at once, the agent's turn is free, and a task notification says when
+the result is ready to collect. A background script's wall deadline is the task's, not the turn's:
 `script.background_wall_time_ms` (default 24 hours) replaces `wall_time_ms`, so
 a script awaiting agents for half an hour or more is not cut off. It is a
 backstop against a forgotten task, not a work budget; `tasks cancel` ends one
@@ -100,8 +100,9 @@ sooner. Foreground is the default. With `timeout_ms`, the call waits for the
 final result until then. Without it, a script still running after 120 s moves
 to the background exactly as a direct `bash` call does
 ([core tools](core-tools.md#bash)): the call returns a task receipt saying it
-was moved, the script keeps running, and a task notification brings its
-result. Its wall deadline is therefore the background one from the start.
+was moved, the script keeps running, and a task notification tells the caller
+when its result is ready to collect. Its wall deadline is therefore the background
+one from the start.
 Nothing is stopped by that move. Queued input never changes a foreground
 script into a background receipt; only the clock does.
 
@@ -259,17 +260,39 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   batched `(path, edits, options?)` where entries are `{old, new, all?}` or
   `[old, new, opts?]` tuples applied atomically through `edit`, or the raw tool
   object `{path, old?, new?, edits?, replace_all?}`.
-- **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, sudo?, computer?})`,
-  POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, `bash.nothrow(cmd, opts?)`
-  resolving `{ok, exitCode, stdout, output, value?, error?}` (`output` always text, `value`
-  the parsed value) on command failure while still rejecting gate refusals, and
-  `bash.bg(cmd, opts?)` returning a `TaskHandle`. Exit 1 from a command whose
-  last line ends in one that uses it as an answer (`grep`, `egrep`, `fgrep`,
-  `rg`, `find`, `diff`, `cmp`, `test`, `[`, `[[`, `git diff`, `git grep`;
-  past assignments, `sudo`, `command` and `timeout N`) does not throw: `bash`
-  resolves to what it printed, `''` for no match, as Claude Code's Code Mode
-  does. Any other exit 1 with no output says it may be a "no matches", and how to
-  accept that.
+- **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
+  POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
+  `bash.bg(cmd, opts?)` returning a `TaskHandle`.
+  - Use ordinary `bash` (also `bash.text` and `bash.json`) to stop dependent work on
+    a failed command. Use `bash.nothrow(cmd, opts?)` when a nonzero exit is an
+    outcome to inspect or other independent work should continue. It resolves
+    `{ok, exitCode, stdout, output, value?, error?}` on normal command exit,
+    reporting the actual exit status even when the output spilled. `output` is
+    the Bash tool's combined stdout/stderr diagnostic as text. Check `ok` before
+    consuming output as successful and return or log the result to see it.
+    Refusals, timeouts, signal deaths without an exit code, and other failures
+    without a reliable shell exit status still reject. This includes SSH and
+    native elevation failures, where a launcher can report the same codes as
+    a shell. Use `try/catch` or `Promise.allSettled` to handle those failures.
+    `bash.nothrow` requires a foreground call; use `bash.bg` for a background
+    receipt, not an exit status.
+    A nonzero exit that rejects carries `error.details.exitCode` alongside the
+    error text. Both modes leave a nonzero exit recorded as a failed nested call.
+  - Exit 1 from a command whose last line ends in one that uses it as an answer
+    (`grep`, `egrep`, `fgrep`, `rg`, `find`, `diff`, `cmp`, `test`, `[`, `[[`,
+    `git diff`, `git grep`; past assignments, `sudo`, `command` and `timeout N`)
+    does not throw: ordinary `bash` resolves to what it printed, `''` for no
+    match, as Claude Code's Code Mode does. An SSH or elevation launcher that
+    reports exit 1 still participates in this legacy lookup rule, without claiming
+    that status is the command's own. For other confirmed exit 1 results without
+    output, the error points to `bash.nothrow` for expected statuses.
+  - The `bash.bg` description states that work stops at one-shot exit and points
+    to local `bash(command, {detach: true})` only for services that must outlive the session.
+  - `bash(command, {detach: true})` launches a local Unix command to outlive bruh
+    (see [Bash](core-tools.md#bash)). The result is `{pgid}`, not a task handle
+    or captured output. Use a shell redirection for logging, and check readiness
+    separately. To stop the process group while it belongs to that launch, use
+    `kill -- -PGID`.
   - **Commands keep their backslashes.** In a string or template literal that is
     the command of `bash`, its helpers or `execSync` (as the first argument, its
     `command` property, or a tagged template), an escape JavaScript would only
@@ -281,6 +304,10 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     its newlines from its own line breaks, so a typed `\n` is the command's
     (a heredoc's Python string, `printf`, `sed`). In a string literal they cook. The compiler does
     this; it is the one place source text means something other than JavaScript.
+    In a tagged template, interpolated values are already shell-quoted; do not
+    put `${value}` inside shell quotes. Write `\${...}` for literal shell
+    expansion syntax, and double a backslash if an escape such as `\x41` must
+    reach the shell or another interpreter as text.
   - **Values for code are whole.** A bash result the tool spilled past its
     model-facing cap, and a `read.text` past the read cap, are read back whole
     from the local file; the script's own result cap still bounds what the model
@@ -290,8 +317,23 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`tasks`**: script-native background task management backed by structured
   `TasksTool` values. `tasks.list()` returns `TaskHandle[]`; `tasks.status(idOrHandle)`
   inspects `{id, tool, state, ready, collected, elapsed_ms, args}` without
-  consuming the result; `tasks.collect(idOrHandle, {now?})` (alias `tasks.wait`)
-  consumes or peeks; `tasks.cancel(idOrHandle)` cancels; `tasks.handle(idOrReceipt)`
+  consuming the result. `tasks.collect(idOrHandle, {now?, waitMs?})` (alias
+  `tasks.wait`, also on handles) waits for and returns the original tool's value
+  or throws its failure. If it is not ready by `waitMs`, or immediately with
+  `now: true`, it returns `{id, state, ready: false}` without changing the task
+  or cancelling its completion notice. Use the full `future_id` from the receipt,
+  which stays valid across scripts of the same live agent. If waiting outlasts
+  the foreground window, the *collecting script* can get its own receipt. Prefer
+  collecting after the original task's notice or using a short bounded wait when
+  its result is still pending. During the automatic foreground window, an
+  explicit `waitMs` is bounded by the remaining time less a short allowance
+  to deliver the result.
+  If still pending at that cutoff, the result also has
+  `reason: "foreground_window"` and a hint to wait for the completion notice.
+  This does not shorten the work or change collection without a bound. Explicit
+  background execution and explicit script deadlines keep their own policies.
+  `tasks.cancel(idOrHandle)`
+  cancels; `tasks.handle(idOrReceipt)`
   wraps an owner-qualified `future_id`; and `tasks.start(toolOrHandle, args?)`
   launches background work returning a `TaskHandle`. Any `{future_id}` receipt
   returned inside `script` also receives `.id`, `.status()`, `.collect()`,
@@ -412,7 +454,9 @@ try { await tools.bash({ command: 'false' }); } catch (e) { e.message; } // fail
 - A failed call **rejects** with an `Error` whose message is the tool's failure
   text: a tool error, a refusal by a gate or admission, or a result that breaks
   its declared contract. Catching it lets the script continue; an uncaught one
-  fails the script, which the model sees. Either way the audit records it.
+  fails the script, which the model sees. If Bash supplied a reliable nonzero
+  exit status, it is accessible at `error.details.exitCode`. Either way the
+  audit records the failure.
 - A call's TypeScript type is its declared output schema, or `unknown`.
   `tools.describe` shows it. Explicit SDK `agents.spawn` and `agents.ask`
   bindings instead declare their final string result, not their internal handoff
@@ -496,8 +540,11 @@ capabilities cannot submit work into a replacement conversation.
 
 Every failure a nested call can have — tool failure, refusal, invalid output,
 host protocol or harness operation — rejects the guest promise. The provider
-still sees one result for the script call: the script's value, or its error. A failure after a write does not roll
-back the write. Pending operations and unawaited calls cannot be orphaned when a
+still sees one result for the script call: the script's value, or its error.
+If a script ends with a `TypeError` while an SDK call is still pending, and
+there is no more specific hint, its error suggests checking for a missing
+`await`. It does not expose nested arguments or output. A failure after a write
+does not roll back the write. Pending operations and unawaited calls cannot be orphaned when a
 promise rejects or the script returns. Cancellation stops guest execution and
 cancels owned non-detached operations; already-transferred operations retain their
 normal owners. No automatic replay follows cancellation, serialization failure,

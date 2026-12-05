@@ -164,9 +164,9 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
              `await read.text(path)`, `await read.json(path)`, `await read.lines(path)`; \
              `await edit(path, oldText, newText, {all?})` or `await edit(path, [[old1, new1], ...])`; \
              `await write(path, content)`, `await write.json(path, value)`; \
-             `await bash(cmd, {timeoutMs?, background?})`, `await bash.text(cmd)`, `await bash.json(cmd)`, `` await bash`cmd ${arg}` ``, \
-             `await bash.nothrow(cmd)`, `await bash.bg(cmd)`; \
-             `await tasks.list()`, `await tasks.status(id)`, `await tasks.collect(id, {now?})`, \
+             `await bash(cmd, {timeoutMs?, background?, detach?})`, `await bash.text(cmd)`, `await bash.json(cmd)`, `` await bash`cmd ${arg}` ``, \
+             `await bash.nothrow(cmd)` (inspect `ok`, `exitCode`, `output` instead of throwing on nonzero exit), `await bash.bg(cmd)`; \
+             `await tasks.list()`, `await tasks.status(id)`, `await tasks.collect(id, {now?, waitMs?})`, \
              `await tasks.cancel(id)`."
                 .to_owned(),
         );

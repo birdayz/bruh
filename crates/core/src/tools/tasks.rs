@@ -1,16 +1,14 @@
 //! The model's verb for work the runtime is still finishing.
 //!
 //! Deferring is useless without a way back to the result, and a model has no
-//! sleep primitive — so `collect` observes by default. Current-work feedback
-//! releases that observation with the original task ID, without cancelling its
-//! work. Human input queues until the next safe boundary without releasing it.
+//! sleep primitive — so `collect` observes by default. A caller can limit its
+//! observation without cancelling the work. Queued input does not end the wait.
 
 use async_trait::async_trait;
 use serde::Deserialize;
-#[cfg(test)]
 use std::time::Duration;
 
-use crate::task::{State, Tasks};
+use crate::task::Tasks;
 use crate::tool::{Async, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut};
 
 #[derive(Deserialize)]
@@ -21,6 +19,7 @@ struct Args {
     /// Return whatever the state is instead of waiting for it.
     #[serde(default)]
     now: bool,
+    wait_ms: Option<u64>,
 }
 
 pub struct TasksTool(pub Tasks);
@@ -32,8 +31,9 @@ impl TasksTool {
             description: "Inspect and collect work started in the background. \
                  `list` shows what is open; `status` inspects one task without consuming its result; \
                  `collect` returns a task's result, \
-                 including its duration. It waits until ready unless `now` is true; \
-                 queued input does not release the wait. `cancel` stops the named work."
+                 including its duration. It waits until ready by default. `wait_ms` limits only \
+                 the wait, not the work; `now: true` checks immediately. A pending result keeps \
+                 the original ID. `cancel` stops the named work."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -50,8 +50,13 @@ impl TasksTool {
                     "now": {
                         "type": "boolean",
                         "description":
-                            "For collect: report the current state instead of \
-                             waiting for the task to finish."
+                            "For collect: check immediately, taking precedence over wait_ms."
+                    },
+                    "wait_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "For collect: observe for at most this many milliseconds. \
+                            If not ready, returns {id, state, ready: false} without stopping work."
                     }
                 },
                 "required": ["action"],
@@ -110,23 +115,11 @@ impl Tool for TasksTool {
                     Ok(id) => id,
                     Err(error) => return ToolOut::err(error),
                 };
-                if args.now {
-                    if let Some(done) = self.0.try_result(id) {
-                        return ToolOut::Done(collected(done));
-                    }
-                    let public_id = self.0.public_id(id);
-                    let state = self.0.state(id).unwrap_or(State::Cancelled);
-                    return ToolOut::Done(
-                        Done::ok(format!("task {public_id} is {state}")).with_value(
-                            serde_json::json!({
-                                "id": public_id,
-                                "state": state.to_string(),
-                                "ready": false,
-                            }),
-                        ),
-                    );
+                if args.now || args.wait_ms == Some(0) {
+                    return ToolOut::Done(collected(self.0.collect_now(id)));
                 }
-                let ToolOut::Deferred(work) = ToolOut::collect(self.0.clone(), id) else {
+                let limit = args.wait_ms.map(Duration::from_millis);
+                let ToolOut::Deferred(work) = ToolOut::collect(self.0.clone(), id, limit) else {
                     unreachable!()
                 };
                 ToolOut::Deferred(work.map(|done| async { collected(done) }))
@@ -190,6 +183,7 @@ fn collected(mut done: Done) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::task::State;
     use crate::tool::Done;
     use serde_json::json;
     use std::path::PathBuf;

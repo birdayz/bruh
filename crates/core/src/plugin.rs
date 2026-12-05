@@ -1281,7 +1281,7 @@ mod pending_tests {
     async fn owned_wrapper_preserves_collect_subject() {
         let tasks = crate::task::Tasks::new();
         let id = tasks.spawn("test", "{}", async { Done::ok("collected") });
-        let work = wrapped(ToolOut::collect(tasks.clone(), id)).await;
+        let work = wrapped(ToolOut::collect(tasks.clone(), id, None)).await;
         assert!(matches!(&work.mode, WaitMode::Collect { id: subject, .. } if *subject == id));
         assert_eq!(work.await.text, "collected");
         assert!(tasks.take(id).is_none(), "the same task was collected once");

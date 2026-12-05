@@ -2012,9 +2012,13 @@ async fn app() -> Result<()> {
         match prompt {
             Some(p) => match prompt_turn(&mut agent, &p, opts.goal, opts.think).await {
                 Ok(()) => {
-                    finish_agent_work(&mut agent, &session_agents, opts.think, Background::Await)
-                        .await?;
-                    automatic_names::maintain(&mut agent).await
+                    finish_agent_work(&mut agent, &session_agents, opts.think).await?;
+                    let tasks = agent.tasks().clone();
+                    let (_, named) = tokio::join!(
+                        tasks.interrupt_and_shutdown(bruh_core::process::GRACE),
+                        automatic_names::maintain(&mut agent),
+                    );
+                    named
                 }
                 Err(error) => Err(error),
             },
@@ -2159,9 +2163,10 @@ async fn pending_turn(agent: &mut Agent, think: bool) -> Result<bool> {
 
 async fn render_turn(agent: &mut Agent, prompt: Option<&str>, think: bool) -> Result<bool> {
     let (tx, rx) = event::channel();
+    let (turn_end, ended) = tokio::sync::oneshot::channel();
     let render = tokio::spawn(async move {
         let mut r = render::Renderer::new(think);
-        r.drain(rx).await;
+        r.drain_turn(rx, ended).await;
         r.cost
     });
 
@@ -2170,6 +2175,7 @@ async fn render_turn(agent: &mut Agent, prompt: Option<&str>, think: bool) -> Re
         None => agent.run_pending(&tx).await,
     };
     drop(tx);
+    let _ = turn_end.send(());
     let cost = render.await.unwrap_or_default();
 
     match result {
@@ -2225,24 +2231,12 @@ async fn compact(agent: &mut Agent, think: bool) -> Result<()> {
     }
 }
 
-/// A finite frontend still owns accepted agent work after root's first turn.
-/// Ordinary root background operations do not keep a one-shot invocation alive.
-/// What a finite run does with the root's own background tool work.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Background {
-    /// One-shot: the prompt is the whole task. Its background work notifies the
-    /// inbox when it finishes; exiting first would kill it and lose the result.
-    Await,
-    /// Piped stdin at EOF: closing input means quit, so background commands are
-    /// ended (docs/specs/lifecycle.md).
-    End,
-}
-
+/// A finite frontend still owns accepted agent work after root's first turn,
+/// but unfinished root background operations do not keep it alive.
 async fn finish_agent_work(
     agent: &mut Agent,
     agents: &bruh_agents::Agents,
     think: bool,
-    background: Background,
 ) -> Result<()> {
     let inbox = agent.inbox();
     let mut activity = agents.subscribe();
@@ -2251,8 +2245,7 @@ async fn finish_agent_work(
             pending_turn(agent, think).await?;
             continue;
         }
-        let waiting_for_tasks = background == Background::Await && agent.tasks().running() > 0;
-        if !agents.has_pending_turns() && !waiting_for_tasks {
+        if !agents.has_pending_turns() {
             // Child completion publishes its reply before clearing activity.
             // Recheck after observing idle to close the completion race.
             if inbox.is_empty() {
@@ -2410,7 +2403,7 @@ async fn repl(
             Idle::Line(line) => {
                 naming_due = false;
                 let Some(line) = line? else {
-                    return finish_agent_work(agent, agents, think, Background::End).await;
+                    return finish_agent_work(agent, agents, think).await;
                 };
                 prompt_visible = false;
                 line

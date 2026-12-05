@@ -60,6 +60,9 @@ Code — a coordinator's nested calls — receives a call's **value**, which cor
 derives from the `Done` by one rule for every tool:
 
 1. A failure is not a value: the call fails with the body as its message.
+   A shell tool can also report a nonzero command exit status to nested code
+   when known, separate from the failure body. It is not persisted or sent to
+   the model. Refusals and protocol errors do not carry an exit status.
 2. An explicit value (`Done::with_value`) — structured output whose
    model-facing body differs from it, such as one an output cap shortened.
 3. A declared-JSON body, decoded; a raw read as `{text, read}`.

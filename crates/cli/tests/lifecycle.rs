@@ -194,6 +194,152 @@ fn end_of_input_ends_background_commands_gracefully() {
     assert!(run.termed());
 }
 
+/// A one-shot run doesn't wait on a detached launch, and its teardown (and
+/// reaper) leave the separate process group alone.
+#[test]
+fn a_detached_script_launch_outlives_the_one_shot_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+        const receipt = await bash('echo $$ > pgid.tmp; mv pgid.tmp pgid; exec sleep 40', {detach: true});
+        if (!Number.isInteger(receipt.pgid)) throw new Error('expected a process group');
+        await write('receipt', String(receipt.pgid));
+    "#;
+    let script = serde_json::json!({"steps": [
+        {"calls": [{"id": "b1", "name": "script", "args": serde_json::json!({"source": source}).to_string()}]},
+        {"text": "started"},
+    ]});
+    let mut run = start_one_shot(dir, script, false);
+    let status = run.exit();
+    assert!(status.success(), "{status:?}");
+    assert_eq!(
+        std::fs::read_to_string(marker(run.dir.path(), "receipt")).unwrap(),
+        run.pgid.to_string()
+    );
+    assert_eq!(
+        unsafe { libc::getsid(run.pgid) },
+        run.pgid,
+        "not in its own session"
+    );
+    assert!(group_exists(run.pgid), "detached launch ended with bruh");
+}
+
+fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdin: bool) -> Run {
+    let script_path = marker(dir.path(), "script.json");
+    std::fs::write(&script_path, script.to_string()).unwrap();
+    let prompt = "Start the process and leave it running.";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bruh"))
+        .args([
+            "--provider",
+            "mock/default",
+            "--plain",
+            "--no-session",
+            "--no-context-files",
+            "--no-browser",
+            "--no-desktop",
+            "--no-skills",
+            if prompt_stdin {
+                "--prompt-stdin"
+            } else {
+                prompt
+            },
+        ])
+        .env(bruh_core::mock::SCRIPT_ENV, &script_path)
+        .env("HOME", dir.path())
+        .current_dir(dir.path())
+        .stdin(if prompt_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    if prompt_stdin {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(prompt.as_bytes())
+            .unwrap();
+    }
+    let pgid = read_pgid(dir.path());
+    Run { child, dir, pgid }
+}
+
+fn one_shot_interrupts_background_work(
+    trap: &str,
+    via_script: bool,
+    prompt_stdin: bool,
+) -> Duration {
+    let dir = tempfile::tempdir().unwrap();
+    let release = marker(dir.path(), "release");
+    let command = format!(
+        "trap '{trap}' INT; trap 'touch termed; exit 143' TERM; \
+         echo $$ > pgid.tmp; mv pgid.tmp pgid; for i in {{1..400}}; do sleep 0.1; done"
+    );
+    let (tool, args) = if via_script {
+        let source = format!(
+            "return await bash({})",
+            serde_json::to_string(&command).unwrap()
+        );
+        (
+            "script",
+            serde_json::json!({"source": source, "background": true}),
+        )
+    } else {
+        (
+            "bash",
+            serde_json::json!({"command": command, "background": true}),
+        )
+    };
+    let script = serde_json::json!({"steps": [
+        {"calls": [{"id": "b1", "name": tool, "args": args.to_string()}]},
+        {"text": "done", "finish_gate": {"entered": marker(dir.path(), "final"), "release": release}},
+    ]});
+    let mut run = start_one_shot(dir, script, prompt_stdin);
+    assert!(group_exists(run.pgid));
+    let started = Instant::now();
+    std::fs::write(release, "").unwrap();
+    let status = run.exit();
+    assert!(status.success(), "{status:?}");
+    let elapsed = started.elapsed();
+    wait_until("the process group is gone", Duration::from_secs(3), || {
+        !group_exists(run.pgid)
+    });
+    assert!(
+        marker(run.dir.path(), "interrupted").exists(),
+        "missing SIGINT"
+    );
+    assert!(
+        !run.termed(),
+        "ordinary teardown raced the SIGINT with SIGTERM"
+    );
+    elapsed
+}
+
+#[test]
+fn a_one_shot_stops_background_work_on_its_final_answer() {
+    for prompt_stdin in [false, true] {
+        let elapsed =
+            one_shot_interrupts_background_work("touch interrupted; exit 130", false, prompt_stdin);
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    }
+}
+
+#[test]
+fn a_one_shot_does_not_wait_for_a_background_script_to_drop_its_renderer_sender() {
+    let elapsed = one_shot_interrupts_background_work("touch interrupted; exit 130", true, false);
+    assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+}
+
+#[test]
+fn a_one_shot_escalates_to_sigkill_after_the_interrupt_grace_period() {
+    let elapsed = one_shot_interrupts_background_work("touch interrupted", false, false);
+    assert!(elapsed >= bruh_core::process::GRACE, "took {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(7), "took {elapsed:?}");
+}
+
 /// The full-screen frontend, on a real terminal that is then closed — the
 /// kernel's hangup, not one sent by hand.
 #[test]

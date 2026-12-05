@@ -102,7 +102,7 @@ async fn human_input_never_releases_foreground_or_collection_waits() {
                 "foreground" => ToolOut::foreground(work),
                 "collect" => {
                     let id = tasks.spawn("work", "{}", work);
-                    ToolOut::collect(tasks.clone(), id)
+                    ToolOut::collect(tasks.clone(), id, None)
                 }
                 _ => unreachable!(),
             };
@@ -156,11 +156,19 @@ async fn a_ready_observed_marker_never_releases_another_parallel_collector() {
         Done::ok("ready B")
     });
     finished(&tasks, a).await;
-    let b_wait = batch.resolve("tasks", "collect B", ToolOut::collect(tasks.clone(), b));
+    let b_wait = batch.resolve(
+        "tasks",
+        "collect B",
+        ToolOut::collect(tasks.clone(), b, None),
+    );
     tokio::pin!(b_wait);
     assert!(b_wait.as_mut().now_or_never().is_none());
     let a_out = batch
-        .resolve("tasks", "collect A", ToolOut::collect(tasks.clone(), a))
+        .resolve(
+            "tasks",
+            "collect A",
+            ToolOut::collect(tasks.clone(), a, None),
+        )
         .await;
     assert_eq!(a_out.text, "ready A");
     assert!(b_wait.as_mut().now_or_never().is_none());
@@ -183,7 +191,11 @@ async fn unrelated_completion_and_stale_markers_never_release_collection() {
         work.await.unwrap();
         Done::ok("A")
     });
-    let waiting = batch.resolve("tasks", "collect A", ToolOut::collect(tasks.clone(), a));
+    let waiting = batch.resolve(
+        "tasks",
+        "collect A",
+        ToolOut::collect(tasks.clone(), a, None),
+    );
     tokio::pin!(waiting);
     assert!(waiting.as_mut().now_or_never().is_none());
     let delivery = inbox.delivery();
@@ -343,13 +355,65 @@ async fn stress_cancellation_racing_explicit_background_admission_never_orphans_
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn timed_collection_leaves_original_work_and_completion_notice_intact() {
+    let (inbox, tasks, batch) = setup(1);
+    let (release, work) = oneshot::channel();
+    let id = tasks.spawn("build", "{}", async move {
+        work.await.unwrap();
+        Done::json(serde_json::json!({"built": true}))
+    });
+    let public_id = tasks.public_id(id);
+    let budget = Duration::from_secs(30);
+    let mut observer = Box::pin(batch.resolve(
+        "tasks",
+        "{}",
+        ToolOut::collect(tasks.clone(), id, Some(budget)),
+    ));
+    assert!(observer.as_mut().now_or_never().is_none());
+    feedback(&inbox, "does not end observation");
+    assert!(observer.as_mut().now_or_never().is_none());
+    tokio::time::advance(budget).await;
+    let pending = observer.await;
+    assert!(!pending.is_error);
+    assert_eq!(pending.output_kind, crate::tool::OutputKind::Json);
+    let body: serde_json::Value = serde_json::from_str(&pending.text).unwrap();
+    let pending = pending.code_value(true).unwrap();
+    assert_eq!(pending, body);
+    assert_eq!(pending["id"], public_id);
+    assert_eq!(pending["ready"], false);
+    assert!(pending.get("future_id").is_none());
+    assert!(matches!(
+        pending["state"].as_str(),
+        Some("queued" | "running")
+    ));
+    assert_eq!(tasks.entries().len(), 1);
+    assert!(matches!(
+        tasks.state(id),
+        Some(State::Queued | State::Running)
+    ));
+
+    release.send(()).unwrap();
+    finished(&tasks, id).await;
+    let notice = tasks.take_notification(id).unwrap();
+    assert_eq!(notice.id, public_id);
+    assert_eq!(notice.state, State::Finished);
+    let done = Batch::new(1, inbox, tasks.clone())
+        .resolve("tasks", "{}", ToolOut::collect(tasks, id, Some(budget)))
+        .await;
+    assert_eq!(
+        done.code_value(true).unwrap(),
+        serde_json::json!({"built": true})
+    );
+}
+
 #[tokio::test]
 async fn collection_keeps_result_transformations_with_queued_input() {
     let (inbox, tasks, batch) = setup(1);
     let id = tasks.spawn("a", "{}", async { Done::ok("original") });
     finished(&tasks, id).await;
     feedback(&inbox, "note");
-    let ToolOut::Deferred(work) = ToolOut::collect(tasks.clone(), id) else {
+    let ToolOut::Deferred(work) = ToolOut::collect(tasks.clone(), id, None) else {
         unreachable!()
     };
     let out = batch
@@ -391,7 +455,8 @@ async fn cancellation_drops_foreground_work_but_not_a_collected_task() {
     assert_eq!(tasks.running(), 0);
     let id = tasks.spawn("independent", "{}", std::future::pending());
     let other = Batch::new(1, Inbox::new(), tasks.clone());
-    let mut waiting = Box::pin(other.resolve("tasks", "{}", ToolOut::collect(tasks.clone(), id)));
+    let mut waiting =
+        Box::pin(other.resolve("tasks", "{}", ToolOut::collect(tasks.clone(), id, None)));
     assert!(waiting.as_mut().now_or_never().is_none());
     drop(waiting);
     assert!(matches!(
@@ -671,7 +736,7 @@ async fn foreground_work_outliving_its_wait_moves_to_the_background_without_stop
     ));
     finish_tx.send(()).unwrap();
     finished(&tasks, id).await;
-    assert_eq!(tasks.try_result(id).unwrap().text, "built");
+    assert_eq!(tasks.collect_now(id).text, "built");
 }
 
 #[tokio::test]
@@ -682,10 +747,15 @@ async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
         .resolve(
             "script",
             "{}",
-            ToolOut::coordinate(false, Some(Duration::from_millis(50)), async move {
-                finish_rx.await.unwrap();
-                Done::ok("ran")
-            }),
+            ToolOut::coordinate(
+                tokio::time::Instant::now(),
+                false,
+                Some(Duration::from_millis(50)),
+                async move {
+                    finish_rx.await.unwrap();
+                    Done::ok("ran")
+                },
+            ),
         )
         .await;
     let value: serde_json::Value = serde_json::from_str(&out.text).unwrap();
@@ -703,7 +773,7 @@ async fn a_coordinator_outliving_its_wait_moves_to_the_background_too() {
     drop(batch);
     finish_tx.send(()).unwrap();
     finished(&tasks, id).await;
-    assert_eq!(tasks.try_result(id).unwrap().text, "ran");
+    assert_eq!(tasks.collect_now(id).text, "ran");
 }
 
 #[tokio::test]
@@ -713,7 +783,7 @@ async fn a_coordinator_with_its_own_deadline_is_waited_for() {
         .resolve(
             "script",
             "{}",
-            ToolOut::coordinate(false, None, async {
+            ToolOut::coordinate(tokio::time::Instant::now(), false, None, async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 Done::ok("waited")
             }),

@@ -50,7 +50,7 @@ its processes running forever.
 | Phase | What happens | Where |
 |---|---|---|
 | **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
-| **Graceful** (`async`, bounded) | Close the scope (a process adopted into a closed scope is killed at once), `SIGTERM` every group it owns while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
+| **Graceful** (`async`, bounded) | Close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
 
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
@@ -62,6 +62,14 @@ own releases the group (`Group::release`). What a command deliberately detached
 and left behind (`nohup … &` with its output redirected) is not owned. A group
 whose leader is signalled is tracked until it is empty, so members that outlive
 a `SIGTERM`ed leader still get the `SIGKILL`.
+
+An explicit local Bash `detach: true` starts in a separate OS session and is
+never adopted into bruh's scopes or crash reaper. It has no pipes to bruh, no
+background task, and a shutdown or crash of bruh does not signal it. A launch
+is refused if its owner or the process-wide scope is closing when it begins.
+This is not a guarantee against container, service manager, or system shutdown. The
+ordinary `background: true` mode keeps ownership; a one-shot run stops any
+remaining root background work once it has finished its turns.
 
 ## Stop is not delete
 
@@ -165,6 +173,21 @@ remains.
 | in-process TUI, plain, one-shot | graceful teardown, bounded | graceful teardown, bounded; exit `128+n` | reaper |
 | web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0 | reaper |
 | attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
+
+The plain CLI’s turn-scoped renderer stops accepting events when the core
+returns from that turn, then flushes the events it already buffered. It does
+not wait for background operations to drop their event senders.
+
+A one-shot run (started with a prompt argument or `--prompt-stdin`) drains accepted inbox
+work and still waits for pending child-agent turns. Once idle, it does not
+wait for root background tasks to finish their work or deliver more results.
+It closes root task admission and gives its owned process groups `SIGINT` and
+up to `process::GRACE` (2 s) to exit, then `SIGKILL`s the rest and cancels
+remaining futures. Two seconds matches ordinary graceful shutdown: enough
+for most interrupt handlers without leaving a finished command waiting long.
+Other shutdown paths, including piped-input EOF, keep their existing signals.
+A user-requested local service that must outlive the invocation may use Bash's
+explicit `detach: true`, outside this ownership tree.
 
 Attachment is explicit (`bruh --attach`); ordinary `bruh` retains in-process
 ownership. Browser and attached terminal watch the same daemon-owned conversation

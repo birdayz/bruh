@@ -188,6 +188,7 @@ impl Computer for GuestComputer {
                         return Ok(ExecOutput {
                             output,
                             exit_code: u32::try_from(exited.exit_code).unwrap_or(255),
+                            shell_exited: exited.signal == 0 && exited.exit_code >= 0,
                             truncated: truncated || exited.output_truncated,
                         });
                     }

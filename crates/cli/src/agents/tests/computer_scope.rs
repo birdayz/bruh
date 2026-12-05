@@ -35,6 +35,7 @@ impl Computer for Remote {
         Ok(ExecOutput {
             output: format!("{}: {}", request.cwd.display(), request.command).into_bytes(),
             exit_code: 0,
+            shell_exited: true,
             truncated: false,
         })
     }

@@ -1,5 +1,6 @@
 //! Ergonomic action namespaces are derived from schemas, never tool-name special cases.
 use crate::{Host, Operation};
+use bruh_core::execution::CallError;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -178,20 +179,28 @@ impl Host for Aliases {
     fn operations(&self) -> Vec<Operation> {
         self.operations.clone()
     }
-    async fn call(&self, name: &str, mut args: Value) -> Result<Value, String> {
+    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.call_with_details(name, args)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    async fn call_with_details(&self, name: &str, mut args: Value) -> Result<Value, CallError> {
         if let Some((original, action)) = self.routes.get(name) {
             let object = args
                 .as_object_mut()
-                .ok_or("action arguments must be an object")?;
+                .ok_or_else(|| "action arguments must be an object".to_owned())?;
             if object.contains_key("action") {
-                return Err("action aliases do not accept an action argument".into());
+                return Err(CallError::from(
+                    "action aliases do not accept an action argument".to_owned(),
+                ));
             }
             object.insert("action".into(), Value::String(action.clone()));
-            self.host.call(original, args).await
+            self.host.call_with_details(original, args).await
         } else if let Some(original) = self.mcp_routes.get(name) {
-            self.host.call(original, args).await
+            self.host.call_with_details(original, args).await
         } else {
-            self.host.call(name, args).await
+            self.host.call_with_details(name, args).await
         }
     }
     async fn process(
