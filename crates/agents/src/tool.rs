@@ -350,8 +350,31 @@ pub(crate) fn resolve(cwd: &Path, path: &Path) -> PathBuf {
 /// prompt for work the user did not start is the wrong thing to answer.
 pub(crate) struct NoSudo(pub Arc<dyn Tool>);
 
+/// Apply the same child projection to copied tools and fresh plugin bindings.
+pub fn without_sudo(tool: Arc<dyn Tool>, mut def: ToolDef) -> (Arc<dyn Tool>, ToolDef) {
+    if let Some(properties) = def
+        .parameters
+        .get_mut("properties")
+        .and_then(|v| v.as_object_mut())
+        && properties.remove("sudo").is_some()
+    {
+        if let Some(required) = def
+            .parameters
+            .get_mut("required")
+            .and_then(|v| v.as_array_mut())
+        {
+            required.retain(|name| name.as_str() != Some("sudo"));
+        }
+        return (Arc::new(NoSudo(tool)), def);
+    }
+    (tool, def)
+}
+
 #[async_trait]
 impl Tool for NoSudo {
+    fn plugin_namespace(&self) -> Option<&str> {
+        self.0.plugin_namespace()
+    }
     fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
         Some(Arc::new(Self(self.0.fork_for_agent(agent)?)))
     }

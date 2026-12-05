@@ -54,6 +54,7 @@ fn child_spec(s: &Session, name: &str, tools: Option<Vec<String>>) -> Spec {
         cwd: s._dir.path().to_path_buf(),
         computer: None,
         tools,
+        plugin_tools: None,
         journal: None,
         deleted: false,
         created: 0,
@@ -63,7 +64,11 @@ fn child_spec(s: &Session, name: &str, tools: Option<Vec<String>>) -> Spec {
 fn child(s: &Session, name: &str) -> (Registry, Agent) {
     let tools = s
         .agents
-        .tools_for(&child_spec(s, name, None), s.agents.new_life())
+        .tools_for(
+            &child_spec(s, name, None),
+            s.agents.new_life(),
+            &s.agents.shared.base.snapshot(),
+        )
         .unwrap();
     // As in a frontend's factory: agent-local tasks and skills arrive after the
     // inherited tools and the child's own agents tool.

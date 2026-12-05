@@ -3127,21 +3127,20 @@ fn providers(
     list: pb::ListProvidersResponse,
 ) -> (Providers, Option<Arc<dyn ProviderLogin>>) {
     let mut registry = Providers::new();
-    let mut interactive = HashMap::new();
+    let mut remote = HashMap::new();
     for entry in list.providers {
         let Some(id) = entry.id.as_option().map(ProviderId::from) else {
             continue;
         };
         let available = Arc::new(AtomicBool::new(entry.available));
-        if entry.interactive_login {
-            interactive.insert(
-                id.clone(),
-                LoginProvider {
-                    available: available.clone(),
-                    notice: entry.login_notice,
-                },
-            );
-        }
+        remote.insert(
+            id.clone(),
+            LoginProvider {
+                available: available.clone(),
+                interactive: entry.interactive_login,
+                notice: entry.login_notice,
+            },
+        );
         registry.register(Arc::new(RemoteProvider {
             link: link.clone(),
             kind: id.kind.to_string(),
@@ -3150,10 +3149,10 @@ fn providers(
             default_model: entry.default_model,
         }));
     }
-    let login = (!interactive.is_empty()).then(|| {
+    let login = (!remote.is_empty()).then(|| {
         Arc::new(RemoteLogin {
             link: link.clone(),
-            interactive,
+            providers: Arc::new(remote),
         }) as Arc<dyn ProviderLogin>
     });
     (registry, login)
@@ -3161,21 +3160,51 @@ fn providers(
 
 struct LoginProvider {
     available: Arc<AtomicBool>,
+    interactive: bool,
     notice: Option<String>,
 }
 
 struct RemoteLogin {
     link: Arc<Link>,
-    interactive: HashMap<ProviderId, LoginProvider>,
+    providers: Arc<HashMap<ProviderId, LoginProvider>>,
+}
+
+async fn refresh_provider_readiness(
+    link: &Link,
+    providers: &HashMap<ProviderId, LoginProvider>,
+) -> Result<()> {
+    link.online()?;
+    let request = link.client.list_providers(pb::ListProvidersRequest::default());
+    let list = link.answer(request).await?.into_owned();
+    let available: HashMap<_, _> = list
+        .providers
+        .into_iter()
+        .filter_map(|entry| Some((ProviderId::from(entry.id.as_option()?), entry.available)))
+        .collect();
+    for (id, provider) in providers {
+        provider.available.store(
+            available.get(id).copied().unwrap_or(false),
+            Ordering::Relaxed,
+        );
+    }
+    Ok(())
 }
 
 impl ProviderLogin for RemoteLogin {
     fn supports(&self, provider: &ProviderId) -> bool {
-        self.interactive.contains_key(provider)
+        self.providers.get(provider).is_some_and(|p| p.interactive)
+    }
+
+    fn refresh(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(refresh_provider_readiness(&self.link, &self.providers))
     }
 
     fn notice(&self, provider: &ProviderId) -> Option<String> {
-        self.interactive.get(provider)?.notice.clone()
+        self.providers
+            .get(provider)
+            .filter(|p| p.interactive)?
+            .notice
+            .clone()
     }
 
     fn login(
@@ -3187,17 +3216,20 @@ impl ProviderLogin for RemoteLogin {
         use pb::__buffa::oneof::start_provider_login_response::Update;
 
         let link = self.link.clone();
-        let available = self.interactive.get(provider).map(|p| p.available.clone());
+        let supported = self.supports(provider);
+        let providers = self.providers.clone();
         let provider = pb::ProviderIdentity::from(provider);
         Box::pin(async move {
-            let available =
-                available.context("This provider does not support interactive sign-in")?;
+            anyhow::ensure!(
+                supported,
+                "This provider does not support interactive sign-in"
+            );
             link.online()?;
             // Canceling the TUI panel drops this future, and therefore the
             // daemon response body. There is no background login to rejoin.
             tokio::time::timeout(Duration::from_secs(310), async {
                 let mut stream = link.answer(link.client.start_provider_login(
-                    pb::StartProviderLoginRequest { provider: provider.clone().into(), ..Default::default() },
+                    pb::StartProviderLoginRequest { provider: provider.into(), ..Default::default() },
                 )).await?;
                 let first = stream.message().await.map_err(rpc_err)?
                     .and_then(|frame| frame.to_owned_message().update);
@@ -3232,12 +3264,7 @@ impl ProviderLogin for RemoteLogin {
                 };
                 anyhow::ensure!(matches!(final_update, Some(Update::Completed(_))),
                     "The daemon ended provider sign-in without a result");
-                let current = list_providers(&link.client).await?;
-                let ready = current.providers.iter().any(|entry| {
-                    entry.id.as_option() == Some(&provider) && entry.available
-                });
-                available.store(ready, Ordering::Relaxed);
-                Ok(())
+                refresh_provider_readiness(&link, &providers).await
             }).await.context("Provider sign-in timed out")?
         })
     }

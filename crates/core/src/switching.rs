@@ -2,7 +2,8 @@
 //!
 //! Core never knows about terminals, browsers, sockets, or UI timers; frontends
 //! supply a [`SessionSwitcher`] for preflight authority and execute the actual
-//! three-phase switch once the issuing turn finishes normally.
+//! three-phase switch once the issuing turn finishes normally. A frontend can
+//! also queue navigation at an idle driver boundary without starting a turn.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

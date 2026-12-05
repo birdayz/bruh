@@ -929,7 +929,8 @@ impl Inbox {
         self.enqueue_action(Some(generation), action, false)
     }
 
-    /// Atomically queue a turn-end session switch bound to `generation`.
+    /// Atomically queue a session switch bound to `generation`, at the end of
+    /// a clean turn or at the boundary of an already idle driver.
     ///
     /// Enforces generation currency, single pending switch per generation,
     /// and the 1-hop handoff chain limit under the queue lock.

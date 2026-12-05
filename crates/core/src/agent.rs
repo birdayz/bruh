@@ -166,6 +166,7 @@ pub struct Agent {
     session_store: Option<Arc<dyn crate::session_store::SessionStore>>,
     automatic_names: bool,
     plugins: PluginRuntime,
+    plugin_tool_projection: Option<crate::plugin::ToolProjection>,
     state: State,
     startup_effort: Option<(ProviderId, String, String, bool)>,
     inbox: Inbox,
@@ -244,6 +245,7 @@ impl Agent {
             session_store: None,
             automatic_names: false,
             plugins: PluginRuntime::default(),
+            plugin_tool_projection: None,
             state,
             startup_effort: None,
             inbox,
@@ -304,6 +306,21 @@ impl Agent {
         self
     }
 
+    /// The agent's actual registration catalog, including reactive publications.
+    pub fn tool_registry(&self) -> &Registry {
+        &self.tools
+    }
+
+    /// Apply a frontend projection to later plugin installations and their
+    /// reactive tool publications. Already installed plugins are unchanged.
+    pub fn with_plugin_tool_projection(
+        mut self,
+        projection: crate::plugin::ToolProjection,
+    ) -> Self {
+        self.plugin_tool_projection = Some(projection);
+        self
+    }
+
     /// Install a native plugin before replay or execution. This is the only
     /// registration path for model middleware, gates, and compaction strategies.
     pub fn with_plugin(
@@ -323,6 +340,7 @@ impl Agent {
     ) -> Result<Self> {
         let mut host = PluginHost::new(namespace)?;
         host.machine_tool_router = machine_tool_router;
+        host.tool_projection = self.plugin_tool_projection.clone();
         install(&mut host)?;
         anyhow::ensure!(
             host.compactor.is_none() || self.compactor.is_none(),

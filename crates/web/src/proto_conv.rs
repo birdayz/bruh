@@ -975,10 +975,10 @@ pub fn agent_entry_from_proto(status: &pb::AgentStatus) -> bruh_agents::Entry {
         }
         _ => bruh_agents::State::Idle,
     };
-    let provider = status
-        .provider
-        .as_option()
-        .map_or_else(|| ProviderId::default_instance("anthropic"), ProviderId::from);
+    let provider = status.provider.as_option().map_or_else(
+        || ProviderId::default_instance("anthropic"),
+        ProviderId::from,
+    );
     let activity = status
         .activity
         .as_option()
@@ -1064,15 +1064,16 @@ pub fn deleted_agent_from_proto(proto: &pb::DeletedAgent) -> bruh_agents::Spec {
     bruh_agents::Spec {
         name: proto.name.clone(),
         parent: proto.parent.clone(),
-        provider: proto
-            .provider
-            .as_option()
-            .map_or_else(|| ProviderId::default_instance("anthropic"), ProviderId::from),
+        provider: proto.provider.as_option().map_or_else(
+            || ProviderId::default_instance("anthropic"),
+            ProviderId::from,
+        ),
         model: proto.model.clone(),
         effort: (!proto.effort.is_empty()).then(|| proto.effort.clone()),
         cwd: PathBuf::from(&proto.cwd),
         computer: (!proto.computer.is_empty()).then(|| proto.computer.clone()),
         tools: (!proto.tools.is_empty()).then(|| proto.tools.clone()),
+        plugin_tools: None,
         journal: (!proto.journal.is_empty()).then(|| PathBuf::from(&proto.journal)),
         deleted: true,
         created: proto.created,

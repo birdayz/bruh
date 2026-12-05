@@ -143,3 +143,36 @@ async fn configured_login_binds_the_exact_account_and_releases_cancelled_flows()
     manual.send("fixture-code".into()).unwrap();
     login.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn direct_interactive_login_errors_cannot_expose_url_or_manual_input() {
+    const URL: &str = "https://example.invalid/authorize?code=private-url";
+    let mut kinds = ProviderKinds::default();
+    kinds
+        .register_provider(
+            fixture("offline", "offline")
+                .with_default_instance()
+                .with_interactive_login(|_, _, mut flow| async move {
+                    flow.show_url(URL)?;
+                    let code = flow.manual_input().await?.unwrap();
+                    bail!("unsafe provider diagnostic: {URL}, {code}");
+                }),
+        )
+        .unwrap();
+    let config = Config::default();
+    let providers = kinds.instances(&config).unwrap();
+    let logins = kinds
+        .interactive_logins(&config, &providers)
+        .unwrap()
+        .unwrap();
+    let (url, link) = tokio::sync::oneshot::channel();
+    let (manual, code) = tokio::sync::oneshot::channel();
+    let login = tokio::spawn(logins.login(&ProviderId::default_instance("offline"), url, code));
+    assert_eq!(link.await.unwrap(), URL);
+    manual.send("private-manual-code".into()).unwrap();
+    let error = login.await.unwrap().unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "provider `offline/default` sign-in failed"
+    );
+}

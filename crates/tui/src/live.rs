@@ -344,13 +344,85 @@ impl Ui {
         self.live = Some(host);
     }
 
+    /// A hosted terminal opens saved journals via the same fresh composition
+    /// and teardown path as a script switch. The panel's snapshot only names
+    /// the destination; the factory re-opens it under the authoritative lease.
+    pub(super) fn select_saved_session(
+        &mut self,
+        generation: u64,
+        selected: bruh_core::session_store::SessionInfo,
+    ) {
+        use bruh_core::switching::{SwitchStops, SwitchTarget, same_file, session_handle};
+
+        let current = self.inbox.snapshot();
+        if current.generation != generation {
+            self.message =
+                Some("session changed while the panel was open; reopen it to select".into());
+            self.dirty = true;
+            return;
+        }
+        if self.focus_live_path(&selected.path) {
+            return;
+        }
+        // Attached terminals delegate Resume to the daemon's fresh-open route.
+        // Unhosted embeddings may still implement the legacy action themselves.
+        let Some(inbox) = self.inbox.local().filter(|_| self.opts.forks.is_some()) else {
+            self.queue_panel_selection(
+                generation,
+                bruh_core::action::Action::Resume(selected.path),
+            );
+            return;
+        };
+        if let Some(path) = current
+            .session_path
+            .filter(|path| same_file(path, &selected.path))
+        {
+            // Same-journal refresh keeps its own installation and writer. Use
+            // the writer's path so an alias cannot request a second lease.
+            self.queue_panel_selection(generation, bruh_core::action::Action::Resume(path));
+            return;
+        }
+        let Some(host) = &self.live else {
+            self.message = Some("live session host unavailable".into());
+            self.dirty = true;
+            return;
+        };
+        let agents = self.opts.agents.as_ref().and_then(|table| table.local());
+        let processes = host
+            .runners
+            .get(&self.live_id)
+            .map_or(0, |runner| runner.tasks.scope().group_count())
+            + agents.map_or(0, bruh_agents::Agents::active_process_count);
+        let stops = SwitchStops {
+            processes,
+            active_agents: agents.map_or(0, bruh_agents::Agents::active_count),
+        };
+        let target = SwitchTarget {
+            id: session_handle(&selected.path),
+            path: selected.path,
+            name: selected.name,
+            provider: selected.meta.provider,
+            model: selected.meta.model,
+            project: selected.meta.cwd,
+        };
+        self.message = Some(match inbox.queue_switch_for(generation, None, target, None, stops) {
+            Ok(req) => format!("opening {} at the next idle boundary", req.target.label()),
+            Err(error) => error,
+        });
+        self.dirty = true;
+    }
+
     /// Saved-session navigation must not resume a journal already owned by a
     /// different live root; selecting that identity simply focuses its view.
-    pub(super) fn focus_live_path(&mut self, path: &Path) -> bool {
+    fn focus_live_path(&mut self, path: &Path) -> bool {
         let index = self.live.as_ref().and_then(|host| {
-            host.views
-                .iter()
-                .position(|ui| ui.inbox.snapshot().session_path.as_deref() == Some(path))
+            host.views.iter().position(|ui| {
+                ui.inbox
+                    .snapshot()
+                    .session_path
+                    .as_deref()
+                    .is_some_and(|live| bruh_core::switching::same_file(live, path))
+            })
         });
         if let Some(index) = index {
             self.select_live(index);

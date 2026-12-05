@@ -113,6 +113,9 @@ impl ProviderLogin for ConfiguredLogins {
                 id: id.clone(),
                 active,
             };
+            // A provider error may interpolate the authorization URL or the
+            // code. Do not retain it as a cause in anything a frontend sees.
+            let failed = |_| anyhow::anyhow!("provider `{id}` sign-in failed");
             kind.interactive(
                 &id,
                 settings,
@@ -120,8 +123,10 @@ impl ProviderLogin for ConfiguredLogins {
                     url: Some(url),
                     manual,
                 },
-            )?
+            )
+            .map_err(failed)?
             .await
+            .map_err(failed)
         })
     }
 }

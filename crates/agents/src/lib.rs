@@ -13,7 +13,7 @@
 //! Native code and scripts may instead await a request's answer as an
 //! [`Answer`] ([`Agents::ask`], [`Agents::create_with_task`]); see `answer`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ use bruh_core::managed::Managed;
 use bruh_core::plugin::PluginInput;
 use bruh_core::provider::ProviderId;
 use bruh_core::session::{Meta, SessionRecord, SessionWriter};
+use bruh_core::tool::CatalogSnapshot;
 use bruh_core::{Agent, Registry};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -38,7 +39,7 @@ mod script;
 mod tool;
 pub use answer::{Answer, Owned, Started, Unanswered};
 pub use caller::{AgentTools, Caller};
-pub use tool::AgentsTool;
+pub use tool::{AgentsTool, without_sudo};
 
 /// The agent the session started with.
 pub const ROOT: &str = "root";
@@ -59,6 +60,10 @@ pub struct Spec {
     /// The tools it may use; `None` is everything its creator had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// Original tool-name → plugin-namespace delegation. Absent in older
+    /// manifests, which are always bounded by the current creator's catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_tools: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal: Option<PathBuf>,
     #[serde(default)]
@@ -441,6 +446,7 @@ struct SlotSpec {
     cwd: PathBuf,
     computer: Option<String>,
     tools: Option<Vec<String>>,
+    plugin_tools: Option<BTreeMap<String, String>>,
     journal: Option<PathBuf>,
     created: u64,
 }
@@ -453,6 +459,7 @@ impl From<Spec> for SlotSpec {
             cwd: spec.cwd,
             computer: spec.computer,
             tools: spec.tools,
+            plugin_tools: spec.plugin_tools,
             journal: spec.journal,
             created: spec.created,
         }
@@ -471,6 +478,7 @@ struct Slot {
     life: u64,
     depth: usize,
     inbox: Inbox,
+    tools: Registry,
     operations: bruh_core::task::Activity,
     state: State,
     activity: Option<(String, String)>,
@@ -508,6 +516,7 @@ impl Slot {
             cwd: self.spec.cwd.clone(),
             computer: self.spec.computer.clone(),
             tools: self.spec.tools.clone(),
+            plugin_tools: self.spec.plugin_tools.clone(),
             journal: self.spec.journal.clone(),
             deleted: false,
             created: self.spec.created,
@@ -869,20 +878,30 @@ impl Agents {
 
     async fn reopen(&self, spec: &Spec, generation: u64) -> Result<()> {
         let limits = self.shared.limits.pin()?;
-        let depth = {
+        let (depth, creator) = {
             let table = self.shared.table.lock().unwrap();
-            depth_of(&table, &spec.parent).context("its parent is gone")? + 1
+            (
+                depth_of(&table, &spec.parent).context("its parent is gone")? + 1,
+                self.creator_tools(&table, &spec.parent)?,
+            )
         };
         let life = self.new_life();
         if life.generation != generation {
             bail!("the session changed while the agent was being restored");
         }
-        let tools = self.tools_for(spec, life)?;
+        let creator = creator.snapshot();
+        let tools = self.tools_for(spec, life, &creator)?;
+        let mut build_spec = spec.clone();
+        build_spec.plugin_tools = Some(Self::plugin_scope(spec, &creator));
+        let mut spec = spec.clone();
+        if spec.plugin_tools.is_none() {
+            spec.plugin_tools.clone_from(&build_spec.plugin_tools);
+        }
         let mut agent = self
             .shared
             .factory
             .build(Build {
-                spec: spec.clone(),
+                spec: build_spec,
                 preamble: preamble(&spec.name, &spec.parent),
                 tools,
             })
@@ -918,9 +937,10 @@ impl Agents {
             table.next_request = table.next_request.max(seen);
         }
         // A lower configured cap must not discard agents from a saved session.
-        self.install(spec.clone(), life, depth, agent, &limits, Origin::Restored)?;
+        let name = spec.name.clone();
+        self.install(spec, life, depth, agent, &limits, Origin::Restored)?;
         let mut table = self.shared.table.lock().unwrap();
-        if let Some(slot) = slot_mut(&mut table, &spec.name) {
+        if let Some(slot) = slot_mut(&mut table, &name) {
             slot.turns = turns;
             slot.last_reply = last_reply;
         }
@@ -1013,7 +1033,7 @@ impl Agents {
     ) -> Result<(Entry, Life)> {
         validate_name(&request.name)?;
         let limits = self.shared.limits.pin()?;
-        let (depth, settings, creator_tools, creator_computer, generation, dir, life) = {
+        let (depth, settings, creator_selection, creator_computer, creator_tools, dir, life) = {
             let mut table = self.shared.table.lock().unwrap();
             check_life(&table, creator, creator_life)?;
             if let Some(taken) = name_taken(&table, &request.name) {
@@ -1026,7 +1046,7 @@ impl Agents {
             }
             let inbox = inbox_of(&table, creator).context("unknown creator")?;
             let settings = inbox.snapshot().settings;
-            let creator_tools = table
+            let creator_selection = table
                 .slots
                 .iter()
                 .find(|slot| slot.spec.name == creator)
@@ -1036,13 +1056,14 @@ impl Agents {
                 .iter()
                 .find(|slot| slot.spec.name == creator)
                 .and_then(|slot| slot.spec.computer.clone());
+            let creator_tools = self.creator_tools(&table, creator)?;
             let life = reserve(&mut table, &request.name);
             (
                 depth,
                 settings,
-                creator_tools,
+                creator_selection,
                 creator_computer,
-                table.generation,
+                creator_tools,
                 table.dir.clone(),
                 life,
             )
@@ -1066,10 +1087,8 @@ impl Agents {
             None if same_provider => settings.model.clone(),
             None => String::new(),
         };
-        if let Some(wanted) = &request.tools {
-            self.known_tools(wanted)?;
-        }
-        let tools = match (request.tools, creator_tools) {
+        let creator_catalog = creator_tools.snapshot();
+        let tools = match (request.tools, creator_selection) {
             (Some(wanted), Some(allowed)) => {
                 let missing: Vec<_> = wanted.iter().filter(|t| !allowed.contains(t)).collect();
                 if !missing.is_empty() {
@@ -1082,16 +1101,20 @@ impl Agents {
                             .join(", ")
                     );
                 }
+                self.known_tools(&wanted, &creator_catalog)?;
                 Some(wanted)
             }
-            (Some(wanted), None) => Some(wanted),
+            (Some(wanted), None) => {
+                self.known_tools(&wanted, &creator_catalog)?;
+                Some(wanted)
+            }
             (None, allowed) => allowed,
         };
         let created = now_ms();
         let journal = dir
             .as_ref()
             .map(|dir| dir.join(format!("{}-{created}.jsonl", request.name)));
-        let spec = Spec {
+        let mut spec = Spec {
             name: request.name.clone(),
             parent: creator.to_string(),
             provider,
@@ -1100,14 +1123,13 @@ impl Agents {
             cwd: request.cwd,
             computer: request.computer.or(creator_computer),
             tools,
+            plugin_tools: None,
             journal: journal.clone(),
             deleted: false,
             created,
         };
-        if life.generation != generation {
-            bail!("the session changed while the agent was being built");
-        }
-        let registry = self.tools_for(&spec, life)?;
+        spec.plugin_tools = Some(Self::plugin_scope(&spec, &creator_catalog));
+        let registry = self.tools_for(&spec, life, &creator_catalog)?;
         let mut agent = self
             .shared
             .factory
@@ -1183,6 +1205,7 @@ impl Agents {
         let stop = Arc::new(Notify::new());
         let resume = Arc::new(Notify::new());
         let inbox = agent.inbox();
+        let tools = agent.tool_registry().clone();
         let operations = agent.tasks().activity();
         let scope = agent.tasks().scope().clone();
         let cost = agent.cost();
@@ -1203,6 +1226,7 @@ impl Agents {
             life: life.serial,
             depth,
             inbox,
+            tools,
             operations,
             state: State::Idle,
             activity: None,
@@ -1226,12 +1250,50 @@ impl Agents {
         Ok(())
     }
 
-    /// Refuse tool names no agent could have, so a typo fails instead of
+    fn creator_tools(&self, table: &Table, creator: &str) -> Result<Registry> {
+        if creator == ROOT {
+            return Ok(self.shared.base.clone());
+        }
+        table
+            .slots
+            .iter()
+            .find(|slot| slot.spec.name == creator)
+            .map(|slot| slot.tools.clone())
+            .context("its parent is gone")
+    }
+
+    fn plugin_scope(spec: &Spec, creator: &CatalogSnapshot) -> BTreeMap<String, String> {
+        creator
+            .all_specs()
+            .into_iter()
+            .filter_map(|tool| {
+                let binding = creator.get(&tool.name)?;
+                let owner = binding.plugin_namespace()?;
+                if spec
+                    .tools
+                    .as_ref()
+                    .is_some_and(|keep| !keep.contains(&tool.name))
+                    || spec.plugin_tools.as_ref().is_some_and(|saved| {
+                        saved.get(&tool.name).map(String::as_str) != Some(owner)
+                    })
+                {
+                    return None;
+                }
+                Some((tool.name, owner.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Refuse tool names the creator lacks, so a typo fails instead of
     /// building an agent with less than was asked for. Names each agent gets
     /// regardless (`agents`, and those it registers itself) are accepted.
-    fn known_tools(&self, wanted: &[String]) -> Result<()> {
-        let mut known = self.shared.base.names();
-        known.retain(|name| name != "agents" && !self.shared.exclude.contains(name));
+    fn known_tools(&self, wanted: &[String], creator: &CatalogSnapshot) -> Result<()> {
+        let known: Vec<_> = creator
+            .all_specs()
+            .into_iter()
+            .map(|spec| spec.name)
+            .filter(|name| name != "agents" && !self.shared.exclude.contains(name))
+            .collect();
         let unknown: Vec<&str> = wanted
             .iter()
             .map(String::as_str)
@@ -1254,8 +1316,9 @@ impl Agents {
     /// The tools an agent built from `spec` gets: the root's, less those each
     /// agent registers itself, narrowed to `spec.tools`, without `sudo`, and
     /// with its own `agents`.
-    fn tools_for(&self, spec: &Spec, life: Life) -> Result<Registry> {
-        let base = self.shared.base.snapshot();
+    fn tools_for(&self, spec: &Spec, life: Life, creator: &CatalogSnapshot) -> Result<Registry> {
+        let root = (spec.parent != ROOT).then(|| self.shared.base.snapshot());
+        let base = root.as_ref().unwrap_or(creator);
         let own = self.own_tool_names();
         let registry = Registry::new();
         registry.inherit_exposure_policy(&self.shared.base);
@@ -1276,9 +1339,16 @@ impl Agents {
             let Some(implementation) = base.get(&tool.name) else {
                 continue;
             };
-            if implementation
-                .plugin_namespace()
-                .is_some_and(|namespace| self.shared.factory.installs_plugin(namespace))
+            let owner = implementation.plugin_namespace();
+            if creator
+                .get(&tool.name)
+                .is_none_or(|binding| binding.plugin_namespace() != owner)
+                || owner.is_some_and(|namespace| {
+                    self.shared.factory.installs_plugin(namespace)
+                        || spec.plugin_tools.as_ref().is_some_and(|saved| {
+                            saved.get(&tool.name).map(String::as_str) != Some(namespace)
+                        })
+                })
             {
                 continue;
             }
@@ -1302,22 +1372,14 @@ impl Agents {
                 None => implementation,
             };
             let exposure = base.source_exposure(&tool.name).unwrap_or_default();
-            let mut def = bruh_core::ToolDef {
+            let def = bruh_core::ToolDef {
                 asyncness: base.asyncness(&tool.name).unwrap_or_default(),
                 concurrency: base.concurrency(&tool.name),
                 name: tool.name,
                 description: tool.description,
                 parameters: tool.parameters,
             };
-            let implementation: Arc<dyn bruh_core::Tool> =
-                if def.parameters["properties"].get("sudo").is_some() {
-                    if let Some(properties) = def.parameters["properties"].as_object_mut() {
-                        properties.remove("sudo");
-                    }
-                    Arc::new(tool::NoSudo(implementation))
-                } else {
-                    implementation
-                };
+            let (implementation, def) = without_sudo(implementation, def);
             registry
                 .register(implementation, def)?
                 .set_exposure(exposure)?;

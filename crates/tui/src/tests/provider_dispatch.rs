@@ -148,6 +148,7 @@ struct RecordingLogin {
     supported: ProviderId,
     leaf: Arc<Leaf>,
     calls: Mutex<Vec<LoginCall>>,
+    refresh_to: Mutex<Option<bool>>,
 }
 
 impl ProviderLogin for RecordingLogin {
@@ -157,6 +158,15 @@ impl ProviderLogin for RecordingLogin {
             .unwrap()
             .push(LoginCall::Supports(provider.clone()));
         provider == &self.supported
+    }
+
+    fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async move {
+            if let Some(ready) = self.refresh_to.lock().unwrap().take() {
+                self.leaf.ready.store(ready, Ordering::SeqCst);
+            }
+            Ok(())
+        })
     }
 
     fn login(
@@ -203,6 +213,7 @@ fn fixture(work_ready: bool) -> Fixture {
         supported: work_id.clone(),
         leaf: work.clone(),
         calls: Mutex::new(Vec::new()),
+        refresh_to: Mutex::new(None),
     });
     Fixture {
         providers,
@@ -425,6 +436,8 @@ async fn ctrl_p_authenticates_and_reloads_only_the_selected_instance() {
         let frame = frame_containing(&mut frames, "login required").await;
         assert!(frame.contains("model · dispatch/work"), "{frame}");
         press(&keyboard, KeyCode::Enter);
+        frame_containing(&mut frames, "Sign-in complete").await;
+        press(&keyboard, KeyCode::Esc);
         let frame = frame_containing(&mut frames, "work account model [work-model]").await;
         assert!(!frame.contains("default-model"), "{frame}");
         press(&keyboard, KeyCode::Enter);
@@ -525,13 +538,20 @@ async fn request_failure_authenticates_the_failed_instance_not_its_ready_sibling
     assert!(fixture.default.ready.load(Ordering::SeqCst));
 
     let (panel, mut frames) = RecordingPanel::new();
-    let (mut keys, _keyboard) = Keys::scripted();
+    let (mut keys, keyboard) = Keys::scripted();
     let mut screen = Recorder::new(120);
-    ui.offer_sign_in_with(&mut screen, &mut keys, move |_| Ok(panel))
-        .await
-        .unwrap();
-    let frame = frame_containing(&mut frames, "Sign in to dispatch/work").await;
-    assert!(!frame.contains("dispatch/default"), "{frame}");
+    let route = ui.offer_sign_in_with(&mut screen, &mut keys, move |_| Ok(panel));
+    let human = async {
+        let frame = frame_containing(&mut frames, "Sign-in complete").await;
+        assert!(frame.contains("Sign in to dispatch/work"), "{frame}");
+        assert!(!frame.contains("dispatch/default"), "{frame}");
+        press(&keyboard, KeyCode::Esc);
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(route, human) })
+            .await
+            .expect("failure recovery sign-in did not finish");
+    result.unwrap();
     assert_eq!(fixture.work.take_calls(), [LeafCall::Ready]);
     assert!(fixture.default.take_calls().is_empty());
     assert_eq!(
@@ -603,6 +623,8 @@ async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
             press(&keyboard, KeyCode::Left);
             frame_containing(&mut frames, after_url).await;
             complete.send(()).unwrap();
+            frame_containing(&mut frames, "Sign-in complete").await;
+            press(&keyboard, KeyCode::Esc);
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(authentication, control)
@@ -614,6 +636,63 @@ async fn sign_in_consumes_the_url_receiver_once_on_success_or_sender_closure() {
             .expect("authentication was cancelled")
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn completed_sign_in_consumes_queued_and_late_pastes_before_releasing_input() {
+    struct BrowserCallback(Mutex<Option<tokio::sync::oneshot::Receiver<()>>>);
+    impl ProviderLogin for BrowserCallback {
+        fn supports(&self, _: &ProviderId) -> bool {
+            true
+        }
+
+        fn login(
+            &self,
+            _: &ProviderId,
+            url: tokio::sync::oneshot::Sender<String>,
+            _manual: tokio::sync::oneshot::Receiver<String>,
+        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+            url.send("https://login.invalid/authorize".into()).unwrap();
+            let callback = self.0.lock().unwrap().take().unwrap();
+            Box::pin(async move { Ok(callback.await?) })
+        }
+    }
+
+    const SENTINEL: &str = "never-send-this-provider-callback-to-chat";
+    let (callback, completion) = tokio::sync::oneshot::channel();
+    let login = BrowserCallback(Mutex::new(Some(completion)));
+    let (mut panel, mut frames) = RecordingPanel::new();
+    let (mut keys, keyboard) = Keys::scripted();
+    let provider = ProviderId::new("dispatch", "work");
+    let authentication = sign_in(&mut panel, &mut keys, &login, &provider);
+    let human = async {
+        let send_callback = || {
+            keyboard
+                .send(Ok(TermEvent::Paste(SENTINEL.into())))
+                .unwrap();
+            press(&keyboard, KeyCode::Enter);
+        };
+        frame_containing(&mut frames, "Finish signing in in the browser").await;
+        callback.send(()).unwrap();
+        send_callback(); // Already queued when the provider finishes.
+        let overtaken = frame_containing(&mut frames, "Sign-in complete").await;
+        assert!(!overtaken.contains(SENTINEL), "{overtaken}");
+        send_callback(); // A paste arriving after completion still belongs here.
+        frame_containing(&mut frames, "Sign-in complete").await;
+        press(&keyboard, KeyCode::Esc);
+        send_callback(); // Even a queued tail behind the dismissal is discarded.
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(authentication, human)
+    })
+    .await
+    .expect("sign-in stopped owning input before Esc");
+    result.unwrap().unwrap().unwrap();
+    press(&keyboard, KeyCode::Char('z'));
+    assert_eq!(
+        keys.next().await.unwrap().unwrap(),
+        TermEvent::Key(KeyCode::Char('z').into())
+    );
 }
 
 #[test]
@@ -636,8 +715,9 @@ fn root_entry_preserves_unset_effort_instead_of_its_resolved_display_label() {
 }
 
 #[tokio::test]
-async fn request_failure_does_not_authenticate_a_still_ready_instance() {
-    let fixture = fixture(true);
+async fn request_failure_refreshes_readiness_before_offering_sign_in() {
+    let fixture = fixture(false);
+    *fixture.login.refresh_to.lock().unwrap() = Some(true);
     let mut ui = ui(false);
     ui.status = Status::new(fixture.work_id.clone(), &fixture.work.model);
     ui.opts.providers = fixture.providers;

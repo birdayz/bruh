@@ -5,6 +5,7 @@ use bruh_core::provider::{Provider, Request, Response};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::{Semaphore, mpsc};
 
+mod saved_picker;
 mod shutdown;
 
 struct Held {

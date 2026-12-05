@@ -38,19 +38,28 @@ CLI actions. The provider owns authorization protocol, state, timeouts and
 persistence. It can publish one browser authorization URL (HTTPS or HTTP on
 loopback) and wait for one user-entered redirect/code alongside any local
 callback. Frontends own presentation and cancellation, not credential
-protocol. URLs and manual input never enter model prompts or session history.
+protocol. Authorization URLs and manual input never enter model prompts,
+session history or diagnostics. On failure, only a credential-free result
+crosses the interactive hook boundary.
 The terminal CLI uses this hook for login when no explicit CLI login override
 exists; the picker and authenticated web UI use it without running a raw CLI
 command. Dropping the flow cancels it. Only one interactive flow may be active
 per exact instance within a process. A successful flow lets the existing
 provider use its ordinary credential reload mechanism; it does not switch
-models or accounts. See [daemon](daemon.md) for remote ownership.
+models or accounts. A frontend can open an unauthenticated instance to offer
+sign-in. For these instances every inference attempt, including fallback and
+auxiliary inference, checks readiness before the transport receives any
+conversation. See [daemon](daemon.md) for remote ownership.
 
 ## Session installation
 
 `NativePlugin::install` installs fresh registrations through `PluginHost`
 before replay or execution on each agent, including child agents, resumed
 sessions, and forks. Terminal, daemon/web and review use the same installer.
+When the terminal picker opens a different saved journal, the host prepares
+that journal's fresh agent and registrations before retiring the source. It
+never rebinds an existing agent from one journal to another; an already-live
+destination merely gets focus. A failed open leaves the source in place.
 Built-in goal and skills adapters use it too, preserving their ordinary scope:
 goal is root-only and is not installed for the review harness; skills depend on
 the available catalog and the agent's tool selection.
@@ -69,13 +78,18 @@ its tool with `PluginHost::machine_tool`. On frontends with computer routing, a
 machine tool has the same optional `computer` argument and result metadata as
 ordinary machine tools. It has only a local implementation: a remote attachment
 or pin refuses the call before running the executor, with no controller fallback.
-Without a computer catalog the tool runs as an ordinary local tool. A tool whose
-implementation is independent of the selected computer uses `PluginHost::tool`.
+Without a computer catalog the tool runs locally only when no explicit target
+is supplied. An explicit `computer` argument is refused before invocation, even
+if the tool's schema admits additional properties. A tool whose implementation
+is independent of the selected computer uses `PluginHost::tool`.
 Child agents install their own plugin bindings rather than borrowing a
-root plugin executor. Both the process's explicit tool allow-list and the
-child's explicit tool selection also restrict later plugin tool publications;
-this does not disable commands, interceptors or journal handlers. The review
-harness retains its restricted reviewer and verifier tool selection.
+root plugin executor. Each static or reactive publication is limited to the
+same plugin namespace and tool names visible in the creator's effective catalog
+at delegation, narrowed by any explicit tool selection. Reopening also checks
+the actual creator catalog and cannot exceed a saved delegation's scope. Child
+bindings get the same no-sudo projection as copied tools. These tool restrictions
+do not disable commands, interceptors or journal handlers. The review harness
+retains its restricted reviewer and verifier tool selection.
 `PluginHost` registers tools, commands, model interceptors, tool gates, a selected
 stop policy, a selected compaction strategy, and factories for a session record
 handler. Registrations are independent objects: no mutable handler lock is held

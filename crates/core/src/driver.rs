@@ -213,8 +213,20 @@ async fn drive(
             continue;
         }
         let revision = inbox.input_revision();
-        if unchanged == Some(revision) || inbox.is_empty() {
-            if inbox.is_empty() && maintenance_at != Some(revision) {
+        let empty = inbox.is_empty();
+        // Unlike a model-issued switch, a frontend can request navigation
+        // while no turn (and no other input) is waiting. The idle driver is
+        // already at the boundary; no synthetic input or turn is necessary.
+        if empty
+            && let Some(req) = inbox.take_and_seal_switch()
+        {
+            if news.send(News::Switch(req)).is_err() {
+                return;
+            }
+            continue;
+        }
+        if unchanged == Some(revision) || empty {
+            if empty && maintenance_at != Some(revision) {
                 maintenance_at = Some(revision);
                 if !idle_maintenance(
                     agent,

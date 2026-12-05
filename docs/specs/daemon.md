@@ -403,9 +403,14 @@ The attempt ends on success, failure, stream cancellation/disconnection,
 daemon shutdown, or a five-minute deadline; it is never retried automatically.
 Canceling or detaching does not stop any conversation. The attached terminal
 uses the same Ctrl-P sign-in panel as in process for an unavailable provider
-that advertises the capability. A conversation may be opened with such a
+that advertises the capability. It refreshes provider readiness by exact
+instance when loading the picker, before offering sign-in after a failed turn,
+and after completing sign-in. A conversation may be opened with such a
 provider before it is ready, but model requests still require readiness. No
-authorization material is stored in the journal or published via `Watch`.
+authorization material is stored in the journal or published via `Watch`. The
+terminal sign-in panel masks manual input. When the provider finishes, the
+panel keeps terminal input until explicitly dismissed with Esc, discarding
+any pasted callback and trailing keystrokes instead of passing them to chat.
 
 ## The attached terminal
 

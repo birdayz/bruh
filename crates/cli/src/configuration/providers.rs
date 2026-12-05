@@ -417,5 +417,10 @@ fn build_instance(
         "provider `{id}` factory returned kind `{}`",
         provider.kind()
     );
-    Ok(Arc::new(Instance::new(id.name, provider)))
+    let instance = Instance::new(id.name, provider);
+    Ok(Arc::new(if kind.has_interactive() {
+        instance.with_readiness_guard()
+    } else {
+        instance
+    }))
 }

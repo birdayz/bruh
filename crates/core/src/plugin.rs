@@ -524,12 +524,30 @@ type Factory = Arc<dyn Fn() -> Box<dyn SessionPlugin> + Send + Sync>;
 pub type MachineToolRouter =
     Arc<dyn Fn(Arc<dyn Tool>, ToolDef) -> (Arc<dyn Tool>, ToolDef) + Send + Sync>;
 
+/// Frontend composition for all bindings of an installed plugin, including
+/// every reactive replacement. None omits a binding from the publication.
+pub type ToolProjection =
+    Arc<dyn Fn(&str, Arc<dyn Tool>, ToolDef) -> Option<(Arc<dyn Tool>, ToolDef)> + Send + Sync>;
+
+fn project_tool(
+    projection: Option<&ToolProjection>,
+    owner: &str,
+    tool: Arc<dyn Tool>,
+    def: ToolDef,
+) -> Option<(Arc<dyn Tool>, ToolDef)> {
+    match projection {
+        Some(project) => project(owner, tool, def),
+        None => Some((tool, def)),
+    }
+}
+
 /// The sole plugin registration surface. Installations are startup-only. Runtime
 /// handlers, tools, and middleware are separate objects, not a shared &mut lock.
 pub struct PluginHost {
     pub(crate) owner: String,
     pub(crate) tools: Vec<(Arc<dyn Tool>, ToolDef)>,
     pub(crate) machine_tool_router: Option<MachineToolRouter>,
+    pub(crate) tool_projection: Option<ToolProjection>,
     reactive_tools: Option<PluginTools>,
     pub(crate) commands: BTreeMap<String, Arc<dyn Command>>,
     pub(crate) factory: Option<Factory>,
@@ -546,6 +564,7 @@ impl PluginHost {
             owner: owner.into(),
             tools: Vec::new(),
             machine_tool_router: None,
+            tool_projection: None,
             reactive_tools: None,
             commands: BTreeMap::new(),
             factory: None,
@@ -559,6 +578,15 @@ impl PluginHost {
         &self.owner
     }
     pub fn tool(&mut self, tool: Arc<dyn Tool>, definition: ToolDef) -> Result<()> {
+        self.register_tool(tool, definition, false)
+    }
+
+    fn register_tool(
+        &mut self,
+        tool: Arc<dyn Tool>,
+        definition: ToolDef,
+        reject_machine_arg: bool,
+    ) -> Result<()> {
         ensure!(
             self.reactive_tools.is_none(),
             "use the plugin tool-set publisher for further tools"
@@ -571,11 +599,17 @@ impl PluginHost {
             "duplicate plugin tool `{}`",
             definition.name
         );
+        let Some((tool, definition)) =
+            project_tool(self.tool_projection.as_ref(), &self.owner, tool, definition)
+        else {
+            return Ok(());
+        };
         self.tools.push((
             Arc::new(OwnedTool {
                 owner: self.owner.clone(),
                 inner: tool,
                 immediate: definition.asyncness == Async::Never,
+                reject_machine_arg,
             }),
             definition,
         ));
@@ -588,20 +622,31 @@ impl PluginHost {
     pub fn machine_tool(&mut self, tool: Arc<dyn Tool>, definition: ToolDef) -> Result<()> {
         let properties = definition.parameters.get("properties");
         ensure!(
-            definition.parameters.is_object() && properties.is_none_or(serde_json::Value::is_object),
+            definition.parameters.is_object()
+                && definition
+                    .parameters
+                    .get("type")
+                    .is_none_or(|value| value == "object")
+                && properties.is_none_or(serde_json::Value::is_object),
             "machine tool `{}` requires an object argument schema",
             definition.name,
         );
         ensure!(
-            properties.and_then(|value| value.get("computer")).is_none(),
+            properties.and_then(|value| value.get("computer")).is_none()
+                && !definition
+                    .parameters
+                    .get("required")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|required| required.iter().any(|name| name == "computer")),
             "machine tool `{}` declares the reserved argument `computer`",
             definition.name,
         );
-        let (tool, definition) = match &self.machine_tool_router {
-            Some(route) => route(tool, definition),
-            None => (tool, definition),
-        };
-        self.tool(tool, definition)
+        if let Some(route) = &self.machine_tool_router {
+            let (tool, definition) = route(tool, definition);
+            self.register_tool(tool, definition, false)
+        } else {
+            self.register_tool(tool, definition, true)
+        }
     }
 
     /// One owner-scoped source whose immutable schema/executor bindings can change.
@@ -612,6 +657,7 @@ impl PluginHost {
         );
         let publisher = PluginTools {
             owner: self.owner.clone(),
+            tool_projection: self.tool_projection.clone(),
             state: Arc::new(Mutex::new(Publication::default())),
         };
         publisher.set(initial)?;
@@ -693,6 +739,7 @@ impl PluginHost {
 #[derive(Clone)]
 pub struct PluginTools {
     owner: String,
+    tool_projection: Option<ToolProjection>,
     state: Arc<Mutex<Publication>>,
 }
 #[derive(Default)]
@@ -705,14 +752,22 @@ impl PluginTools {
     pub fn set(&self, tools: crate::tool::ToolSet) -> Result<()> {
         let mut wrapped = crate::tool::ToolSet::new();
         for binding in tools.bindings {
-            wrapped.push(
-                Arc::new(OwnedTool {
-                    owner: self.owner.clone(),
-                    inner: binding.tool,
-                    immediate: binding.def.asyncness == Async::Never,
-                }),
+            if let Some((tool, def)) = project_tool(
+                self.tool_projection.as_ref(),
+                &self.owner,
+                binding.tool,
                 binding.def,
-            );
+            ) {
+                wrapped.push(
+                    Arc::new(OwnedTool {
+                        owner: self.owner.clone(),
+                        inner: tool,
+                        immediate: def.asyncness == Async::Never,
+                        reject_machine_arg: false,
+                    }),
+                    def,
+                );
+            }
         }
         let mut state = self.state.lock().unwrap();
         if let Some(published) = &state.published {
@@ -737,6 +792,7 @@ struct OwnedTool {
     owner: String,
     inner: Arc<dyn Tool>,
     immediate: bool,
+    reject_machine_arg: bool,
 }
 
 #[async_trait]
@@ -750,6 +806,7 @@ impl Tool for OwnedTool {
             owner: self.owner.clone(),
             inner: self.inner.fork_for_agent(agent)?,
             immediate: self.immediate,
+            reject_machine_arg: self.reject_machine_arg,
         }))
     }
     fn scoped_to_computer(&self, computer: &str, cwd: &std::path::Path) -> Option<Arc<dyn Tool>> {
@@ -757,6 +814,7 @@ impl Tool for OwnedTool {
             owner: self.owner.clone(),
             inner: self.inner.scoped_to_computer(computer, cwd)?,
             immediate: self.immediate,
+            reject_machine_arg: self.reject_machine_arg,
         }))
     }
     fn supports_nested(&self) -> bool {
@@ -775,6 +833,11 @@ impl Tool for OwnedTool {
         self.inner.mcp_origin()
     }
     async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut {
+        if self.reject_machine_arg && args.get("computer").is_some() {
+            return ToolOut::err(
+                "this session does not route machine tools; explicit computer refused, no local fallback",
+            );
+        }
         match self.inner.run(args, ctx).await {
             ToolOut::Done(mut done) => {
                 if !done.records.is_empty() {
@@ -1305,6 +1368,7 @@ mod pending_tests {
             owner: "test".into(),
             inner: Arc::new(Once(Mutex::new(Some(work)))),
             immediate: false,
+            reject_machine_arg: false,
         };
         let ToolOut::Deferred(work) = tool
             .run(serde_json::json!({}), &ToolCtx { cwd: "/tmp".into() })
@@ -1314,6 +1378,51 @@ mod pending_tests {
         };
         assert_eq!(work.started, started, "wrapping must not reset the clock");
         work
+    }
+
+    #[tokio::test]
+    async fn unrouted_machine_tool_refuses_explicit_computer_even_with_open_schema() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Probe(AtomicUsize);
+        #[async_trait]
+        impl Tool for Probe {
+            async fn run(&self, args: serde_json::Value, _: &ToolCtx) -> ToolOut {
+                assert!(args.get("computer").is_none());
+                self.0.fetch_add(1, Ordering::SeqCst);
+                ToolOut::ok("local execution")
+            }
+        }
+
+        let mut host = PluginHost::new("machine-fixture").unwrap();
+        let probe = Arc::new(Probe(AtomicUsize::new(0)));
+        let mut def = ToolDef {
+            name: "machine_probe".into(),
+            description: "Fixture".into(),
+            parameters: serde_json::json!({"type":"string"}),
+            asyncness: Async::Never,
+            concurrency: Default::default(),
+        };
+        assert!(host.machine_tool(probe.clone(), def.clone()).is_err());
+        def.parameters = serde_json::json!({"type":"object"});
+        host.machine_tool(probe.clone(), def).unwrap();
+        let ctx = ToolCtx { cwd: ".".into() };
+        let tool = &host.tools[0].0;
+        for args in [
+            serde_json::json!({"computer":"remote"}),
+            serde_json::json!({"computer":null}),
+        ] {
+            let ToolOut::Done(result) = tool.run(args, &ctx).await else {
+                panic!("expected refusal")
+            };
+            assert!(result.is_error);
+            assert_eq!(probe.0.load(Ordering::SeqCst), 0);
+        }
+        let ToolOut::Done(result) = tool.run(serde_json::json!({}), &ctx).await else {
+            panic!("expected result")
+        };
+        assert!(!result.is_error);
+        assert_eq!(probe.0.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

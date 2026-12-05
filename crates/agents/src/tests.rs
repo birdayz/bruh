@@ -1578,11 +1578,15 @@ async fn a_child_keeps_nested_tools_nested_and_lists_them_once() {
         cwd: s._dir.path().to_path_buf(),
         computer: None,
         tools: None,
+        plugin_tools: None,
         journal: None,
         deleted: false,
         created: 0,
     };
-    let child = s.agents.tools_for(&spec, s.agents.new_life()).unwrap();
+    let child = s
+        .agents
+        .tools_for(&spec, s.agents.new_life(), &s.agents.shared.base.snapshot())
+        .unwrap();
     assert_eq!(
         child.snapshot().exposure("docs.search"),
         Some(Exposure::Nested)

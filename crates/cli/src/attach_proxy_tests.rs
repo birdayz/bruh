@@ -380,7 +380,17 @@ async fn attached_sign_in_submits_a_code_refreshes_readiness_and_cancels_on_drop
         login.notice(&provider).as_deref(),
         Some("Provider guidance")
     );
-    assert!(registry.get(&provider).unwrap().ready().is_err());
+    let remote = registry.get(&provider).unwrap();
+    assert!(remote.ready().is_err());
+
+    // Another viewer signs in, then the host's credentials expire. The
+    // existing attachment must observe both changes without reconnecting.
+    source.ready.store(true, Ordering::Relaxed);
+    login.refresh().await.unwrap();
+    assert!(remote.ready().is_ok());
+    source.ready.store(false, Ordering::Relaxed);
+    login.refresh().await.unwrap();
+    assert!(remote.ready().is_err());
 
     tokio::time::timeout(Duration::from_secs(3), async {
         let (url, received_url) = oneshot::channel();
@@ -520,8 +530,8 @@ async fn remote_provider_uses_named_instance_metadata_and_exact_quota_facts() {
     let attached = fixture.attach(&id).await;
     let list = list_providers(&attached.link.client).await.unwrap();
     let (registry, login) = providers(&attached.link, list);
-    assert!(login.is_none());
     let source = &fixture.factory.source;
+    assert!(!login.unwrap().supports(&source.id()));
     let remote = registry.get(&source.id()).unwrap();
     assert_eq!(remote.id(), ProviderId::new("proxy-fixture", "work"));
     assert_eq!(remote.name(), "proxy-fixture");

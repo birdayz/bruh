@@ -13,6 +13,12 @@ use super::ProviderId;
 pub trait ProviderLogin: Send + Sync {
     fn supports(&self, provider: &ProviderId) -> bool;
 
+    /// Refresh frontend-cached provider readiness before presenting a catalog or
+    /// offering sign-in after a failure. In-process providers are already live.
+    fn refresh(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Inert, public guidance to show before authorization (never a secret).
     fn notice(&self, _provider: &ProviderId) -> Option<String> {
         None

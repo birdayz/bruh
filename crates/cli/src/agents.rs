@@ -118,8 +118,8 @@ impl bruh_agents::Factory for Factory {
             ),
             None => String::new(),
         };
-        self.session_plugins
-            .restrict_child_tools(&build.tools, spec.tools.as_deref());
+        let mut publication_scope = spec.plugin_tools.clone().unwrap_or_default();
+        publication_scope.retain(|name, _| self.session_plugins.allows_tool(name));
         let mut agent = Agent::new(
             provider,
             build.tools,
@@ -127,6 +127,10 @@ impl bruh_agents::Factory for Factory {
                 cwd: spec.cwd.clone(),
             },
         )
+        .with_plugin_tool_projection(Arc::new(move |owner, tool, def| {
+            (publication_scope.get(&def.name).map(String::as_str) == Some(owner))
+                .then(|| bruh_agents::without_sudo(tool, def))
+        }))
         .with_managed_retry(self.retry.clone())?
         .with_system(format!("{}\n\n{}{scope}", self.system, build.preamble))
         .with_plugin("compaction", |host| host.managed_compactor(compactor))?;
@@ -248,6 +252,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 computer: None,
                 tools: tools.map(|t| t.iter().map(|s| s.to_string()).collect()),
+                plugin_tools: None,
                 journal: None,
                 deleted: false,
                 created: 0,

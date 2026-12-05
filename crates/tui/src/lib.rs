@@ -2310,8 +2310,9 @@ fn needs_login(providers: &Providers, provider: &ProviderId) -> bool {
 
 /// Run one provider's browser login on a full-screen panel. The second factor
 /// — a security key, a passkey — is the browser's business; this only hands
-/// over the URL and waits for the redirect or a pasted code. `None` when the
-/// human cancelled.
+/// over the URL and waits for the redirect or a pasted code. Hold the modal
+/// until dismissal even if the provider finishes while a paste is in flight.
+/// `None` when the human cancelled.
 async fn sign_in(
     panel: &mut impl ProviderPanel,
     keys: &mut Keys,
@@ -2328,20 +2329,24 @@ async fn sign_in(
     let title = format!("Sign in to {}", provider.label());
     let notice = login.notice(provider);
     let mut clipboard = None;
-    loop {
+    let completed = loop {
         panel.draw(|f| {
             let area = panel::shell(
                 f,
                 &title,
                 "Model / browser authorization",
-                panel::hints(&[("Enter", "submit"), ("Ctrl-Y", "copy URL"), ("Esc", "cancel")]),
+                panel::hints(&[
+                    ("Enter", "submit"),
+                    ("Ctrl-Y", "copy URL"),
+                    ("Esc", "cancel"),
+                ]),
             );
             let mut text = match &authorization_url {
                 None => vec![Line::styled("Starting sign-in…", panel::muted())],
                 Some(url) => vec![
                     Line::styled(
                         "Finish signing in in the browser; a security key or passkey \
-                         prompt appears there. This closes by itself when it is done.",
+                         prompt appears there.",
                         panel::muted(),
                     ),
                     Line::styled(
@@ -2355,7 +2360,11 @@ async fn sign_in(
                          authorization code:",
                         panel::title(),
                     ),
-                    Line::raw(format!("> {}", authorization.text())),
+                    Line::raw(if manual_tx.is_some() {
+                        format!("> {}", "•".repeat(authorization.text().chars().count()))
+                    } else {
+                        "Code submitted; waiting for the provider…".into()
+                    }),
                 ],
             };
             if let Some(notice) = &notice {
@@ -2367,7 +2376,7 @@ async fn sign_in(
             );
         })?;
         tokio::select! {
-            result = &mut authenticating => return Ok(Some(result)),
+            result = &mut authenticating => break Some(result),
             url = &mut url_rx, if url_pending => {
                 // A oneshot is consumed on either success or sender closure.
                 // Login may finish without ever publishing a URL; never poll
@@ -2379,8 +2388,8 @@ async fn sign_in(
                 Some(Ok(TermEvent::Key(key))) if key.kind == KeyEventKind::Press => {
                     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                     match key.code {
-                        KeyCode::Esc => return Ok(None),
-                        KeyCode::Char('c') if ctrl => return Ok(None),
+                        KeyCode::Esc => break None,
+                        KeyCode::Char('c') if ctrl => break None,
                         KeyCode::Char('y') if ctrl => {
                             if let Some(url) = &authorization_url {
                                 clipboard = Some(if panel.copy_url(url).is_ok() {
@@ -2393,9 +2402,12 @@ async fn sign_in(
                         KeyCode::Enter if authorization_url.is_some() && !authorization.is_empty() => {
                             if let Some(tx) = manual_tx.take() {
                                 let _ = tx.send(authorization.text().to_string());
+                                authorization.clear();
                             }
                         }
-                        KeyCode::Char(c) if authorization_url.is_some() => authorization.insert(c),
+                        KeyCode::Char(c) if !ctrl && authorization_url.is_some() && manual_tx.is_some() => {
+                            authorization.insert(c);
+                        }
                         KeyCode::Backspace => authorization.backspace(),
                         KeyCode::Delete => authorization.delete(),
                         KeyCode::Left => authorization.left(),
@@ -2405,14 +2417,58 @@ async fn sign_in(
                         _ => {}
                     }
                 }
-                Some(Ok(TermEvent::Paste(text))) if authorization_url.is_some() => {
+                Some(Ok(TermEvent::Paste(text))) if authorization_url.is_some() && manual_tx.is_some() => {
                     authorization.insert_str(&text);
                 }
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => return Ok(None),
             }
         }
+    };
+    drop(authenticating);
+    drop(authorization);
+    drop(authorization_url);
+    drop(url_rx);
+    drop(manual_tx);
+
+    // After an automatic callback, a pasted redirect and Enter may already
+    // be queued or still arrive while the human is looking at this panel.
+    // Enter is never dismissal: only a fresh Esc (or Ctrl-C) releases input.
+    if let Some(result) = &completed
+        && keys.drain()
+    {
+        let status = if result.is_ok() {
+            "Sign-in complete"
+        } else {
+            "Sign-in failed"
+        };
+        let dismiss = |key: KeyEvent| {
+            key.kind == KeyEventKind::Press
+                && (key.code == KeyCode::Esc
+                    || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)))
+        };
+        loop {
+            panel.draw(|f| {
+                let area = panel::shell(
+                    f,
+                    &title,
+                    "Model / browser authorization",
+                    panel::hints(&[("Esc", "close")]),
+                );
+                f.render_widget(
+                    Paragraph::new(vec![Line::raw(status), Line::raw("Press Esc to continue.")]),
+                    area,
+                );
+            })?;
+            match keys.next().await {
+                Some(Ok(TermEvent::Key(key))) if dismiss(key) => break,
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break,
+            }
+        }
     }
+    let _ = keys.drain();
+    Ok(completed)
 }
 
 async fn load_catalog(
@@ -3583,8 +3639,8 @@ impl Ui {
         self.refit_with_keys(screen, keys).await
     }
 
-    /// Browsing is frontend-only. Loading or installing a chosen conversation
-    /// belongs to the core queue, never to this alternate-screen loop.
+    /// Browsing is frontend-only. Opening a chosen conversation is requested
+    /// after the alternate-screen loop, at the root driver's next boundary.
     async fn pick_session(&mut self, screen: &mut dyn Screen, keys: &mut Keys) -> Result<()> {
         let Some(store) = self.opts.sessions.clone() else {
             self.message = Some("session storage is disabled".into());
@@ -3683,7 +3739,7 @@ impl Ui {
                 if let Some(search) = page.search.as_mut() {
                     // A text-entry field: letters are literal, not navigation.
                     match key.code {
-                        KeyCode::Enter => break search.selected().map(|s| s.path.clone()),
+                        KeyCode::Enter => break search.selected().cloned(),
                         KeyCode::Esc => {
                             page.search = None;
                             searching = false;
@@ -3703,7 +3759,7 @@ impl Ui {
                     key.code,
                     KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
                 ) {
-                    break page.selected().map(|session| session.path.clone());
+                    break page.selected().cloned();
                 }
                 if key.code == KeyCode::Char('/') {
                     searching = true;
@@ -3749,13 +3805,8 @@ impl Ui {
                 }
             }
         };
-        if let Some(path) = selected
-            && !self.focus_live_path(&path)
-        {
-            self.queue_panel_selection(
-                snapshot.generation,
-                bruh_core::action::Action::Resume(path),
-            );
+        if let Some(session) = selected {
+            self.select_saved_session(snapshot.generation, session);
         }
         self.refit_with_keys(screen, keys).await
     }
@@ -3820,16 +3871,19 @@ impl Ui {
         panel: &mut impl ProviderPanel,
         keys: &mut Keys,
     ) -> Result<Option<(ProviderId, String, Option<String>)>> {
-        // All catalogs at once rather than one after another: they are
-        // independent network calls. Consume them one at a time as they finish;
-        // one stuck provider must not keep every other provider on "loading…".
         let providers = self.opts.providers.clone();
         let login = self.opts.provider_login.clone();
-        let mut fetch = names
-            .iter()
-            .cloned()
-            .map(|name| load_catalog(providers.clone(), login.clone(), name))
-            .collect::<futures_util::stream::FuturesUnordered<_>>();
+        // Attached readiness is a cache. Refresh it before choosing which
+        // providers need catalogs or sign-in, without holding up picker input.
+        let refresh = async {
+            match &login {
+                Some(login) => login.refresh().await,
+                None => Ok(()),
+            }
+        };
+        tokio::pin!(refresh);
+        let mut refreshing = true;
+        let mut fetch = futures_util::stream::FuturesUnordered::new();
 
         let mut quota = quota::Pane::default();
         loop {
@@ -3865,6 +3919,23 @@ impl Ui {
 
                 // Local age/freshness advances while visible; never polls the source.
                 _ = tokio::time::sleep(Duration::from_secs(1)), if quota.is_open() => continue,
+
+                result = &mut refresh, if refreshing => {
+                    refreshing = false;
+                    match result {
+                        // Load independent catalogs concurrently, so a held
+                        // lookup never keeps the others on "loading…".
+                        Ok(()) => fetch.extend(names.iter().cloned().map(|name| {
+                            load_catalog(providers.clone(), login.clone(), name)
+                        })),
+                        Err(error) => {
+                            for name in names {
+                                picker.set_unavailable(name, error.to_string());
+                            }
+                        }
+                    }
+                    continue;
+                }
 
                 result = fetch.next(), if !fetch.is_empty() => {
                     if let Some((name, catalog)) = result {
@@ -3963,6 +4034,14 @@ impl Ui {
         else {
             return Ok(());
         };
+        if let Err(error) = login.refresh().await {
+            self.diagnostic(
+                Severity::Warning,
+                "login",
+                format!("could not check provider readiness: {error:#}"),
+            );
+            return self.draw_now(screen);
+        }
         if !needs_login(&self.opts.providers, &provider) {
             return Ok(());
         }

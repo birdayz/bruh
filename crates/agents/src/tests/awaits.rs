@@ -302,6 +302,7 @@ async fn script_operations_need_a_coordinator_and_are_never_copied_from_the_crea
         cwd: s._dir.path().to_path_buf(),
         computer: None,
         tools,
+        plugin_tools: None,
         journal: None,
         deleted: false,
         created: 0,
@@ -309,7 +310,7 @@ async fn script_operations_need_a_coordinator_and_are_never_copied_from_the_crea
     // A child with `script` gets a pair of its own (the root's would collide).
     let child = s
         .agents
-        .tools_for(&spec(None), s.agents.new_life())
+        .tools_for(&spec(None), s.agents.new_life(), &base.snapshot())
         .unwrap();
     for name in script::NAMES {
         assert_eq!(child.snapshot().exposure(name), Some(Exposure::Nested));
@@ -317,7 +318,7 @@ async fn script_operations_need_a_coordinator_and_are_never_copied_from_the_crea
     // One without a coordinator could never await, so it gets none.
     let narrow = s
         .agents
-        .tools_for(&spec(Some(vec![])), s.agents.new_life())
+        .tools_for(&spec(Some(vec![])), s.agents.new_life(), &base.snapshot())
         .unwrap();
     assert!(narrow.names().is_empty());
     // Registering for the root, with no coordinator, adds nothing.
@@ -388,12 +389,16 @@ async fn native_tools_act_as_their_own_agent_and_are_never_copied() {
         cwd: s._dir.path().to_path_buf(),
         computer: None,
         tools: Some(vec![]),
+        plugin_tools: None,
         journal: None,
         deleted: false,
         created: 0,
     };
     // Without a coordinator it gets none, and never its creator's.
-    let narrow = s.agents.tools_for(&spec, s.agents.new_life()).unwrap();
+    let narrow = s
+        .agents
+        .tools_for(&spec, s.agents.new_life(), &s.agents.shared.base.snapshot())
+        .unwrap();
     assert!(narrow.names().is_empty());
 }
 

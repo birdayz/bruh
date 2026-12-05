@@ -417,3 +417,128 @@ async fn factories_preflight_only_the_selected_account_before_constructing_resou
     }
     hub.close().await;
 }
+
+#[tokio::test]
+async fn web_can_open_a_signed_out_instance_but_no_model_attempt_reaches_it() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[derive(Clone, Default)]
+    struct SignInFixture {
+        ready: Arc<AtomicBool>,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Provider for SignInFixture {
+        fn name(&self) -> &str {
+            "signin-fixture"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        fn ready(&self) -> Result<()> {
+            anyhow::ensure!(self.ready.load(Ordering::SeqCst), "signed out");
+            Ok(())
+        }
+        async fn stream(&self, _: Request<'_>, _: &bruh_core::event::EventTx) -> Result<Response> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            Ok(Response {
+                items: vec![bruh_core::Item::assistant("fixture response")],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
+
+    impl crate::NativePlugin for SignInFixture {
+        fn namespace(&self) -> &str {
+            "signin-fixture"
+        }
+        fn register(&self, host: &mut crate::ProcessPluginHost<'_>) -> Result<()> {
+            let leaf = self.clone();
+            let ready = self.ready.clone();
+            host.register_provider(
+                crate::ProviderKind::new("signin-fixture", move |_, _: serde_json::Value| {
+                    Ok(leaf.clone())
+                })
+                .with_default_instance()
+                .with_interactive_login(move |_, _, mut flow| {
+                    let ready = ready.clone();
+                    async move {
+                        flow.show_url("https://example.invalid/signin")?;
+                        anyhow::ensure!(
+                            flow.manual_input().await?.as_deref() == Some("valid-fixture")
+                        );
+                        ready.store(true, Ordering::SeqCst);
+                        Ok(())
+                    }
+                }),
+            )
+        }
+    }
+
+    let fixture = SignInFixture::default();
+    let mut extensions = crate::Extensions::default();
+    extensions.register_plugin(fixture.clone()).unwrap();
+    let process = Arc::new(extensions.initialize().unwrap());
+    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+        .await
+        .unwrap();
+    let config = hub.handle().current().value.clone();
+    let providers = process.providers.instances(&config).unwrap();
+    let id = ProviderId::default_instance("signin-fixture");
+    let provider = providers.get(&id).unwrap().clone();
+    let login = process
+        .providers
+        .interactive_logins(&config, &providers)
+        .unwrap()
+        .unwrap();
+    let mut opts = web_browser_opts(crate::Command::Web);
+    opts.no_browser = true;
+    opts.no_desktop = true;
+    opts.no_skills = true;
+    let factory = CliFactory::for_forks(provider.clone(), providers, config, hub.handle(), opts)
+        .with_provider_login(Some(login.clone()));
+    let directory = tempfile::tempdir().unwrap();
+    let mut web = bruh_web::Factory::create(&factory, directory.path().into())
+        .await
+        .unwrap();
+    let (tx, _rx) = bruh_core::event::channel();
+    assert!(
+        web.agent
+            .run("private prompt during sign-out", &tx)
+            .await
+            .is_err()
+    );
+    let aux = Request {
+        conversation_id: None,
+        model: "test-model",
+        effort: None,
+        system: "",
+        items: &[bruh_core::Item::user("private history")],
+        tools: &[],
+        output: Default::default(),
+    };
+    assert!(provider.stream_fallback(aux, &tx).await.is_err());
+    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 0);
+
+    let (url, link) = tokio::sync::oneshot::channel();
+    let (manual, code) = tokio::sync::oneshot::channel();
+    let sign_in = tokio::spawn(login.login(&id, url, code));
+    assert_eq!(link.await.unwrap(), "https://example.invalid/signin");
+    manual.send("valid-fixture".into()).unwrap();
+    sign_in.await.unwrap().unwrap();
+    web.agent
+        .run("send after authentication", &tx)
+        .await
+        .unwrap();
+    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 1);
+    web.agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    web.agents
+        .take()
+        .unwrap()
+        .shutdown(bruh_core::process::GRACE)
+        .await;
+    web.resources.take().unwrap().close().await;
+    hub.close().await;
+}

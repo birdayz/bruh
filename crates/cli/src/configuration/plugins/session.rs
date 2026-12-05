@@ -6,7 +6,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use bruh_core::plugin::MachineToolRouter;
 use bruh_core::provider::{ProviderId, Providers};
-use bruh_core::{Agent, PluginHost, Registry};
+use bruh_core::{Agent, PluginHost};
 use serde::de::DeserializeOwned;
 
 use super::{Extensions, NativePlugin, ProcessPlugins};
@@ -143,23 +143,6 @@ impl SessionPlugins {
             agent = install_plugin(agent, &context, plugin.as_ref(), router.clone())?;
         }
         Ok(agent)
-    }
-
-    /// Child selection already narrowed the copied tools. Keep their scoped
-    /// registrations (including core-owned operations), but don't let a newly
-    /// installed plugin publish names outside either explicit selection.
-    pub(crate) fn restrict_child_tools(&self, tools: &Registry, selected: Option<&[String]>) {
-        let Some(allowed) = selected.or(self.only.as_deref()) else {
-            return;
-        };
-        let mut keep = tools.names();
-        keep.extend(
-            allowed
-                .iter()
-                .filter(|name| self.allows_tool(name))
-                .cloned(),
-        );
-        tools.retain(&keep);
     }
 
     pub(crate) fn allows_tool(&self, name: &str) -> bool {

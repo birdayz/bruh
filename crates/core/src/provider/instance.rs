@@ -22,6 +22,7 @@ use crate::event::EventTx;
 pub struct Instance {
     id: ProviderId,
     provider: Arc<dyn Provider>,
+    require_ready: bool,
 }
 
 impl Instance {
@@ -29,7 +30,23 @@ impl Instance {
         Self {
             id: ProviderId::new(provider.kind(), name),
             provider,
+            require_ready: false,
         }
+    }
+
+    /// Allow a frontend to open this instance for sign-in without allowing
+    /// inference until the leaf is ready. This checks every transport attempt,
+    /// including fallback and auxiliary calls, not just turn admission.
+    pub fn with_readiness_guard(mut self) -> Self {
+        self.require_ready = true;
+        self
+    }
+
+    fn check_transport_ready(&self) -> anyhow::Result<()> {
+        if self.require_ready {
+            self.ready()?;
+        }
+        Ok(())
     }
 }
 
@@ -100,6 +117,7 @@ impl Provider for Instance {
     }
 
     async fn stream_fallback(&self, req: Request<'_>, tx: &EventTx) -> anyhow::Result<Response> {
+        self.check_transport_ready()?;
         self.provider.stream_fallback(req, tx).await
     }
 
@@ -112,6 +130,7 @@ impl Provider for Instance {
     }
 
     async fn stream(&self, req: Request<'_>, tx: &EventTx) -> anyhow::Result<Response> {
+        self.check_transport_ready()?;
         self.provider.stream(req, tx).await
     }
 }
