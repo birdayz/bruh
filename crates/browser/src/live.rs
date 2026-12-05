@@ -2396,7 +2396,7 @@ async fn observe(shared: Weak<Shared>, mut events: broadcast::Receiver<Arc<Value
             "log.entryAdded"
                 if params["level"] == "error" && !cookie_refused(params["text"].as_str()) =>
             {
-                let text = clip(params["text"].as_str().unwrap_or_default(), VALUE_MAX);
+                let text = console_diagnostic(params["text"].as_str().unwrap_or_default());
                 if let Some(host) = shared.console_elsewhere(params) {
                     shared.record_elsewhere(&host, &text);
                     continue;
@@ -2474,6 +2474,39 @@ fn admit(state: &mut State, counted: bool) -> bool {
         return false;
     }
     true
+}
+
+/// Firefox puts the status at the end of its cross-origin read error, after
+/// the entire resource URL. Keep what it actually reported ahead of the clip;
+/// the target's path and query need not be in the handback at all.
+fn console_diagnostic(text: &str) -> String {
+    const CORS: &str = "Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote resource at ";
+    let Some(resource) = text.strip_prefix(CORS) else {
+        return clip(text, VALUE_MAX);
+    };
+    let (url, detail) = resource.split_once(". (Reason: ").unwrap_or((resource, ""));
+    let (reason, code) = detail
+        .rsplit_once("). Status code: ")
+        .unwrap_or((detail.strip_suffix(").").unwrap_or(detail), ""));
+    let code = code.trim();
+    let code = code.strip_suffix('.').unwrap_or(code);
+    let status = code
+        .parse::<u16>()
+        .ok()
+        .filter(|n| code.len() == 3 && (100..=599).contains(n));
+    let status = status.map_or_else(
+        || "HTTP status unknown".into(),
+        |n| format!("reported HTTP {n}"),
+    );
+    let mut notice = format!("Cross-Origin Request Blocked ({status})");
+    if let Some(host) = host_of(url) {
+        notice.push_str(&format!(" on {}", clip(&host, 64)));
+    }
+    if !reason.is_empty() {
+        notice.push_str(": ");
+        notice.push_str(reason);
+    }
+    clip(&notice, VALUE_MAX)
 }
 
 /// Firefox's notice that it refused a cookie, in its own wording.

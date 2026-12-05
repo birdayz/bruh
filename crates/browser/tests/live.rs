@@ -1849,6 +1849,60 @@ async fn only_requests_the_page_waited_for_fail_as_steps() {
     );
 }
 
+/// CORS is a page-read error even when the response was HTTP 200. If Firefox
+/// doesn't give a numeric status, a number in the URL is not one. Grouping by
+/// site still works, without copying the resource URL into either kind of step.
+#[tokio::test]
+async fn cors_notices_keep_only_explicit_http_statuses() {
+    let w = watched().await;
+    w.live.take_control().await.unwrap();
+    let prefix = "Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote resource at";
+    let reason = "CORS request did not succeed";
+    let query = "x".repeat(VALUE_MAX);
+    for (host, suffix) in [
+        ("api.shop.test", " Status code: 200."),
+        ("api.shop.test", ""),
+        ("api.shop.test", " Status code: 0."),
+        ("cdn.other.test", " Status code: (null)."),
+    ] {
+        w.fake.console(
+            "tab-1",
+            "error",
+            &format!(
+                "{prefix} https://{host}/fixture-only?example=403&long={query}. (Reason: {reason}).{suffix}"
+            ),
+        );
+    }
+    w.fake.report("tab-1", click("button \"Done\""));
+    let activity = activity_through(&w, "Clicked button \"Done\"").await;
+    let steps = &activity.steps;
+    assert_eq!(
+        kinds(&activity),
+        ["console", "console", "console", "elsewhere", "click"]
+    );
+    assert_eq!(
+        steps[0].details["message"],
+        format!("Cross-Origin Request Blocked (reported HTTP 200) on api.shop.test: {reason}")
+    );
+    for step in &steps[1..3] {
+        assert_eq!(
+            step.details["message"],
+            format!(
+                "Cross-Origin Request Blocked (HTTP status unknown) on api.shop.test: {reason}"
+            )
+        );
+    }
+    assert_eq!(
+        steps[3].details["first"]["cdn.other.test"],
+        format!("Cross-Origin Request Blocked (HTTP status unknown) on cdn.other.test: {reason}")
+    );
+    assert!(
+        !serde_json::to_string(steps)
+            .unwrap()
+            .contains("fixture-only")
+    );
+}
+
 /// What fails on other sites is counted by host in one step: a tracker's
 /// requests and an ad script's errors do not bury what the human did, and a
 /// page's own API on another domain still shows by name. The browser turning

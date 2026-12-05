@@ -640,6 +640,20 @@ async fn back_and_forward_say_where_they_arrived_and_the_page_gone_back_to_is_he
     assert!(back < on_a && on_a < forward, "{summaries:?}");
 }
 
+// The page and the API run on different loopback ports. A simple POST does
+// not need a preflight: the server can hear it even when the page cannot read back.
+const FEEDBACK: &str = r#"<!doctype html><title>Feedback</title>
+<style>form{position:absolute;left:8px;top:8px}button{display:block;width:180px;height:40px;margin-bottom:24px}</style>
+<form><button value="saved">Save note</button><button value="paused">Save while paused</button></form>
+<script>document.forms[0].onsubmit = async e => {
+    e.preventDefault();
+    const url = new URL("/feedback-" + e.submitter.value, location.origin);
+    url.port = location.hash.slice(1);
+    url.searchParams.set("example", "fixture-only-" + "x".repeat(200));
+    try { const r = await fetch(url, {method:"POST"}); document.title = "read " + r.status; }
+    catch { document.title = "unreadable"; }
+};</script>"#;
+
 /// A site over loopback HTTP, shaped like the one user testing found these
 /// on. `/a` has an image that takes five seconds (so `load` comes late, or
 /// never), a link to `/redir` (a 302 to `/b`), a search form to `/b`, a
@@ -694,6 +708,17 @@ fn site() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
                     std::thread::sleep(Duration::from_secs(5));
                 }
                 let (status, extra, body) = match path {
+                    "/feedback" => (
+                        "200 OK",
+                        "content-type: text/html\r\n",
+                        FEEDBACK.to_string(),
+                    ),
+                    "/feedback-saved" => (
+                        "200 OK",
+                        "access-control-allow-origin: *\r\n",
+                        String::new(),
+                    ),
+                    "/feedback-paused" => ("503 Service Unavailable", "", String::new()),
                     "/redir" => ("302 Found", "location: /b\r\n", String::new()),
                     "/a" => ("200 OK", "content-type: text/html\r\n", a),
                     "/b" => ("200 OK", "content-type: text/html\r\n", b.to_string()),
@@ -708,6 +733,70 @@ fn site() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
         }
     });
     (port, heard)
+}
+
+/// Both viewer clicks submit exactly once. Whether the page can read the reply
+/// and what HTTP status Firefox reports are separate facts.
+#[tokio::test]
+#[ignore = "needs a real Firefox"]
+async fn a_cross_origin_form_reports_what_firefox_said_about_the_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let (page, _) = site();
+    let (api, heard) = site();
+    let url = format!("http://127.0.0.1:{page}/feedback#{api}");
+    let (_agent, catalog, live) = taken_at(dir.path(), &url).await;
+    for (y, outcome) in [(25.0, "read 200"), (88.0, "unreadable")] {
+        live.input(None, click(45.0, y)).await.unwrap();
+        until(outcome, || async {
+            live.status()
+                .await
+                .tabs
+                .iter()
+                .any(|tab| tab.title == outcome)
+        })
+        .await;
+    }
+    let posts: Vec<_> = heard
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.starts_with("POST "))
+        .cloned()
+        .collect();
+    assert_eq!(posts, ["POST /feedback-saved", "POST /feedback-paused"]);
+    until("Firefox's cross-origin error", || async {
+        peek(&catalog).await.is_some_and(|a| {
+            a.steps
+                .iter()
+                .any(|s| s.kind == "console" && s.summary.contains("Cross-Origin Request Blocked"))
+        })
+    })
+    .await;
+    live.release_control().await.unwrap();
+    let activity = catalog.take_activity("root").await.unwrap();
+    assert_eq!(
+        activity.steps.iter().filter(|s| s.kind == "submit").count(),
+        2
+    );
+    let notice = activity
+        .steps
+        .iter()
+        .find(|s| s.kind == "console" && s.summary.contains("Cross-Origin Request Blocked"))
+        .unwrap();
+    assert!(
+        notice.summary.contains("reported HTTP 503"),
+        "lost the reported status: {}",
+        notice.summary
+    );
+    assert!(
+        notice.summary.contains("Access-Control-Allow-Origin"),
+        "{}",
+        notice.summary
+    );
+    assert!(
+        !notice.summary.contains("fixture-only"),
+        "echoed the request query"
+    );
 }
 
 /// What a human did on a real site, told as they would tell it: a request

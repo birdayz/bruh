@@ -1554,7 +1554,10 @@ agent's too; recording starts once it has finished.
   commands, and console errors and failed requests (at most 20 of those; not
   a request the browser abandoned because the page was left or reloaded, nor
   a beacon or ping, telemetry nobody waits for, nor Firefox turning away a
-  cookie). What fails on another site than the tabs are on (a request there,
+  cookie). For Firefox’s “Cross-Origin Request Blocked” notice, keep the
+  reason and any status the console actually reported, not the long resource
+  URL that can crowd both out of the summary. A blocked read is not itself
+  an HTTP status. What fails on another site than the tabs are on (a request there,
   an error naming or thrown from there) is counted by host in one step,
   told after what came before its latest failure, rather than a step each:
   a page's own API on another domain still shows by name, with the first
