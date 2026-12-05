@@ -11,6 +11,7 @@ mod provider_login;
 pub mod quota;
 mod rpc;
 mod runtime;
+mod schedules;
 pub mod session_messaging;
 pub mod socket;
 mod speech;
@@ -237,6 +238,8 @@ pub struct Server {
     catalog: catalog::Catalog,
     hub: conversation::Hub,
     forks: forks::Forks,
+    schedules: schedules::Database,
+    schedule_worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     shutdown: CancellationToken,
     jobs: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Dictation, when the host hears (`docs/specs/speech.md`).
@@ -266,6 +269,8 @@ impl Server {
                     .expect("session directory parent")
                     .join("web-widgets"),
             ),
+            schedules: schedules::Database::new(&options.directory),
+            schedule_worker: tokio::sync::Mutex::new(None),
             options,
             uploads,
             upload_slot: Arc::new(Semaphore::new(1)),
@@ -301,6 +306,8 @@ impl Server {
             .route("/api/widgets/{id}/frame", get(widget_frame))
             .route("/api/widget-instances/{id}", get(widget_instance))
             .route("/api/speech", get(speech_socket))
+            .route("/api/schedules", get(schedules::list))
+            .route("/api/schedule-runs", get(schedules::history))
             .route("/v1/audio/transcriptions", post(speech::transcriptions))
             .fallback(get(asset))
             // Not /rpc: Connect compresses unary responses itself, and a
@@ -333,6 +340,12 @@ impl Server {
         shutdown: impl Future<Output = ()>,
     ) -> Result<()> {
         let token = self.shutdown.clone();
+        {
+            let mut worker = self.schedule_worker.lock().await;
+            if !token.is_cancelled() && worker.is_none() {
+                *worker = Some(tokio::spawn(schedules::run(self.clone())));
+            }
+        }
         // Conversations nobody watches and nothing runs in are closed.
         {
             let server = self.clone();
@@ -417,6 +430,9 @@ impl Server {
 
     pub async fn close(&self) {
         self.shutdown.cancel();
+        if let Some(worker) = self.schedule_worker.lock().await.take() {
+            let _ = worker.await;
+        }
         // Captured forks are host jobs, not HTTP work. Bound their graceful
         // construction interval, then abort/join before draining conversations.
         self.forks.close().await;

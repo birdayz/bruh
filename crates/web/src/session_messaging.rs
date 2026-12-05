@@ -523,6 +523,13 @@ impl Directory {
         Ok(crate::socket::probe(&owner.socket)?.then_some(owner))
     }
 
+    pub(crate) fn has_live_journal(&self, path: &Path) -> Result<bool> {
+        let Ok(id) = self.journal_id(path) else {
+            return Ok(false);
+        };
+        Ok(self.live_owner(&id)?.is_some())
+    }
+
     pub fn owners(&self) -> Result<Vec<Owner>> {
         let mut owners = Vec::new();
         for file in std::fs::read_dir(self.root.join("owners"))? {

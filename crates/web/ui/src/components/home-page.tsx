@@ -4,6 +4,7 @@ import type { Project } from "@/lib/projects";
 import { DiagnosticMessage } from "./diagnostic-message";
 import { HomeStatus } from "./home-status";
 import { ProjectBoard } from "./projects";
+import { ProjectSchedules } from "./project-schedules";
 
 /**
  * The home page, at `/`: the host at a glance — its providers, its MCP
@@ -85,6 +86,7 @@ export function HomePage({
             onSelect={onSelectProject}
             onOpen={onOpen}
           />
+          <ProjectSchedules onOpen={onOpen} />
         </section>
       </div>
       {error && (

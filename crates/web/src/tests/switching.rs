@@ -7,13 +7,13 @@ use pb::__buffa::oneof::watch_response::Update;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-struct SwitchFactory {
+pub(super) struct SwitchFactory {
     providers: bruh_core::provider::Providers,
     scripts: Mutex<Vec<String>>,
 }
 
 impl SwitchFactory {
-    fn new(scripts: Vec<String>) -> Self {
+    pub(super) fn new(scripts: Vec<String>) -> Self {
         let mut providers = bruh_core::provider::Providers::new();
         providers.register(Arc::new(Mock::new(serde_json::from_str(r#"{"steps":[{"text":"default"}]}"#).unwrap())));
         Self {

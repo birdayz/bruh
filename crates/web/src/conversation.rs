@@ -46,6 +46,7 @@ pub(crate) const BROWSER_POLL: Duration = Duration::from_secs(2);
 
 pub(crate) struct Conversation {
     pub id: String,
+    pub(crate) schedule_project: String,
     path: PathBuf,
     /// The root's store, including deferred creation before its first item.
     pub(crate) store: Arc<dyn SessionStore>,
@@ -1277,6 +1278,10 @@ impl Conversation {
             }
             None => create.unwrap_or_else(|| server.options.cwd.clone()),
         };
+        let schedule_project = loaded.as_ref().map_or_else(
+            || cwd.display().to_string(),
+            |(_, loaded)| loaded.meta.cwd.clone(),
+        );
         let settings = if loaded.is_some() {
             let path = path.with_extension("settings.json");
             tokio::task::spawn_blocking(move || -> Result<Option<SavedSettings>> {
@@ -1485,7 +1490,12 @@ impl Conversation {
             messenger,
             Some(switcher),
         ) {
-            session.agent.set_execution_host(host);
+            session.agent.set_execution_host(crate::schedules::with_schedules(
+                server,
+                host,
+                inbox.clone(),
+                schedule_project.clone(),
+            ));
         }
 
         let presentations: HashMap<&str, &bruh_core::tool::ToolPresentation> = session
@@ -1605,6 +1615,7 @@ impl Conversation {
             tasks: Mutex::new(Vec::new()),
             server: Arc::downgrade(server),
             native,
+            schedule_project,
             messaging: Mutex::new(messaging),
             messaging_scope: Mutex::new(messaging_scope),
             switching: std::sync::atomic::AtomicBool::new(false),
@@ -2936,7 +2947,6 @@ impl Conversation {
             && self.inbox.is_empty()
     }
 
-    #[cfg(test)]
     pub(crate) fn messaging_recipient(&self) -> bruh_core::messaging::Recipient {
         self.inbox.recipient()
     }
@@ -3187,6 +3197,15 @@ impl Hub {
         let cwd = cwd.unwrap_or_else(|| server.options.cwd.clone());
         self.get_or(server, uuid::Uuid::new_v4().to_string(), Some(cwd))
             .await
+    }
+
+    pub(crate) async fn create_scheduled(
+        &self,
+        server: &Arc<Server>,
+        id: String,
+        cwd: PathBuf,
+    ) -> Result<ConversationLease> {
+        self.acquire_or_with(server, id, Some(cwd), None).await
     }
 
     /// A new conversation for an attached terminal, built as `options` say.

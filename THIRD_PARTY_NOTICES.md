@@ -22,7 +22,7 @@ alternatives apply simultaneously. No dependency license changes bruh's own
 license or grants rights in a separately operated service. Manifest metadata is
 not a substitute for per-file terms.
 
-<!-- cargo-lock-sha256: 980ec402d8c6fe6022aea679fadc4285b4d3f558faeac31d3ea899fb3a1983e9 -->
+<!-- cargo-lock-sha256: 5924ba056fd3503d584b8634928da6539e38f6b8ba71c840e5daafd236157347 -->
 <!-- ui-lock-sha256: 62ce7d16824e0f275af4038e1d05ff26eef22084f6f9e808f6df0fe43178bb5c -->
 <!-- notice-source-sha256: crates/compute-substrate/fixtures/LICENSE-APACHE-2.0 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 -->
 <!-- notice-source-sha256: crates/script/node/LICENSE 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c -->
@@ -590,370 +590,378 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Rust: cfg_aliases@0.2.2 | MIT | [54](#notice-54) |
 | Rust: chacha20@0.10.2 | MIT OR Apache-2.0 | [4](#notice-4), [7](#notice-7) |
 | Rust: chrono@0.4.45 | MIT OR Apache-2.0 | [55](#notice-55) |
-| Rust: cipher@0.5.2 | MIT OR Apache-2.0 | [4](#notice-4), [56](#notice-56) |
-| Rust: clap@4.6.7 | MIT OR Apache-2.0 | [18](#notice-18), [57](#notice-57) |
-| Rust: clap_builder@4.6.7 | MIT OR Apache-2.0 | [18](#notice-18), [57](#notice-57) |
-| Rust: clap_derive@4.6.7 | MIT OR Apache-2.0 | [18](#notice-18), [57](#notice-57) |
-| Rust: clap_lex@1.1.1 | MIT OR Apache-2.0 | [18](#notice-18), [57](#notice-57) |
-| Rust: cmov@0.5.4 | Apache-2.0 OR MIT | [19](#notice-19), [58](#notice-58) |
-| Rust: cobs@0.3.0 | MIT OR Apache-2.0 | [17](#notice-17), [59](#notice-59) |
-| Rust: color_quant@1.1.0 | MIT | [60](#notice-60) |
+| Rust: chrono-tz@0.10.4 | MIT OR Apache-2.0 | [56](#notice-56), [57](#notice-57) |
+| Rust: cipher@0.5.2 | MIT OR Apache-2.0 | [4](#notice-4), [58](#notice-58) |
+| Rust: clap@4.6.7 | MIT OR Apache-2.0 | [18](#notice-18), [59](#notice-59) |
+| Rust: clap_builder@4.6.7 | MIT OR Apache-2.0 | [18](#notice-18), [59](#notice-59) |
+| Rust: clap_derive@4.6.7 | MIT OR Apache-2.0 | [18](#notice-18), [59](#notice-59) |
+| Rust: clap_lex@1.1.1 | MIT OR Apache-2.0 | [18](#notice-18), [59](#notice-59) |
+| Rust: cmov@0.5.4 | Apache-2.0 OR MIT | [19](#notice-19), [60](#notice-60) |
+| Rust: cobs@0.3.0 | MIT OR Apache-2.0 | [17](#notice-17), [61](#notice-61) |
+| Rust: color_quant@1.1.0 | MIT | [62](#notice-62) |
 | Rust: colorchoice@1.0.5 | MIT OR Apache-2.0 | [17](#notice-17), [18](#notice-18) |
-| Rust: combine@4.6.8 | MIT | [61](#notice-61) |
-| Rust: compact_str@0.9.1 | MIT | [62](#notice-62) |
-| Rust: compact_str@0.10.0 | MIT | [62](#notice-62) |
+| Rust: combine@4.6.8 | MIT | [63](#notice-63) |
+| Rust: compact_str@0.9.1 | MIT | [64](#notice-64) |
+| Rust: compact_str@0.10.0 | MIT | [64](#notice-64) |
 | Rust: compression-codecs@0.4.40 | MIT OR Apache-2.0 | [8](#notice-8), [21](#notice-21) |
 | Rust: compression-core@0.4.33 | MIT OR Apache-2.0 | [8](#notice-8), [21](#notice-21) |
-| Rust: connectrpc@0.9.1 | Apache-2.0 | [63](#notice-63) |
-| Rust: const-oid@0.10.2 | Apache-2.0 OR MIT | [4](#notice-4), [64](#notice-64) |
-| Rust: convert_case@0.10.0 | MIT | [65](#notice-65) |
-| Rust: core-foundation@0.10.1 | MIT OR Apache-2.0 | [8](#notice-8), [66](#notice-66) |
-| Rust: core-foundation-sys@0.8.7 | MIT OR Apache-2.0 | [8](#notice-8), [66](#notice-66) |
-| Rust: core_detect@1.0.0 | MIT/Apache-2.0 | [8](#notice-8), [67](#notice-67) |
-| Rust: cow-utils@0.1.3 | MIT | [68](#notice-68) |
-| Rust: cpubits@0.1.1 | MIT OR Apache-2.0 | [4](#notice-4), [69](#notice-69) |
-| Rust: cpufeatures@0.2.17 | MIT OR Apache-2.0 | [4](#notice-4), [70](#notice-70) |
-| Rust: cpufeatures@0.3.0 | MIT OR Apache-2.0 | [4](#notice-4), [70](#notice-70) |
-| Rust: crc32fast@1.5.2 | MIT OR Apache-2.0 | [17](#notice-17), [71](#notice-71) |
-| Rust: critical-section@1.2.0 | MIT OR Apache-2.0 | [8](#notice-8), [72](#notice-72) |
-| Rust: crossbeam-utils@0.8.23 | MIT OR Apache-2.0 | [8](#notice-8), [73](#notice-73) |
-| Rust: crossterm@0.29.0 | MIT | [74](#notice-74) |
-| Rust: crossterm_winapi@0.9.1 | MIT | [74](#notice-74) |
+| Rust: connectrpc@0.9.1 | Apache-2.0 | [65](#notice-65) |
+| Rust: const-oid@0.10.2 | Apache-2.0 OR MIT | [4](#notice-4), [66](#notice-66) |
+| Rust: convert_case@0.10.0 | MIT | [67](#notice-67) |
+| Rust: core-foundation@0.10.1 | MIT OR Apache-2.0 | [8](#notice-8), [68](#notice-68) |
+| Rust: core-foundation-sys@0.8.7 | MIT OR Apache-2.0 | [8](#notice-8), [68](#notice-68) |
+| Rust: core_detect@1.0.0 | MIT/Apache-2.0 | [8](#notice-8), [69](#notice-69) |
+| Rust: cow-utils@0.1.3 | MIT | [70](#notice-70) |
+| Rust: cpubits@0.1.1 | MIT OR Apache-2.0 | [4](#notice-4), [71](#notice-71) |
+| Rust: cpufeatures@0.2.17 | MIT OR Apache-2.0 | [4](#notice-4), [72](#notice-72) |
+| Rust: cpufeatures@0.3.0 | MIT OR Apache-2.0 | [4](#notice-4), [72](#notice-72) |
+| Rust: crc32fast@1.5.2 | MIT OR Apache-2.0 | [17](#notice-17), [73](#notice-73) |
+| Rust: critical-section@1.2.0 | MIT OR Apache-2.0 | [8](#notice-8), [74](#notice-74) |
+| Rust: croner@5.0.1 | MIT | [75](#notice-75) |
+| Rust: crossbeam-utils@0.8.23 | MIT OR Apache-2.0 | [8](#notice-8), [76](#notice-76) |
+| Rust: crossterm@0.29.0 | MIT | [77](#notice-77) |
+| Rust: crossterm_winapi@0.9.1 | MIT | [77](#notice-77) |
 | Rust: crypto-bigint@0.7.5 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
-| Rust: crypto-common@0.1.7 | MIT OR Apache-2.0 | [4](#notice-4), [75](#notice-75) |
-| Rust: crypto-common@0.2.2 | MIT OR Apache-2.0 | [4](#notice-4), [76](#notice-76) |
-| Rust: crypto-primes@0.7.2 | Apache-2.0 OR MIT | [19](#notice-19), [77](#notice-77) |
-| Rust: csscolorparser@0.6.2 | MIT OR Apache-2.0 | [78](#notice-78), [79](#notice-79) |
+| Rust: crypto-common@0.1.7 | MIT OR Apache-2.0 | [4](#notice-4), [78](#notice-78) |
+| Rust: crypto-common@0.2.2 | MIT OR Apache-2.0 | [4](#notice-4), [79](#notice-79) |
+| Rust: crypto-primes@0.7.2 | Apache-2.0 OR MIT | [19](#notice-19), [80](#notice-80) |
+| Rust: csscolorparser@0.6.2 | MIT OR Apache-2.0 | [81](#notice-81), [82](#notice-82) |
 | Rust: ctr@0.10.1 | MIT OR Apache-2.0 | [4](#notice-4), [52](#notice-52) |
-| Rust: ctutils@0.4.2 | Apache-2.0 OR MIT | [19](#notice-19), [80](#notice-80) |
-| Rust: curve25519-dalek@5.0.0 | BSD-3-Clause | [81](#notice-81) |
+| Rust: ctutils@0.4.2 | Apache-2.0 OR MIT | [19](#notice-19), [83](#notice-83) |
+| Rust: curve25519-dalek@5.0.0 | BSD-3-Clause | [84](#notice-84) |
 | Rust: curve25519-dalek-derive@0.1.1 | MIT/Apache-2.0 | [3](#notice-3), [8](#notice-8) |
-| Rust: darling@0.24.1 | MIT | [82](#notice-82) |
-| Rust: darling_core@0.24.1 | MIT | [82](#notice-82) |
-| Rust: darling_macro@0.24.1 | MIT | [82](#notice-82) |
-| Rust: dashmap@6.2.1 | MIT | [83](#notice-83) |
-| Rust: data-encoding@2.11.1 | MIT | [84](#notice-84) |
-| Rust: delegate@0.13.5 | MIT OR Apache-2.0 | [17](#notice-17), [85](#notice-85) |
-| Rust: deltae@0.3.2 | MIT | [3](#notice-3), [8](#notice-8), [86](#notice-86), [87](#notice-87) |
-| Rust: der@0.8.2 | Apache-2.0 OR MIT | [4](#notice-4), [64](#notice-64) |
-| Rust: deranged@0.5.8 | MIT OR Apache-2.0 | [88](#notice-88), [89](#notice-89) |
-| Rust: derive_more@2.1.1 | MIT | [90](#notice-90) |
-| Rust: derive_more-impl@2.1.1 | MIT | [90](#notice-90) |
-| Rust: des@0.9.0 | MIT OR Apache-2.0 | [91](#notice-91), [92](#notice-92) |
-| Rust: digest@0.10.7 | MIT OR Apache-2.0 | [4](#notice-4), [93](#notice-93) |
-| Rust: digest@0.11.3 | MIT OR Apache-2.0 | [4](#notice-4), [94](#notice-94) |
+| Rust: darling@0.24.1 | MIT | [85](#notice-85) |
+| Rust: darling_core@0.24.1 | MIT | [85](#notice-85) |
+| Rust: darling_macro@0.24.1 | MIT | [85](#notice-85) |
+| Rust: dashmap@6.2.1 | MIT | [86](#notice-86) |
+| Rust: data-encoding@2.11.1 | MIT | [87](#notice-87) |
+| Rust: delegate@0.13.5 | MIT OR Apache-2.0 | [17](#notice-17), [88](#notice-88) |
+| Rust: deltae@0.3.2 | MIT | [3](#notice-3), [8](#notice-8), [89](#notice-89), [90](#notice-90) |
+| Rust: der@0.8.2 | Apache-2.0 OR MIT | [4](#notice-4), [66](#notice-66) |
+| Rust: deranged@0.5.8 | MIT OR Apache-2.0 | [91](#notice-91), [92](#notice-92) |
+| Rust: derive_more@2.1.1 | MIT | [93](#notice-93) |
+| Rust: derive_more-impl@2.1.1 | MIT | [93](#notice-93) |
+| Rust: des@0.9.0 | MIT OR Apache-2.0 | [94](#notice-94), [95](#notice-95) |
+| Rust: digest@0.10.7 | MIT OR Apache-2.0 | [4](#notice-4), [96](#notice-96) |
+| Rust: digest@0.11.3 | MIT OR Apache-2.0 | [4](#notice-4), [97](#notice-97) |
 | Rust: displaydoc@0.2.7 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
-| Rust: document-features@0.2.12 | MIT OR Apache-2.0 | [95](#notice-95), [96](#notice-96) |
-| Rust: dragonbox_ecma@0.1.12 | Apache-2.0 WITH LLVM-exception OR BSL-1.0 | [97](#notice-97), [98](#notice-98) |
-| Rust: ecdsa@0.17.0 | Apache-2.0 OR MIT | [99](#notice-99), [100](#notice-100) |
-| Rust: ed25519@3.0.0 | Apache-2.0 OR MIT | [99](#notice-99), [100](#notice-100) |
-| Rust: ed25519-dalek@3.0.0 | BSD-3-Clause | [101](#notice-101) |
-| Rust: either@1.18.0 | MIT OR Apache-2.0 | [8](#notice-8), [102](#notice-102) |
-| Rust: elliptic-curve@0.14.1 | Apache-2.0 OR MIT | [4](#notice-4), [103](#notice-103) |
-| Rust: email_address@0.2.9 | MIT | [104](#notice-104) |
-| Rust: embedded-io@0.4.0 | MIT OR Apache-2.0 | [8](#notice-8), [105](#notice-105) |
-| Rust: embedded-io@0.6.1 | MIT OR Apache-2.0 | [8](#notice-8), [106](#notice-106) |
-| Rust: encoding_rs@0.8.42 | (Apache-2.0 OR MIT) AND BSD-3-Clause | [19](#notice-19), [107](#notice-107), [108](#notice-108), [109](#notice-109) |
-| Rust: enum_dispatch@0.3.13 | MIT OR Apache-2.0 | [110](#notice-110) |
-| Rust: equivalent@1.0.2 | Apache-2.0 OR MIT | [8](#notice-8), [111](#notice-111) |
-| Rust: errno@0.3.14 | MIT OR Apache-2.0 | [8](#notice-8), [112](#notice-112) |
-| Rust: escape-simd@0.1.0 | MIT | [19](#notice-19), [113](#notice-113), [114](#notice-114) |
-| Rust: euclid@0.22.14 | MIT OR Apache-2.0 | [8](#notice-8), [66](#notice-66), [115](#notice-115) |
-| Rust: fallible-iterator@0.3.0 | MIT/Apache-2.0 | [17](#notice-17), [116](#notice-116) |
-| Rust: fallible-streaming-iterator@0.1.9 | MIT/Apache-2.0 | [17](#notice-17), [117](#notice-117) |
-| Rust: fancy-regex@0.11.0 | MIT | [118](#notice-118) |
-| Rust: fancy-regex@0.16.2 | MIT | [118](#notice-118) |
+| Rust: document-features@0.2.12 | MIT OR Apache-2.0 | [98](#notice-98), [99](#notice-99) |
+| Rust: dragonbox_ecma@0.1.12 | Apache-2.0 WITH LLVM-exception OR BSL-1.0 | [100](#notice-100), [101](#notice-101) |
+| Rust: ecdsa@0.17.0 | Apache-2.0 OR MIT | [102](#notice-102), [103](#notice-103) |
+| Rust: ed25519@3.0.0 | Apache-2.0 OR MIT | [102](#notice-102), [103](#notice-103) |
+| Rust: ed25519-dalek@3.0.0 | BSD-3-Clause | [104](#notice-104) |
+| Rust: either@1.18.0 | MIT OR Apache-2.0 | [8](#notice-8), [105](#notice-105) |
+| Rust: elliptic-curve@0.14.1 | Apache-2.0 OR MIT | [4](#notice-4), [106](#notice-106) |
+| Rust: email_address@0.2.9 | MIT | [107](#notice-107) |
+| Rust: embedded-io@0.4.0 | MIT OR Apache-2.0 | [8](#notice-8), [108](#notice-108) |
+| Rust: embedded-io@0.6.1 | MIT OR Apache-2.0 | [8](#notice-8), [109](#notice-109) |
+| Rust: encoding_rs@0.8.42 | (Apache-2.0 OR MIT) AND BSD-3-Clause | [19](#notice-19), [110](#notice-110), [111](#notice-111), [112](#notice-112) |
+| Rust: enum_dispatch@0.3.13 | MIT OR Apache-2.0 | [113](#notice-113) |
+| Rust: equivalent@1.0.2 | Apache-2.0 OR MIT | [8](#notice-8), [114](#notice-114) |
+| Rust: errno@0.3.14 | MIT OR Apache-2.0 | [8](#notice-8), [115](#notice-115) |
+| Rust: escape-simd@0.1.0 | MIT | [19](#notice-19), [116](#notice-116), [117](#notice-117) |
+| Rust: euclid@0.22.14 | MIT OR Apache-2.0 | [8](#notice-8), [68](#notice-68), [118](#notice-118) |
+| Rust: fallible-iterator@0.3.0 | MIT/Apache-2.0 | [17](#notice-17), [119](#notice-119) |
+| Rust: fallible-streaming-iterator@0.1.9 | MIT/Apache-2.0 | [17](#notice-17), [120](#notice-120) |
+| Rust: fancy-regex@0.11.0 | MIT | [121](#notice-121) |
+| Rust: fancy-regex@0.16.2 | MIT | [121](#notice-121) |
 | Rust: fastrand@2.5.0 | Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8) |
-| Rust: fdeflate@0.3.7 | MIT OR Apache-2.0 | [119](#notice-119), [120](#notice-120) |
-| Rust: ff@0.14.0 | MIT/Apache-2.0 | [8](#notice-8), [121](#notice-121) |
-| Rust: fiat-crypto@0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause | [122](#notice-122), [123](#notice-123), [124](#notice-124), [125](#notice-125) |
-| Rust: filedescriptor@0.8.3 | MIT | [126](#notice-126) |
+| Rust: fdeflate@0.3.7 | MIT OR Apache-2.0 | [122](#notice-122), [123](#notice-123) |
+| Rust: ff@0.14.0 | MIT/Apache-2.0 | [8](#notice-8), [124](#notice-124) |
+| Rust: fiat-crypto@0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause | [125](#notice-125), [126](#notice-126), [127](#notice-127), [128](#notice-128) |
+| Rust: filedescriptor@0.8.3 | MIT | [129](#notice-129) |
 | Rust: find-msvc-tools@0.1.11 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
-| Rust: finl_unicode@1.4.0 | (MIT OR Apache-2.0) AND Unicode-DFS-2016 | [3](#notice-3), [14](#notice-14), [127](#notice-127) |
-| Rust: fixedbitset@0.4.2 | MIT/Apache-2.0 | [8](#notice-8), [128](#notice-128) |
-| Rust: flate2@1.1.10 | MIT OR Apache-2.0 | [8](#notice-8), [129](#notice-129) |
-| Rust: fluent-uri@0.3.2 | MIT | [130](#notice-130) |
-| Rust: fnv@1.0.7 | Apache-2.0 / MIT | [8](#notice-8), [131](#notice-131) |
-| Rust: foldhash@0.1.5 | Zlib | [132](#notice-132) |
-| Rust: foldhash@0.2.0 | Zlib | [132](#notice-132) |
-| Rust: form_urlencoded@1.2.2 | MIT OR Apache-2.0 | [8](#notice-8), [133](#notice-133) |
+| Rust: finl_unicode@1.4.0 | (MIT OR Apache-2.0) AND Unicode-DFS-2016 | [3](#notice-3), [14](#notice-14), [130](#notice-130) |
+| Rust: fixedbitset@0.4.2 | MIT/Apache-2.0 | [8](#notice-8), [131](#notice-131) |
+| Rust: flate2@1.1.10 | MIT OR Apache-2.0 | [8](#notice-8), [132](#notice-132) |
+| Rust: fluent-uri@0.3.2 | MIT | [133](#notice-133) |
+| Rust: fnv@1.0.7 | Apache-2.0 / MIT | [8](#notice-8), [134](#notice-134) |
+| Rust: foldhash@0.1.5 | Zlib | [135](#notice-135) |
+| Rust: foldhash@0.2.0 | Zlib | [135](#notice-135) |
+| Rust: form_urlencoded@1.2.2 | MIT OR Apache-2.0 | [8](#notice-8), [136](#notice-136) |
 | Rust: fraction@0.15.4 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: futures@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-channel@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-core@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-executor@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-io@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-macro@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-sink@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-task@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: futures-util@0.3.34 | MIT OR Apache-2.0 | [134](#notice-134), [135](#notice-135) |
-| Rust: generic-array@0.14.7 | MIT | [136](#notice-136) |
-| Rust: generic-array@1.4.5 | MIT | [136](#notice-136) |
-| Rust: getrandom@0.2.17 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
-| Rust: getrandom@0.3.4 | MIT OR Apache-2.0 | [137](#notice-137), [139](#notice-139) |
-| Rust: getrandom@0.4.3 | MIT OR Apache-2.0 | [137](#notice-137), [140](#notice-140) |
+| Rust: futures@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-channel@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-core@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-executor@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-io@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-macro@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-sink@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-task@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: futures-util@0.3.34 | MIT OR Apache-2.0 | [137](#notice-137), [138](#notice-138) |
+| Rust: generic-array@0.14.7 | MIT | [139](#notice-139) |
+| Rust: generic-array@1.4.5 | MIT | [139](#notice-139) |
+| Rust: getrandom@0.2.17 | MIT OR Apache-2.0 | [140](#notice-140), [141](#notice-141) |
+| Rust: getrandom@0.3.4 | MIT OR Apache-2.0 | [140](#notice-140), [142](#notice-142) |
+| Rust: getrandom@0.4.3 | MIT OR Apache-2.0 | [140](#notice-140), [143](#notice-143) |
 | Rust: ghash@0.6.0 | Apache-2.0 OR MIT | [4](#notice-4), [7](#notice-7) |
-| Rust: gif@0.14.2 | MIT OR Apache-2.0 | [8](#notice-8), [141](#notice-141) |
-| Rust: gloo-timers@0.4.0 | MIT OR Apache-2.0 | [8](#notice-8), [142](#notice-142) |
-| Rust: group@0.14.0 | MIT/Apache-2.0 | [3](#notice-3), [8](#notice-8), [143](#notice-143) |
-| Rust: h2@0.4.19 | MIT | [144](#notice-144) |
-| Rust: hashbrown@0.14.5 | MIT OR Apache-2.0 | [8](#notice-8), [145](#notice-145) |
-| Rust: hashbrown@0.15.5 | MIT OR Apache-2.0 | [8](#notice-8), [145](#notice-145) |
-| Rust: hashbrown@0.16.1 | MIT OR Apache-2.0 | [8](#notice-8), [145](#notice-145) |
-| Rust: hashbrown@0.17.1 | MIT OR Apache-2.0 | [8](#notice-8), [145](#notice-145) |
-| Rust: hashlink@0.12.2 | MIT OR Apache-2.0 | [33](#notice-33), [146](#notice-146) |
+| Rust: gif@0.14.2 | MIT OR Apache-2.0 | [8](#notice-8), [144](#notice-144) |
+| Rust: gloo-timers@0.4.0 | MIT OR Apache-2.0 | [8](#notice-8), [145](#notice-145) |
+| Rust: group@0.14.0 | MIT/Apache-2.0 | [3](#notice-3), [8](#notice-8), [146](#notice-146) |
+| Rust: h2@0.4.19 | MIT | [147](#notice-147) |
+| Rust: hashbrown@0.14.5 | MIT OR Apache-2.0 | [8](#notice-8), [148](#notice-148) |
+| Rust: hashbrown@0.15.5 | MIT OR Apache-2.0 | [8](#notice-8), [148](#notice-148) |
+| Rust: hashbrown@0.16.1 | MIT OR Apache-2.0 | [8](#notice-8), [148](#notice-148) |
+| Rust: hashbrown@0.17.1 | MIT OR Apache-2.0 | [8](#notice-8), [148](#notice-148) |
+| Rust: hashlink@0.12.2 | MIT OR Apache-2.0 | [33](#notice-33), [149](#notice-149) |
 | Rust: heck@0.5.0 | MIT OR Apache-2.0 | [8](#notice-8), [35](#notice-35) |
 | Rust: hermit-abi@0.5.2 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
-| Rust: hex@0.4.3 | MIT OR Apache-2.0 | [17](#notice-17), [147](#notice-147) |
-| Rust: hex-literal@1.1.0 | MIT OR Apache-2.0 | [4](#notice-4), [148](#notice-148) |
-| Rust: hkdf@0.13.0 | MIT OR Apache-2.0 | [4](#notice-4), [149](#notice-149) |
-| Rust: hmac@0.13.0 | MIT OR Apache-2.0 | [4](#notice-4), [93](#notice-93) |
-| Rust: hmac-sha1-compact@1.1.8 | ISC | [150](#notice-150) |
+| Rust: hex@0.4.3 | MIT OR Apache-2.0 | [17](#notice-17), [150](#notice-150) |
+| Rust: hex-literal@1.1.0 | MIT OR Apache-2.0 | [4](#notice-4), [151](#notice-151) |
+| Rust: hkdf@0.13.0 | MIT OR Apache-2.0 | [4](#notice-4), [152](#notice-152) |
+| Rust: hmac@0.13.0 | MIT OR Apache-2.0 | [4](#notice-4), [96](#notice-96) |
+| Rust: hmac-sha1-compact@1.1.8 | ISC | [153](#notice-153) |
 | Rust: hound@3.5.1 | Apache-2.0 | [19](#notice-19) |
-| Rust: http@1.5.0 | MIT OR Apache-2.0 | [151](#notice-151), [152](#notice-152) |
-| Rust: http-body@1.1.0 | MIT | [153](#notice-153) |
-| Rust: http-body-util@0.1.5 | MIT | [153](#notice-153) |
-| Rust: httparse@1.10.1 | MIT OR Apache-2.0 | [8](#notice-8), [154](#notice-154) |
-| Rust: httpdate@1.0.3 | MIT OR Apache-2.0 | [155](#notice-155), [156](#notice-156) |
-| Rust: hybrid-array@0.4.15 | MIT OR Apache-2.0 | [4](#notice-4), [58](#notice-58) |
-| Rust: hyper@1.11.0 | MIT | [157](#notice-157) |
-| Rust: hyper-rustls@0.27.9 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [158](#notice-158), [159](#notice-159) |
-| Rust: hyper-timeout@0.5.2 | MIT OR Apache-2.0 | [8](#notice-8), [160](#notice-160) |
-| Rust: hyper-util@0.1.20 | MIT | [161](#notice-161) |
-| Rust: iana-time-zone@0.1.65 | MIT OR Apache-2.0 | [162](#notice-162), [163](#notice-163) |
-| Rust: iana-time-zone-haiku@0.1.2 | MIT OR Apache-2.0 | [162](#notice-162), [163](#notice-163) |
-| Rust: icu_collections@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_locale_core@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_locale_fallback@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_locale_fallback_data@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_normalizer@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_normalizer_data@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_properties@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_properties_data@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_provider@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_segmenter@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: icu_segmenter_data@2.3.0 | Unicode-3.0 | [164](#notice-164) |
-| Rust: ident_case@1.0.1 | MIT/Apache-2.0 | [165](#notice-165) |
-| Rust: idna@1.1.0 | MIT OR Apache-2.0 | [8](#notice-8), [166](#notice-166) |
-| Rust: idna_adapter@1.2.2 | Apache-2.0 OR MIT | [8](#notice-8), [167](#notice-167) |
-| Rust: image@0.25.10 | MIT OR Apache-2.0 | [119](#notice-119), [120](#notice-120) |
-| Rust: image-webp@0.2.4 | MIT OR Apache-2.0 | [119](#notice-119), [120](#notice-120) |
-| Rust: include_dir@0.7.4 | MIT | [168](#notice-168) |
-| Rust: include_dir_macros@0.7.4 | MIT | [168](#notice-168) |
-| Rust: indexmap@2.14.1 | Apache-2.0 OR MIT | [8](#notice-8), [169](#notice-169) |
+| Rust: http@1.5.0 | MIT OR Apache-2.0 | [154](#notice-154), [155](#notice-155) |
+| Rust: http-body@1.1.0 | MIT | [156](#notice-156) |
+| Rust: http-body-util@0.1.5 | MIT | [156](#notice-156) |
+| Rust: httparse@1.10.1 | MIT OR Apache-2.0 | [8](#notice-8), [157](#notice-157) |
+| Rust: httpdate@1.0.3 | MIT OR Apache-2.0 | [158](#notice-158), [159](#notice-159) |
+| Rust: hybrid-array@0.4.15 | MIT OR Apache-2.0 | [4](#notice-4), [60](#notice-60) |
+| Rust: hyper@1.11.0 | MIT | [160](#notice-160) |
+| Rust: hyper-rustls@0.27.9 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [161](#notice-161), [162](#notice-162) |
+| Rust: hyper-timeout@0.5.2 | MIT OR Apache-2.0 | [8](#notice-8), [163](#notice-163) |
+| Rust: hyper-util@0.1.20 | MIT | [164](#notice-164) |
+| Rust: iana-time-zone@0.1.65 | MIT OR Apache-2.0 | [165](#notice-165), [166](#notice-166) |
+| Rust: iana-time-zone-haiku@0.1.2 | MIT OR Apache-2.0 | [165](#notice-165), [166](#notice-166) |
+| Rust: icu_collections@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_locale_core@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_locale_fallback@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_locale_fallback_data@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_normalizer@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_normalizer_data@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_properties@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_properties_data@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_provider@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_segmenter@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: icu_segmenter_data@2.3.0 | Unicode-3.0 | [167](#notice-167) |
+| Rust: ident_case@1.0.1 | MIT/Apache-2.0 | [168](#notice-168) |
+| Rust: idna@1.1.0 | MIT OR Apache-2.0 | [8](#notice-8), [169](#notice-169) |
+| Rust: idna_adapter@1.2.2 | Apache-2.0 OR MIT | [8](#notice-8), [170](#notice-170) |
+| Rust: image@0.25.10 | MIT OR Apache-2.0 | [122](#notice-122), [123](#notice-123) |
+| Rust: image-webp@0.2.4 | MIT OR Apache-2.0 | [122](#notice-122), [123](#notice-123) |
+| Rust: include_dir@0.7.4 | MIT | [171](#notice-171) |
+| Rust: include_dir_macros@0.7.4 | MIT | [171](#notice-171) |
+| Rust: indexmap@2.14.1 | Apache-2.0 OR MIT | [8](#notice-8), [172](#notice-172) |
 | Rust: indoc@2.0.7 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: inout@0.2.2 | MIT OR Apache-2.0 | [4](#notice-4), [170](#notice-170) |
-| Rust: instability@0.3.13 | MIT | [171](#notice-171) |
-| Rust: ipnet@2.12.1 | MIT OR Apache-2.0 | [172](#notice-172), [173](#notice-173) |
-| Rust: is-terminal@0.4.17 | MIT | [3](#notice-3), [174](#notice-174) |
+| Rust: inout@0.2.2 | MIT OR Apache-2.0 | [4](#notice-4), [173](#notice-173) |
+| Rust: instability@0.3.13 | MIT | [174](#notice-174) |
+| Rust: ipnet@2.12.1 | MIT OR Apache-2.0 | [175](#notice-175), [176](#notice-176) |
+| Rust: is-terminal@0.4.17 | MIT | [3](#notice-3), [177](#notice-177) |
 | Rust: is_terminal_polyfill@1.70.2 | MIT OR Apache-2.0 | [17](#notice-17), [18](#notice-18) |
-| Rust: itertools@0.14.0 | MIT OR Apache-2.0 | [8](#notice-8), [102](#notice-102) |
-| Rust: itertools@0.15.0 | MIT OR Apache-2.0 | [8](#notice-8), [102](#notice-102) |
+| Rust: itertools@0.14.0 | MIT OR Apache-2.0 | [8](#notice-8), [105](#notice-105) |
+| Rust: itertools@0.15.0 | MIT OR Apache-2.0 | [8](#notice-8), [105](#notice-105) |
 | Rust: itoa@1.0.18 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: jni@0.22.4 | MIT OR Apache-2.0 | [8](#notice-8), [175](#notice-175) |
-| Rust: jni-macros@0.22.4 | MIT OR Apache-2.0 | [8](#notice-8), [175](#notice-175) |
-| Rust: jni-sys@0.4.1 | MIT OR Apache-2.0 | [17](#notice-17), [176](#notice-176) |
-| Rust: jni-sys-macros@0.4.1 | MIT OR Apache-2.0 | [17](#notice-17), [176](#notice-176) |
+| Rust: jiff@1.1.0 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
+| Rust: jiff-core@1.1.0 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
+| Rust: jiff-static@1.1.0 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
+| Rust: jni@0.22.4 | MIT OR Apache-2.0 | [8](#notice-8), [178](#notice-178) |
+| Rust: jni-macros@0.22.4 | MIT OR Apache-2.0 | [8](#notice-8), [178](#notice-178) |
+| Rust: jni-sys@0.4.1 | MIT OR Apache-2.0 | [17](#notice-17), [179](#notice-179) |
+| Rust: jni-sys-macros@0.4.1 | MIT OR Apache-2.0 | [17](#notice-17), [179](#notice-179) |
 | Rust: jobserver@0.1.35 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
 | Rust: js-sys@0.3.105 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
-| Rust: json-escape-simd@3.1.2 | MIT | [19](#notice-19), [113](#notice-113), [114](#notice-114) |
-| Rust: jsonschema@0.33.0 | MIT | [177](#notice-177) |
-| Rust: kasuari@0.4.12 | MIT OR Apache-2.0 | [178](#notice-178), [179](#notice-179) |
-| Rust: keccak@0.2.2 | Apache-2.0 OR MIT | [4](#notice-4), [180](#notice-180) |
-| Rust: kem@0.3.0 | Apache-2.0 OR MIT | [76](#notice-76), [181](#notice-181) |
-| Rust: lab@0.11.0 | MIT | [182](#notice-182) |
-| Rust: lazy_static@1.5.0 | MIT OR Apache-2.0 | [8](#notice-8), [183](#notice-183) |
-| Rust: libc@0.2.189 | MIT OR Apache-2.0 | [14](#notice-14), [184](#notice-184) |
-| Rust: libm@0.2.16 | MIT | [185](#notice-185) |
-| Rust: libsqlite3-sys@0.38.2 | MIT | [186](#notice-186), [187](#notice-187) |
-| Rust: line-clipping@0.3.8 | MIT OR Apache-2.0 | [188](#notice-188), [189](#notice-189) |
-| Rust: linux-raw-sys@0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [190](#notice-190), [191](#notice-191) |
-| Rust: litemap@0.8.3 | Unicode-3.0 | [164](#notice-164) |
-| Rust: litrs@1.0.0 | MIT OR Apache-2.0 | [14](#notice-14), [192](#notice-192) |
+| Rust: json-escape-simd@3.1.2 | MIT | [19](#notice-19), [116](#notice-116), [117](#notice-117) |
+| Rust: jsonschema@0.33.0 | MIT | [180](#notice-180) |
+| Rust: kasuari@0.4.12 | MIT OR Apache-2.0 | [181](#notice-181), [182](#notice-182) |
+| Rust: keccak@0.2.2 | Apache-2.0 OR MIT | [4](#notice-4), [183](#notice-183) |
+| Rust: kem@0.3.0 | Apache-2.0 OR MIT | [79](#notice-79), [184](#notice-184) |
+| Rust: lab@0.11.0 | MIT | [185](#notice-185) |
+| Rust: lazy_static@1.5.0 | MIT OR Apache-2.0 | [8](#notice-8), [186](#notice-186) |
+| Rust: libc@0.2.189 | MIT OR Apache-2.0 | [14](#notice-14), [187](#notice-187) |
+| Rust: libm@0.2.16 | MIT | [188](#notice-188) |
+| Rust: libsqlite3-sys@0.38.2 | MIT | [189](#notice-189), [190](#notice-190) |
+| Rust: line-clipping@0.3.8 | MIT OR Apache-2.0 | [191](#notice-191), [192](#notice-192) |
+| Rust: linux-raw-sys@0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [193](#notice-193), [194](#notice-194) |
+| Rust: litemap@0.8.3 | Unicode-3.0 | [167](#notice-167) |
+| Rust: litrs@1.0.0 | MIT OR Apache-2.0 | [14](#notice-14), [195](#notice-195) |
 | Rust: lock_api@0.4.14 | MIT OR Apache-2.0 | [8](#notice-8), [22](#notice-22) |
 | Rust: log@0.4.34 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: lru@0.18.2 | MIT | [193](#notice-193) |
-| Rust: lru-slab@0.1.2 | MIT OR Apache-2.0 OR Zlib | [19](#notice-19), [194](#notice-194), [195](#notice-195) |
-| Rust: lz4_flex@0.14.0 | MIT | [196](#notice-196) |
-| Rust: mac_address@1.1.8 | MIT OR Apache-2.0 | [197](#notice-197), [198](#notice-198) |
-| Rust: matchit@0.8.4 | MIT AND BSD-3-Clause | [199](#notice-199), [200](#notice-200) |
-| Rust: md5@0.8.1 | Apache-2.0 OR MIT | [201](#notice-201) |
+| Rust: lru@0.18.2 | MIT | [196](#notice-196) |
+| Rust: lru-slab@0.1.2 | MIT OR Apache-2.0 OR Zlib | [19](#notice-19), [197](#notice-197), [198](#notice-198) |
+| Rust: lz4_flex@0.14.0 | MIT | [199](#notice-199) |
+| Rust: mac_address@1.1.8 | MIT OR Apache-2.0 | [200](#notice-200), [201](#notice-201) |
+| Rust: matchit@0.8.4 | MIT AND BSD-3-Clause | [202](#notice-202), [203](#notice-203) |
+| Rust: md5@0.8.1 | Apache-2.0 OR MIT | [204](#notice-204) |
 | Rust: memchr@2.8.3 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
 | Rust: memmem@0.1.1 | MIT/Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: memoffset@0.9.1 | MIT | [202](#notice-202) |
-| Rust: mime@0.3.17 | MIT OR Apache-2.0 | [8](#notice-8), [203](#notice-203) |
-| Rust: mime_guess@2.0.5 | MIT | [204](#notice-204) |
-| Rust: minimal-lexical@0.2.1 | MIT/Apache-2.0 | [3](#notice-3), [33](#notice-33), [205](#notice-205) |
-| Rust: miniz_oxide@0.8.9 | MIT OR Zlib OR Apache-2.0 | [119](#notice-119), [206](#notice-206), [207](#notice-207), [208](#notice-208) |
-| Rust: miniz_oxide@0.9.1 | MIT OR Zlib OR Apache-2.0 | [119](#notice-119), [206](#notice-206), [207](#notice-207), [208](#notice-208) |
-| Rust: mio@1.2.2 | MIT | [209](#notice-209) |
-| Rust: ml-kem@0.3.2 | Apache-2.0 OR MIT | [4](#notice-4), [210](#notice-210) |
-| Rust: module-lattice@0.2.3 | Apache-2.0 OR MIT | [4](#notice-4), [210](#notice-210) |
-| Rust: moxcms@0.8.1 | BSD-3-Clause OR Apache-2.0 | [211](#notice-211), [212](#notice-212) |
-| Rust: multer@3.1.0 | MIT | [213](#notice-213) |
-| Rust: multiversion_no_op@1.0.0 | Apache-2.0 OR MIT | [19](#notice-19), [108](#notice-108), [214](#notice-214) |
-| Rust: nix@0.29.0 | MIT | [215](#notice-215) |
-| Rust: nix@0.31.3 | MIT | [215](#notice-215) |
-| Rust: nom@7.1.3 | MIT | [216](#notice-216) |
-| Rust: nonmax@0.5.5 | MIT OR Apache-2.0 | [217](#notice-217), [218](#notice-218) |
+| Rust: memoffset@0.9.1 | MIT | [205](#notice-205) |
+| Rust: mime@0.3.17 | MIT OR Apache-2.0 | [8](#notice-8), [206](#notice-206) |
+| Rust: mime_guess@2.0.5 | MIT | [207](#notice-207) |
+| Rust: minimal-lexical@0.2.1 | MIT/Apache-2.0 | [3](#notice-3), [33](#notice-33), [208](#notice-208) |
+| Rust: miniz_oxide@0.8.9 | MIT OR Zlib OR Apache-2.0 | [122](#notice-122), [209](#notice-209), [210](#notice-210), [211](#notice-211) |
+| Rust: miniz_oxide@0.9.1 | MIT OR Zlib OR Apache-2.0 | [122](#notice-122), [209](#notice-209), [210](#notice-210), [211](#notice-211) |
+| Rust: mio@1.2.2 | MIT | [212](#notice-212) |
+| Rust: ml-kem@0.3.2 | Apache-2.0 OR MIT | [4](#notice-4), [213](#notice-213) |
+| Rust: module-lattice@0.2.3 | Apache-2.0 OR MIT | [4](#notice-4), [213](#notice-213) |
+| Rust: moxcms@0.8.1 | BSD-3-Clause OR Apache-2.0 | [214](#notice-214), [215](#notice-215) |
+| Rust: multer@3.1.0 | MIT | [216](#notice-216) |
+| Rust: multiversion_no_op@1.0.0 | Apache-2.0 OR MIT | [19](#notice-19), [111](#notice-111), [217](#notice-217) |
+| Rust: nix@0.29.0 | MIT | [218](#notice-218) |
+| Rust: nix@0.31.3 | MIT | [218](#notice-218) |
+| Rust: nom@7.1.3 | MIT | [219](#notice-219) |
+| Rust: nonmax@0.5.5 | MIT OR Apache-2.0 | [220](#notice-220), [221](#notice-221) |
 | Rust: num@0.4.3 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: num-bigint@0.4.8 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: num-bigint@0.5.1 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: num-cmp@0.1.0 | MIT/Apache-2.0 | [219](#notice-219) |
+| Rust: num-cmp@0.1.0 | MIT/Apache-2.0 | [222](#notice-222) |
 | Rust: num-complex@0.4.6 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: num-conv@0.2.2 | MIT OR Apache-2.0 | [119](#notice-119), [220](#notice-220) |
+| Rust: num-conv@0.2.2 | MIT OR Apache-2.0 | [122](#notice-122), [223](#notice-223) |
 | Rust: num-derive@0.4.2 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: num-integer@0.1.47 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: num-iter@0.1.46 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: num-rational@0.4.2 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: num-traits@0.2.19 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: num_threads@0.1.7 | MIT OR Apache-2.0 | [221](#notice-221), [222](#notice-222) |
-| Rust: numtoa@0.2.4 | MIT OR Apache-2.0 | [19](#notice-19), [223](#notice-223) |
+| Rust: num_threads@0.1.7 | MIT OR Apache-2.0 | [224](#notice-224), [225](#notice-225) |
+| Rust: numtoa@0.2.4 | MIT OR Apache-2.0 | [19](#notice-19), [226](#notice-226) |
 | Rust: oauth2@5.0.0 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
 | Rust: once_cell@1.21.4 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
 | Rust: once_cell_polyfill@1.70.2 | MIT OR Apache-2.0 | [17](#notice-17), [18](#notice-18) |
 | Rust: openssl-probe@0.2.1 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
-| Rust: ordered-float@4.6.0 | MIT | [224](#notice-224) |
-| Rust: outref@0.5.2 | MIT | [225](#notice-225) |
-| Rust: oxc-browserslist@5.0.1 | MIT | [226](#notice-226) |
-| Rust: oxc_allocator@0.153.0 | MIT | [95](#notice-95), [227](#notice-227), [228](#notice-228), [229](#notice-229), [230](#notice-230) |
-| Rust: oxc_ast@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_ast_macros@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_ast_visit@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_codegen@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_compat@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_data_structures@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_diagnostics@0.153.0 | MIT | [95](#notice-95), [227](#notice-227), [231](#notice-231) |
-| Rust: oxc_ecmascript@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_estree@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_index@5.0.0 | MIT | [227](#notice-227) |
-| Rust: oxc_parser@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_regular_expression@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_semantic@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_sourcemap@9.0.0 | BSD-3-Clause | [232](#notice-232) |
-| Rust: oxc_span@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_str@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_syntax@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_transformer@0.153.0 | MIT | [227](#notice-227) |
-| Rust: oxc_traverse@0.153.0 | MIT | [227](#notice-227) |
-| Rust: p256@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [103](#notice-103) |
-| Rust: p384@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [233](#notice-233) |
-| Rust: p521@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [103](#notice-103) |
+| Rust: ordered-float@4.6.0 | MIT | [227](#notice-227) |
+| Rust: outref@0.5.2 | MIT | [228](#notice-228) |
+| Rust: oxc-browserslist@5.0.1 | MIT | [229](#notice-229) |
+| Rust: oxc_allocator@0.153.0 | MIT | [98](#notice-98), [230](#notice-230), [231](#notice-231), [232](#notice-232), [233](#notice-233) |
+| Rust: oxc_ast@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_ast_macros@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_ast_visit@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_codegen@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_compat@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_data_structures@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_diagnostics@0.153.0 | MIT | [98](#notice-98), [230](#notice-230), [234](#notice-234) |
+| Rust: oxc_ecmascript@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_estree@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_index@5.0.0 | MIT | [230](#notice-230) |
+| Rust: oxc_parser@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_regular_expression@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_semantic@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_sourcemap@9.0.0 | BSD-3-Clause | [235](#notice-235) |
+| Rust: oxc_span@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_str@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_syntax@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_transformer@0.153.0 | MIT | [230](#notice-230) |
+| Rust: oxc_traverse@0.153.0 | MIT | [230](#notice-230) |
+| Rust: p256@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [106](#notice-106) |
+| Rust: p384@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [236](#notice-236) |
+| Rust: p521@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [106](#notice-106) |
 | Rust: pageant@0.2.3 | Apache-2.0 | [19](#notice-19) |
-| Rust: palette@0.7.7 | MIT OR Apache-2.0 | [8](#notice-8), [234](#notice-234) |
-| Rust: palette_derive@0.7.7 | MIT OR Apache-2.0 | [8](#notice-8), [234](#notice-234) |
-| Rust: palette_math@0.7.7 | MIT OR Apache-2.0 | [8](#notice-8), [234](#notice-234) |
+| Rust: palette@0.7.7 | MIT OR Apache-2.0 | [8](#notice-8), [237](#notice-237) |
+| Rust: palette_derive@0.7.7 | MIT OR Apache-2.0 | [8](#notice-8), [237](#notice-237) |
+| Rust: palette_math@0.7.7 | MIT OR Apache-2.0 | [8](#notice-8), [237](#notice-237) |
 | Rust: parking_lot@0.12.5 | MIT OR Apache-2.0 | [8](#notice-8), [22](#notice-22) |
 | Rust: parking_lot_core@0.9.12 | MIT OR Apache-2.0 | [8](#notice-8), [22](#notice-22) |
-| Rust: password-hash@0.6.1 | MIT OR Apache-2.0 | [4](#notice-4), [103](#notice-103) |
-| Rust: pbkdf2@0.13.0 | MIT OR Apache-2.0 | [4](#notice-4), [235](#notice-235) |
-| Rust: pem-rfc7468@1.0.0 | Apache-2.0 OR MIT | [4](#notice-4), [236](#notice-236) |
-| Rust: percent-encoding@2.3.2 | MIT OR Apache-2.0 | [8](#notice-8), [166](#notice-166) |
+| Rust: password-hash@0.6.1 | MIT OR Apache-2.0 | [4](#notice-4), [106](#notice-106) |
+| Rust: pbkdf2@0.13.0 | MIT OR Apache-2.0 | [4](#notice-4), [238](#notice-238) |
+| Rust: pem-rfc7468@1.0.0 | Apache-2.0 OR MIT | [4](#notice-4), [239](#notice-239) |
+| Rust: percent-encoding@2.3.2 | MIT OR Apache-2.0 | [8](#notice-8), [169](#notice-169) |
 | Rust: pest@2.9.0 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
 | Rust: pest_derive@2.9.0 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
 | Rust: pest_generator@2.9.0 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
 | Rust: pest_meta@2.9.0 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
 | Rust: phc@0.6.1 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
-| Rust: phf@0.11.3 | MIT | [237](#notice-237) |
-| Rust: phf@0.14.0 | MIT | [237](#notice-237) |
-| Rust: phf_codegen@0.11.3 | MIT | [237](#notice-237) |
-| Rust: phf_generator@0.11.3 | MIT | [237](#notice-237) |
-| Rust: phf_generator@0.14.0 | MIT | [237](#notice-237) |
-| Rust: phf_macros@0.11.3 | MIT | [237](#notice-237) |
-| Rust: phf_macros@0.14.0 | MIT | [237](#notice-237) |
-| Rust: phf_shared@0.11.3 | MIT | [237](#notice-237) |
-| Rust: phf_shared@0.14.0 | MIT | [237](#notice-237) |
-| Rust: pin-project@1.1.13 | Apache-2.0 OR MIT | [3](#notice-3), [119](#notice-119) |
-| Rust: pin-project-internal@1.1.13 | Apache-2.0 OR MIT | [3](#notice-3), [119](#notice-119) |
-| Rust: pin-project-lite@0.2.17 | Apache-2.0 OR MIT | [3](#notice-3), [119](#notice-119) |
-| Rust: pkcs1@0.8.0-rc.4 | Apache-2.0 OR MIT | [4](#notice-4), [236](#notice-236) |
+| Rust: phf@0.11.3 | MIT | [240](#notice-240) |
+| Rust: phf@0.12.1 | MIT | [240](#notice-240) |
+| Rust: phf@0.14.0 | MIT | [240](#notice-240) |
+| Rust: phf_codegen@0.11.3 | MIT | [240](#notice-240) |
+| Rust: phf_generator@0.11.3 | MIT | [240](#notice-240) |
+| Rust: phf_generator@0.14.0 | MIT | [240](#notice-240) |
+| Rust: phf_macros@0.11.3 | MIT | [240](#notice-240) |
+| Rust: phf_macros@0.14.0 | MIT | [240](#notice-240) |
+| Rust: phf_shared@0.11.3 | MIT | [240](#notice-240) |
+| Rust: phf_shared@0.12.1 | MIT | [240](#notice-240) |
+| Rust: phf_shared@0.14.0 | MIT | [240](#notice-240) |
+| Rust: pin-project@1.1.13 | Apache-2.0 OR MIT | [3](#notice-3), [122](#notice-122) |
+| Rust: pin-project-internal@1.1.13 | Apache-2.0 OR MIT | [3](#notice-3), [122](#notice-122) |
+| Rust: pin-project-lite@0.2.17 | Apache-2.0 OR MIT | [3](#notice-3), [122](#notice-122) |
+| Rust: pkcs1@0.8.0-rc.4 | Apache-2.0 OR MIT | [4](#notice-4), [239](#notice-239) |
 | Rust: pkcs5@0.8.1 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
-| Rust: pkcs8@0.11.0 | Apache-2.0 OR MIT | [4](#notice-4), [64](#notice-64) |
+| Rust: pkcs8@0.11.0 | Apache-2.0 OR MIT | [4](#notice-4), [66](#notice-66) |
 | Rust: pkg-config@0.3.34 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
-| Rust: png@0.18.1 | MIT OR Apache-2.0 | [8](#notice-8), [238](#notice-238) |
-| Rust: poly1305@0.9.1 | Apache-2.0 OR MIT | [4](#notice-4), [239](#notice-239) |
+| Rust: png@0.18.1 | MIT OR Apache-2.0 | [8](#notice-8), [241](#notice-241) |
+| Rust: poly1305@0.9.1 | Apache-2.0 OR MIT | [4](#notice-4), [242](#notice-242) |
 | Rust: polyval@0.7.3 | Apache-2.0 OR MIT | [4](#notice-4), [7](#notice-7) |
-| Rust: portable-atomic@1.15.0 | Apache-2.0 OR MIT | [3](#notice-3), [119](#notice-119) |
-| Rust: postcard@1.1.3 | MIT OR Apache-2.0 | [8](#notice-8), [240](#notice-240) |
-| Rust: potential_utf@0.1.6 | Unicode-3.0 | [164](#notice-164) |
-| Rust: powerfmt@0.2.0 | MIT OR Apache-2.0 | [241](#notice-241), [242](#notice-242) |
-| Rust: ppv-lite86@0.2.21 | MIT OR Apache-2.0 | [243](#notice-243), [244](#notice-244) |
-| Rust: primefield@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [245](#notice-245) |
-| Rust: primeorder@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [246](#notice-246) |
+| Rust: portable-atomic@1.15.0 | Apache-2.0 OR MIT | [3](#notice-3), [122](#notice-122) |
+| Rust: portable-atomic-util@0.2.8 | Apache-2.0 OR MIT | [3](#notice-3), [122](#notice-122) |
+| Rust: postcard@1.1.3 | MIT OR Apache-2.0 | [8](#notice-8), [243](#notice-243) |
+| Rust: potential_utf@0.1.6 | Unicode-3.0 | [167](#notice-167) |
+| Rust: powerfmt@0.2.0 | MIT OR Apache-2.0 | [244](#notice-244), [245](#notice-245) |
+| Rust: ppv-lite86@0.2.21 | MIT OR Apache-2.0 | [246](#notice-246), [247](#notice-247) |
+| Rust: primefield@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [248](#notice-248) |
+| Rust: primeorder@0.14.0 | Apache-2.0 OR MIT | [4](#notice-4), [249](#notice-249) |
 | Rust: proc-macro2@1.0.107 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: prost@0.14.4 | Apache-2.0 | [8](#notice-8) |
 | Rust: prost-derive@0.14.4 | Apache-2.0 | [8](#notice-8) |
 | Rust: prost-types@0.14.4 | Apache-2.0 | [8](#notice-8) |
-| Rust: pulldown-cmark@0.13.4 | MIT | [247](#notice-247) |
-| Rust: pxfm@0.1.30 | BSD-3-Clause OR Apache-2.0 | [211](#notice-211), [212](#notice-212) |
-| Rust: quick-error@2.0.1 | MIT/Apache-2.0 | [17](#notice-17), [248](#notice-248) |
-| Rust: quinn@0.11.11 | MIT OR Apache-2.0 | [19](#notice-19), [249](#notice-249) |
-| Rust: quinn-proto@0.11.17 | MIT OR Apache-2.0 | [19](#notice-19), [249](#notice-249) |
-| Rust: quinn-udp@0.5.15 | MIT OR Apache-2.0 | [19](#notice-19), [249](#notice-249) |
+| Rust: pulldown-cmark@0.13.4 | MIT | [250](#notice-250) |
+| Rust: pxfm@0.1.30 | BSD-3-Clause OR Apache-2.0 | [214](#notice-214), [215](#notice-215) |
+| Rust: quick-error@2.0.1 | MIT/Apache-2.0 | [17](#notice-17), [251](#notice-251) |
+| Rust: quinn@0.11.11 | MIT OR Apache-2.0 | [19](#notice-19), [252](#notice-252) |
+| Rust: quinn-proto@0.11.17 | MIT OR Apache-2.0 | [19](#notice-19), [252](#notice-252) |
+| Rust: quinn-udp@0.5.15 | MIT OR Apache-2.0 | [19](#notice-19), [252](#notice-252) |
 | Rust: quote@1.0.47 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: r-efi@5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [250](#notice-250) |
-| Rust: r-efi@6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [251](#notice-251) |
-| Rust: rand@0.8.7 | MIT OR Apache-2.0 | [252](#notice-252), [253](#notice-253), [254](#notice-254) |
-| Rust: rand@0.9.5 | MIT OR Apache-2.0 | [252](#notice-252), [253](#notice-253), [254](#notice-254) |
-| Rust: rand@0.10.2 | MIT OR Apache-2.0 | [252](#notice-252), [253](#notice-253), [254](#notice-254) |
-| Rust: rand_chacha@0.3.1 | MIT OR Apache-2.0 | [137](#notice-137), [252](#notice-252), [254](#notice-254) |
-| Rust: rand_chacha@0.9.0 | MIT OR Apache-2.0 | [252](#notice-252), [253](#notice-253), [254](#notice-254) |
-| Rust: rand_core@0.6.4 | MIT OR Apache-2.0 | [252](#notice-252), [254](#notice-254), [255](#notice-255) |
-| Rust: rand_core@0.9.5 | MIT OR Apache-2.0 | [252](#notice-252), [254](#notice-254), [255](#notice-255) |
-| Rust: rand_core@0.10.1 | MIT OR Apache-2.0 | [255](#notice-255), [256](#notice-256), [257](#notice-257) |
-| Rust: rand_pcg@0.10.2 | MIT OR Apache-2.0 | [252](#notice-252), [255](#notice-255), [258](#notice-258) |
-| Rust: ratatui@0.30.2 | MIT | [259](#notice-259) |
-| Rust: ratatui-core@0.1.2 | MIT | [259](#notice-259) |
-| Rust: ratatui-crossterm@0.1.2 | MIT | [259](#notice-259) |
-| Rust: ratatui-macros@0.7.2 | MIT | [260](#notice-260) |
-| Rust: ratatui-termina@0.1.0 | MIT | [259](#notice-259) |
-| Rust: ratatui-termion@0.1.2 | MIT | [259](#notice-259) |
-| Rust: ratatui-termwiz@0.1.2 | MIT | [259](#notice-259) |
-| Rust: ratatui-widgets@0.3.2 | MIT | [259](#notice-259) |
-| Rust: redox_syscall@0.5.18 | MIT | [261](#notice-261) |
+| Rust: r-efi@5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [253](#notice-253) |
+| Rust: r-efi@6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [254](#notice-254) |
+| Rust: rand@0.8.7 | MIT OR Apache-2.0 | [255](#notice-255), [256](#notice-256), [257](#notice-257) |
+| Rust: rand@0.9.5 | MIT OR Apache-2.0 | [255](#notice-255), [256](#notice-256), [257](#notice-257) |
+| Rust: rand@0.10.2 | MIT OR Apache-2.0 | [255](#notice-255), [256](#notice-256), [257](#notice-257) |
+| Rust: rand_chacha@0.3.1 | MIT OR Apache-2.0 | [140](#notice-140), [255](#notice-255), [257](#notice-257) |
+| Rust: rand_chacha@0.9.0 | MIT OR Apache-2.0 | [255](#notice-255), [256](#notice-256), [257](#notice-257) |
+| Rust: rand_core@0.6.4 | MIT OR Apache-2.0 | [255](#notice-255), [257](#notice-257), [258](#notice-258) |
+| Rust: rand_core@0.9.5 | MIT OR Apache-2.0 | [255](#notice-255), [257](#notice-257), [258](#notice-258) |
+| Rust: rand_core@0.10.1 | MIT OR Apache-2.0 | [258](#notice-258), [259](#notice-259), [260](#notice-260) |
+| Rust: rand_pcg@0.10.2 | MIT OR Apache-2.0 | [255](#notice-255), [258](#notice-258), [261](#notice-261) |
+| Rust: ratatui@0.30.2 | MIT | [262](#notice-262) |
+| Rust: ratatui-core@0.1.2 | MIT | [262](#notice-262) |
+| Rust: ratatui-crossterm@0.1.2 | MIT | [262](#notice-262) |
+| Rust: ratatui-macros@0.7.2 | MIT | [263](#notice-263) |
+| Rust: ratatui-termina@0.1.0 | MIT | [262](#notice-262) |
+| Rust: ratatui-termion@0.1.2 | MIT | [262](#notice-262) |
+| Rust: ratatui-termwiz@0.1.2 | MIT | [262](#notice-262) |
+| Rust: ratatui-widgets@0.3.2 | MIT | [262](#notice-262) |
+| Rust: redox_syscall@0.5.18 | MIT | [264](#notice-264) |
 | Rust: ref-cast@1.0.27 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: ref-cast-impl@1.0.27 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: referencing@0.33.0 | MIT | [177](#notice-177) |
+| Rust: referencing@0.33.0 | MIT | [180](#notice-180) |
 | Rust: regex@1.13.1 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
 | Rust: regex-automata@0.4.18 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: regex-syntax@0.8.11 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36), [262](#notice-262) |
+| Rust: regex-syntax@0.8.11 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36), [265](#notice-265) |
 | Rust: relative-path@2.0.2 | MIT OR Apache-2.0 | [8](#notice-8), [36](#notice-36) |
-| Rust: reqwest@0.12.28 | MIT OR Apache-2.0 | [263](#notice-263), [264](#notice-264) |
-| Rust: reqwest@0.13.5 | MIT OR Apache-2.0 | [263](#notice-263), [265](#notice-265) |
-| Rust: rfc6979@0.6.0 | Apache-2.0 OR MIT | [99](#notice-99), [100](#notice-100) |
-| Rust: ring@0.17.14 | Apache-2.0 AND ISC | [8](#notice-8), [123](#notice-123), [266](#notice-266), [267](#notice-267), [268](#notice-268), [269](#notice-269) |
-| Rust: rmcp@3.3.0 | Apache-2.0 | [270](#notice-270) |
-| Rust: ropey@1.6.1 | MIT | [271](#notice-271) |
-| Rust: rquickjs@0.14.0 | MIT | [272](#notice-272) |
-| Rust: rquickjs-core@0.14.0 | MIT | [272](#notice-272), [273](#notice-273) |
+| Rust: reqwest@0.12.28 | MIT OR Apache-2.0 | [266](#notice-266), [267](#notice-267) |
+| Rust: reqwest@0.13.5 | MIT OR Apache-2.0 | [266](#notice-266), [268](#notice-268) |
+| Rust: rfc6979@0.6.0 | Apache-2.0 OR MIT | [102](#notice-102), [103](#notice-103) |
+| Rust: ring@0.17.14 | Apache-2.0 AND ISC | [8](#notice-8), [126](#notice-126), [269](#notice-269), [270](#notice-270), [271](#notice-271), [272](#notice-272) |
+| Rust: rmcp@3.3.0 | Apache-2.0 | [273](#notice-273) |
+| Rust: ropey@1.6.1 | MIT | [274](#notice-274) |
+| Rust: rquickjs@0.14.0 | MIT | [275](#notice-275) |
+| Rust: rquickjs-core@0.14.0 | MIT | [275](#notice-275), [276](#notice-276) |
 | Rust: rsa@0.10.0-rc.18 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
-| Rust: rsqlite-vfs@0.1.1 | MIT | [274](#notice-274) |
-| Rust: rusqlite@0.40.2 | MIT | [186](#notice-186) |
-| Rust: russh@0.63.3 | Apache-2.0 | [19](#notice-19), [275](#notice-275), [276](#notice-276), [277](#notice-277), [278](#notice-278) |
-| Rust: russh-cryptovec@0.62.0 | Apache-2.0 | [19](#notice-19), [277](#notice-277) |
+| Rust: rsqlite-vfs@0.1.1 | MIT | [277](#notice-277) |
+| Rust: rusqlite@0.40.2 | MIT | [189](#notice-189) |
+| Rust: russh@0.63.3 | Apache-2.0 | [19](#notice-19), [278](#notice-278), [279](#notice-279), [280](#notice-280), [281](#notice-281) |
+| Rust: russh-cryptovec@0.62.0 | Apache-2.0 | [19](#notice-19), [280](#notice-280) |
 | Rust: russh-sftp@3.0.0 | Apache-2.0 | [19](#notice-19) |
-| Rust: russh-util@0.52.0 | Apache-2.0 | [95](#notice-95) |
+| Rust: russh-util@0.52.0 | Apache-2.0 | [98](#notice-98) |
 | Rust: rustc-hash@2.1.3 | Apache-2.0 OR MIT | [3](#notice-3), [14](#notice-14) |
 | Rust: rustc_version@0.4.1 | MIT OR Apache-2.0 | [8](#notice-8), [22](#notice-22) |
-| Rust: rustix@1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [191](#notice-191), [279](#notice-279) |
-| Rust: rustls@0.23.45 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [158](#notice-158), [159](#notice-159) |
-| Rust: rustls-native-certs@0.8.4 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [158](#notice-158), [159](#notice-159), [280](#notice-280) |
-| Rust: rustls-pemfile@2.2.0 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [158](#notice-158), [159](#notice-159), [281](#notice-281) |
-| Rust: rustls-pki-types@1.15.1 | MIT OR Apache-2.0 | [282](#notice-282), [283](#notice-283) |
-| Rust: rustls-platform-verifier@0.7.0 | MIT OR Apache-2.0 | [19](#notice-19), [284](#notice-284) |
-| Rust: rustls-platform-verifier-android@0.1.1 | MIT OR Apache-2.0 | [95](#notice-95) |
-| Rust: rustls-webpki@0.103.14 | ISC | [285](#notice-285) |
+| Rust: rustix@1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [194](#notice-194), [282](#notice-282) |
+| Rust: rustls@0.23.45 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [161](#notice-161), [162](#notice-162) |
+| Rust: rustls-native-certs@0.8.4 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [161](#notice-161), [162](#notice-162), [283](#notice-283) |
+| Rust: rustls-pemfile@2.2.0 | Apache-2.0 OR ISC OR MIT | [8](#notice-8), [161](#notice-161), [162](#notice-162), [284](#notice-284) |
+| Rust: rustls-pki-types@1.15.1 | MIT OR Apache-2.0 | [285](#notice-285), [286](#notice-286) |
+| Rust: rustls-platform-verifier@0.7.0 | MIT OR Apache-2.0 | [19](#notice-19), [287](#notice-287) |
+| Rust: rustls-platform-verifier-android@0.1.1 | MIT OR Apache-2.0 | [98](#notice-98) |
+| Rust: rustls-webpki@0.103.14 | ISC | [288](#notice-288) |
 | Rust: rustversion@1.0.23 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: ryu@1.0.23 | Apache-2.0 OR BSL-1.0 | [14](#notice-14), [98](#notice-98) |
-| Rust: salsa20@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [286](#notice-286) |
-| Rust: same-file@1.0.6 | Unlicense/MIT | [10](#notice-10), [12](#notice-12), [287](#notice-287) |
-| Rust: schannel@0.1.29 | MIT | [288](#notice-288) |
-| Rust: scopeguard@1.2.0 | MIT OR Apache-2.0 | [8](#notice-8), [289](#notice-289) |
+| Rust: ryu@1.0.23 | Apache-2.0 OR BSL-1.0 | [14](#notice-14), [101](#notice-101) |
+| Rust: salsa20@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [289](#notice-289) |
+| Rust: same-file@1.0.6 | Unlicense/MIT | [10](#notice-10), [12](#notice-12), [290](#notice-290) |
+| Rust: schannel@0.1.29 | MIT | [291](#notice-291) |
+| Rust: scopeguard@1.2.0 | MIT OR Apache-2.0 | [8](#notice-8), [292](#notice-292) |
 | Rust: scrypt@0.12.0 | MIT OR Apache-2.0 | [4](#notice-4), [20](#notice-20) |
 | Rust: sec1@0.8.1 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
-| Rust: security-framework@3.7.0 | MIT OR Apache-2.0 | [8](#notice-8), [290](#notice-290) |
-| Rust: security-framework-sys@2.17.0 | MIT OR Apache-2.0 | [8](#notice-8), [290](#notice-290) |
-| Rust: self_cell@1.3.0 | Apache-2.0 OR GPL-2.0-only | [19](#notice-19), [291](#notice-291) |
+| Rust: security-framework@3.7.0 | MIT OR Apache-2.0 | [8](#notice-8), [293](#notice-293) |
+| Rust: security-framework-sys@2.17.0 | MIT OR Apache-2.0 | [8](#notice-8), [293](#notice-293) |
+| Rust: self_cell@1.3.0 | Apache-2.0 OR GPL-2.0-only | [19](#notice-19), [294](#notice-294) |
 | Rust: semver@1.0.28 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: seq-macro@0.3.6 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: serde@1.0.229 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
@@ -962,126 +970,126 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Rust: serde_derive@1.0.229 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: serde_json@1.0.151 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: serde_path_to_error@0.1.20 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: serde_urlencoded@0.7.1 | MIT/Apache-2.0 | [14](#notice-14), [292](#notice-292) |
+| Rust: serde_urlencoded@0.7.1 | MIT/Apache-2.0 | [14](#notice-14), [295](#notice-295) |
 | Rust: serde_yaml@0.9.34+deprecated | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: serdect@0.4.3 | Apache-2.0 OR MIT | [19](#notice-19), [293](#notice-293) |
-| Rust: sha1@0.10.7 | MIT OR Apache-2.0 | [4](#notice-4), [294](#notice-294) |
-| Rust: sha1@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [295](#notice-295) |
-| Rust: sha2@0.10.9 | MIT OR Apache-2.0 | [4](#notice-4), [294](#notice-294) |
-| Rust: sha2@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [295](#notice-295) |
-| Rust: sha3@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [296](#notice-296) |
-| Rust: sha3@0.12.0 | MIT OR Apache-2.0 | [4](#notice-4), [296](#notice-296) |
-| Rust: shlex@2.0.1 | MIT OR Apache-2.0 | [297](#notice-297), [298](#notice-298) |
-| Rust: signal-hook@0.3.18 | Apache-2.0/MIT | [8](#notice-8), [299](#notice-299) |
-| Rust: signal-hook-mio@0.2.5 | MIT OR Apache-2.0 | [8](#notice-8), [299](#notice-299) |
-| Rust: signal-hook-registry@1.4.8 | MIT OR Apache-2.0 | [8](#notice-8), [299](#notice-299) |
-| Rust: signature@3.0.0 | Apache-2.0 OR MIT | [4](#notice-4), [100](#notice-100) |
-| Rust: simd-adler32@0.3.10 | MIT | [300](#notice-300) |
+| Rust: serdect@0.4.3 | Apache-2.0 OR MIT | [19](#notice-19), [296](#notice-296) |
+| Rust: sha1@0.10.7 | MIT OR Apache-2.0 | [4](#notice-4), [297](#notice-297) |
+| Rust: sha1@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [298](#notice-298) |
+| Rust: sha2@0.10.9 | MIT OR Apache-2.0 | [4](#notice-4), [297](#notice-297) |
+| Rust: sha2@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [298](#notice-298) |
+| Rust: sha3@0.11.0 | MIT OR Apache-2.0 | [4](#notice-4), [299](#notice-299) |
+| Rust: sha3@0.12.0 | MIT OR Apache-2.0 | [4](#notice-4), [299](#notice-299) |
+| Rust: shlex@2.0.1 | MIT OR Apache-2.0 | [300](#notice-300), [301](#notice-301) |
+| Rust: signal-hook@0.3.18 | Apache-2.0/MIT | [8](#notice-8), [302](#notice-302) |
+| Rust: signal-hook-mio@0.2.5 | MIT OR Apache-2.0 | [8](#notice-8), [302](#notice-302) |
+| Rust: signal-hook-registry@1.4.8 | MIT OR Apache-2.0 | [8](#notice-8), [302](#notice-302) |
+| Rust: signature@3.0.0 | Apache-2.0 OR MIT | [4](#notice-4), [103](#notice-103) |
+| Rust: simd-adler32@0.3.10 | MIT | [303](#notice-303) |
 | Rust: simd_cesu8@1.2.0 | Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8) |
-| Rust: simdutf8@0.1.5 | MIT OR Apache-2.0 | [119](#notice-119), [165](#notice-165) |
+| Rust: simdutf8@0.1.5 | MIT OR Apache-2.0 | [122](#notice-122), [168](#notice-168) |
 | Rust: similar@2.7.0 | Apache-2.0 | [8](#notice-8) |
-| Rust: siphasher@1.0.3 | MIT/Apache-2.0 | [301](#notice-301) |
-| Rust: slab@0.4.12 | MIT | [302](#notice-302) |
-| Rust: smallvec@1.15.2 | MIT OR Apache-2.0 | [8](#notice-8), [303](#notice-303) |
-| Rust: smawk@0.3.3 | MIT | [304](#notice-304) |
-| Rust: smoothutf8@0.2.3 | Apache-2.0 | [305](#notice-305) |
+| Rust: siphasher@1.0.3 | MIT/Apache-2.0 | [304](#notice-304) |
+| Rust: slab@0.4.12 | MIT | [305](#notice-305) |
+| Rust: smallvec@1.15.2 | MIT OR Apache-2.0 | [8](#notice-8), [306](#notice-306) |
+| Rust: smawk@0.3.3 | MIT | [307](#notice-307) |
+| Rust: smoothutf8@0.2.3 | Apache-2.0 | [308](#notice-308) |
 | Rust: socket2@0.6.5 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
-| Rust: spin@0.9.9 | MIT | [306](#notice-306) |
+| Rust: spin@0.9.9 | MIT | [309](#notice-309) |
 | Rust: spki@0.8.0 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
-| Rust: sponge-cursor@0.1.0 | MIT OR Apache-2.0 | [4](#notice-4), [307](#notice-307) |
-| Rust: sqlite-wasm-rs@0.5.5 | MIT | [274](#notice-274) |
-| Rust: sse-stream@0.2.6 | MIT OR Apache-2.0 | [19](#notice-19), [308](#notice-308) |
-| Rust: ssh-cipher@0.3.0 | Apache-2.0 OR MIT | [4](#notice-4), [69](#notice-69) |
+| Rust: sponge-cursor@0.1.0 | MIT OR Apache-2.0 | [4](#notice-4), [310](#notice-310) |
+| Rust: sqlite-wasm-rs@0.5.5 | MIT | [277](#notice-277) |
+| Rust: sse-stream@0.2.6 | MIT OR Apache-2.0 | [19](#notice-19), [311](#notice-311) |
+| Rust: ssh-cipher@0.3.0 | Apache-2.0 OR MIT | [4](#notice-4), [71](#notice-71) |
 | Rust: ssh-encoding@0.3.0 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
 | Rust: ssh-key@0.7.0-rc.11 | Apache-2.0 OR MIT | [4](#notice-4), [20](#notice-20) |
-| Rust: stable_deref_trait@1.2.1 | MIT OR Apache-2.0 | [8](#notice-8), [309](#notice-309) |
-| Rust: static_assertions@1.1.0 | MIT OR Apache-2.0 | [19](#notice-19), [310](#notice-310) |
-| Rust: str_indices@0.4.4 | MIT OR Apache-2.0 | [165](#notice-165), [311](#notice-311) |
-| Rust: streaming-iterator@0.1.9 | MIT OR Apache-2.0 | [17](#notice-17), [312](#notice-312) |
-| Rust: strsim@0.11.1 | MIT | [313](#notice-313) |
-| Rust: strum@0.28.0 | MIT | [314](#notice-314) |
-| Rust: strum_macros@0.28.0 | MIT | [314](#notice-314) |
-| Rust: subtle@2.6.1 | BSD-3-Clause | [315](#notice-315) |
+| Rust: stable_deref_trait@1.2.1 | MIT OR Apache-2.0 | [8](#notice-8), [312](#notice-312) |
+| Rust: static_assertions@1.1.0 | MIT OR Apache-2.0 | [19](#notice-19), [313](#notice-313) |
+| Rust: str_indices@0.4.4 | MIT OR Apache-2.0 | [168](#notice-168), [314](#notice-314) |
+| Rust: streaming-iterator@0.1.9 | MIT OR Apache-2.0 | [17](#notice-17), [315](#notice-315) |
+| Rust: strsim@0.11.1 | MIT | [316](#notice-316) |
+| Rust: strum@0.28.0 | MIT | [317](#notice-317) |
+| Rust: strum_macros@0.28.0 | MIT | [317](#notice-317) |
+| Rust: subtle@2.6.1 | BSD-3-Clause | [318](#notice-318) |
 | Rust: syn@1.0.109 | MIT OR Apache-2.0 | [3](#notice-3), [8](#notice-8) |
 | Rust: syn@2.0.119 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: syn@3.0.3 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: sync_wrapper@1.0.2 | Apache-2.0 | [119](#notice-119) |
-| Rust: synstructure@0.13.2 | MIT | [316](#notice-316) |
-| Rust: tempfile@3.27.0 | MIT OR Apache-2.0 | [8](#notice-8), [317](#notice-317) |
-| Rust: termina@0.3.3 | MIT OR MPL-2.0 | [318](#notice-318), [319](#notice-319) |
-| Rust: terminfo@0.9.0 | WTFPL | [320](#notice-320) |
-| Rust: termion@4.0.6 | MIT | [321](#notice-321) |
-| Rust: termios@0.3.3 | MIT | [322](#notice-322) |
-| Rust: termwiz@0.23.3 | MIT | [126](#notice-126) |
-| Rust: textwrap@0.16.4 | MIT | [323](#notice-323) |
+| Rust: sync_wrapper@1.0.2 | Apache-2.0 | [122](#notice-122) |
+| Rust: synstructure@0.13.2 | MIT | [319](#notice-319) |
+| Rust: tempfile@3.27.0 | MIT OR Apache-2.0 | [8](#notice-8), [320](#notice-320) |
+| Rust: termina@0.3.3 | MIT OR MPL-2.0 | [321](#notice-321), [322](#notice-322) |
+| Rust: terminfo@0.9.0 | WTFPL | [323](#notice-323) |
+| Rust: termion@4.0.6 | MIT | [324](#notice-324) |
+| Rust: termios@0.3.3 | MIT | [325](#notice-325) |
+| Rust: termwiz@0.23.3 | MIT | [129](#notice-129) |
+| Rust: textwrap@0.16.4 | MIT | [326](#notice-326) |
 | Rust: thiserror@1.0.69 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: thiserror@2.0.20 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: thiserror-impl@1.0.69 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: thiserror-impl@2.0.20 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
-| Rust: time@0.3.55 | MIT OR Apache-2.0 | [119](#notice-119), [324](#notice-324) |
-| Rust: time-core@0.1.9 | MIT OR Apache-2.0 | [119](#notice-119), [324](#notice-324) |
-| Rust: tinystr@0.8.4 | Unicode-3.0 | [164](#notice-164) |
-| Rust: tinyvec@1.12.0 | Zlib OR Apache-2.0 OR MIT | [19](#notice-19), [49](#notice-49), [325](#notice-325) |
-| Rust: tinyvec_macros@0.1.1 | MIT OR Apache-2.0 OR Zlib | [326](#notice-326), [327](#notice-327), [328](#notice-328) |
-| Rust: tokio@1.53.1 | MIT | [329](#notice-329) |
-| Rust: tokio-macros@2.7.2 | MIT | [330](#notice-330) |
-| Rust: tokio-rustls@0.26.4 | MIT OR Apache-2.0 | [331](#notice-331), [332](#notice-332) |
-| Rust: tokio-stream@0.1.19 | MIT | [329](#notice-329) |
-| Rust: tokio-tungstenite@0.29.0 | MIT | [333](#notice-333) |
-| Rust: tokio-util@0.7.19 | MIT | [329](#notice-329) |
-| Rust: tonic@0.14.6 | MIT | [334](#notice-334) |
-| Rust: tower@0.5.3 | MIT | [335](#notice-335) |
-| Rust: tower-http@0.6.11 | MIT | [336](#notice-336) |
-| Rust: tower-layer@0.3.3 | MIT | [335](#notice-335) |
-| Rust: tower-service@0.3.3 | MIT | [335](#notice-335) |
-| Rust: tracing@0.1.44 | MIT | [337](#notice-337) |
-| Rust: tracing-attributes@0.1.31 | MIT | [337](#notice-337) |
-| Rust: tracing-core@0.1.36 | MIT | [306](#notice-306), [337](#notice-337) |
-| Rust: tree-sitter@0.27.0 | MIT | [338](#notice-338), [339](#notice-339), [340](#notice-340) |
-| Rust: tree-sitter-bash@0.25.1 | MIT | [341](#notice-341) |
-| Rust: tree-sitter-c@0.24.2 | MIT | [342](#notice-342) |
-| Rust: tree-sitter-cpp@0.23.4 | MIT | [342](#notice-342) |
-| Rust: tree-sitter-css@0.25.0 | MIT | [338](#notice-338) |
-| Rust: tree-sitter-go@0.25.0 | MIT | [342](#notice-342) |
-| Rust: tree-sitter-highlight@0.27.0 | MIT | [338](#notice-338) |
-| Rust: tree-sitter-html@0.23.2 | MIT | [342](#notice-342) |
-| Rust: tree-sitter-java@0.23.5 | MIT | [343](#notice-343) |
-| Rust: tree-sitter-javascript@0.25.0 | MIT | [342](#notice-342) |
-| Rust: tree-sitter-json@0.24.8 | MIT | [342](#notice-342) |
-| Rust: tree-sitter-language@0.1.8 | MIT | [338](#notice-338) |
-| Rust: tree-sitter-md@0.5.3 | MIT | [344](#notice-344) |
-| Rust: tree-sitter-proto@0.6.0 | MIT | [345](#notice-345) |
-| Rust: tree-sitter-python@0.25.0 | MIT | [346](#notice-346) |
-| Rust: tree-sitter-rust@0.24.2 | MIT | [347](#notice-347) |
-| Rust: tree-sitter-toml-ng@0.7.0 | MIT | [348](#notice-348) |
-| Rust: tree-sitter-typescript@0.23.2 | MIT | [341](#notice-341) |
-| Rust: tree-sitter-yaml@0.7.2 | MIT | [349](#notice-349) |
-| Rust: try-lock@0.2.5 | MIT | [350](#notice-350) |
-| Rust: tungstenite@0.29.0 | MIT OR Apache-2.0 | [8](#notice-8), [351](#notice-351) |
-| Rust: typenum@1.20.1 | MIT OR Apache-2.0 | [352](#notice-352), [353](#notice-353), [354](#notice-354) |
+| Rust: time@0.3.55 | MIT OR Apache-2.0 | [122](#notice-122), [327](#notice-327) |
+| Rust: time-core@0.1.9 | MIT OR Apache-2.0 | [122](#notice-122), [327](#notice-327) |
+| Rust: tinystr@0.8.4 | Unicode-3.0 | [167](#notice-167) |
+| Rust: tinyvec@1.12.0 | Zlib OR Apache-2.0 OR MIT | [19](#notice-19), [49](#notice-49), [328](#notice-328) |
+| Rust: tinyvec_macros@0.1.1 | MIT OR Apache-2.0 OR Zlib | [329](#notice-329), [330](#notice-330), [331](#notice-331) |
+| Rust: tokio@1.53.1 | MIT | [332](#notice-332) |
+| Rust: tokio-macros@2.7.2 | MIT | [333](#notice-333) |
+| Rust: tokio-rustls@0.26.4 | MIT OR Apache-2.0 | [334](#notice-334), [335](#notice-335) |
+| Rust: tokio-stream@0.1.19 | MIT | [332](#notice-332) |
+| Rust: tokio-tungstenite@0.29.0 | MIT | [336](#notice-336) |
+| Rust: tokio-util@0.7.19 | MIT | [332](#notice-332) |
+| Rust: tonic@0.14.6 | MIT | [337](#notice-337) |
+| Rust: tower@0.5.3 | MIT | [338](#notice-338) |
+| Rust: tower-http@0.6.11 | MIT | [339](#notice-339) |
+| Rust: tower-layer@0.3.3 | MIT | [338](#notice-338) |
+| Rust: tower-service@0.3.3 | MIT | [338](#notice-338) |
+| Rust: tracing@0.1.44 | MIT | [340](#notice-340) |
+| Rust: tracing-attributes@0.1.31 | MIT | [340](#notice-340) |
+| Rust: tracing-core@0.1.36 | MIT | [309](#notice-309), [340](#notice-340) |
+| Rust: tree-sitter@0.27.0 | MIT | [341](#notice-341), [342](#notice-342), [343](#notice-343) |
+| Rust: tree-sitter-bash@0.25.1 | MIT | [344](#notice-344) |
+| Rust: tree-sitter-c@0.24.2 | MIT | [345](#notice-345) |
+| Rust: tree-sitter-cpp@0.23.4 | MIT | [345](#notice-345) |
+| Rust: tree-sitter-css@0.25.0 | MIT | [341](#notice-341) |
+| Rust: tree-sitter-go@0.25.0 | MIT | [345](#notice-345) |
+| Rust: tree-sitter-highlight@0.27.0 | MIT | [341](#notice-341) |
+| Rust: tree-sitter-html@0.23.2 | MIT | [345](#notice-345) |
+| Rust: tree-sitter-java@0.23.5 | MIT | [346](#notice-346) |
+| Rust: tree-sitter-javascript@0.25.0 | MIT | [345](#notice-345) |
+| Rust: tree-sitter-json@0.24.8 | MIT | [345](#notice-345) |
+| Rust: tree-sitter-language@0.1.8 | MIT | [341](#notice-341) |
+| Rust: tree-sitter-md@0.5.3 | MIT | [347](#notice-347) |
+| Rust: tree-sitter-proto@0.6.0 | MIT | [348](#notice-348) |
+| Rust: tree-sitter-python@0.25.0 | MIT | [349](#notice-349) |
+| Rust: tree-sitter-rust@0.24.2 | MIT | [350](#notice-350) |
+| Rust: tree-sitter-toml-ng@0.7.0 | MIT | [351](#notice-351) |
+| Rust: tree-sitter-typescript@0.23.2 | MIT | [344](#notice-344) |
+| Rust: tree-sitter-yaml@0.7.2 | MIT | [352](#notice-352) |
+| Rust: try-lock@0.2.5 | MIT | [353](#notice-353) |
+| Rust: tungstenite@0.29.0 | MIT OR Apache-2.0 | [8](#notice-8), [354](#notice-354) |
+| Rust: typenum@1.20.1 | MIT OR Apache-2.0 | [355](#notice-355), [356](#notice-356), [357](#notice-357) |
 | Rust: ucd-trie@0.1.7 | MIT OR Apache-2.0 | [8](#notice-8), [11](#notice-11) |
-| Rust: unicase@2.9.0 | MIT OR Apache-2.0 | [8](#notice-8), [157](#notice-157) |
-| Rust: unicode-id-start@1.5.0 | (MIT OR Apache-2.0) AND Unicode-3.0 | [3](#notice-3), [14](#notice-14), [127](#notice-127) |
-| Rust: unicode-ident@1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | [3](#notice-3), [14](#notice-14), [127](#notice-127) |
-| Rust: unicode-segmentation@1.13.3 | MIT OR Apache-2.0 | [8](#notice-8), [35](#notice-35), [355](#notice-355) |
-| Rust: unicode-truncate@2.0.1 | MIT OR Apache-2.0 | [8](#notice-8), [355](#notice-355), [356](#notice-356) |
-| Rust: unicode-width@0.2.2 | MIT OR Apache-2.0 | [8](#notice-8), [35](#notice-35), [355](#notice-355) |
-| Rust: universal-hash@0.6.1 | MIT OR Apache-2.0 | [4](#notice-4), [357](#notice-357) |
+| Rust: unicase@2.9.0 | MIT OR Apache-2.0 | [8](#notice-8), [160](#notice-160) |
+| Rust: unicode-id-start@1.5.0 | (MIT OR Apache-2.0) AND Unicode-3.0 | [3](#notice-3), [14](#notice-14), [130](#notice-130) |
+| Rust: unicode-ident@1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | [3](#notice-3), [14](#notice-14), [130](#notice-130) |
+| Rust: unicode-segmentation@1.13.3 | MIT OR Apache-2.0 | [8](#notice-8), [35](#notice-35), [358](#notice-358) |
+| Rust: unicode-truncate@2.0.1 | MIT OR Apache-2.0 | [8](#notice-8), [358](#notice-358), [359](#notice-359) |
+| Rust: unicode-width@0.2.2 | MIT OR Apache-2.0 | [8](#notice-8), [35](#notice-35), [358](#notice-358) |
+| Rust: universal-hash@0.6.1 | MIT OR Apache-2.0 | [4](#notice-4), [360](#notice-360) |
 | Rust: unsafe-libyaml@0.2.11 | MIT | [3](#notice-3) |
-| Rust: untrusted@0.9.0 | ISC | [358](#notice-358) |
-| Rust: url@2.5.8 | MIT OR Apache-2.0 | [8](#notice-8), [166](#notice-166) |
-| Rust: utf8_iter@1.0.4 | Apache-2.0 OR MIT | [19](#notice-19), [108](#notice-108), [359](#notice-359) |
-| Rust: utf8parse@0.2.2 | Apache-2.0 OR MIT | [14](#notice-14), [360](#notice-360) |
-| Rust: uuid@1.24.1 | Apache-2.0 OR MIT | [8](#notice-8), [361](#notice-361) |
+| Rust: untrusted@0.9.0 | ISC | [361](#notice-361) |
+| Rust: url@2.5.8 | MIT OR Apache-2.0 | [8](#notice-8), [169](#notice-169) |
+| Rust: utf8_iter@1.0.4 | Apache-2.0 OR MIT | [19](#notice-19), [111](#notice-111), [362](#notice-362) |
+| Rust: utf8parse@0.2.2 | Apache-2.0 OR MIT | [14](#notice-14), [363](#notice-363) |
+| Rust: uuid@1.24.1 | Apache-2.0 OR MIT | [8](#notice-8), [364](#notice-364) |
 | Rust: uuid-simd@0.8.0 | MIT | [30](#notice-30) |
-| Rust: vcpkg@0.2.15 | MIT/Apache-2.0 | [8](#notice-8), [362](#notice-362) |
-| Rust: version_check@0.9.5 | MIT/Apache-2.0 | [8](#notice-8), [363](#notice-363) |
+| Rust: vcpkg@0.2.15 | MIT/Apache-2.0 | [8](#notice-8), [365](#notice-365) |
+| Rust: version_check@0.9.5 | MIT/Apache-2.0 | [8](#notice-8), [366](#notice-366) |
 | Rust: vsimd@0.8.0 | MIT | [30](#notice-30) |
-| Rust: vtparse@0.6.2 | MIT | [364](#notice-364) |
+| Rust: vtparse@0.6.2 | MIT | [367](#notice-367) |
 | Rust: walkdir@2.5.0 | Unlicense/MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
-| Rust: want@0.3.1 | MIT | [365](#notice-365) |
-| Rust: wasi@0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [191](#notice-191) |
-| Rust: wasip2@1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [191](#notice-191) |
+| Rust: want@0.3.1 | MIT | [368](#notice-368) |
+| Rust: wasi@0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [194](#notice-194) |
+| Rust: wasip2@1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [194](#notice-194) |
 | Rust: wasm-bindgen@0.2.128 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
 | Rust: wasm-bindgen-futures@0.4.78 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
 | Rust: wasm-bindgen-macro@0.2.128 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
@@ -1090,453 +1098,453 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Rust: wasm-streams@0.4.2 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: wasm-streams@0.5.0 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
 | Rust: web-sys@0.3.105 | MIT OR Apache-2.0 | [8](#notice-8), [53](#notice-53) |
-| Rust: web-time@1.1.0 | MIT OR Apache-2.0 | [366](#notice-366), [367](#notice-367) |
-| Rust: webpki-root-certs@1.0.9 | CDLA-Permissive-2.0 | [368](#notice-368) |
-| Rust: webpki-roots@0.26.11 | CDLA-Permissive-2.0 | [368](#notice-368) |
-| Rust: webpki-roots@1.0.9 | CDLA-Permissive-2.0 | [368](#notice-368) |
-| Rust: weezl@0.1.12 | MIT OR Apache-2.0 | [8](#notice-8), [369](#notice-369) |
-| Rust: wezterm-bidi@0.2.3 | MIT AND Unicode-DFS-2016 | [370](#notice-370) |
-| Rust: wezterm-blob-leases@0.1.1 | MIT | [371](#notice-371) |
-| Rust: wezterm-color-types@0.3.0 | MIT | [372](#notice-372) |
-| Rust: wezterm-dynamic@0.2.1 | MIT | [373](#notice-373) |
-| Rust: wezterm-dynamic-derive@0.1.1 | MIT | [126](#notice-126) |
-| Rust: wezterm-input-types@0.1.0 | MIT | [364](#notice-364) |
-| Rust: winapi@0.3.9 | MIT/Apache-2.0 | [17](#notice-17), [374](#notice-374) |
-| Rust: winapi-i686-pc-windows-gnu@0.4.0 | MIT/Apache-2.0 | [95](#notice-95), [375](#notice-375), [376](#notice-376) |
-| Rust: winapi-util@0.1.11 | Unlicense OR MIT | [10](#notice-10), [12](#notice-12), [287](#notice-287) |
-| Rust: winapi-x86_64-pc-windows-gnu@0.4.0 | MIT/Apache-2.0 | [95](#notice-95), [375](#notice-375), [376](#notice-376) |
-| Rust: windows@0.62.2 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-collections@0.3.2 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-core@0.62.2 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-future@0.3.2 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-implement@0.60.2 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-interface@0.59.3 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-link@0.2.1 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-numerics@0.3.1 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-result@0.4.1 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-strings@0.5.1 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-sys@0.52.0 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-sys@0.61.2 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-targets@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows-threading@0.2.1 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_aarch64_gnullvm@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_aarch64_msvc@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_i686_gnu@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_i686_gnullvm@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_i686_msvc@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_x86_64_gnu@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_x86_64_gnullvm@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: windows_x86_64_msvc@0.52.6 | MIT OR Apache-2.0 | [377](#notice-377), [378](#notice-378) |
-| Rust: wit-bindgen@0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [191](#notice-191) |
-| Rust: wnaf@0.14.1 | Apache-2.0 OR MIT | [4](#notice-4), [379](#notice-379) |
-| Rust: writeable@0.6.4 | Unicode-3.0 | [164](#notice-164) |
-| Rust: yoke@0.8.3 | Unicode-3.0 | [164](#notice-164) |
-| Rust: yoke-derive@0.8.2 | Unicode-3.0 | [164](#notice-164) |
-| Rust: zerocopy@0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | [380](#notice-380), [381](#notice-381), [382](#notice-382) |
-| Rust: zerocopy-derive@0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | [380](#notice-380), [381](#notice-381), [382](#notice-382) |
-| Rust: zerofrom@0.1.8 | Unicode-3.0 | [164](#notice-164) |
-| Rust: zerofrom-derive@0.1.7 | Unicode-3.0 | [164](#notice-164) |
-| Rust: zeroize@1.9.0 | Apache-2.0 OR MIT | [19](#notice-19), [180](#notice-180) |
-| Rust: zerotrie@0.2.5 | Unicode-3.0 | [164](#notice-164) |
-| Rust: zerovec@0.11.8 | Unicode-3.0 | [164](#notice-164) |
-| Rust: zerovec-derive@0.11.5 | Unicode-3.0 | [164](#notice-164) |
-| Rust: zlib-rs@0.6.8 | Zlib | [383](#notice-383) |
+| Rust: web-time@1.1.0 | MIT OR Apache-2.0 | [369](#notice-369), [370](#notice-370) |
+| Rust: webpki-root-certs@1.0.9 | CDLA-Permissive-2.0 | [371](#notice-371) |
+| Rust: webpki-roots@0.26.11 | CDLA-Permissive-2.0 | [371](#notice-371) |
+| Rust: webpki-roots@1.0.9 | CDLA-Permissive-2.0 | [371](#notice-371) |
+| Rust: weezl@0.1.12 | MIT OR Apache-2.0 | [8](#notice-8), [372](#notice-372) |
+| Rust: wezterm-bidi@0.2.3 | MIT AND Unicode-DFS-2016 | [373](#notice-373) |
+| Rust: wezterm-blob-leases@0.1.1 | MIT | [374](#notice-374) |
+| Rust: wezterm-color-types@0.3.0 | MIT | [375](#notice-375) |
+| Rust: wezterm-dynamic@0.2.1 | MIT | [376](#notice-376) |
+| Rust: wezterm-dynamic-derive@0.1.1 | MIT | [129](#notice-129) |
+| Rust: wezterm-input-types@0.1.0 | MIT | [367](#notice-367) |
+| Rust: winapi@0.3.9 | MIT/Apache-2.0 | [17](#notice-17), [377](#notice-377) |
+| Rust: winapi-i686-pc-windows-gnu@0.4.0 | MIT/Apache-2.0 | [98](#notice-98), [378](#notice-378), [379](#notice-379) |
+| Rust: winapi-util@0.1.11 | Unlicense OR MIT | [10](#notice-10), [12](#notice-12), [290](#notice-290) |
+| Rust: winapi-x86_64-pc-windows-gnu@0.4.0 | MIT/Apache-2.0 | [98](#notice-98), [378](#notice-378), [379](#notice-379) |
+| Rust: windows@0.62.2 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-collections@0.3.2 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-core@0.62.2 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-future@0.3.2 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-implement@0.60.2 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-interface@0.59.3 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-link@0.2.1 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-numerics@0.3.1 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-result@0.4.1 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-strings@0.5.1 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-sys@0.52.0 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-sys@0.61.2 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-targets@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows-threading@0.2.1 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_aarch64_gnullvm@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_aarch64_msvc@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_i686_gnu@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_i686_gnullvm@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_i686_msvc@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_x86_64_gnu@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_x86_64_gnullvm@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: windows_x86_64_msvc@0.52.6 | MIT OR Apache-2.0 | [380](#notice-380), [381](#notice-381) |
+| Rust: wit-bindgen@0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [3](#notice-3), [8](#notice-8), [194](#notice-194) |
+| Rust: wnaf@0.14.1 | Apache-2.0 OR MIT | [4](#notice-4), [382](#notice-382) |
+| Rust: writeable@0.6.4 | Unicode-3.0 | [167](#notice-167) |
+| Rust: yoke@0.8.3 | Unicode-3.0 | [167](#notice-167) |
+| Rust: yoke-derive@0.8.2 | Unicode-3.0 | [167](#notice-167) |
+| Rust: zerocopy@0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | [383](#notice-383), [384](#notice-384), [385](#notice-385) |
+| Rust: zerocopy-derive@0.8.57 | BSD-2-Clause OR Apache-2.0 OR MIT | [383](#notice-383), [384](#notice-384), [385](#notice-385) |
+| Rust: zerofrom@0.1.8 | Unicode-3.0 | [167](#notice-167) |
+| Rust: zerofrom-derive@0.1.7 | Unicode-3.0 | [167](#notice-167) |
+| Rust: zeroize@1.9.0 | Apache-2.0 OR MIT | [19](#notice-19), [183](#notice-183) |
+| Rust: zerotrie@0.2.5 | Unicode-3.0 | [167](#notice-167) |
+| Rust: zerovec@0.11.8 | Unicode-3.0 | [167](#notice-167) |
+| Rust: zerovec-derive@0.11.5 | Unicode-3.0 | [167](#notice-167) |
+| Rust: zlib-rs@0.6.8 | Zlib | [386](#notice-386) |
 | Rust: zmij@1.0.23 | MIT | [3](#notice-3) |
-| Rust: zstd@0.13.3 | MIT | [384](#notice-384) |
-| Rust: zstd-safe@7.3.0 | BSD-3-Clause | [385](#notice-385) |
-| Rust: zstd-sys@2.1.0+zstd.1.5.7 | BSD-3-Clause | [291](#notice-291), [385](#notice-385), [386](#notice-386), [387](#notice-387) |
-| Rust: zune-core@0.5.3 | MIT OR Apache-2.0 OR Zlib | [19](#notice-19), [388](#notice-388), [389](#notice-389) |
-| Rust: zune-jpeg@0.5.15 | MIT OR Apache-2.0 OR Zlib | [19](#notice-19), [388](#notice-388), [389](#notice-389) |
-| UI npm: @ai-sdk/gateway@3.0.194 | Apache-2.0 | [390](#notice-390) |
-| UI npm: @ai-sdk/provider@3.0.16 | Apache-2.0 | [390](#notice-390) |
-| UI npm: @ai-sdk/provider-utils@4.0.51 | Apache-2.0 | [19](#notice-19), [390](#notice-390), [391](#notice-391) |
-| UI npm: @antfu/install-pkg@2.1.0 | MIT | [392](#notice-392) |
-| UI npm: tinyexec@1.3.1 | MIT | [393](#notice-393) |
-| UI npm: @braintree/sanitize-url@7.1.2 | MIT | [394](#notice-394) |
-| UI npm: @bufbuild/protobuf@2.16.0 | (Apache-2.0 AND BSD-3-Clause) | [395](#notice-395), [396](#notice-396), [397](#notice-397) |
+| Rust: zstd@0.13.3 | MIT | [387](#notice-387) |
+| Rust: zstd-safe@7.3.0 | BSD-3-Clause | [388](#notice-388) |
+| Rust: zstd-sys@2.1.0+zstd.1.5.7 | BSD-3-Clause | [294](#notice-294), [388](#notice-388), [389](#notice-389), [390](#notice-390) |
+| Rust: zune-core@0.5.3 | MIT OR Apache-2.0 OR Zlib | [19](#notice-19), [391](#notice-391), [392](#notice-392) |
+| Rust: zune-jpeg@0.5.15 | MIT OR Apache-2.0 OR Zlib | [19](#notice-19), [391](#notice-391), [392](#notice-392) |
+| UI npm: @ai-sdk/gateway@3.0.194 | Apache-2.0 | [393](#notice-393) |
+| UI npm: @ai-sdk/provider@3.0.16 | Apache-2.0 | [393](#notice-393) |
+| UI npm: @ai-sdk/provider-utils@4.0.51 | Apache-2.0 | [19](#notice-19), [393](#notice-393), [394](#notice-394) |
+| UI npm: @antfu/install-pkg@2.1.0 | MIT | [395](#notice-395) |
+| UI npm: tinyexec@1.3.1 | MIT | [396](#notice-396) |
+| UI npm: @braintree/sanitize-url@7.1.2 | MIT | [397](#notice-397) |
+| UI npm: @bufbuild/protobuf@2.16.0 | (Apache-2.0 AND BSD-3-Clause) | [398](#notice-398), [399](#notice-399), [400](#notice-400) |
 | UI npm: @chevrotain/types@11.1.2 | Apache-2.0 | [19](#notice-19) |
-| UI npm: @connectrpc/connect@2.2.0 | Apache-2.0 | [398](#notice-398) |
-| UI npm: @connectrpc/connect-web@2.2.0 | Apache-2.0 | [398](#notice-398) |
-| UI npm: @floating-ui/core@1.8.0 | MIT | [399](#notice-399) |
-| UI npm: @floating-ui/dom@1.8.0 | MIT | [399](#notice-399) |
-| UI npm: @floating-ui/react-dom@2.1.9 | MIT | [399](#notice-399) |
-| UI npm: @floating-ui/utils@0.2.12 | MIT | [399](#notice-399) |
-| UI npm: @fontsource-variable/geist@5.3.0 | OFL-1.1 | [400](#notice-400) |
-| UI npm: @fontsource-variable/newsreader@5.3.0 | OFL-1.1 | [401](#notice-401) |
-| UI npm: @iconify/types@2.0.0 | MIT | [402](#notice-402) |
-| UI npm: @iconify/utils@3.1.7 | MIT | [403](#notice-403) |
-| UI npm: @kurkle/color@0.3.4 | MIT | [404](#notice-404) |
-| UI npm: @mermaid-js/parser@1.2.1 | MIT | [405](#notice-405) |
+| UI npm: @connectrpc/connect@2.2.0 | Apache-2.0 | [401](#notice-401) |
+| UI npm: @connectrpc/connect-web@2.2.0 | Apache-2.0 | [401](#notice-401) |
+| UI npm: @floating-ui/core@1.8.0 | MIT | [402](#notice-402) |
+| UI npm: @floating-ui/dom@1.8.0 | MIT | [402](#notice-402) |
+| UI npm: @floating-ui/react-dom@2.1.9 | MIT | [402](#notice-402) |
+| UI npm: @floating-ui/utils@0.2.12 | MIT | [402](#notice-402) |
+| UI npm: @fontsource-variable/geist@5.3.0 | OFL-1.1 | [403](#notice-403) |
+| UI npm: @fontsource-variable/newsreader@5.3.0 | OFL-1.1 | [404](#notice-404) |
+| UI npm: @iconify/types@2.0.0 | MIT | [405](#notice-405) |
+| UI npm: @iconify/utils@3.1.7 | MIT | [406](#notice-406) |
+| UI npm: @kurkle/color@0.3.4 | MIT | [407](#notice-407) |
+| UI npm: @mermaid-js/parser@1.2.1 | MIT | [408](#notice-408) |
 | UI npm: @opentelemetry/api@1.9.1 | Apache-2.0 | [19](#notice-19) |
-| UI npm: @radix-ui/number@1.1.3 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/primitive@1.1.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-accessible-icon@1.1.15 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-accordion@1.2.20 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-alert-dialog@1.1.23 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-arrow@1.1.15 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-aspect-ratio@1.1.15 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-avatar@1.2.6 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-checkbox@1.3.11 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-collapsible@1.1.20 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-collection@1.1.15 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-compose-refs@1.1.5 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-context@1.2.2 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-context-menu@2.3.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-dialog@1.1.23 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-direction@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-dismissable-layer@1.1.19 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-dropdown-menu@2.1.24 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-focus-guards@1.1.6 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-focus-scope@1.1.16 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-form@0.1.16 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-hover-card@1.1.23 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-id@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-label@2.1.15 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-menu@2.1.24 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-menubar@1.1.24 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-navigation-menu@1.2.22 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-one-time-password-field@0.1.16 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-password-toggle-field@0.1.11 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-popover@1.1.23 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-popper@1.3.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-portal@1.1.17 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-presence@1.1.10 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-primitive@2.1.10 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-progress@1.1.16 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-radio-group@1.4.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-roving-focus@1.1.19 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-scroll-area@1.2.18 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-select@2.3.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-separator@1.1.15 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-slider@1.4.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-slot@1.3.3 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-switch@1.3.7 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-tabs@1.1.21 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-toast@1.2.23 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-toggle@1.1.18 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-toggle-group@1.1.19 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-toolbar@1.1.19 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-tooltip@1.2.16 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-callback-ref@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-controllable-state@1.2.6 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-effect-event@0.0.5 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-escape-keydown@1.1.5 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-is-hydrated@0.1.3 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-layout-effect@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-previous@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-rect@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-use-size@1.1.4 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/react-visually-hidden@1.2.11 | MIT | [406](#notice-406) |
-| UI npm: @radix-ui/rect@1.1.3 | MIT | [406](#notice-406) |
-| UI npm: @shikijs/core@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/engine-javascript@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/engine-oniguruma@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/langs@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/primitive@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/themes@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/types@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: @shikijs/vscode-textmate@10.0.2 | MIT | [408](#notice-408) |
-| UI npm: @standard-schema/spec@1.1.0 | MIT | [409](#notice-409) |
-| UI npm: @streamdown/cjk@1.0.3 | Apache-2.0 | [390](#notice-390) |
-| UI npm: @tokenlens/core@1.3.0 | MIT | [410](#notice-410) |
-| UI npm: @tokenlens/fetch@1.3.0 | MIT | [410](#notice-410) |
-| UI npm: @tokenlens/helpers@1.3.1 | MIT | [410](#notice-410) |
-| UI npm: @tokenlens/models@1.3.0 | MIT | [410](#notice-410) |
-| UI npm: @types/d3@7.4.3 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-array@3.2.2 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-axis@3.0.6 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-brush@3.0.6 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-chord@3.0.6 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-color@3.1.3 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-contour@3.0.6 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-delaunay@6.0.4 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-dispatch@3.0.7 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-drag@3.0.7 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-dsv@3.0.7 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-ease@3.0.2 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-fetch@3.0.7 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-force@3.0.10 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-format@3.0.4 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-geo@3.1.1 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-hierarchy@3.1.7 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-interpolate@3.0.4 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-path@3.1.1 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-polygon@3.0.2 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-quadtree@3.0.6 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-random@3.0.4 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-scale@4.0.9 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-scale-chromatic@3.1.0 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-selection@3.0.12 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-shape@3.2.0 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-time@3.0.4 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-time-format@4.0.3 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-timer@3.0.2 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-transition@3.0.9 | MIT | [378](#notice-378) |
-| UI npm: @types/d3-zoom@3.0.9 | MIT | [378](#notice-378) |
-| UI npm: @types/debug@4.1.13 | MIT | [378](#notice-378) |
-| UI npm: @types/estree@1.0.9 | MIT | [378](#notice-378) |
-| UI npm: @types/estree-jsx@1.0.5 | MIT | [378](#notice-378) |
-| UI npm: @types/geojson@7946.0.16 | MIT | [378](#notice-378) |
-| UI npm: @types/hast@3.0.5 | MIT | [378](#notice-378) |
-| UI npm: @types/katex@0.16.8 | MIT | [378](#notice-378) |
-| UI npm: @types/mdast@4.0.4 | MIT | [378](#notice-378) |
-| UI npm: @types/ms@2.1.0 | MIT | [378](#notice-378) |
-| UI npm: @types/react@19.3.0 | MIT | [378](#notice-378) |
-| UI npm: @types/react-dom@19.3.0 | MIT | [378](#notice-378) |
-| UI npm: @types/trusted-types@2.0.7 | MIT | [378](#notice-378) |
-| UI npm: @types/unist@3.0.3 | MIT | [378](#notice-378) |
-| UI npm: @ungap/structured-clone@1.4.0 | ISC | [411](#notice-411) |
-| UI npm: @upsetjs/venn.js@2.0.0 | MIT | [412](#notice-412) |
-| UI npm: @vercel/oidc@3.2.0 | Apache-2.0 | [413](#notice-413) |
-| UI npm: ai@6.0.283 | Apache-2.0 | [390](#notice-390) |
-| UI npm: aria-hidden@1.2.6 | MIT | [414](#notice-414) |
-| UI npm: bail@2.0.2 | MIT | [415](#notice-415) |
-| UI npm: ccount@2.0.1 | MIT | [415](#notice-415) |
-| UI npm: character-entities@2.0.2 | MIT | [415](#notice-415) |
-| UI npm: character-entities-html4@2.1.0 | MIT | [415](#notice-415) |
-| UI npm: character-entities-legacy@3.0.0 | MIT | [415](#notice-415) |
-| UI npm: character-reference-invalid@2.0.1 | MIT | [415](#notice-415) |
-| UI npm: chart.js@4.6.1 | MIT | [416](#notice-416) |
-| UI npm: chartjs-adapter-date-fns@3.0.0 | MIT | [417](#notice-417) |
-| UI npm: class-variance-authority@0.7.1 | Apache-2.0 | [418](#notice-418) |
-| UI npm: clsx@2.1.1 | MIT | [419](#notice-419) |
-| UI npm: cmdk@1.1.1 | MIT | [420](#notice-420) |
-| UI npm: cn@0.3.0 | MIT | [421](#notice-421) |
-| UI npm: comma-separated-tokens@2.0.3 | MIT | [422](#notice-422) |
-| UI npm: commander@8.3.0 | MIT | [423](#notice-423) |
-| UI npm: cose-base@1.0.3 | MIT | [424](#notice-424) |
-| UI npm: csstype@3.2.3 | MIT | [425](#notice-425) |
-| UI npm: cytoscape@3.35.0 | MIT | [426](#notice-426), [427](#notice-427) |
-| UI npm: cytoscape-cose-bilkent@4.1.0 | MIT | [428](#notice-428) |
-| UI npm: cytoscape-fcose@2.2.0 | MIT | [429](#notice-429) |
-| UI npm: cose-base@2.2.0 | MIT | [424](#notice-424) |
-| UI npm: layout-base@2.0.1 | MIT | [430](#notice-430) |
-| UI npm: d3@7.9.2 | ISC | [431](#notice-431) |
-| UI npm: d3-array@3.2.5 | ISC | [431](#notice-431) |
-| UI npm: d3-axis@3.0.1 | ISC | [431](#notice-431) |
-| UI npm: d3-brush@3.0.1 | ISC | [431](#notice-431) |
-| UI npm: d3-chord@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-color@3.1.1 | ISC | [431](#notice-431) |
-| UI npm: d3-contour@4.0.3 | ISC | [432](#notice-432) |
-| UI npm: d3-delaunay@6.0.6 | ISC | [433](#notice-433) |
-| UI npm: d3-dispatch@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-drag@3.0.1 | ISC | [431](#notice-431) |
-| UI npm: d3-dsv@3.0.2 | ISC | [434](#notice-434) |
-| UI npm: commander@7.2.0 | MIT | [423](#notice-423) |
-| UI npm: d3-ease@3.0.2 | BSD-3-Clause | [435](#notice-435) |
-| UI npm: d3-fetch@3.0.2 | ISC | [436](#notice-436) |
-| UI npm: d3-force@3.0.1 | ISC | [431](#notice-431) |
-| UI npm: d3-format@3.1.3 | ISC | [431](#notice-431) |
-| UI npm: d3-geo@3.1.2 | ISC | [437](#notice-437) |
-| UI npm: d3-hierarchy@3.1.3 | ISC | [431](#notice-431) |
-| UI npm: d3-interpolate@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-path@3.1.1 | ISC | [438](#notice-438) |
-| UI npm: d3-polygon@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-quadtree@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-random@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-sankey@0.12.3 | BSD-3-Clause | [439](#notice-439) |
-| UI npm: d3-array@2.12.1 | BSD-3-Clause | [440](#notice-440) |
-| UI npm: d3-path@1.0.9 | BSD-3-Clause | [441](#notice-441) |
-| UI npm: d3-shape@1.3.7 | BSD-3-Clause | [442](#notice-442) |
-| UI npm: internmap@1.0.1 | ISC | [443](#notice-443) |
-| UI npm: d3-scale@4.0.3 | ISC | [431](#notice-431) |
-| UI npm: d3-scale-chromatic@3.1.1 | ISC | [444](#notice-444) |
-| UI npm: d3-selection@3.0.1 | ISC | [431](#notice-431) |
-| UI npm: d3-shape@3.2.1 | ISC | [431](#notice-431) |
-| UI npm: d3-time@3.1.1 | ISC | [431](#notice-431) |
-| UI npm: d3-time-format@4.1.1 | ISC | [431](#notice-431) |
-| UI npm: d3-timer@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-transition@3.0.2 | ISC | [431](#notice-431) |
-| UI npm: d3-zoom@3.0.1 | ISC | [431](#notice-431) |
-| UI npm: dagre-d3-es@7.0.14 | MIT | [445](#notice-445) |
-| UI npm: date-fns@4.4.0 | MIT | [446](#notice-446) |
-| UI npm: dayjs@1.11.23 | MIT | [447](#notice-447) |
-| UI npm: debug@4.4.3 | MIT | [448](#notice-448) |
-| UI npm: decode-named-character-reference@1.3.0 | MIT | [449](#notice-449) |
-| UI npm: delaunator@5.1.0 | ISC | [450](#notice-450) |
-| UI npm: dequal@2.0.3 | MIT | [451](#notice-451) |
-| UI npm: detect-node-es@1.1.0 | MIT | [452](#notice-452) |
-| UI npm: devlop@1.1.0 | MIT | [453](#notice-453) |
-| UI npm: dompurify@3.4.18 | (MPL-2.0 OR Apache-2.0) | [19](#notice-19), [454](#notice-454), [455](#notice-455) |
-| UI npm: entities@6.0.1 | BSD-2-Clause | [456](#notice-456) |
-| UI npm: es-toolkit@1.53.2 | MIT | [457](#notice-457), [458](#notice-458) |
-| UI npm: escape-string-regexp@5.0.0 | MIT | [459](#notice-459) |
-| UI npm: estree-util-is-identifier-name@3.0.0 | MIT | [460](#notice-460) |
-| UI npm: eventsource-parser@3.1.1 | MIT | [461](#notice-461) |
-| UI npm: extend@3.0.2 | MIT | [462](#notice-462) |
-| UI npm: fastdom@1.0.12 | MIT | [463](#notice-463) |
-| UI npm: get-east-asian-width@1.6.0 | MIT | [459](#notice-459) |
-| UI npm: get-nonce@1.0.1 | MIT | [464](#notice-464) |
-| UI npm: hachure-fill@0.5.2 | MIT | [465](#notice-465) |
-| UI npm: hast-util-from-dom@5.0.1 | ISC | [466](#notice-466) |
-| UI npm: hast-util-from-html@2.0.3 | MIT | [467](#notice-467) |
-| UI npm: hast-util-from-html-isomorphic@2.0.0 | MIT | [468](#notice-468) |
-| UI npm: hast-util-from-parse5@8.0.3 | MIT | [449](#notice-449) |
-| UI npm: hast-util-is-element@3.0.0 | MIT | [422](#notice-422) |
-| UI npm: hast-util-parse-selector@4.0.0 | MIT | [422](#notice-422) |
-| UI npm: hast-util-raw@9.1.0 | MIT | [449](#notice-449) |
-| UI npm: hast-util-sanitize@5.0.2 | MIT | [449](#notice-449) |
-| UI npm: hast-util-to-html@9.0.5 | MIT | [449](#notice-449) |
-| UI npm: hast-util-to-jsx-runtime@2.3.6 | MIT | [449](#notice-449) |
-| UI npm: hast-util-to-parse5@8.0.1 | MIT | [449](#notice-449) |
-| UI npm: hast-util-to-text@4.0.2 | MIT | [469](#notice-469) |
-| UI npm: hast-util-whitespace@3.0.0 | MIT | [422](#notice-422) |
-| UI npm: hastscript@9.0.1 | MIT | [449](#notice-449) |
-| UI npm: html-url-attributes@3.0.1 | MIT | [470](#notice-470) |
-| UI npm: html-void-elements@3.0.0 | MIT | [422](#notice-422) |
-| UI npm: iconv-lite@0.6.3 | MIT | [471](#notice-471) |
-| UI npm: import-meta-resolve@4.2.0 | MIT | [472](#notice-472) |
-| UI npm: inline-style-parser@0.2.7 | MIT | [473](#notice-473) |
-| UI npm: internmap@2.0.3 | ISC | [443](#notice-443) |
-| UI npm: is-alphabetical@2.0.1 | MIT | [422](#notice-422) |
-| UI npm: is-alphanumerical@2.0.1 | MIT | [422](#notice-422) |
-| UI npm: is-decimal@2.0.1 | MIT | [422](#notice-422) |
-| UI npm: is-hexadecimal@2.0.1 | MIT | [422](#notice-422) |
-| UI npm: is-plain-obj@4.1.0 | MIT | [459](#notice-459) |
-| UI npm: json-schema@0.4.0 | (AFL-2.1 OR BSD-3-Clause) | [474](#notice-474) |
-| UI npm: katex@0.16.47 | MIT | [475](#notice-475) |
-| UI npm: khroma@2.1.0 | See included legal text | [476](#notice-476) |
-| UI npm: layout-base@1.0.2 | MIT | [430](#notice-430) |
-| UI npm: lodash-es@4.18.1 | MIT | [477](#notice-477) |
-| UI npm: longest-streak@3.1.0 | MIT | [478](#notice-478) |
-| UI npm: lucide-react@1.46.0 | ISC | [479](#notice-479), [480](#notice-480), [481](#notice-481) |
-| UI npm: markdown-table@3.0.4 | MIT | [449](#notice-449) |
-| UI npm: marked@16.4.2 | MIT | [482](#notice-482) |
-| UI npm: mdast-util-find-and-replace@3.0.2 | MIT | [449](#notice-449) |
-| UI npm: mdast-util-from-markdown@2.0.3 | MIT | [449](#notice-449) |
-| UI npm: mdast-util-gfm@3.1.0 | MIT | [449](#notice-449) |
-| UI npm: mdast-util-gfm-autolink-literal@2.0.1 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-gfm-footnote@2.1.0 | MIT | [449](#notice-449) |
-| UI npm: mdast-util-gfm-strikethrough@2.0.0 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-gfm-table@2.0.0 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-gfm-task-list-item@2.0.0 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-math@3.0.0 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-mdx-expression@2.0.1 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-mdx-jsx@3.2.0 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-mdxjs-esm@2.0.1 | MIT | [460](#notice-460) |
-| UI npm: mdast-util-phrasing@4.1.0 | MIT | [483](#notice-483) |
-| UI npm: mdast-util-to-hast@13.2.1 | MIT | [422](#notice-422) |
-| UI npm: mdast-util-to-markdown@2.1.2 | MIT | [449](#notice-449) |
-| UI npm: mdast-util-to-markdown-cjk-friendly@1.0.0 | MIT | [484](#notice-484) |
-| UI npm: mdast-util-to-markdown-cjk-friendly-gfm-strikethrough@1.0.0 | MIT | [484](#notice-484) |
-| UI npm: mdast-util-to-string@4.0.0 | MIT | [415](#notice-415) |
-| UI npm: mermaid@11.17.2 | MIT | [485](#notice-485) |
-| UI npm: micromark@4.0.2 | MIT | [449](#notice-449) |
-| UI npm: micromark-core-commonmark@2.0.3 | MIT | [449](#notice-449) |
-| UI npm: micromark-extension-cjk-friendly@2.0.1 | MIT | [486](#notice-486) |
-| UI npm: micromark-extension-cjk-friendly-gfm-strikethrough@2.0.1 | MIT | [487](#notice-487) |
-| UI npm: micromark-extension-cjk-friendly-util@3.0.1 | MIT | [488](#notice-488) |
-| UI npm: micromark-extension-gfm@3.0.0 | MIT | [460](#notice-460) |
-| UI npm: micromark-extension-gfm-autolink-literal@2.1.0 | MIT | [460](#notice-460) |
-| UI npm: micromark-extension-gfm-footnote@2.1.0 | MIT | [489](#notice-489) |
-| UI npm: micromark-extension-gfm-strikethrough@2.1.0 | MIT | [460](#notice-460) |
-| UI npm: micromark-extension-gfm-table@2.1.2 | MIT | [449](#notice-449) |
-| UI npm: micromark-extension-gfm-tagfilter@2.0.0 | MIT | [460](#notice-460) |
-| UI npm: micromark-extension-gfm-task-list-item@2.1.0 | MIT | [460](#notice-460) |
-| UI npm: micromark-extension-math@3.1.0 | MIT | [460](#notice-460) |
-| UI npm: micromark-factory-destination@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-factory-label@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-factory-space@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-factory-title@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-factory-whitespace@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-character@2.1.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-chunked@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-classify-character@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-combine-extensions@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-decode-numeric-character-reference@2.0.2 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-decode-string@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-encode@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-html-tag-name@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-normalize-identifier@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-resolve-all@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-sanitize-uri@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-subtokenize@2.1.0 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-symbol@2.0.1 | MIT | [449](#notice-449) |
-| UI npm: micromark-util-types@2.0.2 | MIT | [449](#notice-449) |
-| UI npm: ms@2.1.3 | MIT | [490](#notice-490) |
-| UI npm: nanoid@5.1.16 | MIT | [491](#notice-491) |
-| UI npm: oniguruma-parser@0.12.2 | MIT | [492](#notice-492) |
-| UI npm: oniguruma-to-es@4.3.6 | MIT | [493](#notice-493) |
-| UI npm: package-manager-detector@1.9.0 | MIT | [494](#notice-494) |
-| UI npm: parse-entities@4.0.2 | MIT | [495](#notice-495) |
-| UI npm: @types/unist@2.0.11 | MIT | [378](#notice-378) |
-| UI npm: parse5@7.3.0 | MIT | [496](#notice-496) |
-| UI npm: path-data-parser@0.1.0 | MIT | [497](#notice-497) |
-| UI npm: points-on-curve@0.2.0 | MIT | [497](#notice-497) |
-| UI npm: points-on-path@0.2.1 | MIT | [498](#notice-498) |
-| UI npm: property-information@7.2.0 | MIT | [495](#notice-495) |
-| UI npm: radix-ui@1.6.7 | MIT | [406](#notice-406) |
-| UI npm: react@19.3.0 | MIT | [499](#notice-499) |
-| UI npm: react-dom@19.3.0 | MIT | [499](#notice-499) |
-| UI npm: react-remove-scroll@2.7.2 | MIT | [414](#notice-414) |
-| UI npm: react-remove-scroll-bar@2.3.8 | MIT | [500](#notice-500), [501](#notice-501) |
-| UI npm: react-style-singleton@2.2.3 | MIT | [414](#notice-414) |
-| UI npm: regex@6.1.0 | MIT | [502](#notice-502) |
-| UI npm: regex-recursion@6.0.2 | MIT | [502](#notice-502) |
-| UI npm: regex-utilities@2.3.0 | MIT | [503](#notice-503) |
-| UI npm: rehype-harden@1.1.8 | MIT | [504](#notice-504) |
-| UI npm: rehype-katex@7.0.1 | MIT | [505](#notice-505) |
-| UI npm: rehype-raw@7.0.0 | MIT | [422](#notice-422) |
-| UI npm: rehype-sanitize@6.0.0 | MIT | [422](#notice-422) |
-| UI npm: remark-cjk-friendly@2.3.1 | MIT | [484](#notice-484) |
-| UI npm: remark-cjk-friendly-gfm-strikethrough@2.3.1 | MIT | [484](#notice-484) |
-| UI npm: remark-gfm@4.0.1 | MIT | [449](#notice-449) |
-| UI npm: remark-math@6.0.0 | MIT | [505](#notice-505) |
-| UI npm: remark-parse@11.0.0 | MIT | [506](#notice-506) |
-| UI npm: remark-rehype@11.1.2 | MIT | [449](#notice-449) |
-| UI npm: remark-stringify@11.0.0 | MIT | [506](#notice-506) |
-| UI npm: remend@1.3.1 | Apache-2.0 | [390](#notice-390) |
-| UI npm: robust-predicates@3.0.3 | Unlicense | [507](#notice-507) |
-| UI npm: roughjs@4.6.6 | MIT | [508](#notice-508) |
-| UI npm: rw@1.3.3 | BSD-3-Clause | [509](#notice-509) |
-| UI npm: safer-buffer@2.1.2 | MIT | [510](#notice-510) |
-| UI npm: scheduler@0.28.0 | MIT | [499](#notice-499) |
-| UI npm: shiki@4.4.3 | MIT | [407](#notice-407) |
-| UI npm: space-separated-tokens@2.0.2 | MIT | [422](#notice-422) |
-| UI npm: streamdown@2.6.0 | Apache-2.0 | [390](#notice-390) |
-| UI npm: marked@17.0.6 | MIT | [482](#notice-482) |
-| UI npm: strictdom@1.0.1 | MIT | [511](#notice-511) |
-| UI npm: stringify-entities@4.0.4 | MIT | [478](#notice-478) |
-| UI npm: style-to-js@1.1.21 | MIT | [512](#notice-512) |
-| UI npm: style-to-object@1.0.14 | MIT | [513](#notice-513) |
-| UI npm: stylis@4.4.0 | MIT | [514](#notice-514) |
-| UI npm: tailwind-merge@3.7.0 | MIT | [515](#notice-515) |
-| UI npm: tokenlens@1.3.1 | MIT | [410](#notice-410) |
-| UI npm: trim-lines@3.0.1 | MIT | [478](#notice-478) |
-| UI npm: trough@2.2.0 | MIT | [516](#notice-516) |
-| UI npm: ts-dedent@2.3.0 | MIT | [517](#notice-517) |
-| UI npm: tslib@2.8.1 | 0BSD | [518](#notice-518) |
-| UI npm: tw-animate-css@1.4.0 | MIT | [519](#notice-519) |
-| UI npm: undici@6.28.1 | MIT | [520](#notice-520), [521](#notice-521) |
-| UI npm: unified@11.0.5 | MIT | [522](#notice-522) |
-| UI npm: unist-util-find-after@5.0.0 | MIT | [415](#notice-415) |
-| UI npm: unist-util-is@6.0.1 | MIT | [523](#notice-523) |
-| UI npm: unist-util-position@5.0.0 | MIT | [415](#notice-415) |
-| UI npm: unist-util-remove-position@5.0.0 | MIT | [422](#notice-422) |
-| UI npm: unist-util-stringify-position@4.0.0 | MIT | [422](#notice-422) |
-| UI npm: unist-util-visit@5.1.0 | MIT | [415](#notice-415) |
-| UI npm: unist-util-visit-parents@6.0.2 | MIT | [422](#notice-422) |
-| UI npm: use-callback-ref@1.3.3 | MIT | [414](#notice-414) |
-| UI npm: use-sidecar@1.1.3 | MIT | [414](#notice-414) |
-| UI npm: use-stick-to-bottom@1.1.6 | MIT | [524](#notice-524) |
-| UI npm: uuid@14.0.3 | MIT | [525](#notice-525) |
-| UI npm: vfile@6.0.3 | MIT | [522](#notice-522) |
-| UI npm: vfile-location@5.0.3 | MIT | [422](#notice-422) |
-| UI npm: vfile-message@4.0.3 | MIT | [449](#notice-449) |
-| UI npm: web-namespaces@2.0.1 | MIT | [422](#notice-422) |
-| UI npm: zod@4.6.5 | MIT | [526](#notice-526) |
-| UI npm: zwitch@2.0.4 | MIT | [422](#notice-422) |
-| Vendored/adapted: rquickjs-sys 0.14.0 Rust/build wrapper | MIT | [272](#notice-272) |
-| Vendored/adapted: QuickJS-ng 0.16.2, locally patched | MIT | [527](#notice-527) |
-| Vendored/adapted: Node.js v26.12.1 library and test fixtures | See upstream combined license | [528](#notice-528) |
-| Vendored/adapted: Node.js WPT URL fixtures | BSD-3-Clause | [529](#notice-529) |
-| Vendored/adapted: AI Elements 6a9d5b1822ffb10bba4bd97175f01edd7d8651cd | Apache-2.0 | [530](#notice-530) |
-| Vendored/adapted: Geist font 5.3.0 | OFL-1.1 | [400](#notice-400) |
-| Vendored/adapted: Newsreader font 5.3.0 | OFL-1.1 | [401](#notice-401) |
-| Vendored/adapted: KaTeX 0.16.47 fonts | OFL-1.1 | [531](#notice-531) |
+| UI npm: @radix-ui/number@1.1.3 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/primitive@1.1.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-accessible-icon@1.1.15 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-accordion@1.2.20 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-alert-dialog@1.1.23 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-arrow@1.1.15 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-aspect-ratio@1.1.15 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-avatar@1.2.6 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-checkbox@1.3.11 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-collapsible@1.1.20 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-collection@1.1.15 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-compose-refs@1.1.5 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-context@1.2.2 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-context-menu@2.3.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-dialog@1.1.23 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-direction@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-dismissable-layer@1.1.19 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-dropdown-menu@2.1.24 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-focus-guards@1.1.6 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-focus-scope@1.1.16 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-form@0.1.16 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-hover-card@1.1.23 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-id@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-label@2.1.15 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-menu@2.1.24 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-menubar@1.1.24 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-navigation-menu@1.2.22 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-one-time-password-field@0.1.16 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-password-toggle-field@0.1.11 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-popover@1.1.23 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-popper@1.3.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-portal@1.1.17 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-presence@1.1.10 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-primitive@2.1.10 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-progress@1.1.16 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-radio-group@1.4.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-roving-focus@1.1.19 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-scroll-area@1.2.18 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-select@2.3.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-separator@1.1.15 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-slider@1.4.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-slot@1.3.3 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-switch@1.3.7 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-tabs@1.1.21 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-toast@1.2.23 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-toggle@1.1.18 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-toggle-group@1.1.19 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-toolbar@1.1.19 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-tooltip@1.2.16 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-callback-ref@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-controllable-state@1.2.6 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-effect-event@0.0.5 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-escape-keydown@1.1.5 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-is-hydrated@0.1.3 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-layout-effect@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-previous@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-rect@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-use-size@1.1.4 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/react-visually-hidden@1.2.11 | MIT | [409](#notice-409) |
+| UI npm: @radix-ui/rect@1.1.3 | MIT | [409](#notice-409) |
+| UI npm: @shikijs/core@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/engine-javascript@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/engine-oniguruma@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/langs@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/primitive@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/themes@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/types@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: @shikijs/vscode-textmate@10.0.2 | MIT | [411](#notice-411) |
+| UI npm: @standard-schema/spec@1.1.0 | MIT | [412](#notice-412) |
+| UI npm: @streamdown/cjk@1.0.3 | Apache-2.0 | [393](#notice-393) |
+| UI npm: @tokenlens/core@1.3.0 | MIT | [413](#notice-413) |
+| UI npm: @tokenlens/fetch@1.3.0 | MIT | [413](#notice-413) |
+| UI npm: @tokenlens/helpers@1.3.1 | MIT | [413](#notice-413) |
+| UI npm: @tokenlens/models@1.3.0 | MIT | [413](#notice-413) |
+| UI npm: @types/d3@7.4.3 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-array@3.2.2 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-axis@3.0.6 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-brush@3.0.6 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-chord@3.0.6 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-color@3.1.3 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-contour@3.0.6 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-delaunay@6.0.4 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-dispatch@3.0.7 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-drag@3.0.7 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-dsv@3.0.7 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-ease@3.0.2 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-fetch@3.0.7 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-force@3.0.10 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-format@3.0.4 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-geo@3.1.1 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-hierarchy@3.1.7 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-interpolate@3.0.4 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-path@3.1.1 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-polygon@3.0.2 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-quadtree@3.0.6 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-random@3.0.4 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-scale@4.0.9 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-scale-chromatic@3.1.0 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-selection@3.0.12 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-shape@3.2.0 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-time@3.0.4 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-time-format@4.0.3 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-timer@3.0.2 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-transition@3.0.9 | MIT | [381](#notice-381) |
+| UI npm: @types/d3-zoom@3.0.9 | MIT | [381](#notice-381) |
+| UI npm: @types/debug@4.1.13 | MIT | [381](#notice-381) |
+| UI npm: @types/estree@1.0.9 | MIT | [381](#notice-381) |
+| UI npm: @types/estree-jsx@1.0.5 | MIT | [381](#notice-381) |
+| UI npm: @types/geojson@7946.0.16 | MIT | [381](#notice-381) |
+| UI npm: @types/hast@3.0.5 | MIT | [381](#notice-381) |
+| UI npm: @types/katex@0.16.8 | MIT | [381](#notice-381) |
+| UI npm: @types/mdast@4.0.4 | MIT | [381](#notice-381) |
+| UI npm: @types/ms@2.1.0 | MIT | [381](#notice-381) |
+| UI npm: @types/react@19.3.0 | MIT | [381](#notice-381) |
+| UI npm: @types/react-dom@19.3.0 | MIT | [381](#notice-381) |
+| UI npm: @types/trusted-types@2.0.7 | MIT | [381](#notice-381) |
+| UI npm: @types/unist@3.0.3 | MIT | [381](#notice-381) |
+| UI npm: @ungap/structured-clone@1.4.0 | ISC | [414](#notice-414) |
+| UI npm: @upsetjs/venn.js@2.0.0 | MIT | [415](#notice-415) |
+| UI npm: @vercel/oidc@3.2.0 | Apache-2.0 | [416](#notice-416) |
+| UI npm: ai@6.0.283 | Apache-2.0 | [393](#notice-393) |
+| UI npm: aria-hidden@1.2.6 | MIT | [417](#notice-417) |
+| UI npm: bail@2.0.2 | MIT | [418](#notice-418) |
+| UI npm: ccount@2.0.1 | MIT | [418](#notice-418) |
+| UI npm: character-entities@2.0.2 | MIT | [418](#notice-418) |
+| UI npm: character-entities-html4@2.1.0 | MIT | [418](#notice-418) |
+| UI npm: character-entities-legacy@3.0.0 | MIT | [418](#notice-418) |
+| UI npm: character-reference-invalid@2.0.1 | MIT | [418](#notice-418) |
+| UI npm: chart.js@4.6.1 | MIT | [419](#notice-419) |
+| UI npm: chartjs-adapter-date-fns@3.0.0 | MIT | [420](#notice-420) |
+| UI npm: class-variance-authority@0.7.1 | Apache-2.0 | [421](#notice-421) |
+| UI npm: clsx@2.1.1 | MIT | [422](#notice-422) |
+| UI npm: cmdk@1.1.1 | MIT | [423](#notice-423) |
+| UI npm: cn@0.3.0 | MIT | [424](#notice-424) |
+| UI npm: comma-separated-tokens@2.0.3 | MIT | [425](#notice-425) |
+| UI npm: commander@8.3.0 | MIT | [426](#notice-426) |
+| UI npm: cose-base@1.0.3 | MIT | [427](#notice-427) |
+| UI npm: csstype@3.2.3 | MIT | [428](#notice-428) |
+| UI npm: cytoscape@3.35.0 | MIT | [429](#notice-429), [430](#notice-430) |
+| UI npm: cytoscape-cose-bilkent@4.1.0 | MIT | [431](#notice-431) |
+| UI npm: cytoscape-fcose@2.2.0 | MIT | [432](#notice-432) |
+| UI npm: cose-base@2.2.0 | MIT | [427](#notice-427) |
+| UI npm: layout-base@2.0.1 | MIT | [433](#notice-433) |
+| UI npm: d3@7.9.2 | ISC | [434](#notice-434) |
+| UI npm: d3-array@3.2.5 | ISC | [434](#notice-434) |
+| UI npm: d3-axis@3.0.1 | ISC | [434](#notice-434) |
+| UI npm: d3-brush@3.0.1 | ISC | [434](#notice-434) |
+| UI npm: d3-chord@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-color@3.1.1 | ISC | [434](#notice-434) |
+| UI npm: d3-contour@4.0.3 | ISC | [435](#notice-435) |
+| UI npm: d3-delaunay@6.0.6 | ISC | [436](#notice-436) |
+| UI npm: d3-dispatch@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-drag@3.0.1 | ISC | [434](#notice-434) |
+| UI npm: d3-dsv@3.0.2 | ISC | [437](#notice-437) |
+| UI npm: commander@7.2.0 | MIT | [426](#notice-426) |
+| UI npm: d3-ease@3.0.2 | BSD-3-Clause | [438](#notice-438) |
+| UI npm: d3-fetch@3.0.2 | ISC | [439](#notice-439) |
+| UI npm: d3-force@3.0.1 | ISC | [434](#notice-434) |
+| UI npm: d3-format@3.1.3 | ISC | [434](#notice-434) |
+| UI npm: d3-geo@3.1.2 | ISC | [440](#notice-440) |
+| UI npm: d3-hierarchy@3.1.3 | ISC | [434](#notice-434) |
+| UI npm: d3-interpolate@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-path@3.1.1 | ISC | [441](#notice-441) |
+| UI npm: d3-polygon@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-quadtree@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-random@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-sankey@0.12.3 | BSD-3-Clause | [442](#notice-442) |
+| UI npm: d3-array@2.12.1 | BSD-3-Clause | [443](#notice-443) |
+| UI npm: d3-path@1.0.9 | BSD-3-Clause | [444](#notice-444) |
+| UI npm: d3-shape@1.3.7 | BSD-3-Clause | [445](#notice-445) |
+| UI npm: internmap@1.0.1 | ISC | [446](#notice-446) |
+| UI npm: d3-scale@4.0.3 | ISC | [434](#notice-434) |
+| UI npm: d3-scale-chromatic@3.1.1 | ISC | [447](#notice-447) |
+| UI npm: d3-selection@3.0.1 | ISC | [434](#notice-434) |
+| UI npm: d3-shape@3.2.1 | ISC | [434](#notice-434) |
+| UI npm: d3-time@3.1.1 | ISC | [434](#notice-434) |
+| UI npm: d3-time-format@4.1.1 | ISC | [434](#notice-434) |
+| UI npm: d3-timer@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-transition@3.0.2 | ISC | [434](#notice-434) |
+| UI npm: d3-zoom@3.0.1 | ISC | [434](#notice-434) |
+| UI npm: dagre-d3-es@7.0.14 | MIT | [448](#notice-448) |
+| UI npm: date-fns@4.4.0 | MIT | [449](#notice-449) |
+| UI npm: dayjs@1.11.23 | MIT | [450](#notice-450) |
+| UI npm: debug@4.4.3 | MIT | [451](#notice-451) |
+| UI npm: decode-named-character-reference@1.3.0 | MIT | [452](#notice-452) |
+| UI npm: delaunator@5.1.0 | ISC | [453](#notice-453) |
+| UI npm: dequal@2.0.3 | MIT | [454](#notice-454) |
+| UI npm: detect-node-es@1.1.0 | MIT | [455](#notice-455) |
+| UI npm: devlop@1.1.0 | MIT | [456](#notice-456) |
+| UI npm: dompurify@3.4.18 | (MPL-2.0 OR Apache-2.0) | [19](#notice-19), [457](#notice-457), [458](#notice-458) |
+| UI npm: entities@6.0.1 | BSD-2-Clause | [459](#notice-459) |
+| UI npm: es-toolkit@1.53.2 | MIT | [460](#notice-460), [461](#notice-461) |
+| UI npm: escape-string-regexp@5.0.0 | MIT | [462](#notice-462) |
+| UI npm: estree-util-is-identifier-name@3.0.0 | MIT | [463](#notice-463) |
+| UI npm: eventsource-parser@3.1.1 | MIT | [464](#notice-464) |
+| UI npm: extend@3.0.2 | MIT | [465](#notice-465) |
+| UI npm: fastdom@1.0.12 | MIT | [466](#notice-466) |
+| UI npm: get-east-asian-width@1.6.0 | MIT | [462](#notice-462) |
+| UI npm: get-nonce@1.0.1 | MIT | [467](#notice-467) |
+| UI npm: hachure-fill@0.5.2 | MIT | [468](#notice-468) |
+| UI npm: hast-util-from-dom@5.0.1 | ISC | [469](#notice-469) |
+| UI npm: hast-util-from-html@2.0.3 | MIT | [470](#notice-470) |
+| UI npm: hast-util-from-html-isomorphic@2.0.0 | MIT | [471](#notice-471) |
+| UI npm: hast-util-from-parse5@8.0.3 | MIT | [452](#notice-452) |
+| UI npm: hast-util-is-element@3.0.0 | MIT | [425](#notice-425) |
+| UI npm: hast-util-parse-selector@4.0.0 | MIT | [425](#notice-425) |
+| UI npm: hast-util-raw@9.1.0 | MIT | [452](#notice-452) |
+| UI npm: hast-util-sanitize@5.0.2 | MIT | [452](#notice-452) |
+| UI npm: hast-util-to-html@9.0.5 | MIT | [452](#notice-452) |
+| UI npm: hast-util-to-jsx-runtime@2.3.6 | MIT | [452](#notice-452) |
+| UI npm: hast-util-to-parse5@8.0.1 | MIT | [452](#notice-452) |
+| UI npm: hast-util-to-text@4.0.2 | MIT | [472](#notice-472) |
+| UI npm: hast-util-whitespace@3.0.0 | MIT | [425](#notice-425) |
+| UI npm: hastscript@9.0.1 | MIT | [452](#notice-452) |
+| UI npm: html-url-attributes@3.0.1 | MIT | [473](#notice-473) |
+| UI npm: html-void-elements@3.0.0 | MIT | [425](#notice-425) |
+| UI npm: iconv-lite@0.6.3 | MIT | [474](#notice-474) |
+| UI npm: import-meta-resolve@4.2.0 | MIT | [475](#notice-475) |
+| UI npm: inline-style-parser@0.2.7 | MIT | [476](#notice-476) |
+| UI npm: internmap@2.0.3 | ISC | [446](#notice-446) |
+| UI npm: is-alphabetical@2.0.1 | MIT | [425](#notice-425) |
+| UI npm: is-alphanumerical@2.0.1 | MIT | [425](#notice-425) |
+| UI npm: is-decimal@2.0.1 | MIT | [425](#notice-425) |
+| UI npm: is-hexadecimal@2.0.1 | MIT | [425](#notice-425) |
+| UI npm: is-plain-obj@4.1.0 | MIT | [462](#notice-462) |
+| UI npm: json-schema@0.4.0 | (AFL-2.1 OR BSD-3-Clause) | [477](#notice-477) |
+| UI npm: katex@0.16.47 | MIT | [478](#notice-478) |
+| UI npm: khroma@2.1.0 | See included legal text | [479](#notice-479) |
+| UI npm: layout-base@1.0.2 | MIT | [433](#notice-433) |
+| UI npm: lodash-es@4.18.1 | MIT | [480](#notice-480) |
+| UI npm: longest-streak@3.1.0 | MIT | [481](#notice-481) |
+| UI npm: lucide-react@1.46.0 | ISC | [482](#notice-482), [483](#notice-483), [484](#notice-484) |
+| UI npm: markdown-table@3.0.4 | MIT | [452](#notice-452) |
+| UI npm: marked@16.4.2 | MIT | [485](#notice-485) |
+| UI npm: mdast-util-find-and-replace@3.0.2 | MIT | [452](#notice-452) |
+| UI npm: mdast-util-from-markdown@2.0.3 | MIT | [452](#notice-452) |
+| UI npm: mdast-util-gfm@3.1.0 | MIT | [452](#notice-452) |
+| UI npm: mdast-util-gfm-autolink-literal@2.0.1 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-gfm-footnote@2.1.0 | MIT | [452](#notice-452) |
+| UI npm: mdast-util-gfm-strikethrough@2.0.0 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-gfm-table@2.0.0 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-gfm-task-list-item@2.0.0 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-math@3.0.0 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-mdx-expression@2.0.1 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-mdx-jsx@3.2.0 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-mdxjs-esm@2.0.1 | MIT | [463](#notice-463) |
+| UI npm: mdast-util-phrasing@4.1.0 | MIT | [486](#notice-486) |
+| UI npm: mdast-util-to-hast@13.2.1 | MIT | [425](#notice-425) |
+| UI npm: mdast-util-to-markdown@2.1.2 | MIT | [452](#notice-452) |
+| UI npm: mdast-util-to-markdown-cjk-friendly@1.0.0 | MIT | [487](#notice-487) |
+| UI npm: mdast-util-to-markdown-cjk-friendly-gfm-strikethrough@1.0.0 | MIT | [487](#notice-487) |
+| UI npm: mdast-util-to-string@4.0.0 | MIT | [418](#notice-418) |
+| UI npm: mermaid@11.17.2 | MIT | [488](#notice-488) |
+| UI npm: micromark@4.0.2 | MIT | [452](#notice-452) |
+| UI npm: micromark-core-commonmark@2.0.3 | MIT | [452](#notice-452) |
+| UI npm: micromark-extension-cjk-friendly@2.0.1 | MIT | [489](#notice-489) |
+| UI npm: micromark-extension-cjk-friendly-gfm-strikethrough@2.0.1 | MIT | [490](#notice-490) |
+| UI npm: micromark-extension-cjk-friendly-util@3.0.1 | MIT | [491](#notice-491) |
+| UI npm: micromark-extension-gfm@3.0.0 | MIT | [463](#notice-463) |
+| UI npm: micromark-extension-gfm-autolink-literal@2.1.0 | MIT | [463](#notice-463) |
+| UI npm: micromark-extension-gfm-footnote@2.1.0 | MIT | [492](#notice-492) |
+| UI npm: micromark-extension-gfm-strikethrough@2.1.0 | MIT | [463](#notice-463) |
+| UI npm: micromark-extension-gfm-table@2.1.2 | MIT | [452](#notice-452) |
+| UI npm: micromark-extension-gfm-tagfilter@2.0.0 | MIT | [463](#notice-463) |
+| UI npm: micromark-extension-gfm-task-list-item@2.1.0 | MIT | [463](#notice-463) |
+| UI npm: micromark-extension-math@3.1.0 | MIT | [463](#notice-463) |
+| UI npm: micromark-factory-destination@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-factory-label@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-factory-space@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-factory-title@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-factory-whitespace@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-character@2.1.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-chunked@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-classify-character@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-combine-extensions@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-decode-numeric-character-reference@2.0.2 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-decode-string@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-encode@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-html-tag-name@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-normalize-identifier@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-resolve-all@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-sanitize-uri@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-subtokenize@2.1.0 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-symbol@2.0.1 | MIT | [452](#notice-452) |
+| UI npm: micromark-util-types@2.0.2 | MIT | [452](#notice-452) |
+| UI npm: ms@2.1.3 | MIT | [493](#notice-493) |
+| UI npm: nanoid@5.1.16 | MIT | [494](#notice-494) |
+| UI npm: oniguruma-parser@0.12.2 | MIT | [495](#notice-495) |
+| UI npm: oniguruma-to-es@4.3.6 | MIT | [496](#notice-496) |
+| UI npm: package-manager-detector@1.9.0 | MIT | [497](#notice-497) |
+| UI npm: parse-entities@4.0.2 | MIT | [498](#notice-498) |
+| UI npm: @types/unist@2.0.11 | MIT | [381](#notice-381) |
+| UI npm: parse5@7.3.0 | MIT | [499](#notice-499) |
+| UI npm: path-data-parser@0.1.0 | MIT | [500](#notice-500) |
+| UI npm: points-on-curve@0.2.0 | MIT | [500](#notice-500) |
+| UI npm: points-on-path@0.2.1 | MIT | [501](#notice-501) |
+| UI npm: property-information@7.2.0 | MIT | [498](#notice-498) |
+| UI npm: radix-ui@1.6.7 | MIT | [409](#notice-409) |
+| UI npm: react@19.3.0 | MIT | [502](#notice-502) |
+| UI npm: react-dom@19.3.0 | MIT | [502](#notice-502) |
+| UI npm: react-remove-scroll@2.7.2 | MIT | [417](#notice-417) |
+| UI npm: react-remove-scroll-bar@2.3.8 | MIT | [503](#notice-503), [504](#notice-504) |
+| UI npm: react-style-singleton@2.2.3 | MIT | [417](#notice-417) |
+| UI npm: regex@6.1.0 | MIT | [505](#notice-505) |
+| UI npm: regex-recursion@6.0.2 | MIT | [505](#notice-505) |
+| UI npm: regex-utilities@2.3.0 | MIT | [506](#notice-506) |
+| UI npm: rehype-harden@1.1.8 | MIT | [507](#notice-507) |
+| UI npm: rehype-katex@7.0.1 | MIT | [508](#notice-508) |
+| UI npm: rehype-raw@7.0.0 | MIT | [425](#notice-425) |
+| UI npm: rehype-sanitize@6.0.0 | MIT | [425](#notice-425) |
+| UI npm: remark-cjk-friendly@2.3.1 | MIT | [487](#notice-487) |
+| UI npm: remark-cjk-friendly-gfm-strikethrough@2.3.1 | MIT | [487](#notice-487) |
+| UI npm: remark-gfm@4.0.1 | MIT | [452](#notice-452) |
+| UI npm: remark-math@6.0.0 | MIT | [508](#notice-508) |
+| UI npm: remark-parse@11.0.0 | MIT | [509](#notice-509) |
+| UI npm: remark-rehype@11.1.2 | MIT | [452](#notice-452) |
+| UI npm: remark-stringify@11.0.0 | MIT | [509](#notice-509) |
+| UI npm: remend@1.3.1 | Apache-2.0 | [393](#notice-393) |
+| UI npm: robust-predicates@3.0.3 | Unlicense | [510](#notice-510) |
+| UI npm: roughjs@4.6.6 | MIT | [511](#notice-511) |
+| UI npm: rw@1.3.3 | BSD-3-Clause | [512](#notice-512) |
+| UI npm: safer-buffer@2.1.2 | MIT | [513](#notice-513) |
+| UI npm: scheduler@0.28.0 | MIT | [502](#notice-502) |
+| UI npm: shiki@4.4.3 | MIT | [410](#notice-410) |
+| UI npm: space-separated-tokens@2.0.2 | MIT | [425](#notice-425) |
+| UI npm: streamdown@2.6.0 | Apache-2.0 | [393](#notice-393) |
+| UI npm: marked@17.0.6 | MIT | [485](#notice-485) |
+| UI npm: strictdom@1.0.1 | MIT | [514](#notice-514) |
+| UI npm: stringify-entities@4.0.4 | MIT | [481](#notice-481) |
+| UI npm: style-to-js@1.1.21 | MIT | [515](#notice-515) |
+| UI npm: style-to-object@1.0.14 | MIT | [516](#notice-516) |
+| UI npm: stylis@4.4.0 | MIT | [517](#notice-517) |
+| UI npm: tailwind-merge@3.7.0 | MIT | [518](#notice-518) |
+| UI npm: tokenlens@1.3.1 | MIT | [413](#notice-413) |
+| UI npm: trim-lines@3.0.1 | MIT | [481](#notice-481) |
+| UI npm: trough@2.2.0 | MIT | [519](#notice-519) |
+| UI npm: ts-dedent@2.3.0 | MIT | [520](#notice-520) |
+| UI npm: tslib@2.8.1 | 0BSD | [521](#notice-521) |
+| UI npm: tw-animate-css@1.4.0 | MIT | [522](#notice-522) |
+| UI npm: undici@6.28.1 | MIT | [523](#notice-523), [524](#notice-524) |
+| UI npm: unified@11.0.5 | MIT | [525](#notice-525) |
+| UI npm: unist-util-find-after@5.0.0 | MIT | [418](#notice-418) |
+| UI npm: unist-util-is@6.0.1 | MIT | [526](#notice-526) |
+| UI npm: unist-util-position@5.0.0 | MIT | [418](#notice-418) |
+| UI npm: unist-util-remove-position@5.0.0 | MIT | [425](#notice-425) |
+| UI npm: unist-util-stringify-position@4.0.0 | MIT | [425](#notice-425) |
+| UI npm: unist-util-visit@5.1.0 | MIT | [418](#notice-418) |
+| UI npm: unist-util-visit-parents@6.0.2 | MIT | [425](#notice-425) |
+| UI npm: use-callback-ref@1.3.3 | MIT | [417](#notice-417) |
+| UI npm: use-sidecar@1.1.3 | MIT | [417](#notice-417) |
+| UI npm: use-stick-to-bottom@1.1.6 | MIT | [527](#notice-527) |
+| UI npm: uuid@14.0.3 | MIT | [528](#notice-528) |
+| UI npm: vfile@6.0.3 | MIT | [525](#notice-525) |
+| UI npm: vfile-location@5.0.3 | MIT | [425](#notice-425) |
+| UI npm: vfile-message@4.0.3 | MIT | [452](#notice-452) |
+| UI npm: web-namespaces@2.0.1 | MIT | [425](#notice-425) |
+| UI npm: zod@4.6.5 | MIT | [529](#notice-529) |
+| UI npm: zwitch@2.0.4 | MIT | [425](#notice-425) |
+| Vendored/adapted: rquickjs-sys 0.14.0 Rust/build wrapper | MIT | [275](#notice-275) |
+| Vendored/adapted: QuickJS-ng 0.16.2, locally patched | MIT | [530](#notice-530) |
+| Vendored/adapted: Node.js v26.12.1 library and test fixtures | See upstream combined license | [531](#notice-531) |
+| Vendored/adapted: Node.js WPT URL fixtures | BSD-3-Clause | [532](#notice-532) |
+| Vendored/adapted: AI Elements 6a9d5b1822ffb10bba4bd97175f01edd7d8651cd | Apache-2.0 | [533](#notice-533) |
+| Vendored/adapted: Geist font 5.3.0 | OFL-1.1 | [403](#notice-403) |
+| Vendored/adapted: Newsreader font 5.3.0 | OFL-1.1 | [404](#notice-404) |
+| Vendored/adapted: KaTeX 0.16.47 fonts | OFL-1.1 | [534](#notice-534) |
 | Vendored/adapted: Substrate protobuf projections f69f41d36fccd9ac5535b320696381ac83b9089e, Copyright 2026 Google LLC | Apache-2.0 | [19](#notice-19) |
-| vendored:shadcn/ui@4.21.0 | See included legal text | [532](#notice-532) |
-| vendored:Node-WPT-legacy-W3C | See included legal text | [533](#notice-533), [534](#notice-534), [535](#notice-535) |
+| vendored:shadcn/ui@4.21.0 | See included legal text | [535](#notice-535) |
+| vendored:Node-WPT-legacy-W3C | See included legal text | [536](#notice-536), [537](#notice-537), [538](#notice-538) |
 
 ## Full license and notice texts
 
@@ -1798,6 +1806,7 @@ Sources:
 - Rust crate pin-project-internal@1.1.13: LICENSE-MIT
 - Rust crate pin-project-lite@0.2.17: LICENSE-MIT
 - Rust crate portable-atomic@1.15.0: LICENSE-MIT
+- Rust crate portable-atomic-util@0.2.8: LICENSE-MIT
 - Rust crate proc-macro2@1.0.107: LICENSE-MIT
 - Rust crate quote@1.0.47: LICENSE-MIT
 - Rust crate ref-cast@1.0.27: LICENSE-MIT
@@ -2620,6 +2629,9 @@ DEALINGS IN THE SOFTWARE.
 Sources:
 - Rust crate aho-corasick@1.1.5: COPYING
 - Rust crate byteorder@1.5.0: COPYING
+- Rust crate jiff@1.1.0: COPYING
+- Rust crate jiff-core@1.1.0: COPYING
+- Rust crate jiff-static@1.1.0: COPYING
 - Rust crate memchr@2.8.3: COPYING
 - Rust crate same-file@1.0.6: COPYING
 - Rust crate walkdir@2.5.0: COPYING
@@ -2637,6 +2649,9 @@ Sources:
 - Rust crate aho-corasick@1.1.5: LICENSE-MIT
 - Rust crate byteorder@1.5.0: LICENSE-MIT
 - Rust crate byteorder-lite@0.1.0: LICENSE-MIT
+- Rust crate jiff@1.1.0: LICENSE-MIT
+- Rust crate jiff-core@1.1.0: LICENSE-MIT
+- Rust crate jiff-static@1.1.0: LICENSE-MIT
 - Rust crate memchr@2.8.3: LICENSE-MIT
 - Rust crate ucd-trie@0.1.7: LICENSE-MIT
 - Rust crate walkdir@2.5.0: LICENSE-MIT
@@ -2671,6 +2686,9 @@ Sources:
 - Rust crate aho-corasick@1.1.5: UNLICENSE
 - Rust crate byteorder@1.5.0: UNLICENSE
 - Rust crate byteorder-lite@0.1.0: UNLICENSE
+- Rust crate jiff@1.1.0: UNLICENSE
+- Rust crate jiff-core@1.1.0: UNLICENSE
+- Rust crate jiff-static@1.1.0: UNLICENSE
 - Rust crate memchr@2.8.3: UNLICENSE
 - Rust crate same-file@1.0.6: UNLICENSE
 - Rust crate walkdir@2.5.0: UNLICENSE
@@ -5284,6 +5302,255 @@ limitations under the License.
 ### Notice 56
 
 Sources:
+- Rust crate chrono-tz@0.10.4: LICENSE
+
+`````text
+Chrono-TZ is dual-licensed under the MIT License and Apache 2.0 Licence.
+The licenses do not apply to files in the tzdb folder which are in the
+public domain. parse-zoneinfo was forked from zoneinfo-parse, which
+was originally created by Benjamin Sago under the MIT license.
+
+Copyright (c) 2016-2024 Benjamin Sago & the chronotope maintainers
+
+The MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Apache License
+                        Version 2.0, January 2004
+                     http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1. Definitions.
+
+   "License" shall mean the terms and conditions for use, reproduction,
+   and distribution as defined by Sections 1 through 9 of this document.
+
+   "Licensor" shall mean the copyright owner or entity authorized by
+   the copyright owner that is granting the License.
+
+   "Legal Entity" shall mean the union of the acting entity and all
+   other entities that control, are controlled by, or are under common
+   control with that entity. For the purposes of this definition,
+   "control" means (i) the power, direct or indirect, to cause the
+   direction or management of such entity, whether by contract or
+   otherwise, or (ii) ownership of fifty percent (50%) or more of the
+   outstanding shares, or (iii) beneficial ownership of such entity.
+
+   "You" (or "Your") shall mean an individual or Legal Entity
+   exercising permissions granted by this License.
+
+   "Source" form shall mean the preferred form for making modifications,
+   including but not limited to software source code, documentation
+   source, and configuration files.
+
+   "Object" form shall mean any form resulting from mechanical
+   transformation or translation of a Source form, including but
+   not limited to compiled object code, generated documentation,
+   and conversions to other media types.
+
+   "Work" shall mean the work of authorship, whether in Source or
+   Object form, made available under the License, as indicated by a
+   copyright notice that is included in or attached to the work
+   (an example is provided in the Appendix below).
+
+   "Derivative Works" shall mean any work, whether in Source or Object
+   form, that is based on (or derived from) the Work and for which the
+   editorial revisions, annotations, elaborations, or other modifications
+   represent, as a whole, an original work of authorship. For the purposes
+   of this License, Derivative Works shall not include works that remain
+   separable from, or merely link (or bind by name) to the interfaces of,
+   the Work and Derivative Works thereof.
+
+   "Contribution" shall mean any work of authorship, including
+   the original version of the Work and any modifications or additions
+   to that Work or Derivative Works thereof, that is intentionally
+   submitted to Licensor for inclusion in the Work by the copyright owner
+   or by an individual or Legal Entity authorized to submit on behalf of
+   the copyright owner. For the purposes of this definition, "submitted"
+   means any form of electronic, verbal, or written communication sent
+   to the Licensor or its representatives, including but not limited to
+   communication on electronic mailing lists, source code control systems,
+   and issue tracking systems that are managed by, or on behalf of, the
+   Licensor for the purpose of discussing and improving the Work, but
+   excluding communication that is conspicuously marked or otherwise
+   designated in writing by the copyright owner as "Not a Contribution."
+
+   "Contributor" shall mean Licensor and any individual or Legal Entity
+   on behalf of whom a Contribution has been received by Licensor and
+   subsequently incorporated within the Work.
+
+2. Grant of Copyright License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   copyright license to reproduce, prepare Derivative Works of,
+   publicly display, publicly perform, sublicense, and distribute the
+   Work and such Derivative Works in Source or Object form.
+
+3. Grant of Patent License. Subject to the terms and conditions of
+   this License, each Contributor hereby grants to You a perpetual,
+   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+   (except as stated in this section) patent license to make, have made,
+   use, offer to sell, sell, import, and otherwise transfer the Work,
+   where such license applies only to those patent claims licensable
+   by such Contributor that are necessarily infringed by their
+   Contribution(s) alone or by combination of their Contribution(s)
+   with the Work to which such Contribution(s) was submitted. If You
+   institute patent litigation against any entity (including a
+   cross-claim or counterclaim in a lawsuit) alleging that the Work
+   or a Contribution incorporated within the Work constitutes direct
+   or contributory patent infringement, then any patent licenses
+   granted to You under this License for that Work shall terminate
+   as of the date such litigation is filed.
+
+4. Redistribution. You may reproduce and distribute copies of the
+   Work or Derivative Works thereof in any medium, with or without
+   modifications, and in Source or Object form, provided that You
+   meet the following conditions:
+
+   (a) You must give any other recipients of the Work or
+       Derivative Works a copy of this License; and
+
+   (b) You must cause any modified files to carry prominent notices
+       stating that You changed the files; and
+
+   (c) You must retain, in the Source form of any Derivative Works
+       that You distribute, all copyright, patent, trademark, and
+       attribution notices from the Source form of the Work,
+       excluding those notices that do not pertain to any part of
+       the Derivative Works; and
+
+   (d) If the Work includes a "NOTICE" text file as part of its
+       distribution, then any Derivative Works that You distribute must
+       include a readable copy of the attribution notices contained
+       within such NOTICE file, excluding those notices that do not
+       pertain to any part of the Derivative Works, in at least one
+       of the following places: within a NOTICE text file distributed
+       as part of the Derivative Works; within the Source form or
+       documentation, if provided along with the Derivative Works; or,
+       within a display generated by the Derivative Works, if and
+       wherever such third-party notices normally appear. The contents
+       of the NOTICE file are for informational purposes only and
+       do not modify the License. You may add Your own attribution
+       notices within Derivative Works that You distribute, alongside
+       or as an addendum to the NOTICE text from the Work, provided
+       that such additional attribution notices cannot be construed
+       as modifying the License.
+
+   You may add Your own copyright statement to Your modifications and
+   may provide additional or different license terms and conditions
+   for use, reproduction, or distribution of Your modifications, or
+   for any such Derivative Works as a whole, provided Your use,
+   reproduction, and distribution of the Work otherwise complies with
+   the conditions stated in this License.
+
+5. Submission of Contributions. Unless You explicitly state otherwise,
+   any Contribution intentionally submitted for inclusion in the Work
+   by You to the Licensor shall be under the terms and conditions of
+   this License, without any additional terms or conditions.
+   Notwithstanding the above, nothing herein shall supersede or modify
+   the terms of any separate license agreement you may have executed
+   with Licensor regarding such Contributions.
+
+6. Trademarks. This License does not grant permission to use the trade
+   names, trademarks, service marks, or product names of the Licensor,
+   except as required for reasonable and customary use in describing the
+   origin of the Work and reproducing the content of the NOTICE file.
+
+7. Disclaimer of Warranty. Unless required by applicable law or
+   agreed to in writing, Licensor provides the Work (and each
+   Contributor provides its Contributions) on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+   implied, including, without limitation, any warranties or conditions
+   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+   PARTICULAR PURPOSE. You are solely responsible for determining the
+   appropriateness of using or redistributing the Work and assume any
+   risks associated with Your exercise of permissions under this License.
+
+8. Limitation of Liability. In no event and under no legal theory,
+   whether in tort (including negligence), contract, or otherwise,
+   unless required by applicable law (such as deliberate and grossly
+   negligent acts) or agreed to in writing, shall any Contributor be
+   liable to You for damages, including any direct, indirect, special,
+   incidental, or consequential damages of any character arising as a
+   result of this License or out of the use or inability to use the
+   Work (including but not limited to damages for loss of goodwill,
+   work stoppage, computer failure or malfunction, or any and all
+   other commercial damages or losses), even if such Contributor
+   has been advised of the possibility of such damages.
+
+9. Accepting Warranty or Additional Liability. While redistributing
+   the Work or Derivative Works thereof, You may choose to offer,
+   and charge a fee for, acceptance of support, warranty, indemnity,
+   or other liability obligations and/or rights consistent with this
+   License. However, in accepting such obligations, You may act only
+   on Your own behalf and on Your sole responsibility, not on behalf
+   of any other Contributor, and only if You agree to indemnify,
+   defend, and hold each Contributor harmless for any liability
+   incurred by, or claims asserted against, such Contributor by reason
+   of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+   To apply the Apache License to your work, attach the following
+   boilerplate notice, with the fields enclosed by brackets "[]"
+   replaced with your own identifying information. (Don't include
+   the brackets!)  The text should be enclosed in the appropriate
+   comment syntax for the file format. We also recommend that a
+   file or class name and description of purpose be included on the
+   same "printed page" as the copyright notice for easier
+   identification within third-party archives.
+
+Copyright 2016 Djzin
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+`````
+
+### Notice 57
+
+Sources:
+- Rust crate chrono-tz@0.10.4: tz/LICENSE
+
+`````text
+Unless specified below, all files in the tz code and data (including
+this LICENSE file) are in the public domain.
+
+If the files date.c, newstrftime.3, and strftime.c are present, they
+contain material derived from BSD and use the BSD 3-clause license.
+`````
+
+### Notice 58
+
+Sources:
 - Rust crate cipher@0.5.2: LICENSE-MIT
 
 `````text
@@ -5314,7 +5581,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 57
+### Notice 59
 
 Sources:
 - Rust crate clap@4.6.7: LICENSE-APACHE
@@ -5526,7 +5793,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 58
+### Notice 60
 
 Sources:
 - Rust crate cmov@0.5.4: LICENSE-MIT
@@ -5560,7 +5827,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 59
+### Notice 61
 
 Sources:
 - Rust crate cobs@0.3.0: LICENSE-MIT
@@ -5587,7 +5854,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 60
+### Notice 62
 
 Sources:
 - Rust crate color_quant@1.1.0: LICENSE
@@ -5616,7 +5883,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 61
+### Notice 63
 
 Sources:
 - Rust crate combine@4.6.8: LICENSE
@@ -5645,7 +5912,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 62
+### Notice 64
 
 Sources:
 - Rust crate compact_str@0.9.1: LICENSE
@@ -5675,7 +5942,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 63
+### Notice 65
 
 Sources:
 - Rust crate connectrpc@0.9.1: LICENSE
@@ -5874,7 +6141,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 64
+### Notice 66
 
 Sources:
 - Rust crate const-oid@0.10.2: LICENSE-MIT
@@ -5909,7 +6176,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 65
+### Notice 67
 
 Sources:
 - Rust crate convert_case@0.10.0: LICENSE
@@ -5938,7 +6205,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 66
+### Notice 68
 
 Sources:
 - Rust crate core-foundation@0.10.1: LICENSE-MIT
@@ -5973,7 +6240,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 67
+### Notice 69
 
 Sources:
 - Rust crate core_detect@1.0.0: LICENSE-MIT
@@ -6006,7 +6273,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 68
+### Notice 70
 
 Sources:
 - Rust crate cow-utils@0.1.3: LICENSE
@@ -6035,7 +6302,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 69
+### Notice 71
 
 Sources:
 - Rust crate cpubits@0.1.1: LICENSE-MIT
@@ -6069,7 +6336,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 70
+### Notice 72
 
 Sources:
 - Rust crate cpufeatures@0.2.17: LICENSE-MIT
@@ -6103,7 +6370,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 71
+### Notice 73
 
 Sources:
 - Rust crate crc32fast@1.5.2: LICENSE-MIT
@@ -6132,7 +6399,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 72
+### Notice 74
 
 Sources:
 - Rust crate critical-section@1.2.0: LICENSE-MIT
@@ -6165,7 +6432,35 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 73
+### Notice 75
+
+Sources:
+- Rust crate croner@5.0.1: LICENSE.md
+
+`````text
+The MIT License (MIT)
+
+Copyright (c) 2023 Hexagon <github.com/Hexagon>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+`````
+
+### Notice 76
 
 Sources:
 - Rust crate crossbeam-utils@0.8.23: LICENSE-MIT
@@ -6200,7 +6495,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 74
+### Notice 77
 
 Sources:
 - Rust crate crossterm@0.29.0: LICENSE
@@ -6230,7 +6525,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 75
+### Notice 78
 
 Sources:
 - Rust crate crypto-common@0.1.7: LICENSE-MIT
@@ -6263,7 +6558,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 76
+### Notice 79
 
 Sources:
 - Rust crate crypto-common@0.2.2: LICENSE-MIT
@@ -6297,7 +6592,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 77
+### Notice 80
 
 Sources:
 - Rust crate crypto-primes@0.7.2: LICENSE-MIT
@@ -6312,7 +6607,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 78
+### Notice 81
 
 Sources:
 - Rust crate csscolorparser@0.6.2: LICENSE-APACHE
@@ -6521,7 +6816,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 79
+### Notice 82
 
 Sources:
 - Rust crate csscolorparser@0.6.2: LICENSE-MIT
@@ -6550,7 +6845,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 80
+### Notice 83
 
 Sources:
 - Rust crate ctutils@0.4.2: LICENSE-MIT
@@ -6583,7 +6878,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 81
+### Notice 84
 
 Sources:
 - Rust crate curve25519-dalek@5.0.0: LICENSE
@@ -6620,7 +6915,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 82
+### Notice 85
 
 Sources:
 - Rust crate darling@0.24.1: LICENSE
@@ -6651,7 +6946,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 83
+### Notice 86
 
 Sources:
 - Rust crate dashmap@6.2.1: LICENSE
@@ -6680,7 +6975,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 84
+### Notice 87
 
 Sources:
 - Rust crate data-encoding@2.11.1: LICENSE
@@ -6710,7 +7005,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 85
+### Notice 88
 
 Sources:
 - https://raw.githubusercontent.com/kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT
@@ -6743,7 +7038,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 86
+### Notice 89
 
 Sources:
 - Rust crate deltae@0.3.2: docs/doc/COPYRIGHT.txt
@@ -6801,7 +7096,7 @@ included, and carry their own copyright notices and license terms:
 This copyright file is intended to be distributed with rustdoc output.
 `````
 
-### Notice 87
+### Notice 90
 
 Sources:
 - Rust crate deltae@0.3.2: LICENSE
@@ -6829,7 +7124,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 88
+### Notice 91
 
 Sources:
 - Rust crate deranged@0.5.8: LICENSE-Apache
@@ -7038,7 +7333,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 89
+### Notice 92
 
 Sources:
 - Rust crate deranged@0.5.8: LICENSE-MIT
@@ -7065,7 +7360,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 90
+### Notice 93
 
 Sources:
 - Rust crate derive_more@2.1.1: LICENSE
@@ -7095,7 +7390,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 91
+### Notice 94
 
 Sources:
 - Rust crate des@0.9.0: LICENSE-APACHE
@@ -7304,7 +7599,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 92
+### Notice 95
 
 Sources:
 - Rust crate des@0.9.0: LICENSE-MIT
@@ -7338,7 +7633,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 93
+### Notice 96
 
 Sources:
 - Rust crate digest@0.10.7: LICENSE-MIT
@@ -7372,7 +7667,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 94
+### Notice 97
 
 Sources:
 - Rust crate digest@0.11.3: LICENSE-MIT
@@ -7406,7 +7701,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 95
+### Notice 98
 
 Sources:
 - Rust crate document-features@0.2.12: LICENSE-APACHE
@@ -7488,7 +7783,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 96
+### Notice 99
 
 Sources:
 - Rust crate document-features@0.2.12: LICENSE-MIT
@@ -7515,7 +7810,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 97
+### Notice 100
 
 Sources:
 - Rust crate dragonbox_ecma@0.1.12: LICENSE-Apache2-LLVM
@@ -7716,7 +8011,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 `````
 
-### Notice 98
+### Notice 101
 
 Sources:
 - Rust crate dragonbox_ecma@0.1.12: LICENSE-Boost
@@ -7748,7 +8043,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 99
+### Notice 102
 
 Sources:
 - Rust crate ecdsa@0.17.0: LICENSE-APACHE
@@ -7959,7 +8254,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 100
+### Notice 103
 
 Sources:
 - Rust crate ecdsa@0.17.0: LICENSE-MIT
@@ -7995,7 +8290,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 101
+### Notice 104
 
 Sources:
 - Rust crate ed25519-dalek@3.0.0: LICENSE
@@ -8031,7 +8326,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 102
+### Notice 105
 
 Sources:
 - Rust crate either@1.18.0: LICENSE-MIT
@@ -8066,7 +8361,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 103
+### Notice 106
 
 Sources:
 - Rust crate elliptic-curve@0.14.1: LICENSE-MIT
@@ -8102,7 +8397,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 104
+### Notice 107
 
 Sources:
 - Rust crate email_address@0.2.9: LICENSE
@@ -8131,7 +8426,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 105
+### Notice 108
 
 Sources:
 - Rust crate embedded-io@0.4.0: LICENSE-MIT
@@ -8164,7 +8459,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 106
+### Notice 109
 
 Sources:
 - Rust crate embedded-io@0.6.1: LICENSE-MIT
@@ -8197,7 +8492,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 107
+### Notice 110
 
 Sources:
 - Rust crate encoding_rs@0.8.42: COPYRIGHT
@@ -8222,7 +8517,7 @@ Test code within encoding_rs is dedicated to the Public Domain when so
 designated (see the individual files for PD/CC0-dedicated sections).
 `````
 
-### Notice 108
+### Notice 111
 
 Sources:
 - Rust crate encoding_rs@0.8.42: LICENSE-MIT
@@ -8257,7 +8552,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 109
+### Notice 112
 
 Sources:
 - Rust crate encoding_rs@0.8.42: LICENSE-WHATWG
@@ -8291,7 +8586,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 110
+### Notice 113
 
 Sources:
 - Rust crate enum_dispatch@0.3.13: LICENSE
@@ -8320,7 +8615,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 111
+### Notice 114
 
 Sources:
 - Rust crate equivalent@1.0.2: LICENSE-MIT
@@ -8353,7 +8648,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 112
+### Notice 115
 
 Sources:
 - Rust crate errno@0.3.14: LICENSE-MIT
@@ -8386,7 +8681,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 113
+### Notice 116
 
 Sources:
 - https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/LICENSE
@@ -8415,7 +8710,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 114
+### Notice 117
 
 Sources:
 - https://raw.githubusercontent.com/napi-rs/escape-simd/35a19547f1241c5a9c4c13836c224db2328cef6d/crates/escape-simd/NOTICE
@@ -8485,7 +8780,7 @@ These files supply the missing notices; they do not change that already
 published archive or relicense the upstream portions.
 `````
 
-### Notice 115
+### Notice 118
 
 Sources:
 - Rust crate euclid@0.22.14: COPYRIGHT
@@ -8498,7 +8793,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 `````
 
-### Notice 116
+### Notice 119
 
 Sources:
 - Rust crate fallible-iterator@0.3.0: LICENSE-MIT
@@ -8525,7 +8820,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 117
+### Notice 120
 
 Sources:
 - Rust crate fallible-streaming-iterator@0.1.9: LICENSE-MIT
@@ -8552,7 +8847,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 118
+### Notice 121
 
 Sources:
 - Rust crate fancy-regex@0.11.0: LICENSE
@@ -8582,7 +8877,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 119
+### Notice 122
 
 Sources:
 - Rust crate fdeflate@0.3.7: LICENSE-APACHE
@@ -8595,6 +8890,7 @@ Sources:
 - Rust crate pin-project-internal@1.1.13: LICENSE-APACHE
 - Rust crate pin-project-lite@0.2.17: LICENSE-APACHE
 - Rust crate portable-atomic@1.15.0: LICENSE-APACHE
+- Rust crate portable-atomic-util@0.2.8: LICENSE-APACHE
 - Rust crate simdutf8@0.1.5: LICENSE-Apache
 - Rust crate sync_wrapper@1.0.2: LICENSE
 - Rust crate time@0.3.55: LICENSE-Apache
@@ -8779,7 +9075,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 `````
 
-### Notice 120
+### Notice 123
 
 Sources:
 - Rust crate fdeflate@0.3.7: LICENSE-MIT
@@ -8814,7 +9110,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 121
+### Notice 124
 
 Sources:
 - Rust crate ff@0.14.0: LICENSE-MIT
@@ -8843,7 +9139,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 122
+### Notice 125
 
 Sources:
 - Rust crate fiat-crypto@0.3.0: COPYRIGHT
@@ -8858,7 +9154,7 @@ the BSD 1-Clause License <LICENSE-BSD-1> or
 <https://spdx.org/licenses/BSD-1-Clause.html>, at your option.
 `````
 
-### Notice 123
+### Notice 126
 
 Sources:
 - Rust crate fiat-crypto@0.3.0: LICENSE-APACHE
@@ -8882,7 +9178,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 124
+### Notice 127
 
 Sources:
 - Rust crate fiat-crypto@0.3.0: LICENSE-BSD-1
@@ -8913,7 +9209,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 125
+### Notice 128
 
 Sources:
 - Rust crate fiat-crypto@0.3.0: LICENSE-MIT
@@ -8942,7 +9238,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 126
+### Notice 129
 
 Sources:
 - Rust crate filedescriptor@0.8.3: LICENSE.md
@@ -8973,7 +9269,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 127
+### Notice 130
 
 Sources:
 - Rust crate finl_unicode@1.4.0: LICENSE-UNICODE
@@ -9022,7 +9318,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 `````
 
-### Notice 128
+### Notice 131
 
 Sources:
 - Rust crate fixedbitset@0.4.2: LICENSE-MIT
@@ -9055,7 +9351,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 129
+### Notice 132
 
 Sources:
 - Rust crate flate2@1.1.10: LICENSE-MIT
@@ -9088,7 +9384,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 130
+### Notice 133
 
 Sources:
 - Rust crate fluent-uri@0.3.2: LICENSE
@@ -9117,7 +9413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 131
+### Notice 134
 
 Sources:
 - Rust crate fnv@1.0.7: LICENSE-MIT
@@ -9150,7 +9446,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 132
+### Notice 135
 
 Sources:
 - Rust crate foldhash@0.1.5: LICENSE
@@ -9178,7 +9474,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 `````
 
-### Notice 133
+### Notice 136
 
 Sources:
 - Rust crate form_urlencoded@1.2.2: LICENSE-MIT
@@ -9211,7 +9507,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 134
+### Notice 137
 
 Sources:
 - Rust crate futures@0.3.34: LICENSE-APACHE
@@ -9429,7 +9725,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 135
+### Notice 138
 
 Sources:
 - Rust crate futures@0.3.34: LICENSE-MIT
@@ -9471,7 +9767,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 136
+### Notice 139
 
 Sources:
 - Rust crate generic-array@0.14.7: LICENSE
@@ -9501,7 +9797,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 137
+### Notice 140
 
 Sources:
 - Rust crate getrandom@0.2.17: LICENSE-APACHE
@@ -9713,7 +10009,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 138
+### Notice 141
 
 Sources:
 - Rust crate getrandom@0.2.17: LICENSE-MIT
@@ -9747,7 +10043,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 139
+### Notice 142
 
 Sources:
 - Rust crate getrandom@0.3.4: LICENSE-MIT
@@ -9781,7 +10077,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 140
+### Notice 143
 
 Sources:
 - Rust crate getrandom@0.4.3: LICENSE-MIT
@@ -9815,7 +10111,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 141
+### Notice 144
 
 Sources:
 - Rust crate gif@0.14.2: LICENSE-MIT
@@ -9844,7 +10140,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 142
+### Notice 145
 
 Sources:
 - https://raw.githubusercontent.com/rustwasm/gloo/c8feeb18bf5dde6b7aed80c749e1aef89b34fb52/LICENSE-MIT
@@ -9877,7 +10173,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 143
+### Notice 146
 
 Sources:
 - Rust crate group@0.14.0: COPYRIGHT
@@ -9899,7 +10195,7 @@ license, shall be dual licensed as above, without any additional terms or
 conditions.
 `````
 
-### Notice 144
+### Notice 147
 
 Sources:
 - Rust crate h2@0.4.19: LICENSE
@@ -9932,7 +10228,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 145
+### Notice 148
 
 Sources:
 - Rust crate hashbrown@0.14.5: LICENSE-MIT
@@ -9968,7 +10264,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 146
+### Notice 149
 
 Sources:
 - Rust crate hashlink@0.12.2: LICENSE-MIT
@@ -10002,7 +10298,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 147
+### Notice 150
 
 Sources:
 - Rust crate hex@0.4.3: LICENSE-MIT
@@ -10030,7 +10326,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 148
+### Notice 151
 
 Sources:
 - Rust crate hex-literal@1.1.0: LICENSE-MIT
@@ -10064,7 +10360,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 149
+### Notice 152
 
 Sources:
 - Rust crate hkdf@0.13.0: LICENSE-MIT
@@ -10098,7 +10394,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 150
+### Notice 153
 
 Sources:
 - Rust crate hmac-sha1-compact@1.1.8: LICENSE
@@ -10121,7 +10417,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 `````
 
-### Notice 151
+### Notice 154
 
 Sources:
 - Rust crate http@1.5.0: LICENSE-APACHE
@@ -10330,7 +10626,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 152
+### Notice 155
 
 Sources:
 - Rust crate http@1.5.0: LICENSE-MIT
@@ -10363,7 +10659,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 153
+### Notice 156
 
 Sources:
 - Rust crate http-body@1.1.0: LICENSE
@@ -10397,7 +10693,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 154
+### Notice 157
 
 Sources:
 - Rust crate httparse@1.10.1: LICENSE-MIT
@@ -10424,7 +10720,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 155
+### Notice 158
 
 Sources:
 - Rust crate httpdate@1.0.3: LICENSE-APACHE
@@ -10633,7 +10929,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 156
+### Notice 159
 
 Sources:
 - Rust crate httpdate@1.0.3: LICENSE-MIT
@@ -10660,7 +10956,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 157
+### Notice 160
 
 Sources:
 - Rust crate hyper@1.11.0: LICENSE
@@ -10688,7 +10984,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 158
+### Notice 161
 
 Sources:
 - Rust crate hyper-rustls@0.27.9: LICENSE-ISC
@@ -10714,7 +11010,7 @@ ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 159
+### Notice 162
 
 Sources:
 - Rust crate hyper-rustls@0.27.9: LICENSE-MIT
@@ -10750,7 +11046,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 160
+### Notice 163
 
 Sources:
 - Rust crate hyper-timeout@0.5.2: LICENSE-MIT
@@ -10779,7 +11075,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 161
+### Notice 164
 
 Sources:
 - Rust crate hyper-util@0.1.20: LICENSE
@@ -10806,7 +11102,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 162
+### Notice 165
 
 Sources:
 - Rust crate iana-time-zone@0.1.65: LICENSE-APACHE
@@ -11016,7 +11312,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 163
+### Notice 166
 
 Sources:
 - Rust crate iana-time-zone@0.1.65: LICENSE-MIT
@@ -11050,7 +11346,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 164
+### Notice 167
 
 Sources:
 - Rust crate icu_collections@2.3.0: LICENSE
@@ -11125,7 +11421,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 `````
 
-### Notice 165
+### Notice 168
 
 Sources:
 - Rust crate ident_case@1.0.1: LICENSE
@@ -11154,7 +11450,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 166
+### Notice 169
 
 Sources:
 - Rust crate idna@1.1.0: LICENSE-MIT
@@ -11189,7 +11485,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 167
+### Notice 170
 
 Sources:
 - Rust crate idna_adapter@1.2.2: LICENSE-MIT
@@ -11222,7 +11518,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 168
+### Notice 171
 
 Sources:
 - https://raw.githubusercontent.com/Michael-F-Bryan/include_dir/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE
@@ -11251,7 +11547,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 169
+### Notice 172
 
 Sources:
 - Rust crate indexmap@2.14.1: LICENSE-MIT
@@ -11284,7 +11580,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 170
+### Notice 173
 
 Sources:
 - Rust crate inout@0.2.2: LICENSE-MIT
@@ -11318,7 +11614,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 171
+### Notice 174
 
 Sources:
 - Rust crate instability@0.3.13: LICENSE.md
@@ -11348,7 +11644,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 172
+### Notice 175
 
 Sources:
 - Rust crate ipnet@2.12.1: LICENSE-APACHE
@@ -11557,7 +11853,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 173
+### Notice 176
 
 Sources:
 - Rust crate ipnet@2.12.1: LICENSE-MIT
@@ -11572,7 +11868,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 174
+### Notice 177
 
 Sources:
 - Rust crate is-terminal@0.4.17: LICENSE-MIT-atty
@@ -11603,7 +11899,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 175
+### Notice 178
 
 Sources:
 - https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT
@@ -11633,7 +11929,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 176
+### Notice 179
 
 Sources:
 - Rust crate jni-sys@0.4.1: LICENSE-MIT
@@ -11661,7 +11957,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 177
+### Notice 180
 
 Sources:
 - Rust crate jsonschema@0.33.0: LICENSE
@@ -11691,7 +11987,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 178
+### Notice 181
 
 Sources:
 - Rust crate kasuari@0.4.12: LICENSE-APACHE
@@ -11900,7 +12196,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 179
+### Notice 182
 
 Sources:
 - Rust crate kasuari@0.4.12: LICENSE-MIT
@@ -11930,7 +12226,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 180
+### Notice 183
 
 Sources:
 - Rust crate keccak@0.2.2: LICENSE-MIT
@@ -11964,7 +12260,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 181
+### Notice 184
 
 Sources:
 - Rust crate kem@0.3.0: LICENSE-APACHE
@@ -11985,7 +12281,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 182
+### Notice 185
 
 Sources:
 - Rust crate lab@0.11.0: LICENSE
@@ -12014,7 +12310,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 183
+### Notice 186
 
 Sources:
 - Rust crate lazy_static@1.5.0: LICENSE-MIT
@@ -12047,7 +12343,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 184
+### Notice 187
 
 Sources:
 - Rust crate libc@0.2.189: LICENSE-MIT
@@ -12080,7 +12376,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 185
+### Notice 188
 
 Sources:
 - Rust crate libm@0.2.16: LICENSE.txt
@@ -12346,7 +12642,7 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 `````
 
-### Notice 186
+### Notice 189
 
 Sources:
 - Rust crate libsqlite3-sys@0.38.2: LICENSE
@@ -12374,7 +12670,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 187
+### Notice 190
 
 Sources:
 - Rust crate libsqlite3-sys@0.38.2: sqlcipher/LICENSE
@@ -12406,7 +12702,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 188
+### Notice 191
 
 Sources:
 - Rust crate line-clipping@0.3.8: LICENSE-APACHE
@@ -12615,7 +12911,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 189
+### Notice 192
 
 Sources:
 - Rust crate line-clipping@0.3.8: LICENSE-MIT
@@ -12644,7 +12940,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 190
+### Notice 193
 
 Sources:
 - Rust crate linux-raw-sys@0.12.1: COPYRIGHT
@@ -12681,7 +12977,7 @@ is licensed under:
 at your option.
 `````
 
-### Notice 191
+### Notice 194
 
 Sources:
 - Rust crate linux-raw-sys@0.12.1: LICENSE-Apache-2.0_WITH_LLVM-exception
@@ -12911,7 +13207,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 `````
 
-### Notice 192
+### Notice 195
 
 Sources:
 - Rust crate litrs@1.0.0: LICENSE-MIT
@@ -12944,7 +13240,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 193
+### Notice 196
 
 Sources:
 - Rust crate lru@0.18.2: LICENSE
@@ -12973,7 +13269,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 194
+### Notice 197
 
 Sources:
 - Rust crate lru-slab@0.1.2: LICENSE-MIT
@@ -12988,7 +13284,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 195
+### Notice 198
 
 Sources:
 - Rust crate lru-slab@0.1.2: LICENSE-ZLIB
@@ -13015,7 +13311,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 `````
 
-### Notice 196
+### Notice 199
 
 Sources:
 - Rust crate lz4_flex@0.14.0: LICENSE
@@ -13043,7 +13339,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 197
+### Notice 200
 
 Sources:
 - Rust crate mac_address@1.1.8: LICENSE-APACHE2.0
@@ -13252,7 +13548,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 198
+### Notice 201
 
 Sources:
 - Rust crate mac_address@1.1.8: LICENSE-MIT
@@ -13267,7 +13563,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 199
+### Notice 202
 
 Sources:
 - Rust crate matchit@0.8.4: LICENSE
@@ -13296,7 +13592,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 200
+### Notice 203
 
 Sources:
 - Rust crate matchit@0.8.4: LICENSE.httprouter
@@ -13333,7 +13629,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 201
+### Notice 204
 
 Sources:
 - Rust crate md5@0.8.1: LICENSE.md
@@ -13390,7 +13686,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 `````
 
-### Notice 202
+### Notice 205
 
 Sources:
 - Rust crate memoffset@0.9.1: LICENSE
@@ -13417,7 +13713,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 203
+### Notice 206
 
 Sources:
 - Rust crate mime@0.3.17: LICENSE-MIT
@@ -13444,7 +13740,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 204
+### Notice 207
 
 Sources:
 - Rust crate mime_guess@2.0.5: LICENSE
@@ -13473,7 +13769,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 205
+### Notice 208
 
 Sources:
 - Rust crate minimal-lexical@0.2.1: LICENSE.md
@@ -13518,7 +13814,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 206
+### Notice 209
 
 Sources:
 - Rust crate miniz_oxide@0.8.9: LICENSE
@@ -13552,7 +13848,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 207
+### Notice 210
 
 Sources:
 - Rust crate miniz_oxide@0.8.9: LICENSE-MIT.md
@@ -13585,7 +13881,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 208
+### Notice 211
 
 Sources:
 - Rust crate miniz_oxide@0.8.9: LICENSE-ZLIB.md
@@ -13608,7 +13904,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 `````
 
-### Notice 209
+### Notice 212
 
 Sources:
 - Rust crate mio@1.2.2: LICENSE
@@ -13635,7 +13931,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 210
+### Notice 213
 
 Sources:
 - Rust crate ml-kem@0.3.2: LICENSE-MIT
@@ -13663,7 +13959,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 211
+### Notice 214
 
 Sources:
 - Rust crate moxcms@0.8.1: LICENSE-APACHE.md
@@ -13873,7 +14169,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 212
+### Notice 215
 
 Sources:
 - Rust crate moxcms@0.8.1: LICENSE.md
@@ -13908,7 +14204,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 213
+### Notice 216
 
 Sources:
 - Rust crate multer@3.1.0: LICENSE
@@ -13937,7 +14233,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 214
+### Notice 217
 
 Sources:
 - Rust crate multiversion_no_op@1.0.0: COPYRIGHT
@@ -13960,7 +14256,7 @@ See the Licenses for the specific language governing permissions and
 limitations under the Licenses.
 `````
 
-### Notice 215
+### Notice 218
 
 Sources:
 - Rust crate nix@0.29.0: LICENSE
@@ -13990,7 +14286,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 216
+### Notice 219
 
 Sources:
 - Rust crate nom@7.1.3: LICENSE
@@ -14018,7 +14314,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 217
+### Notice 220
 
 Sources:
 - Rust crate nonmax@0.5.5: LICENSE-APACHE
@@ -14227,7 +14523,7 @@ i                                 Apache License
    limitations under the License.
 `````
 
-### Notice 218
+### Notice 221
 
 Sources:
 - Rust crate nonmax@0.5.5: LICENSE-MIT
@@ -14254,7 +14550,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 219
+### Notice 222
 
 Sources:
 - Rust crate num-cmp@0.1.0: LICENSE.txt
@@ -14651,7 +14947,7 @@ limitations under the License.
 ~~~~
 `````
 
-### Notice 220
+### Notice 223
 
 Sources:
 - Rust crate num-conv@0.2.2: LICENSE-MIT
@@ -14678,7 +14974,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 221
+### Notice 224
 
 Sources:
 - Rust crate num_threads@0.1.7: LICENSE-Apache
@@ -14887,7 +15183,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 222
+### Notice 225
 
 Sources:
 - Rust crate num_threads@0.1.7: LICENSE-MIT
@@ -14914,7 +15210,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 223
+### Notice 226
 
 Sources:
 - Rust crate numtoa@0.2.4: LICENSE-MIT
@@ -14943,7 +15239,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 224
+### Notice 227
 
 Sources:
 - Rust crate ordered-float@4.6.0: LICENSE-MIT
@@ -14976,7 +15272,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 225
+### Notice 228
 
 Sources:
 - Rust crate outref@0.5.2: LICENSE
@@ -15005,7 +15301,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 226
+### Notice 229
 
 Sources:
 - https://raw.githubusercontent.com/oxc-project/oxc-browserslist/a9b49a18042671c91811dc1074e01b9c08331327/LICENSE
@@ -15035,7 +15331,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 227
+### Notice 230
 
 Sources:
 - https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/LICENSE
@@ -15066,7 +15362,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 228
+### Notice 231
 
 Sources:
 - https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_allocator/src/vec2/mod.rs
@@ -15083,7 +15379,7 @@ Sources:
 // except according to those terms.
 `````
 
-### Notice 229
+### Notice 232
 
 Sources:
 - https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_allocator/src/vec2/raw_vec.rs
@@ -15100,7 +15396,7 @@ Sources:
 // except according to those terms.
 `````
 
-### Notice 230
+### Notice 233
 
 Sources:
 - https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_allocator/src/arena/bumpalo_alloc.rs
@@ -15114,7 +15410,7 @@ Sources:
 // This file may not be copied, modified, or distributed except according to those terms.
 `````
 
-### Notice 231
+### Notice 234
 
 Sources:
 - https://raw.githubusercontent.com/oxc-project/oxc/7f56ec9301e7327b4402c3010c87803b58b6ea30/crates/oxc_diagnostics/src/service.rs
@@ -15127,7 +15423,7 @@ Sources:
 // https://github.com/tower-lsp-community/tower-lsp-server/blob/85506ddcbd108c514438e0b62e0eb858c812adcf/src/uri_ext.rs
 `````
 
-### Notice 232
+### Notice 235
 
 Sources:
 - Rust crate oxc_sourcemap@9.0.0: LICENSE
@@ -15166,7 +15462,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 233
+### Notice 236
 
 Sources:
 - Rust crate p384@0.14.0: LICENSE-MIT
@@ -15199,7 +15495,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 234
+### Notice 237
 
 Sources:
 - Rust crate palette@0.7.7: LICENSE-MIT
@@ -15230,7 +15526,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 235
+### Notice 238
 
 Sources:
 - Rust crate pbkdf2@0.13.0: LICENSE-MIT
@@ -15264,7 +15560,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 236
+### Notice 239
 
 Sources:
 - Rust crate pem-rfc7468@1.0.0: LICENSE-MIT
@@ -15298,10 +15594,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 237
+### Notice 240
 
 Sources:
 - Rust crate phf@0.11.3: LICENSE
+- Rust crate phf@0.12.1: LICENSE
 - Rust crate phf@0.14.0: LICENSE
 - Rust crate phf_codegen@0.11.3: LICENSE
 - Rust crate phf_generator@0.11.3: LICENSE
@@ -15309,6 +15606,7 @@ Sources:
 - Rust crate phf_macros@0.11.3: LICENSE
 - Rust crate phf_macros@0.14.0: LICENSE
 - Rust crate phf_shared@0.11.3: LICENSE
+- Rust crate phf_shared@0.12.1: LICENSE
 - Rust crate phf_shared@0.14.0: LICENSE
 
 `````text
@@ -15334,7 +15632,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 238
+### Notice 241
 
 Sources:
 - Rust crate png@0.18.1: LICENSE-MIT
@@ -15367,7 +15665,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 239
+### Notice 242
 
 Sources:
 - Rust crate poly1305@0.9.1: LICENSE-MIT
@@ -15400,7 +15698,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 240
+### Notice 243
 
 Sources:
 - Rust crate postcard@1.1.3: LICENSE-MIT
@@ -15433,7 +15731,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 241
+### Notice 244
 
 Sources:
 - Rust crate powerfmt@0.2.0: LICENSE-Apache
@@ -15642,7 +15940,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 242
+### Notice 245
 
 Sources:
 - Rust crate powerfmt@0.2.0: LICENSE-MIT
@@ -15669,7 +15967,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 243
+### Notice 246
 
 Sources:
 - Rust crate ppv-lite86@0.2.21: LICENSE-APACHE
@@ -15878,7 +16176,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 244
+### Notice 247
 
 Sources:
 - Rust crate ppv-lite86@0.2.21: LICENSE-MIT
@@ -15911,7 +16209,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 245
+### Notice 248
 
 Sources:
 - Rust crate primefield@0.14.0: LICENSE-MIT
@@ -15944,7 +16242,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 246
+### Notice 249
 
 Sources:
 - Rust crate primeorder@0.14.0: LICENSE-MIT
@@ -15977,7 +16275,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 247
+### Notice 250
 
 Sources:
 - Rust crate pulldown-cmark@0.13.4: LICENSE
@@ -16006,7 +16304,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 248
+### Notice 251
 
 Sources:
 - Rust crate quick-error@2.0.1: LICENSE-MIT
@@ -16033,7 +16331,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 249
+### Notice 252
 
 Sources:
 - Rust crate quinn@0.11.11: LICENSE-MIT
@@ -16050,7 +16348,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 250
+### Notice 253
 
 Sources:
 - https://raw.githubusercontent.com/r-efi/r-efi/97b55bed1c2c91dcbf787674849f05337ff80b33/AUTHORS
@@ -16132,7 +16430,7 @@ AUTHORS: (ordered alphabetically)
         Trevor Gross <tmgross@umich.edu>
 `````
 
-### Notice 251
+### Notice 254
 
 Sources:
 - https://raw.githubusercontent.com/r-efi/r-efi/7e1b0322d31d625f81a5656096330934f9cd835d/AUTHORS
@@ -16215,7 +16513,7 @@ AUTHORS: (ordered alphabetically)
         Trevor Gross <tmgross@umich.edu>
 `````
 
-### Notice 252
+### Notice 255
 
 Sources:
 - Rust crate rand@0.8.7: COPYRIGHT
@@ -16242,7 +16540,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 `````
 
-### Notice 253
+### Notice 256
 
 Sources:
 - Rust crate rand@0.8.7: LICENSE-APACHE
@@ -16429,7 +16727,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 `````
 
-### Notice 254
+### Notice 257
 
 Sources:
 - Rust crate rand@0.8.7: LICENSE-MIT
@@ -16469,7 +16767,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 255
+### Notice 258
 
 Sources:
 - Rust crate rand_core@0.6.4: LICENSE-APACHE
@@ -16667,7 +16965,7 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 `````
 
-### Notice 256
+### Notice 259
 
 Sources:
 - Rust crate rand_core@0.10.1: COPYRIGHT
@@ -16684,7 +16982,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 `````
 
-### Notice 257
+### Notice 260
 
 Sources:
 - Rust crate rand_core@0.10.1: LICENSE-MIT
@@ -16717,7 +17015,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 258
+### Notice 261
 
 Sources:
 - Rust crate rand_pcg@0.10.2: LICENSE-MIT
@@ -16751,7 +17049,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 259
+### Notice 262
 
 Sources:
 - Rust crate ratatui@0.30.2: LICENSE
@@ -16787,7 +17085,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 260
+### Notice 263
 
 Sources:
 - Rust crate ratatui-macros@0.7.2: LICENSE
@@ -16815,7 +17113,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 261
+### Notice 264
 
 Sources:
 - Rust crate redox_syscall@0.5.18: LICENSE
@@ -16845,7 +17143,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 262
+### Notice 265
 
 Sources:
 - Rust crate regex-syntax@0.8.11: src/unicode_tables/LICENSE-UNICODE
@@ -16910,7 +17208,7 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 `````
 
-### Notice 263
+### Notice 266
 
 Sources:
 - Rust crate reqwest@0.12.28: LICENSE-APACHE
@@ -17120,7 +17418,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 264
+### Notice 267
 
 Sources:
 - Rust crate reqwest@0.12.28: LICENSE-MIT
@@ -17147,7 +17445,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 265
+### Notice 268
 
 Sources:
 - Rust crate reqwest@0.13.5: LICENSE-MIT
@@ -17174,7 +17472,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 266
+### Notice 269
 
 Sources:
 - Rust crate ring@0.17.14: LICENSE
@@ -17191,7 +17489,7 @@ See src/polyfill/once_cell/LICENSE-APACHE and src/polyfill/once_cell/LICENSE-MIT
 for the license to code that was sourced from the once_cell project.
 `````
 
-### Notice 267
+### Notice 270
 
 Sources:
 - Rust crate ring@0.17.14: LICENSE-BoringSSL
@@ -17470,7 +17768,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 268
+### Notice 271
 
 Sources:
 - Rust crate ring@0.17.14: LICENSE-other-bits
@@ -17491,7 +17789,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 `````
 
-### Notice 269
+### Notice 272
 
 Sources:
 - Rust crate ring@0.17.14: src/polyfill/once_cell/LICENSE-MIT
@@ -17522,7 +17820,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 270
+### Notice 273
 
 Sources:
 - https://raw.githubusercontent.com/modelcontextprotocol/rust-sdk/3e636cab26c013eca5131103c03d20237f12c4df/LICENSE
@@ -17746,7 +18044,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 `````
 
-### Notice 271
+### Notice 274
 
 Sources:
 - Rust crate ropey@1.6.1: LICENSE.md
@@ -17773,7 +18071,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 272
+### Notice 275
 
 Sources:
 - Rust crate rquickjs@0.14.0: LICENSE
@@ -17805,7 +18103,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 273
+### Notice 276
 
 Sources:
 - https://raw.githubusercontent.com/DelSkayn/rquickjs/d7ef5eeae702fea24c03643064de454f1c1dd4b0/core/src/runtime/schedular/atomic_waker.rs
@@ -17817,7 +18115,7 @@ Sources:
 //! All copyright of this file belongs to the futures authors.
 `````
 
-### Notice 274
+### Notice 277
 
 Sources:
 - https://raw.githubusercontent.com/Spxg/sqlite-wasm-rs/1bb309784f25c401ddf95131dcde4c4cdad7aee7/LICENSE
@@ -17847,7 +18145,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 275
+### Notice 278
 
 Sources:
 - https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/cipher/mod.rs
@@ -17868,7 +18166,7 @@ Sources:
 // limitations under the License.
 `````
 
-### Notice 276
+### Notice 279
 
 Sources:
 - https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/lib.rs
@@ -17890,7 +18188,7 @@ Sources:
 // limitations under the License.
 `````
 
-### Notice 277
+### Notice 280
 
 Sources:
 - https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/auth.rs
@@ -17913,7 +18211,7 @@ Sources:
 //
 `````
 
-### Notice 278
+### Notice 281
 
 Sources:
 - https://raw.githubusercontent.com/warp-tech/russh/f33baf439be8c59c49cb6cb2ae5976c579495bdf/russh/src/msg.rs
@@ -17936,7 +18234,7 @@ Sources:
 // https://tools.ietf.org/html/rfc4253#section-12
 `````
 
-### Notice 279
+### Notice 282
 
 Sources:
 - Rust crate rustix@1.1.4: COPYRIGHT
@@ -17973,7 +18271,7 @@ is licensed under:
 at your option.
 `````
 
-### Notice 280
+### Notice 283
 
 Sources:
 - Rust crate rustls-native-certs@0.8.4: LICENSE
@@ -17990,7 +18288,7 @@ respectively.  You may use this software under the terms of any
 of these licenses, at your option.
 `````
 
-### Notice 281
+### Notice 284
 
 Sources:
 - Rust crate rustls-pemfile@2.2.0: LICENSE
@@ -18007,7 +18305,7 @@ respectively.  You may use this software under the terms of any
 of these licenses, at your option.
 `````
 
-### Notice 282
+### Notice 285
 
 Sources:
 - Rust crate rustls-pki-types@1.15.1: LICENSE-APACHE
@@ -18216,7 +18514,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 283
+### Notice 286
 
 Sources:
 - Rust crate rustls-pki-types@1.15.1: LICENSE-MIT
@@ -18249,7 +18547,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 284
+### Notice 287
 
 Sources:
 - Rust crate rustls-platform-verifier@0.7.0: LICENSE-MIT
@@ -18278,7 +18576,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 285
+### Notice 288
 
 Sources:
 - Rust crate rustls-webpki@0.103.14: LICENSE
@@ -18305,7 +18603,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 `````
 
-### Notice 286
+### Notice 289
 
 Sources:
 - Rust crate salsa20@0.11.0: LICENSE-MIT
@@ -18339,7 +18637,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 287
+### Notice 290
 
 Sources:
 - Rust crate same-file@1.0.6: LICENSE-MIT
@@ -18369,7 +18667,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 288
+### Notice 291
 
 Sources:
 - Rust crate schannel@0.1.29: LICENSE.md
@@ -18384,7 +18682,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 289
+### Notice 292
 
 Sources:
 - Rust crate scopeguard@1.2.0: LICENSE-MIT
@@ -18417,7 +18715,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 290
+### Notice 293
 
 Sources:
 - Rust crate security-framework@3.7.0: LICENSE-MIT
@@ -18446,7 +18744,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 291
+### Notice 294
 
 Sources:
 - Rust crate self_cell@1.3.0: LICENSE-GPLv2
@@ -18794,7 +19092,7 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 `````
 
-### Notice 292
+### Notice 295
 
 Sources:
 - Rust crate serde_urlencoded@0.7.1: LICENSE-MIT
@@ -18827,7 +19125,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 293
+### Notice 296
 
 Sources:
 - Rust crate serdect@0.4.3: LICENSE-MIT
@@ -18856,7 +19154,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 294
+### Notice 297
 
 Sources:
 - Rust crate sha1@0.10.7: LICENSE-MIT
@@ -18892,7 +19190,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 295
+### Notice 298
 
 Sources:
 - Rust crate sha1@0.11.0: LICENSE-MIT
@@ -18929,7 +19227,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 296
+### Notice 299
 
 Sources:
 - Rust crate sha3@0.11.0: LICENSE-MIT
@@ -18967,7 +19265,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 297
+### Notice 300
 
 Sources:
 - Rust crate shlex@2.0.1: LICENSE-APACHE
@@ -18988,7 +19286,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 298
+### Notice 301
 
 Sources:
 - Rust crate shlex@2.0.1: LICENSE-MIT
@@ -19017,7 +19315,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 299
+### Notice 302
 
 Sources:
 - Rust crate signal-hook@0.3.18: LICENSE-MIT
@@ -19052,7 +19350,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 300
+### Notice 303
 
 Sources:
 - Rust crate simd-adler32@0.3.10: LICENSE.md
@@ -19081,7 +19379,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 301
+### Notice 304
 
 Sources:
 - Rust crate siphasher@1.0.3: COPYING
@@ -19096,7 +19394,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 `````
 
-### Notice 302
+### Notice 305
 
 Sources:
 - Rust crate slab@0.4.12: LICENSE
@@ -19129,7 +19427,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 303
+### Notice 306
 
 Sources:
 - Rust crate smallvec@1.15.2: LICENSE-MIT
@@ -19162,7 +19460,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 304
+### Notice 307
 
 Sources:
 - Rust crate smawk@0.3.3: LICENSE
@@ -19191,7 +19489,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 305
+### Notice 308
 
 Sources:
 - Rust crate smoothutf8@0.2.3: LICENSE
@@ -19400,7 +19698,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 306
+### Notice 309
 
 Sources:
 - Rust crate spin@0.9.9: LICENSE
@@ -19430,7 +19728,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 307
+### Notice 310
 
 Sources:
 - Rust crate sponge-cursor@0.1.0: LICENSE-MIT
@@ -19463,7 +19761,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 308
+### Notice 311
 
 Sources:
 - Rust crate sse-stream@0.2.6: LICENSE-MIT
@@ -19492,7 +19790,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 309
+### Notice 312
 
 Sources:
 - Rust crate stable_deref_trait@1.2.1: LICENSE-MIT
@@ -19525,7 +19823,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 310
+### Notice 313
 
 Sources:
 - Rust crate static_assertions@1.1.0: LICENSE-MIT
@@ -19554,7 +19852,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 311
+### Notice 314
 
 Sources:
 - Rust crate str_indices@0.4.4: LICENSE-APACHE
@@ -19763,7 +20061,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 312
+### Notice 315
 
 Sources:
 - Rust crate streaming-iterator@0.1.9: LICENSE-MIT
@@ -19790,7 +20088,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 313
+### Notice 316
 
 Sources:
 - Rust crate strsim@0.11.1: LICENSE
@@ -19821,7 +20119,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 314
+### Notice 317
 
 Sources:
 - Rust crate strum@0.28.0: LICENSE
@@ -19851,7 +20149,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 315
+### Notice 318
 
 Sources:
 - Rust crate subtle@2.6.1: LICENSE
@@ -19888,7 +20186,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 316
+### Notice 319
 
 Sources:
 - Rust crate synstructure@0.13.2: LICENSE
@@ -19903,7 +20201,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 317
+### Notice 320
 
 Sources:
 - Rust crate tempfile@3.27.0: LICENSE-MIT
@@ -19936,7 +20234,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 318
+### Notice 321
 
 Sources:
 - Rust crate termina@0.3.3: LICENSE-MIT
@@ -19963,7 +20261,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 319
+### Notice 322
 
 Sources:
 - Rust crate termina@0.3.3: LICENSE-MPL
@@ -20344,7 +20642,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 `````
 
-### Notice 320
+### Notice 323
 
 Sources:
 - Rust crate terminfo@0.9.0: LICENSE
@@ -20365,7 +20663,7 @@ DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
   0. You just DO WHAT THE FUCK YOU WANT TO.
 `````
 
-### Notice 321
+### Notice 324
 
 Sources:
 - Rust crate termion@4.0.6: LICENSE
@@ -20394,7 +20692,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 322
+### Notice 325
 
 Sources:
 - Rust crate termios@0.3.3: LICENSE
@@ -20422,7 +20720,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 323
+### Notice 326
 
 Sources:
 - Rust crate textwrap@0.16.4: LICENSE
@@ -20451,7 +20749,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 324
+### Notice 327
 
 Sources:
 - Rust crate time@0.3.55: LICENSE-MIT
@@ -20479,7 +20777,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 325
+### Notice 328
 
 Sources:
 - Rust crate tinyvec@1.12.0: LICENSE-MIT.md
@@ -20492,7 +20790,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 326
+### Notice 329
 
 Sources:
 - Rust crate tinyvec_macros@0.1.1: LICENSE-APACHE.md
@@ -20701,7 +20999,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 327
+### Notice 330
 
 Sources:
 - Rust crate tinyvec_macros@0.1.1: LICENSE-MIT.md
@@ -20730,7 +21028,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 328
+### Notice 331
 
 Sources:
 - Rust crate tinyvec_macros@0.1.1: LICENSE-ZLIB.md
@@ -20757,7 +21055,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 `````
 
-### Notice 329
+### Notice 332
 
 Sources:
 - Rust crate tokio@1.53.1: LICENSE
@@ -20788,7 +21086,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 330
+### Notice 333
 
 Sources:
 - Rust crate tokio-macros@2.7.2: LICENSE
@@ -20818,7 +21116,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 331
+### Notice 334
 
 Sources:
 - Rust crate tokio-rustls@0.26.4: LICENSE-APACHE
@@ -21027,7 +21325,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 332
+### Notice 335
 
 Sources:
 - Rust crate tokio-rustls@0.26.4: LICENSE-MIT
@@ -21060,7 +21358,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 333
+### Notice 336
 
 Sources:
 - Rust crate tokio-tungstenite@0.29.0: LICENSE
@@ -21088,7 +21386,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 334
+### Notice 337
 
 Sources:
 - Rust crate tonic@0.14.6: LICENSE
@@ -21115,7 +21413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 335
+### Notice 338
 
 Sources:
 - Rust crate tower@0.5.3: LICENSE
@@ -21150,7 +21448,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 336
+### Notice 339
 
 Sources:
 - Rust crate tower-http@0.6.11: LICENSE
@@ -21183,7 +21481,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 337
+### Notice 340
 
 Sources:
 - Rust crate tracing@0.1.44: LICENSE
@@ -21218,7 +21516,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 338
+### Notice 341
 
 Sources:
 - Rust crate tree-sitter@0.27.0: LICENSE
@@ -21250,7 +21548,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 339
+### Notice 342
 
 Sources:
 - Rust crate tree-sitter@0.27.0: src/unicode/LICENSE
@@ -21672,7 +21970,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 340
+### Notice 343
 
 Sources:
 - Rust crate tree-sitter@0.27.0: src/wasm-stdlib/libc/LICENSE
@@ -21873,7 +22171,7 @@ permissive licensing, and of not having licensing issues being an
 obstacle to adoption, that text has been removed.
 `````
 
-### Notice 341
+### Notice 344
 
 Sources:
 - Rust crate tree-sitter-bash@0.25.1: LICENSE
@@ -21903,7 +22201,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 342
+### Notice 345
 
 Sources:
 - Rust crate tree-sitter-c@0.24.2: LICENSE
@@ -21937,7 +22235,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 343
+### Notice 346
 
 Sources:
 - https://raw.githubusercontent.com/tree-sitter/tree-sitter-java/94703d5a6bed02b98e438d7cad1136c01a60ba2c/LICENSE
@@ -21966,7 +22264,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 344
+### Notice 347
 
 Sources:
 - https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-markdown/f969cd3ae3f9fbd4e43205431d0ae286014c05b5/LICENSE
@@ -21995,7 +22293,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 345
+### Notice 348
 
 Sources:
 - Rust crate tree-sitter-proto@0.6.0: LICENSE
@@ -22022,7 +22320,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 346
+### Notice 349
 
 Sources:
 - Rust crate tree-sitter-python@0.25.0: LICENSE
@@ -22051,7 +22349,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 347
+### Notice 350
 
 Sources:
 - Rust crate tree-sitter-rust@0.24.2: LICENSE
@@ -22080,7 +22378,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 348
+### Notice 351
 
 Sources:
 - https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-toml/64b56832c2cffe41758f28e05c756a3a98d16f41/LICENSE
@@ -22109,7 +22407,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 349
+### Notice 352
 
 Sources:
 - Rust crate tree-sitter-yaml@0.7.2: LICENSE
@@ -22137,7 +22435,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 350
+### Notice 353
 
 Sources:
 - Rust crate try-lock@0.2.5: LICENSE
@@ -22165,7 +22463,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 351
+### Notice 354
 
 Sources:
 - Rust crate tungstenite@0.29.0: LICENSE-MIT
@@ -22193,7 +22491,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 352
+### Notice 355
 
 Sources:
 - Rust crate typenum@1.20.1: LICENSE
@@ -22202,7 +22500,7 @@ Sources:
 MIT OR Apache-2.0
 `````
 
-### Notice 353
+### Notice 356
 
 Sources:
 - Rust crate typenum@1.20.1: LICENSE-APACHE
@@ -22411,7 +22709,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 354
+### Notice 357
 
 Sources:
 - Rust crate typenum@1.20.1: LICENSE-MIT
@@ -22440,7 +22738,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 355
+### Notice 358
 
 Sources:
 - Rust crate unicode-segmentation@1.13.3: COPYRIGHT
@@ -22457,7 +22755,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 `````
 
-### Notice 356
+### Notice 359
 
 Sources:
 - Rust crate unicode-truncate@2.0.1: LICENSE-MIT
@@ -22490,7 +22788,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 357
+### Notice 360
 
 Sources:
 - Rust crate universal-hash@0.6.1: LICENSE-MIT
@@ -22523,7 +22821,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 358
+### Notice 361
 
 Sources:
 - Rust crate untrusted@0.9.0: LICENSE.txt
@@ -22544,7 +22842,7 @@ Sources:
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 `````
 
-### Notice 359
+### Notice 362
 
 Sources:
 - Rust crate utf8_iter@1.0.4: COPYRIGHT
@@ -22594,7 +22892,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 `````
 
-### Notice 360
+### Notice 363
 
 Sources:
 - Rust crate utf8parse@0.2.2: LICENSE-MIT
@@ -22627,7 +22925,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 361
+### Notice 364
 
 Sources:
 - Rust crate uuid@1.24.1: LICENSE-MIT
@@ -22661,7 +22959,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 362
+### Notice 365
 
 Sources:
 - Rust crate vcpkg@0.2.15: LICENSE-MIT
@@ -22694,7 +22992,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 363
+### Notice 366
 
 Sources:
 - Rust crate version_check@0.9.5: LICENSE-MIT
@@ -22721,7 +23019,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 364
+### Notice 367
 
 Sources:
 - https://raw.githubusercontent.com/wez/wezterm/edeae72b5fc55c7fa4aa1d08bbefd08c5493f757/LICENSE.md
@@ -22760,7 +23058,7 @@ distributed under the terms of the OFL 1.1.
 Note that WezTerm excludes the Pomicons icon set from this collection.
 `````
 
-### Notice 365
+### Notice 368
 
 Sources:
 - Rust crate want@0.3.1: LICENSE
@@ -22787,7 +23085,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 366
+### Notice 369
 
 Sources:
 - Rust crate web-time@1.1.0: LICENSE-APACHE
@@ -22996,7 +23294,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 367
+### Notice 370
 
 Sources:
 - Rust crate web-time@1.1.0: LICENSE-MIT
@@ -23025,7 +23323,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 368
+### Notice 371
 
 Sources:
 - Rust crate webpki-root-certs@1.0.9: LICENSE
@@ -23096,7 +23394,7 @@ of Data, including for example machine learning models and models'
 insights.
 `````
 
-### Notice 369
+### Notice 372
 
 Sources:
 - Rust crate weezl@0.1.12: LICENSE-MIT
@@ -23125,7 +23423,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 370
+### Notice 373
 
 Sources:
 - Rust crate wezterm-bidi@0.2.3: LICENSE.md
@@ -23191,7 +23489,7 @@ use or other dealings in these Data Files or Software without prior
 written authorization of the copyright holder.
 `````
 
-### Notice 371
+### Notice 374
 
 Sources:
 - Rust crate wezterm-blob-leases@0.1.1: LICENSE.md
@@ -23220,7 +23518,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 372
+### Notice 375
 
 Sources:
 - Rust crate wezterm-color-types@0.3.0: LICENSE.md
@@ -23247,7 +23545,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 373
+### Notice 376
 
 Sources:
 - Rust crate wezterm-dynamic@0.2.1: LICENSE.md
@@ -23276,7 +23574,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 374
+### Notice 377
 
 Sources:
 - Rust crate winapi@0.3.9: LICENSE-MIT
@@ -23303,7 +23601,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 375
+### Notice 378
 
 Sources:
 - https://crates.io/api/v1/crates/winapi-i686-pc-windows-gnu/0.4.0/download#build.rs
@@ -23318,7 +23616,7 @@ Sources:
 // except according to those terms.
 `````
 
-### Notice 376
+### Notice 379
 
 Sources:
 - https://crates.io/api/v1/crates/winapi-i686-pc-windows-gnu/0.4.0/download#src/lib.rs
@@ -23333,7 +23631,7 @@ Sources:
 // except according to those terms.
 `````
 
-### Notice 377
+### Notice 380
 
 Sources:
 - Rust crate windows@0.62.2: license-apache-2.0
@@ -23563,7 +23861,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 378
+### Notice 381
 
 Sources:
 - Rust crate windows@0.62.2: license-mit
@@ -23657,7 +23955,7 @@ MIT License
     SOFTWARE
 `````
 
-### Notice 379
+### Notice 382
 
 Sources:
 - Rust crate wnaf@0.14.1: LICENSE-MIT
@@ -23691,7 +23989,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 380
+### Notice 383
 
 Sources:
 - Rust crate zerocopy@0.8.57: LICENSE-APACHE
@@ -23901,7 +24199,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 381
+### Notice 384
 
 Sources:
 - Rust crate zerocopy@0.8.57: LICENSE-BSD
@@ -23934,7 +24232,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 382
+### Notice 385
 
 Sources:
 - Rust crate zerocopy@0.8.57: LICENSE-MIT
@@ -23968,7 +24266,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 383
+### Notice 386
 
 Sources:
 - Rust crate zlib-rs@0.6.8: LICENSE
@@ -23995,7 +24293,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 `````
 
-### Notice 384
+### Notice 387
 
 Sources:
 - Rust crate zstd@0.13.3: LICENSE
@@ -24011,7 +24309,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 385
+### Notice 388
 
 Sources:
 - Rust crate zstd-safe@7.3.0: LICENSE
@@ -24048,7 +24346,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 386
+### Notice 389
 
 Sources:
 - Rust crate zstd-sys@2.1.0+zstd.1.5.7: LICENSE.BSD-3-Clause
@@ -24088,7 +24386,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 387
+### Notice 390
 
 Sources:
 - Rust crate zstd-sys@2.1.0+zstd.1.5.7: zstd/LICENSE
@@ -24126,7 +24424,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 388
+### Notice 391
 
 Sources:
 - Rust crate zune-core@0.5.3: LICENSE-MIT
@@ -24156,7 +24454,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 389
+### Notice 392
 
 Sources:
 - Rust crate zune-core@0.5.3: LICENSE-ZLIB
@@ -24184,7 +24482,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 `````
 
-### Notice 390
+### Notice 393
 
 Sources:
 - npm package @ai-sdk/gateway@3.0.194: LICENSE
@@ -24211,7 +24509,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 `````
 
-### Notice 391
+### Notice 394
 
 Sources:
 - npm package @ai-sdk/provider-utils@4.0.51: src/to-json-schema/zod3-to-json-schema/LICENSE
@@ -24236,7 +24534,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 `````
 
-### Notice 392
+### Notice 395
 
 Sources:
 - npm package @antfu/install-pkg@2.1.0: LICENSE
@@ -24265,7 +24563,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 393
+### Notice 396
 
 Sources:
 - npm package tinyexec@1.3.1: LICENSE
@@ -24294,7 +24592,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 394
+### Notice 397
 
 Sources:
 - npm package @braintree/sanitize-url@7.1.2: LICENSE
@@ -24323,7 +24621,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 395
+### Notice 398
 
 Sources:
 - https://raw.githubusercontent.com/bufbuild/protobuf-es/b3b232f7f466eda27c66e8f63c82f930578b6cc6/LICENSE
@@ -24532,7 +24830,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 396
+### Notice 399
 
 Sources:
 - https://raw.githubusercontent.com/protocolbuffers/protobuf/8a71927d74a4ce34efe2d8769fda198f52d20d12/LICENSE
@@ -24572,7 +24870,7 @@ standalone and requires a support library to be linked with it.  This
 support library is itself covered by the above license.
 `````
 
-### Notice 397
+### Notice 400
 
 Sources:
 - https://raw.githubusercontent.com/protocolbuffers/protobuf-javascript/a428c58273abad07c66071d9753bc4d1289de426/LICENSE
@@ -24609,7 +24907,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 398
+### Notice 401
 
 Sources:
 - https://raw.githubusercontent.com/connectrpc/connect-es/378bb8fde1209afc3ab6a9b0aa97c00d0db58c24/LICENSE
@@ -24818,7 +25116,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 399
+### Notice 402
 
 Sources:
 - npm package @floating-ui/core@1.8.0: LICENSE
@@ -24849,7 +25147,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 400
+### Notice 403
 
 Sources:
 - npm package @fontsource-variable/geist@5.3.0: LICENSE
@@ -24951,7 +25249,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 `````
 
-### Notice 401
+### Notice 404
 
 Sources:
 - npm package @fontsource-variable/newsreader@5.3.0: LICENSE
@@ -25053,7 +25351,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 `````
 
-### Notice 402
+### Notice 405
 
 Sources:
 - npm package @iconify/types@2.0.0: license.txt
@@ -25082,7 +25380,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 403
+### Notice 406
 
 Sources:
 - npm package @iconify/utils@3.1.7: license.txt
@@ -25111,7 +25409,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 404
+### Notice 407
 
 Sources:
 - npm package @kurkle/color@0.3.4: LICENSE.md
@@ -25128,7 +25426,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 405
+### Notice 408
 
 Sources:
 - npm package @mermaid-js/parser@1.2.1: LICENSE
@@ -25157,7 +25455,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 406
+### Notice 409
 
 Sources:
 - npm package @radix-ui/number@1.1.3: LICENSE
@@ -25246,7 +25544,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 407
+### Notice 410
 
 Sources:
 - npm package @shikijs/core@4.4.3: LICENSE
@@ -25283,7 +25581,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 408
+### Notice 411
 
 Sources:
 - npm package @shikijs/vscode-textmate@10.0.2: LICENSE.md
@@ -25312,7 +25610,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 409
+### Notice 412
 
 Sources:
 - npm package @standard-schema/spec@1.1.0: LICENSE
@@ -25341,7 +25639,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 410
+### Notice 413
 
 Sources:
 - npm package @tokenlens/core@1.3.0: LICENSE
@@ -25374,7 +25672,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 411
+### Notice 414
 
 Sources:
 - npm package @ungap/structured-clone@1.4.0: LICENSE
@@ -25397,7 +25695,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 `````
 
-### Notice 412
+### Notice 415
 
 Sources:
 - npm package @upsetjs/venn.js@2.0.0: LICENSE
@@ -25427,7 +25725,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 413
+### Notice 416
 
 Sources:
 - npm package @vercel/oidc@3.2.0: LICENSE
@@ -25636,7 +25934,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 414
+### Notice 417
 
 Sources:
 - npm package aria-hidden@1.2.6: LICENSE
@@ -25669,7 +25967,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 415
+### Notice 418
 
 Sources:
 - npm package bail@2.0.2: license
@@ -25708,7 +26006,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 416
+### Notice 419
 
 Sources:
 - npm package chart.js@4.6.1: LICENSE.md
@@ -25725,7 +26023,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 417
+### Notice 420
 
 Sources:
 - npm package chartjs-adapter-date-fns@3.0.0: LICENSE.md
@@ -25742,7 +26040,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 418
+### Notice 421
 
 Sources:
 - npm package class-variance-authority@0.7.1: LICENSE
@@ -25940,7 +26238,7 @@ Apache License
    limitations under the License.
 `````
 
-### Notice 419
+### Notice 422
 
 Sources:
 - npm package clsx@2.1.1: license
@@ -25957,7 +26255,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 420
+### Notice 423
 
 Sources:
 - npm package cmdk@1.1.1: LICENSE.md
@@ -25986,7 +26284,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 421
+### Notice 424
 
 Sources:
 - npm package cn@0.3.0: LICENSE
@@ -26015,7 +26313,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 422
+### Notice 425
 
 Sources:
 - npm package comma-separated-tokens@2.0.3: license
@@ -26063,7 +26361,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 423
+### Notice 426
 
 Sources:
 - npm package commander@8.3.0: LICENSE
@@ -26094,7 +26392,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 424
+### Notice 427
 
 Sources:
 - npm package cose-base@1.0.3: LICENSE
@@ -26124,7 +26422,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 425
+### Notice 428
 
 Sources:
 - npm package csstype@3.2.3: LICENSE
@@ -26151,7 +26449,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 426
+### Notice 429
 
 Sources:
 - npm package cytoscape@3.35.0: LICENSE
@@ -26178,7 +26476,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 427
+### Notice 430
 
 Sources:
 - npm package cytoscape@3.35.0: license-update.mjs
@@ -26218,7 +26516,7 @@ SOFTWARE.`;
 fs.writeFileSync(path.join(__dirname, 'LICENSE'), license);
 `````
 
-### Notice 428
+### Notice 431
 
 Sources:
 - npm package cytoscape-cose-bilkent@4.1.0: LICENSE
@@ -26245,7 +26543,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 429
+### Notice 432
 
 Sources:
 - npm package cytoscape-fcose@2.2.0: LICENSE
@@ -26272,7 +26570,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 430
+### Notice 433
 
 Sources:
 - npm package layout-base@2.0.1: LICENSE
@@ -26302,7 +26600,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 431
+### Notice 434
 
 Sources:
 - npm package d3@7.9.2: LICENSE
@@ -26345,7 +26643,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 432
+### Notice 435
 
 Sources:
 - npm package d3-contour@4.0.3: LICENSE
@@ -26366,7 +26664,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 433
+### Notice 436
 
 Sources:
 - npm package d3-delaunay@6.0.6: LICENSE
@@ -26388,7 +26686,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 434
+### Notice 437
 
 Sources:
 - npm package d3-dsv@3.0.2: LICENSE
@@ -26409,7 +26707,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 435
+### Notice 438
 
 Sources:
 - npm package d3-ease@3.0.2: LICENSE
@@ -26445,7 +26743,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 436
+### Notice 439
 
 Sources:
 - npm package d3-fetch@3.0.2: LICENSE
@@ -26466,7 +26764,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 437
+### Notice 440
 
 Sources:
 - npm package d3-geo@3.1.2: LICENSE
@@ -26508,7 +26806,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 438
+### Notice 441
 
 Sources:
 - npm package d3-path@3.1.1: LICENSE
@@ -26529,7 +26827,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 439
+### Notice 442
 
 Sources:
 - npm package d3-sankey@0.12.3: LICENSE
@@ -26564,7 +26862,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 440
+### Notice 443
 
 Sources:
 - npm package d3-array@2.12.1: LICENSE
@@ -26599,7 +26897,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 441
+### Notice 444
 
 Sources:
 - npm package d3-path@1.0.9: LICENSE
@@ -26634,7 +26932,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 442
+### Notice 445
 
 Sources:
 - npm package d3-shape@1.3.7: LICENSE
@@ -26669,7 +26967,7 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 443
+### Notice 446
 
 Sources:
 - npm package internmap@1.0.1: LICENSE
@@ -26691,7 +26989,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 444
+### Notice 447
 
 Sources:
 - npm package d3-scale-chromatic@3.1.1: LICENSE
@@ -26727,7 +27025,7 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 `````
 
-### Notice 445
+### Notice 448
 
 Sources:
 - npm package dagre-d3-es@7.0.14: LICENSE.md
@@ -26758,7 +27056,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 446
+### Notice 449
 
 Sources:
 - npm package date-fns@4.4.0: LICENSE.md
@@ -26787,7 +27085,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 447
+### Notice 450
 
 Sources:
 - npm package dayjs@1.11.23: LICENSE
@@ -26816,7 +27114,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 448
+### Notice 451
 
 Sources:
 - npm package debug@4.4.3: LICENSE
@@ -26843,7 +27141,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 449
+### Notice 452
 
 Sources:
 - npm package decode-named-character-reference@1.3.0: license
@@ -26911,7 +27209,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 450
+### Notice 453
 
 Sources:
 - npm package delaunator@5.1.0: LICENSE
@@ -26934,7 +27232,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 451
+### Notice 454
 
 Sources:
 - npm package dequal@2.0.3: license
@@ -26963,7 +27261,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 452
+### Notice 455
 
 Sources:
 - npm package detect-node-es@1.1.0: LICENSE
@@ -26992,7 +27290,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 453
+### Notice 456
 
 Sources:
 - npm package devlop@1.1.0: license
@@ -27022,7 +27320,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 454
+### Notice 457
 
 Sources:
 - npm package dompurify@3.4.18: LICENSE-MPL
@@ -27403,7 +27701,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 `````
 
-### Notice 455
+### Notice 458
 
 Sources:
 - npm package dompurify@3.4.18: src/license_header
@@ -27412,7 +27710,7 @@ Sources:
 /*! @license DOMPurify VERSION | (c) Cure53 and other contributors | Released under the Apache license 2.0 and Mozilla Public License 2.0 | github.com/cure53/DOMPurify/blob/VERSION/LICENSE */
 `````
 
-### Notice 456
+### Notice 459
 
 Sources:
 - npm package entities@6.0.1: LICENSE
@@ -27431,7 +27729,7 @@ THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRE
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 457
+### Notice 460
 
 Sources:
 - npm package es-toolkit@1.53.2: LICENSE
@@ -27460,7 +27758,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 458
+### Notice 461
 
 Sources:
 - npm package es-toolkit@1.53.2: NOTICE
@@ -27507,7 +27805,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 459
+### Notice 462
 
 Sources:
 - npm package escape-string-regexp@5.0.0: license
@@ -27526,7 +27824,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 460
+### Notice 463
 
 Sources:
 - npm package estree-util-is-identifier-name@3.0.0: license
@@ -27570,7 +27868,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 461
+### Notice 464
 
 Sources:
 - npm package eventsource-parser@3.1.1: LICENSE
@@ -27599,7 +27897,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 462
+### Notice 465
 
 Sources:
 - npm package extend@3.0.2: LICENSE
@@ -27629,7 +27927,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 463
+### Notice 466
 
 Sources:
 - https://registry.npmjs.org/fastdom/-/fastdom-1.0.12.tgz
@@ -27646,7 +27944,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 464
+### Notice 467
 
 Sources:
 - npm package get-nonce@1.0.1: LICENSE
@@ -27675,7 +27973,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 465
+### Notice 468
 
 Sources:
 - npm package hachure-fill@0.5.2: LICENSE
@@ -27704,7 +28002,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 466
+### Notice 469
 
 Sources:
 - npm package hast-util-from-dom@5.0.1: license
@@ -27727,7 +28025,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 `````
 
-### Notice 467
+### Notice 470
 
 Sources:
 - npm package hast-util-from-html@2.0.3: license
@@ -27757,7 +28055,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 468
+### Notice 471
 
 Sources:
 - npm package hast-util-from-html-isomorphic@2.0.0: license
@@ -27787,7 +28085,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 469
+### Notice 472
 
 Sources:
 - npm package hast-util-to-text@4.0.2: license
@@ -27817,7 +28115,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 470
+### Notice 473
 
 Sources:
 - npm package html-url-attributes@3.0.1: license
@@ -27846,7 +28144,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 471
+### Notice 474
 
 Sources:
 - npm package iconv-lite@0.6.3: LICENSE
@@ -27874,7 +28172,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 472
+### Notice 475
 
 Sources:
 - npm package import-meta-resolve@4.2.0: license
@@ -27956,7 +28254,7 @@ IN THE SOFTWARE.
 """
 `````
 
-### Notice 473
+### Notice 476
 
 Sources:
 - npm package inline-style-parser@0.2.7: LICENSE
@@ -27973,7 +28271,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 474
+### Notice 477
 
 Sources:
 - npm package json-schema@0.4.0: LICENSE
@@ -28176,7 +28474,7 @@ modification. This license may not be modified without the express written
 permission of its copyright owner.
 `````
 
-### Notice 475
+### Notice 478
 
 Sources:
 - npm package katex@0.16.47: LICENSE
@@ -28205,7 +28503,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 476
+### Notice 479
 
 Sources:
 - npm package khroma@2.1.0: license
@@ -28234,7 +28532,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 477
+### Notice 480
 
 Sources:
 - npm package lodash-es@4.18.1: LICENSE
@@ -28289,7 +28587,7 @@ licenses; we recommend you read them, as their terms may differ from the
 terms above.
 `````
 
-### Notice 478
+### Notice 481
 
 Sources:
 - npm package longest-streak@3.1.0: license
@@ -28321,7 +28619,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 479
+### Notice 482
 
 Sources:
 - npm package lucide-react@1.46.0: dist/esm/icons/copyright.mjs
@@ -28351,7 +28649,7 @@ export { __iconData, Copyright as default };
 //# sourceMappingURL=copyright.mjs.map
 `````
 
-### Notice 480
+### Notice 483
 
 Sources:
 - npm package lucide-react@1.46.0: dist/esm/icons/copyright.mjs.map
@@ -28360,7 +28658,7 @@ Sources:
 {"version":3,"file":"copyright.mjs","sources":["../../../src/icons/copyright.ts"],"sourcesContent":["import createLucideIcon from '../createLucideIcon';\nimport type { LucideIconNode, LucideIconData } from '../types';\n\nexport const __iconData: LucideIconData = {\n  name: 'copyright',\n  size: 24,\n  node: [\n    ['circle', { cx: '12', cy: '12', r: '10', key: '1mglay' }],\n    ['path', { d: 'M14.83 14.83a4 4 0 1 1 0-5.66', key: '1i56pz' }],\n  ],\n};\n\n/**\n * @deprecated Access `__iconData` instead.\n */\nexport const __iconNode: LucideIconNode[] = __iconData.node;\n\n/**\n * @component @name Copyright\n * @description Lucide SVG icon component, renders SVG Element with children.\n *\n * @preview ![img](data:image/svg+xml;base64,PHN2ZyAgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIgogIHdpZHRoPSIyNCIKICBoZWlnaHQ9IjI0IgogIHZpZXdCb3g9IjAgMCAyNCAyNCIKICBmaWxsPSJub25lIgogIHN0cm9rZT0iIzAwMCIgc3R5bGU9ImJhY2tncm91bmQtY29sb3I6ICNmZmY7IGJvcmRlci1yYWRpdXM6IDJweCIKICBzdHJva2Utd2lkdGg9IjIiCiAgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIgogIHN0cm9rZS1saW5lam9pbj0icm91bmQiCj4KICA8Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSIxMCIgLz4KICA8cGF0aCBkPSJNMTQuODMgMTQuODNhNCA0IDAgMSAxIDAtNS42NiIgLz4KPC9zdmc+Cg==) - https://lucide.dev/icons/copyright\n * @see https://lucide.dev/guide/packages/lucide-react - Documentation\n *\n * @param {Object} props - Lucide icons props and any valid SVG attribute\n * @returns {JSX.Element} JSX Element\n *\n */\nconst Copyright = createLucideIcon(__iconData);\n\nexport default Copyright;\n"],"names":[],"mappings":";;;;;;;;;AAGO,CAAA,CAAA,CAAA,CAAA,CAAA,CAAM,UAAA,CAAA,CAAA,CAA6B;AAAA,CAAA,CACxC,CAAA,CAAA,CAAA,CAAA,EAAM,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA;AAAA,CAAA,CACN,CAAA,CAAA,CAAA,CAAA,EAAM,CAAA,CAAA;AAAA,CAAA,CACN,IAAA,CAAA,CAAM;AAAA,CAAA,CAAA,CAAA,CACJ,CAAC,QAAA,CAAA,CAAU,CAAA,CAAE,EAAA,CAAA,CAAI,CAAA,CAAA,CAAA,CAAA,EAAM,CAAA,CAAA,CAAA,CAAI,IAAA,CAAA,CAAM,CAAA,EAAG,CAAA,CAAA,CAAA,CAAA,CAAA,CAAM,GAAA,CAAA,CAAK,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,EAAU,CAAA;AAAA,CAAA,CAAA,CAAA,CACzD,CAAC,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAQ,CAAA,CAAE,GAAG,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAiC,CAAA,CAAA,CAAA,CAAA,CAAK,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,GAAU;AAAA,CAAA,CAAA;AAElE,CAAA;AAK4C,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAW,CAAA,CAAA,CAAA,CAAA;AAavD,CAAA,CAAA,CAAA,CAAA,CAAA,CAAM,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAY,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,EAAiB,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAA,CAAU,CAAA;;"}
 `````
 
-### Notice 481
+### Notice 484
 
 Sources:
 - npm package lucide-react@1.46.0: LICENSE
@@ -28411,7 +28709,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 482
+### Notice 485
 
 Sources:
 - npm package marked@16.4.2: LICENSE.md
@@ -28464,7 +28762,7 @@ Redistribution and use in source and binary forms, with or without modification,
 This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
 `````
 
-### Notice 483
+### Notice 486
 
 Sources:
 - npm package mdast-util-phrasing@4.1.0: license
@@ -28495,7 +28793,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 484
+### Notice 487
 
 Sources:
 - npm package mdast-util-to-markdown-cjk-friendly@1.0.0: LICENSE
@@ -28534,7 +28832,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 485
+### Notice 488
 
 Sources:
 - npm package mermaid@11.17.2: LICENSE
@@ -28563,7 +28861,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 486
+### Notice 489
 
 Sources:
 - npm package micromark-extension-cjk-friendly@2.0.1: LICENSE
@@ -28599,7 +28897,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 487
+### Notice 490
 
 Sources:
 - npm package micromark-extension-cjk-friendly-gfm-strikethrough@2.0.1: LICENSE
@@ -28635,7 +28933,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 488
+### Notice 491
 
 Sources:
 - npm package micromark-extension-cjk-friendly-util@3.0.1: LICENSE
@@ -28671,7 +28969,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 489
+### Notice 492
 
 Sources:
 - npm package micromark-extension-gfm-footnote@2.1.0: license
@@ -28701,7 +28999,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 490
+### Notice 493
 
 Sources:
 - npm package ms@2.1.3: license.md
@@ -28730,7 +29028,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 491
+### Notice 494
 
 Sources:
 - npm package nanoid@5.1.16: LICENSE
@@ -28758,7 +29056,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 492
+### Notice 495
 
 Sources:
 - npm package oniguruma-parser@0.12.2: LICENSE
@@ -28787,7 +29085,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 493
+### Notice 496
 
 Sources:
 - npm package oniguruma-to-es@4.3.6: LICENSE
@@ -28816,7 +29114,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 494
+### Notice 497
 
 Sources:
 - npm package package-manager-detector@1.9.0: LICENSE
@@ -28845,7 +29143,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 495
+### Notice 498
 
 Sources:
 - npm package parse-entities@4.0.2: license
@@ -28876,7 +29174,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 496
+### Notice 499
 
 Sources:
 - npm package parse5@7.3.0: LICENSE
@@ -28903,7 +29201,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 497
+### Notice 500
 
 Sources:
 - npm package path-data-parser@0.1.0: LICENSE
@@ -28933,7 +29231,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 498
+### Notice 501
 
 Sources:
 - npm package points-on-path@0.2.1: LICENSE
@@ -28962,7 +29260,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 499
+### Notice 502
 
 Sources:
 - npm package react@19.3.0: LICENSE
@@ -28993,7 +29291,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 500
+### Notice 503
 
 Sources:
 - https://registry.npmjs.org/react-remove-scroll-bar/2.3.8
@@ -29002,7 +29300,7 @@ Sources:
 Provenance qualification for react-remove-scroll-bar 2.3.8: npm metadata declares MIT, but its gitHead b3b1287aad81def2e2ae707274b74531b61ddbaf is not retrievable from the public upstream repository. The accompanying license is copied verbatim from upstream commit 7301c160fda44cb8cf2b9fdfde61efad35736196 (2025-05-21, "chore: add LICENSE file"); it is not verified as the exact historical notice for release 2.3.8.
 `````
 
-### Notice 501
+### Notice 504
 
 Sources:
 - https://raw.githubusercontent.com/theKashey/react-remove-scroll-bar/7301c160fda44cb8cf2b9fdfde61efad35736196/LICENSE
@@ -29031,7 +29329,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 502
+### Notice 505
 
 Sources:
 - npm package regex@6.1.0: LICENSE
@@ -29061,7 +29359,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 503
+### Notice 506
 
 Sources:
 - npm package regex-utilities@2.3.0: LICENSE
@@ -29090,7 +29388,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 504
+### Notice 507
 
 Sources:
 - npm package rehype-harden@1.1.8: LICENSE.md
@@ -29119,7 +29417,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 505
+### Notice 508
 
 Sources:
 - https://raw.githubusercontent.com/remarkjs/remark-math/88a9497e1ede93b958237c85edbf5651faeca7af/license
@@ -29149,7 +29447,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 506
+### Notice 509
 
 Sources:
 - npm package remark-parse@11.0.0: license
@@ -29179,7 +29477,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 507
+### Notice 510
 
 Sources:
 - npm package robust-predicates@3.0.3: LICENSE
@@ -29211,7 +29509,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org>
 `````
 
-### Notice 508
+### Notice 511
 
 Sources:
 - npm package roughjs@4.6.6: LICENSE
@@ -29240,7 +29538,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 509
+### Notice 512
 
 Sources:
 - npm package rw@1.3.3: LICENSE
@@ -29274,7 +29572,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 510
+### Notice 513
 
 Sources:
 - npm package safer-buffer@2.1.2: LICENSE
@@ -29303,7 +29601,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 511
+### Notice 514
 
 Sources:
 - https://raw.githubusercontent.com/wilsonpage/strictdom/a3bbf19013ecc9c9d165dd4ed89e94757161443e/README.md
@@ -29320,7 +29618,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 512
+### Notice 515
 
 Sources:
 - npm package style-to-js@1.1.21: LICENSE
@@ -29350,7 +29648,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 513
+### Notice 516
 
 Sources:
 - npm package style-to-object@1.0.14: LICENSE
@@ -29380,7 +29678,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 514
+### Notice 517
 
 Sources:
 - npm package stylis@4.4.0: LICENSE
@@ -29409,7 +29707,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 515
+### Notice 518
 
 Sources:
 - npm package tailwind-merge@3.7.0: LICENSE.md
@@ -29438,7 +29736,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 516
+### Notice 519
 
 Sources:
 - npm package trough@2.2.0: license
@@ -29467,7 +29765,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 517
+### Notice 520
 
 Sources:
 - npm package ts-dedent@2.3.0: LICENSE
@@ -29496,7 +29794,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 518
+### Notice 521
 
 Sources:
 - npm package tslib@2.8.1: LICENSE.txt
@@ -29516,7 +29814,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 `````
 
-### Notice 519
+### Notice 522
 
 Sources:
 - npm package tw-animate-css@1.4.0: LICENSE
@@ -29545,7 +29843,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 520
+### Notice 523
 
 Sources:
 - npm package undici@6.28.1: lib/web/fetch/LICENSE
@@ -29574,7 +29872,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 521
+### Notice 524
 
 Sources:
 - npm package undici@6.28.1: LICENSE
@@ -29603,7 +29901,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 522
+### Notice 525
 
 Sources:
 - npm package unified@11.0.5: license
@@ -29633,7 +29931,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 523
+### Notice 526
 
 Sources:
 - npm package unist-util-is@6.0.1: license
@@ -29663,7 +29961,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 524
+### Notice 527
 
 Sources:
 - npm package use-stick-to-bottom@1.1.6: LICENSE.txt
@@ -29692,7 +29990,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 525
+### Notice 528
 
 Sources:
 - npm package uuid@14.0.3: LICENSE.md
@@ -29709,7 +30007,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `````
 
-### Notice 526
+### Notice 529
 
 Sources:
 - npm package zod@4.6.5: LICENSE
@@ -29738,7 +30036,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 527
+### Notice 530
 
 Sources:
 - third_party/rquickjs-sys/quickjs/LICENSE
@@ -29770,7 +30068,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 `````
 
-### Notice 528
+### Notice 531
 
 Sources:
 - crates/script/node/LICENSE
@@ -32701,7 +32999,7 @@ The externally maintained libraries used by Node.js are:
   """
 `````
 
-### Notice 529
+### Notice 532
 
 Sources:
 - crates/script/node/test/fixtures/wpt/LICENSE.md
@@ -32720,7 +33018,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 530
+### Notice 533
 
 Sources:
 - crates/web/ui/AI-ELEMENTS-LICENSE
@@ -32944,7 +33242,7 @@ limitations under the License.
    limitations under the License.
 `````
 
-### Notice 531
+### Notice 534
 
 Sources:
 - crates/web/ui/licenses/KATEX-FONTS.txt
@@ -33172,7 +33470,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 `````
 
-### Notice 532
+### Notice 535
 
 Sources:
 - https://raw.githubusercontent.com/shadcn-ui/ui/7c9eaba1c0a6404c990c144a654792e3313c650d/LICENSE.md
@@ -33201,7 +33499,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 533
+### Notice 536
 
 Sources:
 - https://www.w3.org/Consortium/Legal/2008/04-testsuite-copyright.html
@@ -33231,7 +33529,7 @@ been invented; the license's example copyright placeholder remains a
 placeholder, not an attribution assigned to the fixtures.
 `````
 
-### Notice 534
+### Notice 537
 
 Sources:
 - https://www.w3.org/copyright/test-suite-license-2008/
@@ -33268,7 +33566,7 @@ Disclaimers
 THIS WORK IS PROVIDED BY W3C, MIT, ERCIM, KEIO, BEIHANG, THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL W3C, MIT, ERCIM, KEIO, BEIHANG, THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 535
+### Notice 538
 
 Sources:
 - https://www.w3.org/copyright/3-clause-bsd-license-2008/

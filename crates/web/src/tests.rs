@@ -23,6 +23,7 @@ mod live_fake;
 mod names;
 mod provider_resume;
 mod providers;
+mod project_schedules;
 mod quota;
 mod scheduling;
 mod secrets;

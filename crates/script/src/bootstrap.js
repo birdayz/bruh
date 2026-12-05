@@ -423,7 +423,7 @@
         else { entry.input_schema = null; entry.output_schema = { servers: Array.from(mcpServers.keys()) }; }
         return entry;
       }
-      const harnessNamespaces = new Set(['agents', 'models', 'context', 'sessions', 'secrets', 'review', 'elicitation', 'self']);
+      const harnessNamespaces = new Set(['agents', 'models', 'context', 'sessions', 'schedule', 'secrets', 'review', 'elicitation', 'self']);
       if (typeof target === 'string' && harnessNamespaces.has(target)) {
         const prefix = target + '.';
         const members = catalog.filter(o => !o.alias && o.name.startsWith(prefix));

@@ -759,6 +759,12 @@ in these APIs. Creating an agent without a provider inherits the caller's exact
 instance, not the first configured account of that type. Omitting a model-catalog
 provider filter enumerates all configured instances.
 
+### Project schedules
+
+Daemon-owned session roots can discover the optional `schedule` namespace via
+`tools.describe("schedule")`. See [Project schedules](project-schedules.md) for
+one-off reminders, cron, targets, and run history.
+
 ### Sessions
 
 `sessions.search({query?, project?, limit?, cursor?})` lists the sessions the

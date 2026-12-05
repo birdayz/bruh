@@ -76,6 +76,7 @@ import {
   ProjectChats,
   ProjectTiles,
 } from "./components/projects";
+import { ProjectSchedules } from "./components/project-schedules";
 import { describe, colorStyle, toProjects, type Project } from "./lib/projects";
 const TranscriptBlock = lazy(() =>
   import("./components/transcript").then((m) => ({
@@ -1505,6 +1506,7 @@ export default function App() {
                     disabled={blocked}
                     onOpen={openChat}
                   />
+                  <ProjectSchedules project={here.cwd} onOpen={openChat} />
                   <div className="welcome-footnote">
                     <PaperclipIcon />
                     <span>

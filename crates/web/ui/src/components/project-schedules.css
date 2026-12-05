@@ -1,0 +1,57 @@
+.project-schedules {
+  margin-top: 16px;
+  border-block: 1px solid var(--border);
+  font-size: 13px;
+}
+.project-schedules summary {
+  padding: 10px 0;
+  cursor: pointer;
+  font-weight: 650;
+}
+.schedule-panel {
+  padding: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.schedule-rows {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+.schedule-rows li {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.schedule-row-head, .schedule-history-head, .schedule-actions, .schedule-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.schedule-row-head, .schedule-history-head {
+  justify-content: space-between;
+}
+.schedule-meta {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.schedule-history-head, .schedule-actions, .schedule-rows button {
+  margin-top: 6px;
+}
+.schedule-history-head h3 {
+  font-weight: 650;
+}
+.schedule-panel button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.schedule-panel button[aria-pressed="true"] {
+  font-weight: 650;
+}
+.schedule-panel button:disabled {
+  opacity: 0.5;
+}
+.schedule-panel [role="alert"], .schedule-error {
+  color: var(--destructive);
+}

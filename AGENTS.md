@@ -57,6 +57,7 @@ the spec first when changing behaviour on purpose.
 - [`docs/specs/configuration.md`](docs/specs/configuration.md) — managed config ownership,
   live component generations, operation leases, and retirement.
 - [`docs/specs/input.md`](docs/specs/input.md) — queued human and runtime input at model-step boundaries.
+- [`docs/specs/project-schedules.md`](docs/specs/project-schedules.md) — daemon-owned reminders, cron jobs, and project run history.
 - [`docs/specs/scheduling.md`](docs/specs/scheduling.md) — cooperative waits, operation ownership,
   input responsiveness, and core-owned delivery diagnostics.
 - [`docs/specs/lifecycle.md`](docs/specs/lifecycle.md) — the ownership tree, graceful then hard
