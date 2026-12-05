@@ -303,8 +303,9 @@ subprocess ownership, catalog conversion, generation fencing, and credential
 persistence. The HTTP transport selector is `auto` by default. Per MCP's
 [backwards-compatibility guidance](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#backwards-compatibility),
 `auto` POSTs initialize to the configured URL as Streamable HTTP first. If
-that POST is rejected with a transport-level 4xx other than authorization or
-rate-limit failures, it tries the same URL with a legacy GET and expects an
+that POST is rejected with a transport-level 4xx other than authentication,
+permission, or rate-limit failures (401, 403, 407, 429), it tries the same URL
+with a legacy GET and expects an
 `endpoint` event. A JSON-RPC error response, a network failure, or a failure
 after the initialize POST succeeded does not trigger a transport switch. Set
 `transport: streamable_http` to disable fallback, or `transport: sse` to
@@ -316,9 +317,10 @@ Streamable HTTP accepts both JSON and SSE POST responses; session IDs and the
 negotiated MCP protocol version accompany subsequent requests. Legacy HTTP+SSE
 keeps one GET open, POSTs JSON-RPC to the announced endpoint, and receives all
 server messages on the GET stream. Any successful (2xx) POST acknowledges
-receipt; its response body is not interpreted as JSON-RPC. Relative endpoints
-resolve against the configured URL; all endpoints must stay on the same origin
-(scheme, host and port), without userinfo or fragment. A server-closed legacy
+receipt; its response body is not interpreted as JSON-RPC. Each POST has a
+20-second acknowledgment deadline, independent of responses on the GET stream.
+Relative endpoints resolve against the configured URL. All endpoints must stay
+on the same origin (scheme, host and port), without userinfo or fragment. A server-closed legacy
 stream revokes the connection; the reconciler starts a new session with a
 fresh GET and endpoint. It never resumes the old one or replays calls.
 

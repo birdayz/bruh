@@ -40,6 +40,7 @@ struct Behavior {
     post_status: StatusCode,
     get_status: StatusCode,
     get_hangs: bool,
+    call_ack_hangs: bool,
     endpoint: Option<String>,
 }
 
@@ -49,6 +50,7 @@ impl Default for Behavior {
             post_status: StatusCode::METHOD_NOT_ALLOWED,
             get_status: StatusCode::OK,
             get_hangs: false,
+            call_ack_hangs: false,
             endpoint: None,
         }
     }
@@ -192,8 +194,12 @@ impl StreamableHttpClient for Recorded {
                 ))
             }
             "/messages" => {
+                let is_call = body["method"] == "tools/call";
                 self.server
                     .message(uri.query().unwrap(), &headers, token, body);
+                if is_call && self.server.behavior.call_ack_hangs {
+                    return std::future::pending().await;
+                }
                 Ok(Post::Accepted)
             }
             _ => panic!("unexpected path: {uri}"),
@@ -456,6 +462,11 @@ async fn auto_falls_back_only_for_initial_transport_rejection() {
         (HttpMcpTransport::Auto, StatusCode::METHOD_NOT_ALLOWED, true),
         (HttpMcpTransport::Auto, StatusCode::UNAUTHORIZED, false),
         (HttpMcpTransport::Auto, StatusCode::FORBIDDEN, false),
+        (
+            HttpMcpTransport::Auto,
+            StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+            false,
+        ),
         (HttpMcpTransport::Auto, StatusCode::TOO_MANY_REQUESTS, false),
         (HttpMcpTransport::Auto, StatusCode::BAD_GATEWAY, false),
         (
@@ -499,6 +510,55 @@ async fn auto_falls_back_only_for_initial_transport_rejection() {
             assert_eq!(fixture.server.operations(), ["POST /sse"]);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sse_result_does_not_leave_an_unacknowledged_post_running() {
+    let fixture = Recorded::new(Behavior {
+        call_ack_hangs: true,
+        ..Behavior::default()
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let (reports, mut received) = mpsc::unbounded_channel();
+    let connector = fixture
+        .connector(temp.path())
+        .with_diagnostics(move |report| {
+            let _ = reports.send(report);
+        });
+    let mut connected = connector
+        .connect(
+            "legacy",
+            &server_config(LOOPBACK.into(), HttpMcpTransport::Sse),
+            1,
+            Cancellation::pending(),
+        )
+        .await
+        .unwrap();
+    let mut health = connected.health.take().unwrap();
+    let registry = Registry::new();
+    let _source = registry.register_set(connected.tools).unwrap();
+    let pinned = registry.get("legacy.ping0").unwrap();
+    let stream = fixture.server.session(0);
+    assert_eq!(run_tool(&registry, "legacy.ping0").await.text, "pong0");
+    assert!(health.borrow().is_none());
+
+    tokio::time::advance(LEGACY_POST_ACK).await;
+    tokio::time::timeout(WAIT, health.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stream.is_closed());
+    let report = received.try_recv().unwrap();
+    assert!(
+        report.contains("tools/call (ping0)") && report.contains("POST acknowledgment timed out"),
+        "{report}"
+    );
+    let ToolOut::Done(revoked) = pinned.run(json!({}), &ToolCtx { cwd: "/tmp".into() }).await
+    else {
+        panic!()
+    };
+    assert!(revoked.is_error);
+    connected.connection.close().await;
 }
 
 #[tokio::test]

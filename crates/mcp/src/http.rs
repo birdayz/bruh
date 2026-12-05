@@ -35,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 const CONNECT: Duration = Duration::from_secs(20);
 const CALL: Duration = Duration::from_secs(120);
+const LEGACY_POST_ACK: Duration = Duration::from_secs(20);
 const MAX_SSE_EVENT_SIZE: usize = 8 * 1024 * 1024;
 #[cfg(test)]
 mod catalog_tests;
@@ -385,7 +386,9 @@ fn transport_rejected<E: std::error::Error + Send + Sync + 'static>(
         .strip_prefix("HTTP ")
         .and_then(|status| status.get(..3))
         .and_then(|status| status.parse::<u16>().ok())
-        .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
+        .is_some_and(|status| {
+            (400..500).contains(&status) && !matches!(status, 401 | 403 | 407 | 429)
+        })
 }
 
 fn initialize_rejection<E: std::error::Error + Send + Sync + 'static>(

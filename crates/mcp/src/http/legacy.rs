@@ -1,6 +1,6 @@
 //! The MCP 2024-11-05 HTTP+SSE framing. rmcp handles HTTP, bounded SSE
 //! decoding, OAuth, and the JSON-RPC peer; this transport joins the two URLs.
-use super::{Diagnostics, MAX_SSE_EVENT_SIZE};
+use super::{Diagnostics, LEGACY_POST_ACK, MAX_SSE_EVENT_SIZE};
 use futures_util::{StreamExt, stream::BoxStream};
 use http::{HeaderName, HeaderValue};
 use rmcp::{
@@ -13,7 +13,7 @@ use rmcp::{
         },
     },
 };
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, io, sync::Arc};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use url::Url;
 
@@ -135,10 +135,25 @@ impl<C: StreamableHttpClient> Transport<RoleClient> for Legacy<C> {
         let headers = self.headers.clone();
         let stop = self.stop.clone();
         async move {
+            // A response on the GET stream can complete the RPC before the
+            // server acknowledges its POST. Bound that send independently.
+            let post = client.post_message_with_max_sse_event_size(
+                endpoint,
+                message,
+                None,
+                None,
+                headers,
+                MAX_SSE_EVENT_SIZE,
+            );
             let result = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return Err(StreamableHttpError::TransportChannelClosed),
-                result = client.post_message_with_max_sse_event_size(endpoint, message, None, None, headers, MAX_SSE_EVENT_SIZE) => result,
+                result = tokio::time::timeout(LEGACY_POST_ACK, post) => result.unwrap_or_else(|_| {
+                    Err(StreamableHttpError::Io(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "legacy SSE POST acknowledgment timed out",
+                    )))
+                }),
             };
             let result = result.and_then(|response| match response {
                 StreamableHttpPostResponse::Accepted => Ok(()),
