@@ -2396,7 +2396,12 @@ async fn observe(shared: Weak<Shared>, mut events: broadcast::Receiver<Arc<Value
             "log.entryAdded"
                 if params["level"] == "error" && !cookie_refused(params["text"].as_str()) =>
             {
-                let text = console_diagnostic(params["text"].as_str().unwrap_or_default());
+                let raw = params["text"].as_str().unwrap_or_default();
+                let text = if params["type"] == "javascript" {
+                    console_diagnostic(raw)
+                } else {
+                    clip(raw, VALUE_MAX)
+                };
                 if let Some(host) = shared.console_elsewhere(params) {
                     shared.record_elsewhere(&host, &text);
                     continue;
@@ -2476,7 +2481,7 @@ fn admit(state: &mut State, counted: bool) -> bool {
     true
 }
 
-/// Firefox puts the status at the end of its cross-origin read error, after
+/// Firefox puts the status at the end of its English cross-origin read error, after
 /// the entire resource URL. Keep what it actually reported ahead of the clip;
 /// the target's path and query need not be in the handback at all.
 fn console_diagnostic(text: &str) -> String {
@@ -2485,9 +2490,16 @@ fn console_diagnostic(text: &str) -> String {
         return clip(text, VALUE_MAX);
     };
     let (url, detail) = resource.split_once(". (Reason: ").unwrap_or((resource, ""));
-    let (reason, code) = detail
-        .rsplit_once("). Status code: ")
-        .unwrap_or((detail.strip_suffix(").").unwrap_or(detail), ""));
+    let status_field = detail.rsplit_once("). Status code: ");
+    // A no-status notice ends in `).`, even if a header inside the reason
+    // contains the delimiter. Firefox’s literal `(null).` is also a status field.
+    let (reason, code) = if let Some(reason) = detail.strip_suffix(").")
+        && !status_field.is_some_and(|(_, code)| code == "(null).")
+    {
+        (reason, "")
+    } else {
+        status_field.unwrap_or((detail, ""))
+    };
     let code = code.trim();
     let code = code.strip_suffix('.').unwrap_or(code);
     let status = code

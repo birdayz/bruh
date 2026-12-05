@@ -1857,47 +1857,80 @@ async fn cors_notices_keep_only_explicit_http_statuses() {
     let w = watched().await;
     w.live.take_control().await.unwrap();
     let prefix = "Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote resource at";
-    let reason = "CORS request did not succeed";
+    let normal_reason = "CORS request did not succeed";
+    let mismatch = "header does not match ‘other). Status code: example’";
+    let missing = "CORS header ‘Access-Control-Allow-Origin’ missing";
     let query = "x".repeat(VALUE_MAX);
-    for (host, suffix) in [
-        ("api.shop.test", " Status code: 200."),
-        ("api.shop.test", ""),
-        ("api.shop.test", " Status code: 0."),
-        ("cdn.other.test", " Status code: (null)."),
-    ] {
-        w.fake.console(
+    let url = format!("https://api.shop.test/fixture-only?example=403&long={query}");
+    let unknown = "HTTP status unknown";
+    let cases = [
+        (normal_reason, " Status code: 200.", "reported HTTP 200"),
+        (normal_reason, " Status code: 100.", "reported HTTP 100"),
+        (normal_reason, " Status code: 599.", "reported HTTP 599"),
+        (missing, " Status code: 503.", "reported HTTP 503"),
+        (normal_reason, "", unknown),
+        (normal_reason, " Status code: 600.", unknown),
+        (normal_reason, " Status code: 0200.", unknown),
+        (normal_reason, " Status code: 099.", unknown),
+        (normal_reason, " Status code: 0.", unknown),
+        (mismatch, "", unknown),
+        (mismatch, " Status code: 503.", "reported HTTP 503"),
+    ];
+    for (reason, suffix, _) in cases {
+        w.fake.javascript_error(
             "tab-1",
-            "error",
-            &format!(
-                "{prefix} https://{host}/fixture-only?example=403&long={query}. (Reason: {reason}).{suffix}"
-            ),
+            &format!("{prefix} {url}. (Reason: {reason}).{suffix}"),
         );
     }
+    let long_host = format!("{}.shop.test", "a.".repeat(50).trim_end_matches('.'));
+    let long_reason = format!("CORS reason {}", "b".repeat(VALUE_MAX));
+    w.fake.javascript_error(
+        "tab-1",
+        &format!(
+            "{prefix} https://{long_host}/fixture-only. (Reason: {long_reason}). Status code: 503."
+        ),
+    );
+    w.fake.javascript_error(
+        "tab-1",
+        &format!("{prefix} https://cdn.other.test/fixture-only. (Reason: {normal_reason}). Status code: (null)."),
+    );
+    // Identical text echoed through the page’s Console API is not a browser report.
+    let echo = format!("{prefix} {url}. (Reason: {missing}). Status code: 503.");
+    w.fake.console("tab-1", "error", &echo);
+    let localized = format!("Blocage d’une requête multiorigine : {url}. Code d’état : 503.");
+    w.fake.javascript_error("tab-1", &localized);
     w.fake.report("tab-1", click("button \"Done\""));
     let activity = activity_through(&w, "Clicked button \"Done\"").await;
-    let steps = &activity.steps;
-    assert_eq!(
-        kinds(&activity),
-        ["console", "console", "console", "elsewhere", "click"]
-    );
-    assert_eq!(
-        steps[0].details["message"],
-        format!("Cross-Origin Request Blocked (reported HTTP 200) on api.shop.test: {reason}")
-    );
-    for step in &steps[1..3] {
-        assert_eq!(
-            step.details["message"],
-            format!(
-                "Cross-Origin Request Blocked (HTTP status unknown) on api.shop.test: {reason}"
-            )
-        );
+    let (steps, tail) = activity.steps.split_at(cases.len());
+    for (step, (reason, _, status)) in steps.iter().zip(cases) {
+        let notice = format!("Cross-Origin Request Blocked ({status}) on api.shop.test: {reason}");
+        assert_eq!(step.kind, "console");
+        assert_eq!(step.details["message"], notice);
+        assert_eq!(step.summary, format!("Console error: {notice}"));
     }
+    let [bounded, elsewhere, page, other_locale, click] = tail else {
+        panic!("unexpected handback steps: {:?}", kinds(&activity));
+    };
+    assert_eq!(bounded.kind, "console");
+    let message = bounded.details["message"].as_str().unwrap();
+    assert!(message.chars().count() <= VALUE_MAX);
+    assert!(message.contains("reported HTTP 503"));
+    assert!(message.contains(": CORS reason "));
+    assert!(!message.contains(&long_host));
+    assert_eq!(elsewhere.kind, "elsewhere");
     assert_eq!(
-        steps[3].details["first"]["cdn.other.test"],
-        format!("Cross-Origin Request Blocked (HTTP status unknown) on cdn.other.test: {reason}")
+        elsewhere.details["first"]["cdn.other.test"],
+        format!("Cross-Origin Request Blocked ({unknown}) on cdn.other.test: {normal_reason}")
     );
+    for (step, raw) in [(page, echo), (other_locale, localized)] {
+        let clipped: String = raw.chars().take(VALUE_MAX - 1).chain(['…']).collect();
+        assert_eq!(step.kind, "console");
+        assert_eq!(step.details["message"], clipped);
+        assert_eq!(step.summary, format!("Console error: {clipped}"));
+    }
+    assert_eq!(click.kind, "click");
     assert!(
-        !serde_json::to_string(steps)
+        !serde_json::to_string(&activity.steps[..steps.len() + 2])
             .unwrap()
             .contains("fixture-only")
     );
@@ -1935,12 +1968,13 @@ async fn diagnostics_from_other_sites_are_counted_together() {
         "TypeError: window.adSlot is null",
         "https://cdn.adnetwork.test/x.js",
     );
-    w.fake.console(
+    w.fake.javascript_error(
         "tab-1",
-        "error",
         "Cross-Origin Request Blocked: The Same Origin Policy disallows reading the remote \
          resource at https://log.optimizely.com/event. (Reason: CORS request did not succeed).",
     );
+    let page_console = "Could not load https://assets.widget.test/embed.js";
+    w.fake.console("tab-1", "error", page_console);
     w.fake.console(
         "tab-1",
         "error",
@@ -1958,7 +1992,7 @@ async fn diagnostics_from_other_sites_are_counted_together() {
         [
             "Request failed: GET https://api.example.com/session (NS_ERROR_CONNECTION_REFUSED)",
             "Requests or scripts on other sites failed: log.optimizely.com \u{d7}2, \
-             cdn.adnetwork.test \u{d7}1",
+             assets.widget.test \u{d7}1, cdn.adnetwork.test \u{d7}1",
             "Console error: TypeError: form is undefined",
             "Clicked button \"Log in\"",
         ]
@@ -1966,6 +2000,7 @@ async fn diagnostics_from_other_sites_are_counted_together() {
     // What each host said first is kept, word for word: a script's error,
     // and the request that failed.
     let first = &activity.steps[1].details["first"];
+    assert_eq!(first["assets.widget.test"], page_console);
     assert_eq!(
         first["cdn.adnetwork.test"],
         "TypeError: window.adSlot is null"

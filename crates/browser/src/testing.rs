@@ -577,6 +577,17 @@ impl FakeFirefox {
         );
     }
 
+    /// An error delivered by Firefox’s error listener, not the page’s Console API.
+    pub fn javascript_error(&self, tab: &str, text: &str) {
+        self.push(
+            "log.entryAdded",
+            json!({
+                "type": "javascript", "level": "error", "text": text, "timestamp": 0,
+                "source": { "realm": format!("realm-{tab}"), "context": tab },
+            }),
+        );
+    }
+
     pub fn fetch_error(&self, tab: &str, method: &str, url: &str, error: &str) {
         self.request_failed(
             tab,

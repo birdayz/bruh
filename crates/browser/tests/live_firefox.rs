@@ -120,10 +120,16 @@ async fn eval(b: &Browser, script: &str) -> String {
         .to_string()
 }
 
+const AGENT_BROWSER: &str = "agent";
+
+fn profile_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    dir.join(format!("{name}-profile"))
+}
+
 fn browser(dir: &std::path::Path, name: &str) -> Browser {
     Browser::detect()
         .expect("no firefox found; set BRUH_FIREFOX")
-        .with_profile(dir.join(format!("{name}-profile")))
+        .with_profile(profile_path(dir, name))
         .with_shots_in(dir.join(format!("{name}-shots")))
         .with_viewport(1280, 800)
         .with_headless(true)
@@ -140,7 +146,7 @@ async fn until<F: std::future::Future<Output = bool>>(what: &str, mut check: imp
 /// The agent's browser, watchable as `bruh web` registers the root's.
 fn watched(dir: &std::path::Path) -> (Arc<Browser>, BrowserCatalog, LiveBrowser) {
     let catalog = BrowserCatalog::new();
-    let agent = Arc::new(browser(dir, "agent").with_catalog(catalog.clone()));
+    let agent = Arc::new(browser(dir, AGENT_BROWSER).with_catalog(catalog.clone()));
     catalog.register("root", &agent);
     let live = catalog.get("root").expect("registered");
     (agent, catalog, live)
@@ -654,13 +660,31 @@ const FEEDBACK: &str = r#"<!doctype html><title>Feedback</title>
     catch { document.title = "unreadable"; }
 };</script>"#;
 
+struct Site {
+    port: u16,
+    heard: Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::mpsc::Sender<()>,
+    server: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        // Wake the blocking accept so the server can see the stop signal.
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
 /// A site over loopback HTTP, shaped like the one user testing found these
 /// on. `/a` has an image that takes five seconds (so `load` comes late, or
 /// never), a link to `/redir` (a 302 to `/b`), a search form to `/b`, a
 /// beacon on the way out, a fetch to a closed port and a POST the server
 /// resets; `/b` settles its address to `/b-final`. The beacon is reset too,
 /// once it has arrived. Returns the port, and every request the site heard.
-fn site() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+fn site() -> Site {
     use std::io::{Read, Write};
     let closed = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -681,8 +705,12 @@ fn site() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
     let port = listener.local_addr().unwrap().port();
     let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = heard.clone();
-    std::thread::spawn(move || {
+    let (stop, stopped) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
         for stream in listener.incoming() {
+            if stopped.try_recv().is_ok() {
+                break;
+            }
             let (Ok(mut stream), a, log) = (stream, a.clone(), log.clone()) else {
                 continue;
             };
@@ -732,18 +760,30 @@ fn site() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
             });
         }
     });
-    (port, heard)
+    Site {
+        port,
+        heard,
+        stop,
+        server: Some(server),
+    }
 }
 
-/// Both viewer clicks submit exactly once. Whether the page can read the reply
-/// and what HTTP status Firefox reports are separate facts.
+/// The handback records both form submissions. Whether the page can read the
+/// reply and what HTTP status Firefox reports are separate facts.
 #[tokio::test]
-#[ignore = "needs a real Firefox"]
+#[ignore = "needs a real Firefox with English (en-US) available"]
 async fn a_cross_origin_form_reports_what_firefox_said_about_the_reply() {
     let dir = tempfile::tempdir().unwrap();
-    let (page, _) = site();
-    let (api, heard) = site();
-    let url = format!("http://127.0.0.1:{page}/feedback#{api}");
+    let profile = profile_path(dir.path(), AGENT_BROWSER);
+    std::fs::create_dir(&profile).unwrap();
+    std::fs::write(
+        profile.join("prefs.js"),
+        "user_pref(\"intl.locale.requested\", \"en-US\");\n",
+    )
+    .unwrap();
+    let page = site();
+    let api = site();
+    let url = format!("http://127.0.0.1:{}/feedback#{}", page.port, api.port);
     let (_agent, catalog, live) = taken_at(dir.path(), &url).await;
     for (y, outcome) in [(25.0, "read 200"), (88.0, "unreadable")] {
         live.input(None, click(45.0, y)).await.unwrap();
@@ -756,7 +796,8 @@ async fn a_cross_origin_form_reports_what_firefox_said_about_the_reply() {
         })
         .await;
     }
-    let posts: Vec<_> = heard
+    let posts: Vec<_> = api
+        .heard
         .lock()
         .unwrap()
         .iter()
@@ -764,13 +805,17 @@ async fn a_cross_origin_form_reports_what_firefox_said_about_the_reply() {
         .cloned()
         .collect();
     assert_eq!(posts, ["POST /feedback-saved", "POST /feedback-paused"]);
-    until("Firefox's cross-origin error", || async {
-        peek(&catalog).await.is_some_and(|a| {
-            a.steps
-                .iter()
-                .any(|s| s.kind == "console" && s.summary.contains("Cross-Origin Request Blocked"))
-        })
-    })
+    until(
+        "both handback submits and Firefox's cross-origin error",
+        || async {
+            peek(&catalog).await.is_some_and(|a| {
+                a.steps.iter().filter(|s| s.kind == "submit").count() >= 2
+                    && a.steps.iter().any(|s| {
+                        s.kind == "console" && s.summary.contains("Cross-Origin Request Blocked")
+                    })
+            })
+        },
+    )
     .await;
     live.release_control().await.unwrap();
     let activity = catalog.take_activity("root").await.unwrap();
@@ -811,9 +856,9 @@ async fn a_cross_origin_form_reports_what_firefox_said_about_the_reply() {
 #[ignore = "needs a real Firefox"]
 async fn a_real_sites_traffic_is_told_as_the_human_would_tell_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (port, heard) = site();
-    let site = format!("http://127.0.0.1:{port}");
-    let (_agent, catalog, live) = taken_at(dir.path(), &format!("{site}/a")).await;
+    let site = site();
+    let url = format!("http://127.0.0.1:{}/a", site.port);
+    let (_agent, catalog, live) = taken_at(dir.path(), &url).await;
 
     let at = |path: &'static str| {
         let live = live.clone();
@@ -884,7 +929,7 @@ async fn a_real_sites_traffic_is_told_as_the_human_would_tell_it() {
     eprintln!("{summaries:#?}");
     let joined = summaries.join("\n");
     // Abandoned, and sent on the way out: both were asked for, neither told.
-    let heard = heard.lock().unwrap().clone();
+    let heard = site.heard.lock().unwrap().clone();
     assert!(heard.iter().any(|r| r == "GET /slow.png"), "{heard:?}");
     assert!(heard.iter().any(|r| r == "POST /beacon"), "{heard:?}");
     assert!(!joined.contains("NS_BINDING_ABORTED"), "{joined}");
