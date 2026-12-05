@@ -784,7 +784,14 @@ async fn a_cross_origin_form_reports_what_firefox_said_about_the_reply() {
     let page = site();
     let api = site();
     let url = format!("http://127.0.0.1:{}/feedback#{}", page.port, api.port);
-    let (_agent, catalog, live) = taken_at(dir.path(), &url).await;
+    let (agent, catalog, live) = watched(dir.path());
+    let out = run(&agent, json!({ "action": "navigate", "url": url })).await;
+    assert!(!out.is_error, "{}", out.text);
+    // What Firefox says about a reply is console output, heard only once the
+    // console is recorded.
+    let out = run(&agent, json!({ "action": "console" })).await;
+    assert!(!out.is_error, "{}", out.text);
+    live.take_control().await.unwrap();
     for (y, outcome) in [(25.0, "read 200"), (88.0, "unreadable")] {
         live.input(None, click(45.0, y)).await.unwrap();
         until(outcome, || async {

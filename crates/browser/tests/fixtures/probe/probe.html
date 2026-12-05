@@ -114,6 +114,19 @@ tryv('windowOwnProps',()=>rawWindowProps);
 tryv('windowKeys',()=>rawWindowProps.filter(k=>/bruh|webdriver|marionette|__|selenium|driver/i.test(k)).join(','));
 tryv('docKeys',()=>Object.getOwnPropertyNames(document).join(','));
 tryv('errStack',()=>{try{null.x}catch(e){return e.stack.split('\n').length}});
+// What only a driven Firefox does: read logged values (devtools-open probes),
+// open a window without a click, answer permissions from test providers.
+let consoleReads=0;
+const counted={};Object.defineProperty(counted,'probe',{enumerable:true,get(){consoleReads++;return 1}});
+const countedError=new Error('probe');Object.defineProperty(countedError,'stack',{get(){consoleReads++;return ''}});
+const countedRegex=/probe/;countedRegex.toString=()=>{consoleReads++;return '/probe/'};
+const countedNode=document.createElement('div');Object.defineProperty(countedNode,'id',{get(){consoleReads++;return 'probe'}});
+console.log(counted);console.debug('%c%o','font-size:0',counted);console.info(countedError);console.log(countedRegex);console.log(countedNode);console.log([counted]);
+await new Promise(s=>setTimeout(s,200));
+r.consoleReads=consoleReads;
+tryv('popupWithoutClick',()=>{const w=window.open('about:blank','_blank');if(w)w.close();return w!==null});
+for(const name of ['geolocation','camera','microphone','persistent-storage','push']){try{r['perm_'+name]=(await navigator.permissions.query(name==='push'?{name,userVisibleOnly:true}:{name})).state}catch(e){r['perm_'+name]='ERR '+e.name}}
+try{await Promise.race([screen.orientation.lock('portrait-primary'),new Promise((_,j)=>setTimeout(()=>j({name:'timeout'}),500))]);r.orientationLock='locked'}catch(e){r.orientationLock='ERR '+e.name}
 
 // Async iframes: same-origin, cross-origin (if configured), srcdoc, and sandboxed allow-scripts
 const frameMsgs = new Map();

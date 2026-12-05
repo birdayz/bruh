@@ -124,8 +124,10 @@ struct Behaviour {
     hang_up_on: Option<String>,
     /// Split every reply across two frames.
     fragment: bool,
-    /// Events to push before the next reply.
+    /// Events to push before the next reply. Console entries are dropped, as
+    /// Firefox never produces them, until the session subscribes to them.
     events: Vec<Value>,
+    console_subscribed: bool,
     /// Withhold only readiness evaluations; later protocol reads still answer.
     stall_readiness: bool,
     /// Model endless legacy DOM churn by withholding a standalone settle
@@ -208,6 +210,7 @@ impl Default for Behaviour {
             hang_up_on: None,
             fragment: false,
             events: Vec::new(),
+            console_subscribed: false,
             stall_readiness: false,
             stall_legacy_settle: false,
             legacy_settle_seen: None,
@@ -445,10 +448,18 @@ async fn talk(mut sock: TcpStream, seen: Arc<Mutex<Vec<Value>>>, behaviour: Arc<
                 "input.performActions" => b.input_reply_gate.clone(),
                 _ => None,
             };
+            if method == "session.subscribe"
+                && cmd["params"]["events"]
+                    .as_array()
+                    .is_some_and(|events| events.iter().any(|e| e == "log.entryAdded"))
+            {
+                b.console_subscribed = true;
+            }
             let reply = answer(&method, &cmd, &mut b);
+            let events = deliverable(&mut b);
             (
                 reply,
-                std::mem::take(&mut b.events),
+                events,
                 b.fragment,
                 (readiness && b.stall_readiness)
                     || (legacy_settle && b.stall_legacy_settle)
@@ -478,7 +489,7 @@ async fn talk(mut sock: TcpStream, seen: Arc<Mutex<Vec<Value>>>, behaviour: Arc<
             gate.notified().await;
             // A gated command may lose its context while in flight. Deliver
             // events queued by the test during that interval before its reply.
-            let events = std::mem::take(&mut behaviour.lock().unwrap().events);
+            let events = deliverable(&mut behaviour.lock().unwrap());
             for event in events {
                 if write_message(&mut sock, &event.to_string(), false)
                     .await
@@ -495,6 +506,15 @@ async fn talk(mut sock: TcpStream, seen: Arc<Mutex<Vec<Value>>>, behaviour: Arc<
             return;
         }
     }
+}
+
+/// The queued events Firefox would send now.
+fn deliverable(b: &mut Behaviour) -> Vec<Value> {
+    let subscribed = b.console_subscribed;
+    std::mem::take(&mut b.events)
+        .into_iter()
+        .filter(|event| subscribed || event["method"] != "log.entryAdded")
+        .collect()
 }
 
 fn answer(method: &str, cmd: &Value, b: &mut Behaviour) -> Value {
@@ -1146,12 +1166,12 @@ async fn a_session_starts_by_handshaking_subscribing_and_pinning_the_viewport() 
         ]
     );
     // Each of these exists because not knowing wedges or misleads the session:
-    // the page's own output, a tab the model cannot see, and a dialog that
-    // blocks every command until something answers it.
+    // a tab the model cannot see, and a dialog that blocks every command until
+    // something answers it. The console is not among them: while it is
+    // recorded, Firefox runs the getters of every value a page logs.
     assert_eq!(
         fake.last_params("session.subscribe")["events"],
         json!([
-            "log.entryAdded",
             "browsingContext.contextCreated",
             "browsingContext.contextDestroyed",
             "browsingContext.userPromptOpened",
@@ -4266,6 +4286,7 @@ async fn targeted_console_keeps_tabs_descendants_and_dialogs_isolated() {
     fake.tweak(|b| b.extra_tabs = vec!["https://second.example/".into()]);
     let b = fake.browser();
     ok(&b, json!({ "action": "screenshot" })).await;
+    ok(&b, json!({ "action": "console" })).await;
     let created = |context: &str, parent: &str| {
         json!({
             "type": "event", "method": "browsingContext.contextCreated",
@@ -4340,9 +4361,34 @@ async fn targeted_console_keeps_tabs_descendants_and_dialogs_isolated() {
     assert_eq!(fake.count_of("browsingContext.handleUserPrompt"), 2);
 }
 
+/// A page can tell the console is recorded: Firefox then runs the getters of
+/// every value it logs. So recording starts with the first check, and says so.
+#[tokio::test]
+async fn console_recording_starts_with_the_first_check() {
+    let fake = Fake::start().await;
+    let b = fake.browser();
+    ok(&b, json!({ "action": "screenshot" })).await;
+    assert_eq!(fake.count_of("session.subscribe"), 1);
+
+    let first = ok(&b, json!({ "action": "console" })).await;
+    assert!(
+        first.text.contains("recording started with this check"),
+        "{}",
+        first.text
+    );
+    assert_eq!(
+        fake.last_params("session.subscribe")["events"],
+        json!(["log.entryAdded"])
+    );
+    ok(&b, json!({ "action": "console" })).await;
+    assert_eq!(fake.count_of("session.subscribe"), 2, "subscribed once");
+}
+
 #[tokio::test]
 async fn console_output_arrives_unasked_and_drains_once() {
     let fake = Fake::start().await;
+    let b = fake.browser();
+    ok(&b, json!({ "action": "console" })).await;
     fake.tweak(|b| {
         b.events = vec![
             json!({ "type": "event", "method": "log.entryAdded",
@@ -4351,9 +4397,8 @@ async fn console_output_arrives_unasked_and_drains_once() {
                     "params": { "level": "warn", "text": "careful", "source": { "context": "tab-1" } } }),
         ]
     });
-    let b = fake.browser();
 
-    // The events ride along with the first command, before its reply.
+    // The events ride along with the next command, before its reply.
     ok(&b, json!({ "action": "screenshot" })).await;
 
     let console = ok(&b, json!({ "action": "console" })).await;

@@ -39,10 +39,10 @@ impl std::error::Error for ProtocolError {}
 /// What the browser is asked to tell us about, unprompted.
 ///
 /// Each one exists because not knowing wedges or misleads the session:
-/// a page's own output, a tab appearing that the model cannot see, and a modal
-/// dialog that blocks every command until something answers it.
-const EVENTS: [&str; 8] = [
-    "log.entryAdded",
+/// a tab appearing that the model cannot see, and a modal dialog that blocks
+/// every command until something answers it. Console output is not among them:
+/// see [`CONSOLE_EVENT`].
+const EVENTS: [&str; 7] = [
     "browsingContext.contextCreated",
     "browsingContext.contextDestroyed",
     "browsingContext.userPromptOpened",
@@ -51,6 +51,14 @@ const EVENTS: [&str; 8] = [
     "network.responseCompleted",
     "network.fetchError",
 ];
+
+/// A page's console output, subscribed to only once the console is first read.
+///
+/// While anyone subscribes, Firefox serializes every value a page logs with its
+/// X-ray wrappers waived, so the page's own getters and `toString` run. That is
+/// exactly what a devtools-open probe watches for: log an object whose getter
+/// counts, and a nonzero count means something is reading the console.
+pub(crate) const CONSOLE_EVENT: &str = "log.entryAdded";
 
 /// How many console entries to keep. Enough to explain a failure, bounded so a
 /// page in a logging loop cannot grow the process.
@@ -138,6 +146,8 @@ pub struct Client {
     /// Weak, so the read loop holds the only sender: a subscriber's stream
     /// ends with the socket, whoever still holds a `Client`.
     tap: tokio::sync::broadcast::WeakSender<Arc<Value>>,
+    /// Whether this session has subscribed to [`CONSOLE_EVENT`].
+    console_on: Arc<tokio::sync::Mutex<bool>>,
 }
 
 impl Client {
@@ -161,6 +171,7 @@ impl Client {
             ended,
             activity,
             tap: weak_tap,
+            console_on: Arc::new(tokio::sync::Mutex::new(false)),
         }
     }
 
@@ -224,6 +235,19 @@ impl Client {
                 within.as_secs_f32().round()
             ),
         }
+    }
+
+    /// Start recording console output unless it already is. True when this
+    /// call started it, so output from before it was never seen.
+    pub async fn record_console(&self) -> Result<bool> {
+        let mut on = self.console_on.lock().await;
+        if *on {
+            return Ok(false);
+        }
+        self.call("session.subscribe", json!({ "events": [CONSOLE_EVENT] }))
+            .await?;
+        *on = true;
+        Ok(true)
     }
 
     /// This tab's output, including descendant frames, since its last read.

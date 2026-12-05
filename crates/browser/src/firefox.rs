@@ -489,6 +489,73 @@ fn is_ours(_pid: u32, _profile: &Path) -> bool {
     false
 }
 
+/// Firefox's remote agent otherwise installs its whole WebDriver "recommended
+/// preferences" set as defaults, and pages can observe several of them: popups
+/// open without a click, geolocation and permissions use test providers,
+/// tracking protection is off, screen orientation locks. The set is switched
+/// off, and only these entries are kept. None of them is visible to a page;
+/// they keep first-run pages, prompts and background work from getting in the
+/// way of a session.
+const AUTOMATION_PREFS: &str = r#"
+// Firefox's WebDriver recommended preferences are off; these are the ones kept.
+user_pref("remote.prefs.recommended", false);
+// No first-run, what's-new or terms pages, and no restore after a crash.
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("startup.homepage_welcome_url", "about:blank");
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("browser.preonboarding.enabled", false);
+user_pref("termsofuse.bypassNotification", true);
+user_pref("browser.contentblocking.introCount", 99);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("toolkit.startup.max_resumed_crashes", -1);
+// No prompt that waits for a human.
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.tabs.warnOnCloseOtherTabs", false);
+user_pref("browser.tabs.warnOnOpen", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("dom.max_script_run_time", 0);
+user_pref("dom.max_chrome_script_run_time", 0);
+user_pref("dom.ipc.reportProcessHangs", false);
+user_pref("dom.successive_dialog_time_limit", 0);
+user_pref("network.http.prompt-temp-redirect", false);
+user_pref("security.notification_enable_delay", 0);
+user_pref("browser.download.panel.shown", true);
+user_pref("browser.download.alwaysOpenPanel", false);
+// Input is delivered as soon as it is sent, a long scroll is not cut to one
+// page, and a file input takes a path.
+user_pref("dom.input_events.security.minNumTicks", 0);
+user_pref("dom.input_events.security.minTimeElapsedInMS", 0);
+user_pref("mousewheel.allow_scrolling_more_than_one_page", true);
+user_pref("dom.file.createInChild", true);
+// A tab being driven is never unloaded or deprioritized.
+user_pref("browser.tabs.unloadOnLowMemory", false);
+user_pref("dom.ipc.processPriorityManager.enabled", false);
+user_pref("threads.lower_mainthread_priority_in_background.enabled", false);
+// The private copy saves and fills nothing, offers no translations, updates
+// nothing and reports nothing.
+user_pref("signon.rememberSignons", false);
+user_pref("signon.autofillForms", false);
+user_pref("extensions.formautofill.addresses.enabled", false);
+user_pref("extensions.formautofill.creditCards.enabled", false);
+user_pref("browser.translations.enable", false);
+user_pref("app.update.disabledForTesting", true);
+user_pref("app.normandy.api_url", "");
+user_pref("browser.backup.enabled", false);
+user_pref("browser.ml.enable", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("datareporting.usage.uploadEnabled", false);
+// The copy carries the profile's Firefox account; Sync must not upload this
+// session's history from it.
+user_pref("identity.fxaccounts.auth.uri", "https://{server}/dummy/fxa");
+// A local file, such as a widget preview, may load the files beside it.
+user_pref("security.fileuri.strict_origin_policy", false);
+// An error response with an empty body shows as that empty page.
+user_pref("browser.http.blank_page_with_error_response.enabled", true);
+"#;
+
 /// Prepare only the private launch clone: preserve customization, but permit
 /// native page focus and keep headful rendering independent of workspace visibility.
 /// A browser a human can watch keeps no pages in the back-forward cache: a
@@ -519,12 +586,19 @@ user_pref("network.protocol-handler.external-default", false);
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     const FOCUS: &str = "\n// Required for native page focus in this private automation clone.\nuser_pref(\"dom.disable_window_flip\", false);\n";
-    let mut required = FOCUS.to_string();
+    let mut required = format!("{AUTOMATION_PREFS}{FOCUS}");
     if headless {
         // Headless Firefox has no physical pointing device and defaults both to 0,
         // making (hover:hover) and (pointer:fine) false; 6 = Fine (2) | Hover (4).
         required.push_str("\n// Desktop mouse pointer capabilities in headless mode.\nuser_pref(\"ui.primaryPointerCapabilities\", 6);\nuser_pref(\"ui.allPointerCapabilities\", 6);\n");
     }
+    // A hidden workspace's compositor never focuses a window, and a headless
+    // window has no window manager at all. BiDi activation then waits for
+    // focus that never comes, and a page that asks document.hasFocus() would
+    // see a browser nobody is watching. The window is as focused as it is for
+    // the human looking at it.
+    required.push_str("\n// Treat the window as focused even when no compositor ever focuses it.\nuser_pref(\"focusmanager.testmode\", true);\n");
+
     if cfg!(target_os = "linux") && !headless {
         // Wayland stops frame callbacks for hidden windows. Firefox can then
         // stop rAF and ResizeObserver even while BiDi keeps serving screenshots.
@@ -592,6 +666,33 @@ mod tests {
             std::fs::read_to_string(dir.path().join("user.js")).unwrap(),
             prepared
         );
+    }
+
+    /// Firefox's WebDriver defaults change what a page can observe, so they
+    /// stay off, and none of the observable ones is set by hand either.
+    #[test]
+    fn webdriver_recommended_preferences_stay_off() {
+        let dir = tempfile::tempdir().unwrap();
+        write_prefs(dir.path(), true, false).unwrap();
+        let prefs = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
+        assert!(prefs.contains("user_pref(\"remote.prefs.recommended\", false);\n"));
+        // The clone keeps focusmanager.testmode on purpose: no compositor ever
+        // focuses a hidden or headless window, and BiDi activation would wait
+        // for that focus forever.
+        assert!(
+            prefs.contains("focusmanager.testmode"),
+            "kept for window focus"
+        );
+        for observable in [
+            "dom.disable_open_during_load",
+            "dom.permissions.testing.enabled",
+            "geo.provider",
+            "privacy.trackingprotection",
+            "dom.screenorientation.allow-lock",
+            "dom.navigation.navigationRateLimit",
+        ] {
+            assert!(!prefs.contains(observable), "{observable} is set");
+        }
     }
 
     #[test]

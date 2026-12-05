@@ -293,6 +293,25 @@ async fn headless_firefox_matches_plain_firefox_fingerprint_and_window_invariant
         "worker navigator surface mismatch"
     );
 
+    // 1b. Nothing only a driven Firefox does: no logged value is read, no
+    // window opens without a click, permissions are the real ones.
+    assert_eq!(bruh["consoleReads"], 0, "logged values were read");
+    for probe in [
+        "consoleReads",
+        "popupWithoutClick",
+        "perm_geolocation",
+        "perm_camera",
+        "perm_microphone",
+        "perm_persistent-storage",
+        "perm_push",
+        "orientationLock",
+    ] {
+        assert_eq!(
+            bruh[probe], plain[probe],
+            "{probe} differs from plain Firefox"
+        );
+    }
+
     // 2. Zero page-visible tool globals on initial load.
     assert_eq!(bruh["windowKeys"], "");
     assert_eq!(

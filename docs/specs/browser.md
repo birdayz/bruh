@@ -1029,7 +1029,9 @@ happened.
   `tab` takes the index it printed for one call. Every tab-scoped action can
   instead take `tab: index`, with omitted `tab` always targeting index 0.
 - `console` returns what the targeted tab and its descendants logged since the
-  last check for that tab, and empties only that tab's buffer. Bounded at 200 entries, newest kept, each line capped. An entry the
+  last check for that tab, and empties only that tab's buffer. Recording starts
+  with the session's first check, which says that earlier output was not
+  recorded (see Browser compatibility). Bounded at 200 entries, newest kept, each line capped. An entry the
   browser formatted no text for — `console.error({a: 1})` — falls back to its
   arguments rather than reporting a blank line. Uncaught exceptions arrive here
   too, which is the point.
@@ -1181,6 +1183,21 @@ default for calls that omit the parameter.
   headful Linux rendering and (for a watchable browser) back-forward cache
   preferences override copied settings; preparing the same clone again does not
   duplicate those overrides.
+- **No WebDriver recommended preferences.** Firefox's remote agent otherwise
+  installs its WebDriver "recommended preferences" as defaults, and pages can
+  observe several of them: `window.open` succeeds without a click, geolocation
+  and permissions use test providers, tracking protection is off and screen
+  orientation locks. The clone sets `remote.prefs.recommended = false` and
+  keeps only entries no page can see: no first-run, terms or crash-restore
+  pages, no prompts that wait for a human, immediate input delivery, file
+  input by path, no tab unloading, no saved or filled passwords and forms, no
+  translations, updates or telemetry, Firefox Sync kept away from the copied
+  account, and file pages that may load their neighbours. The clone also keeps
+  `focusmanager.testmode`: a compositor never focuses a window on a hidden
+  workspace, a headless window has no window manager at all, and BiDi
+  activation would wait for that focus forever; a page that asks
+  `document.hasFocus()` sees the window as focused, as the watching human
+  does.
 - **A pid file** in the private profile directory, as RFC 0003 asks. On browser
   launch, abandoned clones are swept only when their
   owning bruh pid is dead. A leftover Firefox is killed only when `/proc` confirms
@@ -1229,7 +1246,15 @@ and absent `toSource`, and checking reachable same-origin windows when a masked
 getter or `toString` is inspected cross-realm). Worker navigators
 are left native: `webdriver` is a Window/Navigator API, not a WorkerNavigator API;
 no synthetic worker property or Worker-constructor wrapper is installed.
-This removes one measured compatibility obstacle, not all ways of recognizing
+**Console recording.** While a session subscribes to `log.entryAdded`,
+Firefox serializes every value a page passes to `console.*` with its X-ray
+wrappers waived, so the page's own getters and `toString` run. Devtools-open
+probes log exactly such values and count the reads. **implemented.** The
+session subscribes only on the model's first `console` check. Until then,
+neither the `console` action nor the live view sees console output or
+uncaught exceptions; failed requests still arrive through network events.
+
+This removes measured compatibility obstacles, not all ways of recognizing
 a driven browser. It does not solve CAPTCHAs or override site permissions, and a
 payment-risk error alone does not identify which browser signal caused it.
 Tests use local pages only and record the value in the first page script, not

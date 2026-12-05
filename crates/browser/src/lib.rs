@@ -285,6 +285,11 @@ struct Died {
 
 /// The note a new browser starts with: why there is a new one at all, when
 /// one ended on its own, ahead of whatever the launch itself had to say.
+/// The first console check's answer. Recording starts then, because a
+/// recording browser reads every value a page logs (see `bidi::CONSOLE_EVENT`).
+const CONSOLE_STARTED: &str =
+    "console: recording started with this check; earlier output was not recorded";
+
 fn restarted(died: Option<&Died>, headless: bool, launch: Option<String>) -> Option<String> {
     let Some(died) = died else { return launch };
     let why = died.why.as_deref().unwrap_or("no reason recorded");
@@ -1637,12 +1642,14 @@ impl Browser {
                 format!("switched to tab {index} for this call; omitted `tab` targets tab 0")
             }
             Plan::Console => {
+                let started = client.record_console().await?;
                 let lines = client.console(context).await?;
                 code = Some(Code::Console(lines.clone()));
-                if lines.is_empty() {
-                    "console: nothing logged since the last check".to_string()
-                } else {
-                    format!("console:\n{}", lines.join("\n"))
+                match (started, lines.is_empty()) {
+                    (true, true) => CONSOLE_STARTED.to_string(),
+                    (true, false) => format!("{CONSOLE_STARTED}\n{}", lines.join("\n")),
+                    (false, true) => "console: nothing logged since the last check".to_string(),
+                    (false, false) => format!("console:\n{}", lines.join("\n")),
                 }
             }
         };
@@ -2444,7 +2451,9 @@ impl Browser {
                    and the result is plain JSON (return the object, no JSON.stringify needed).\n\
                    In a script, await browser.eval(() => ..., arg) resolves to the value itself,\n\
                    unshortened up to 256 KiB; tools.describe('browser') has the script API\n\
-                 - console: this tab's console output since its last check\n\
+                 - console: this tab's console output since its last check. Recording starts\n\
+                   at the first check: a recording browser reads every value a page logs,\n\
+                   which pages can detect\n\
                  - tabs: list the open tabs (session-wide)\n\
                  - tab: index — activate and inspect one tab for this call\n\
                  - set_viewport: viewport = WIDTHxHEIGHT, e.g. 1920x1080 — resize the page to a\n\
@@ -4570,8 +4579,7 @@ mod tests {
         // Past the code limit: a string keeps its head, anything else is null,
         // and both say so.
         let huge = "x".repeat(EVAL_VALUE_MAX + 10);
-        let code =
-            Evaluated::from_remote(&json!({ "type": "string", "value": huge })).code();
+        let code = Evaluated::from_remote(&json!({ "type": "string", "value": huge })).code();
         assert_eq!(code["truncated"], true);
         assert!(code["value"].as_str().unwrap().len() <= EVAL_VALUE_MAX);
         assert!(
@@ -4581,8 +4589,7 @@ mod tests {
         let many: Vec<Value> = (0..EVAL_VALUE_MAX / 8)
             .map(|_| json!({ "type": "string", "value": "abcdefgh" }))
             .collect();
-        let code =
-            Evaluated::from_remote(&json!({ "type": "array", "value": many })).code();
+        let code = Evaluated::from_remote(&json!({ "type": "array", "value": many })).code();
         assert_eq!(code["truncated"], true);
         assert_eq!(code["value"], Value::Null);
         assert!(
