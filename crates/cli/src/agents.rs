@@ -91,17 +91,15 @@ impl bruh_agents::Factory for Factory {
         let models = provider.models().await;
         let model = if spec.model.is_empty() {
             provider.default_model().to_string()
-        } else if models.iter().any(|m| m == &spec.model) {
+        } else if models.iter().any(|m| m == &spec.model) || models.is_empty() {
             spec.model.clone()
         } else if let Some(error) = provider.catalog_error() {
-            // The list is empty or a fallback, not the catalog's word.
+            // The list is a fallback, not the catalog's word: say why.
             bail!(
                 "cannot check model `{}`: {}",
                 spec.model,
                 bruh_core::provider::catalog_unavailable(&spec.provider, &error)
             );
-        } else if models.is_empty() {
-            spec.model.clone()
         } else {
             bail!(
                 "{} has no model `{}` (have: {}); `agents models` lists every provider's",
@@ -111,26 +109,12 @@ impl bruh_agents::Factory for Factory {
             );
         };
         if let Some(effort) = &spec.effort {
-            let options = provider.effort_options(&model).await;
-            if !options.levels.contains(effort) {
-                use bruh_core::provider::EffortRefusal;
-                // A model that offers no effort at all accepts one, as before,
-                // unless that is only because the catalog could not be loaded.
-                let refusal = if options.levels.is_empty() {
-                    provider
-                        .catalog_error()
-                        .map(EffortRefusal::CatalogUnavailable)
-                } else {
-                    Some(EffortRefusal::NotOffered {
-                        have: options.levels,
-                    })
-                };
-                if let Some(refusal) = refusal {
-                    bail!(
-                        "{}",
-                        refusal.message(&format!("effort `{effort}`"), &spec.provider, &model)
-                    );
-                }
+            let levels = provider.effort_options(&model).await.levels;
+            if !levels.is_empty() && !levels.contains(effort) {
+                bail!(
+                    "effort `{effort}` is not available for {model} (have: {})",
+                    levels.join(", ")
+                );
             }
         }
         let compactor = self.compactor.clone();

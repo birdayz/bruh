@@ -104,6 +104,10 @@ impl Provider for Instance {
         self.provider.catalog_error()
     }
 
+    fn efforts_from_catalog(&self) -> bool {
+        self.provider.efforts_from_catalog()
+    }
+
     fn ready(&self) -> anyhow::Result<()> {
         self.provider.ready()
     }

@@ -98,8 +98,9 @@ pub struct EffortOptions {
 /// effort level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffortRefusal {
-    /// The model offered no effort and the provider's catalog failed to load:
-    /// nothing could be checked. Carries [`Provider::catalog_error`].
+    /// The model offered no effort, its efforts come from the provider's
+    /// catalog, and that failed to load: nothing could be checked. Carries
+    /// [`Provider::catalog_error`].
     CatalogUnavailable(String),
     /// The catalog loaded and lists models, but not this one.
     ModelNotListed { have: Vec<String> },
@@ -122,14 +123,18 @@ impl EffortRefusal {
                 have: options.levels.clone(),
             };
         }
-        if let Some(error) = provider.catalog_error() {
+        // Only a catalog the efforts come from can be why there are none.
+        let efforts_from_catalog = provider.efforts_from_catalog();
+        if efforts_from_catalog && let Some(error) = provider.catalog_error() {
             return EffortRefusal::CatalogUnavailable(error);
         }
         let models = provider.models().await;
-        // A provider whose list is separate from its effort catalog may only
-        // now have tried to load it.
         if let Some(error) = provider.catalog_error() {
-            return EffortRefusal::CatalogUnavailable(error);
+            if efforts_from_catalog {
+                return EffortRefusal::CatalogUnavailable(error);
+            }
+            // The list is a fallback, so it cannot say the model is unlisted.
+            return EffortRefusal::NotOffered { have: Vec::new() };
         }
         if !models.is_empty() && !models.iter().any(|listed| listed == model) {
             return EffortRefusal::ModelNotListed { have: models };
@@ -170,6 +175,31 @@ impl EffortRefusal {
             ),
         }
     }
+}
+
+/// How much of a service's error message [`error_body_message`] keeps.
+const ERROR_MESSAGE_CHARS: usize = 300;
+
+/// A service's own words from an error response body, for a message a person
+/// reads: every non-empty `secrets` value is redacted first, then the message
+/// is taken from `error.message` (the OpenAI, Anthropic, Google and Moonshot
+/// envelopes), `detail.message` or a string `detail`, else the body's text,
+/// and cut to a bounded length. Callers bound how much body they read.
+pub fn error_body_message(body: &[u8], secrets: &[&str]) -> String {
+    let mut text = String::from_utf8_lossy(body).into_owned();
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        text = text.replace(secret, "[redacted]");
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+    parsed["error"]["message"]
+        .as_str()
+        .or_else(|| parsed["detail"]["message"].as_str())
+        .or_else(|| parsed["detail"].as_str())
+        .unwrap_or(&text)
+        .trim()
+        .chars()
+        .take(ERROR_MESSAGE_CHARS)
+        .collect()
 }
 
 /// The clause naming a provider's unavailable catalog and why, shared by every
@@ -403,6 +433,14 @@ pub trait Provider: Send + Sync {
     /// so that an empty or fallback answer is not taken for the catalog's word.
     fn catalog_error(&self) -> Option<String> {
         None
+    }
+
+    /// Whether `effort_options` answers from the live catalog that
+    /// [`Self::catalog_error`] reports on, so that a failed load can be why a
+    /// model offers no effort. A provider whose efforts are built in, or that
+    /// has none, while its live catalog only lists models, says `false`.
+    fn efforts_from_catalog(&self) -> bool {
+        true
     }
 
     /// Whether this provider's local prerequisites are available. Direct
@@ -844,6 +882,7 @@ mod registry_tests {
         struct Catalog {
             listed: Vec<&'static str>,
             error: Option<&'static str>,
+            efforts_from_catalog: bool,
             reads: std::sync::atomic::AtomicUsize,
         }
         #[async_trait]
@@ -861,6 +900,9 @@ mod registry_tests {
             fn catalog_error(&self) -> Option<String> {
                 self.error.map(str::to_string)
             }
+            fn efforts_from_catalog(&self) -> bool {
+                self.efforts_from_catalog
+            }
             async fn stream(&self, _: Request<'_>, _: &EventTx) -> anyhow::Result<Response> {
                 unimplemented!()
             }
@@ -868,6 +910,7 @@ mod registry_tests {
         let catalog = |listed: Vec<&'static str>, error| Catalog {
             listed,
             error,
+            efforts_from_catalog: true,
             reads: Default::default(),
         };
         let none = EffortOptions::default();
@@ -913,6 +956,17 @@ mod registry_tests {
              not list m (have: a, b)"
         );
 
+        // A failed list behind built-in efforts is not why there are none, and
+        // its fallback cannot say the model is unlisted.
+        let advisory = Catalog {
+            efforts_from_catalog: false,
+            ..catalog(vec!["fallback"], Some("catalog: 404 Not Found"))
+        };
+        assert_eq!(
+            EffortRefusal::explain(&advisory, "m", &none).await,
+            EffortRefusal::NotOffered { have: Vec::new() }
+        );
+
         // A listed model, or a provider that lists nothing, offers no effort.
         for (provider, model) in [
             (catalog(vec!["a", "m"], None), "m"),
@@ -923,6 +977,27 @@ mod registry_tests {
                 EffortRefusal::NotOffered { have: Vec::new() }
             );
         }
+    }
+
+    #[test]
+    fn error_body_messages_are_redacted_before_they_are_cut() {
+        let key = "sk-secret-key-value";
+        let envelope = format!(r#"{{"error":{{"message":"bad key {key}"}}}}"#);
+        assert_eq!(
+            error_body_message(envelope.as_bytes(), &[key, ""]),
+            "bad key [redacted]"
+        );
+        assert_eq!(
+            error_body_message(br#"{"detail":{"message":"expired"}}"#, &[]),
+            "expired"
+        );
+        assert_eq!(error_body_message(br#"{"detail":"gone"}"#, &[]), "gone");
+        assert_eq!(error_body_message(b"  plain text \n", &[]), "plain text");
+        // A secret straddling the cut is still removed whole.
+        let long = format!("{}{key}", "x".repeat(ERROR_MESSAGE_CHARS - 5));
+        let message = error_body_message(long.as_bytes(), &[key]);
+        assert_eq!(message.chars().count(), ERROR_MESSAGE_CHARS);
+        assert!(!message.contains("sk-se"), "{message}");
     }
 
     #[test]

@@ -53,6 +53,8 @@ pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
+/// How much of a catalog error body is read.
+const MAX_CATALOG_ERROR_BODY: usize = 64 * 1024;
 const MAX_ERROR_BODY: usize = 64 * 1024;
 /// Google provisions a plan user's project on first use; for about a minute
 /// the endpoint alternates successes with a 403 that clears by itself.
@@ -373,15 +375,17 @@ impl GoogleAi {
         let models = match self.fetch_api_catalog(key).await {
             Ok(models) => models,
             Err(error) => {
-                // Remembered unless a concurrent load has already succeeded.
-                if self.api_models.lock().await.is_none() {
+                // Remembered under the catalog's lock, and only when no
+                // concurrent load has succeeded.
+                let cached = self.api_models.lock().await;
+                if cached.is_none() {
                     self.remember_catalog_error(Some(format!("{error:#}")));
                 }
                 return Vec::new();
             }
         };
-        self.remember_catalog_error(None);
         let mut cached = self.api_models.lock().await;
+        self.remember_catalog_error(None);
         cached.get_or_insert(models).clone()
     }
 
@@ -404,12 +408,16 @@ impl GoogleAi {
             .context("gemini: model catalog request failed")?;
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            let error: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-            let detail = error["error"]["message"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| body.trim().chars().take(300).collect());
+            let mut response = response;
+            let mut body = Vec::new();
+            while body.len() < MAX_CATALOG_ERROR_BODY
+                && let Ok(Some(chunk)) = response.chunk().await
+            {
+                let room = MAX_CATALOG_ERROR_BODY - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            let error: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let detail = bruh_core::provider::error_body_message(&body, &[key]);
             // Google answers a bad key with 400 and `API_KEY_INVALID`.
             let refused = matches!(status.as_u16(), 401 | 403)
                 || error["error"]["details"]
@@ -670,6 +678,12 @@ impl Provider for GoogleAi {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Efforts are the plan table's, built in; the API-key catalog only lists
+    /// models.
+    fn efforts_from_catalog(&self) -> bool {
+        false
     }
 
     async fn effort_options(&self, model: &str) -> EffortOptions {

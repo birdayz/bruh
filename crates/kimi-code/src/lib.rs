@@ -167,12 +167,10 @@ impl KimiCode {
             .context("kimi-code: model catalog request failed")?;
         let status = response.status();
         if !status.is_success() {
-            let detail = error_detail(response).await;
-            // Moonshot's envelope carries the message; anything else is shown as sent.
-            let detail = serde_json::from_str::<serde_json::Value>(&detail)
-                .ok()
-                .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
-                .unwrap_or(detail);
+            let detail = bruh_core::provider::error_body_message(
+                &error_body(response).await,
+                &[self.api_key.as_deref().unwrap_or_default()],
+            );
             let hint = if matches!(status.as_u16(), 401 | 403) {
                 "; create or replace KIMI_CODE_API_KEY at https://www.kimi.ai/code/console"
             } else {
@@ -198,15 +196,17 @@ impl KimiCode {
         let models = match self.fetch_catalog().await {
             Ok(models) => models,
             Err(error) => {
-                // Remembered unless a concurrent load has already succeeded.
-                if self.models.lock().await.is_none() {
+                // Remembered under the catalog's lock, and only when no
+                // concurrent load has succeeded.
+                let cached = self.models.lock().await;
+                if cached.is_none() {
                     self.remember_catalog_error(Some(format!("{error:#}")));
                 }
                 return Vec::new();
             }
         };
-        self.remember_catalog_error(None);
         let mut cached = self.models.lock().await;
+        self.remember_catalog_error(None);
         if let Some(existing) = cached.as_ref() {
             return existing.clone();
         }
@@ -360,7 +360,16 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .and_then(parse_retry_after_secs)
 }
 
-async fn error_detail(mut response: reqwest::Response) -> String {
+async fn error_detail(response: reqwest::Response) -> String {
+    String::from_utf8_lossy(&error_body(response).await)
+        .trim()
+        .chars()
+        .take(600)
+        .collect()
+}
+
+/// At most `MAX_ERROR_BODY` bytes of an error response.
+async fn error_body(mut response: reqwest::Response) -> Vec<u8> {
     let mut bytes = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {
         let remaining = MAX_ERROR_BODY.saturating_sub(bytes.len());
@@ -372,11 +381,7 @@ async fn error_detail(mut response: reqwest::Response) -> String {
             break;
         }
     }
-    String::from_utf8_lossy(&bytes)
-        .trim()
-        .chars()
-        .take(600)
-        .collect()
+    bytes
 }
 
 fn http_failure(

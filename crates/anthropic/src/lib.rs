@@ -687,10 +687,7 @@ impl CatalogFetch {
 /// stays retryable.
 fn catalog_failure(status: reqwest::StatusCode, body: &[u8], key: &str) -> anyhow::Error {
     let mut message = format!("anthropic: model catalog returned {status}");
-    let mut detail = error_message(body);
-    if !key.is_empty() {
-        detail = detail.replace(key, "[redacted]");
-    }
+    let detail = bruh_core::provider::error_body_message(body, &[key]);
     if !detail.is_empty() {
         message.push_str(": ");
         message.push_str(&detail);
@@ -704,19 +701,6 @@ fn catalog_failure(status: reqwest::StatusCode, body: &[u8], key: &str) -> anyho
     } else {
         error
     }
-}
-
-/// The service's own words in an error body: `error.message` from Anthropic's
-/// JSON envelope, else the body's text, bounded.
-fn error_message(body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body);
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| text.trim().to_owned())
-        .chars()
-        .take(300)
-        .collect()
 }
 
 /// A rate limit, a server error or a connection that failed: worth another try.

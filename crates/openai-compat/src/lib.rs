@@ -27,6 +27,8 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 /// Deadline for reading a non-2xx chat-completion error body.
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How much of a catalog error body is read.
+const MAX_ERROR_BODY: usize = 64 * 1024;
 
 /// Construction settings for one OpenAI-compatible provider instance.
 ///
@@ -148,9 +150,12 @@ impl OpenAiCompat {
                 .context("openai-compat: model catalog request failed")?;
             let status = response.status();
             if !status.is_success() {
-                let body = response.text().await.unwrap_or_default();
+                let body = read_bounded(response, MAX_ERROR_BODY).await;
                 let mut message = format!("openai-compat: model catalog returned {status}");
-                let detail = error_message(&body);
+                let detail = bruh_core::provider::error_body_message(
+                    &body,
+                    &[self.api_key.as_deref().unwrap_or_default()],
+                );
                 if !detail.is_empty() {
                     message.push_str(": ");
                     message.push_str(&detail);
@@ -185,16 +190,16 @@ impl OpenAiCompat {
     }
 }
 
-/// The server's own words in an error body: `error.message` from the OpenAI
-/// envelope, else the body's text, bounded.
-fn error_message(body: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| body.trim().to_owned())
-        .chars()
-        .take(300)
-        .collect()
+/// At most `limit` bytes of a response body; a read error ends it early.
+async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while bytes.len() < limit
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        let room = limit - bytes.len();
+        bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    bytes
 }
 
 impl Default for OpenAiCompat {
@@ -220,19 +225,21 @@ impl Provider for OpenAiCompat {
         let mut models = match self.fetch_models().await {
             Ok(models) => models,
             Err(error) => {
-                // The list is advisory: the configured default stands in, and
-                // the failure is remembered unless a concurrent load succeeded.
-                if self.models.lock().await.is_none() {
+                // The list is advisory: the configured default stands in. The
+                // failure is remembered under the catalog's lock, and only
+                // when no concurrent load has succeeded.
+                let cached = self.models.lock().await;
+                if cached.is_none() {
                     self.remember_catalog_error(Some(format!("{error:#}")));
                 }
                 return vec![self.default_model.clone()];
             }
         };
-        self.remember_catalog_error(None);
         if models.is_empty() {
             models.push(self.default_model.clone());
         }
         let mut cached = self.models.lock().await;
+        self.remember_catalog_error(None);
         if let Some(existing) = cached.as_ref() {
             return existing.clone();
         }
@@ -247,6 +254,11 @@ impl Provider for OpenAiCompat {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// It offers no efforts; `/models` only lists models.
+    fn efforts_from_catalog(&self) -> bool {
+        false
     }
 
     fn supports_json_schema(&self) -> bool {

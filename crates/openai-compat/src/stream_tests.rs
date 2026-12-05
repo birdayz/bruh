@@ -319,6 +319,8 @@ async fn catalog_timeout_and_nonblocking_concurrent_models_fetch() {
     // First stalled call must also time out cleanly and fall back to default_model.
     let first_models = first_call.await.unwrap();
     assert_eq!(first_models, vec!["fallback-model"]);
+    // A failure that lost the race to a successful load is not remembered.
+    assert_eq!(provider.catalog_error(), None);
 
     let _ = release_first_tx.send(());
     let _ = server.await;
