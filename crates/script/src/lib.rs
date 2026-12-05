@@ -1028,7 +1028,7 @@ fn run(
             .collect::<Vec<_>>()
             .join(" ")
     );
-    let modules = modules::Modules::new(cwd.as_deref(), limits.source.clone(), source.len());
+    let modules = modules::Modules::new(cwd.as_deref(), limits.source.clone(), &source);
     rt.set_loader(
         modules::Resolver(modules.clone()),
         (

@@ -26,7 +26,7 @@ struct ShellLiterals<'a> {
 }
 
 /// `bash`, `bash.text`, `tools.bash`, `sdk.bash.nothrow`, `execSync`, `cp.execSync`.
-fn is_shell_callee(callee: &Expression<'_>) -> bool {
+pub(crate) fn is_shell_callee(callee: &Expression<'_>) -> bool {
     let mut names = Vec::new();
     let mut at = callee;
     loop {

@@ -101,7 +101,12 @@ fn top_level_return(source: &str) -> Result<Option<(String, u32)>, ScriptError> 
         .with_options(options)
         .parse();
     if !parsed.diagnostics.is_empty() {
-        return Err(parse_error(source, "script.ts", &parsed.diagnostics));
+        return Err(parse_error(
+            source,
+            "script.ts",
+            &parsed.diagnostics,
+            Origin::Entry,
+        ));
     }
     let mut finder = TopLevelReturn::default();
     finder.visit_program(&parsed.program);
@@ -204,12 +209,24 @@ pub fn transpile(source: &str) -> Result<Transpiled, ScriptError> {
         Some((wrapped, shift)) => (wrapped.as_str(), *shift),
         None => (source, 0),
     };
-    compile(source, "script.ts", SourceType::ts(), line_one_shift)
+    compile(
+        source,
+        "script.ts",
+        SourceType::ts(),
+        line_one_shift,
+        Origin::Entry,
+    )
 }
 
 /// Compile an imported ESM file without the inline entry's top-level return
-/// extension. The name is also recorded verbatim in its source map.
-pub(crate) fn transpile_module(source: &str, name: &str) -> Result<Transpiled, ScriptError> {
+/// extension. The name is also recorded verbatim in its source map. `script`
+/// is the authored entry script, which may have written this file; a parse
+/// error can then point at the escape the script's own literal consumed.
+pub(crate) fn transpile_module(
+    source: &str,
+    name: &str,
+    script: Option<&str>,
+) -> Result<Transpiled, ScriptError> {
     let url = url::Url::parse(name).ok();
     let path = Path::new(url.as_ref().map_or(name, |url| url.path()));
     if !matches!(
@@ -223,7 +240,15 @@ pub(crate) fn transpile_module(source: &str, name: &str) -> Result<Transpiled, S
     let source_type = SourceType::from_path(path)
         .map_err(|error| ScriptError(error.to_string()))?
         .with_module(true);
-    compile(source, name, source_type, 0)
+    compile(source, name, source_type, 0, Origin::Imported(script))
+}
+
+/// What is being compiled: the inline entry script the model typed, or an
+/// imported file, with the authored entry script that may have written it.
+#[derive(Clone, Copy)]
+enum Origin<'s> {
+    Entry,
+    Imported(Option<&'s str>),
 }
 
 fn compile(
@@ -231,11 +256,12 @@ fn compile(
     name: &str,
     source_type: SourceType,
     line_one_shift: u32,
+    origin: Origin<'_>,
 ) -> Result<Transpiled, ScriptError> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
     if !parsed.diagnostics.is_empty() {
-        return Err(parse_error(source, name, &parsed.diagnostics));
+        return Err(parse_error(source, name, &parsed.diagnostics, origin));
     }
     let mut program = parsed.program;
     crate::shell_literals::keep_shell_backslashes(&allocator, &mut program);
@@ -295,27 +321,55 @@ fn parse_error(
     source: &str,
     name: &str,
     diagnostics: &[oxc_diagnostics::OxcDiagnostic],
+    origin: Origin<'_>,
 ) -> ScriptError {
     // A precise parser suggestion beats a hint inferred from nearby source.
     let hint = diagnostics
         .first()
         .filter(|d| d.help.is_none())
         .and_then(|d| {
-            syntax_hint(
-                source,
-                &d.message,
-                d.labels.iter().map(|l| l.offset() as usize),
-            )
+            let imported = match origin {
+                Origin::Imported(script) => Some(script),
+                Origin::Entry => None,
+            };
+            imported
+                .and_then(|script| {
+                    let label = d.labels.first()?;
+                    generated_line_break(
+                        source,
+                        &d.message,
+                        label.offset() as usize,
+                        (label.offset() + label.len()) as usize,
+                        script,
+                    )
+                })
+                .map(std::borrow::Cow::Owned)
+                .or_else(|| {
+                    syntax_hint(
+                        source,
+                        &d.message,
+                        d.labels.iter().map(|l| l.offset() as usize),
+                    )
+                    .map(std::borrow::Cow::Borrowed)
+                })
         });
     let source = oxc_diagnostics::NamedSource::new(name, source);
+    let mut hint = hint;
     diagnostics_error(diagnostics.iter().enumerate().map(|(index, diagnostic)| {
-        let mut diagnostic = diagnostic.clone();
+        let mut rendered = diagnostic.clone().render_with_source_code(source.clone());
+        // Appended rather than rendered as the diagnostic's help, which the
+        // renderer wraps, and may wrap between the two backslashes of \\n.
         if index == 0
-            && let Some(hint) = hint
+            && let Some(hint) = hint.take()
         {
-            diagnostic = diagnostic.with_help(hint);
+            if !rendered.ends_with('\n') {
+                rendered.push('\n');
+            }
+            rendered.push_str("  help: ");
+            rendered.push_str(&hint);
+            rendered.push('\n');
         }
-        diagnostic.render_with_source_code(source.clone())
+        rendered
     }))
 }
 
@@ -375,6 +429,299 @@ fn syntax_hint(
         }
     }
     None
+}
+
+/// A file a script generated, whose quoted string or regular expression a line
+/// break ends. A file cannot have been typed that way on purpose; the usual
+/// cause is that the writing script's own string or template literal cooked an
+/// escape such as \n into a real line break. When the entry script holds
+/// exactly one literal that cooks to the text around the break, the hint names
+/// that escape's position. Nothing is rewritten: the file stays as written.
+fn generated_line_break(
+    source: &str,
+    message: &str,
+    start: usize,
+    end: usize,
+    script: Option<&str>,
+) -> Option<String> {
+    let what = match (message, source.get(start..)?.chars().next()?) {
+        ("Unterminated string", '\'' | '"') => "string",
+        ("Unterminated regular expression", '/') => "regular expression",
+        _ => return None,
+    };
+    // The lexer's span ends just past the line terminator it stopped at.
+    let terminator = source.get(..end)?.chars().next_back()?;
+    if !is_line_terminator(terminator) {
+        return None;
+    }
+    let at = end - terminator.len_utf8();
+    // The text a script's literal would have to keep: \n, \r or \r\n, ...
+    let breaks = if source[at..].starts_with("\r\n") {
+        "\r\n"
+    } else {
+        &source[at..end]
+    };
+    let named: String = breaks
+        .chars()
+        .map(|c| match c {
+            '\n' => "\\n".to_owned(),
+            '\r' => "\\r".to_owned(),
+            other => format!("\\u{:04x}", u32::from(other)),
+        })
+        .collect();
+    let (cause, escape) = match script.and_then(|script| written_escape(script, source, at)) {
+        Some((line, column, written)) => (
+            format!(
+                "It was the {written} at script.ts:{line}:{column}: the script's literal \
+                 turned that escape into a real line break when it wrote this file."
+            ),
+            written,
+        ),
+        None => (
+            format!(
+                "If a script wrote this file, an escape such as {named} in the script's own \
+                 string or template literal became a real line break here."
+            ),
+            named.as_str(),
+        ),
+    };
+    let doubled = escape.replace('\\', "\\\\");
+    Some(format!(
+        "A line break ends this {what}. {cause} Write {doubled} there, or write the file \
+         text with String.raw`...`, so the file keeps the escape."
+    ))
+}
+
+fn is_line_terminator(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
+/// The one-based line and column (in characters), and the text, of the escape
+/// in `script` that cooks to the line break at byte `at` of `written`, if
+/// exactly one literal of the script cooks to the text around it. A CRLF break
+/// needs both characters escaped, and the text covers both.
+fn written_escape<'s>(
+    script: &'s str,
+    written: &str,
+    at: usize,
+) -> Option<(usize, usize, &'s str)> {
+    // Enough context on both sides to be unambiguous, never past another line.
+    const CONTEXT: usize = 32;
+    let line_start = written[..at]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| is_line_terminator(*c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let before: Vec<char> = written[line_start..at].chars().collect();
+    let before = &before[before.len().saturating_sub(CONTEXT)..];
+    let mut rest = written[at..].chars();
+    let mut breaks: Vec<char> = rest.next().into_iter().collect();
+    if breaks == ['\r'] && rest.clone().next() == Some('\n') {
+        breaks.push(rest.next()?);
+    }
+    let after: Vec<char> = rest
+        .take_while(|c| !is_line_terminator(*c))
+        .take(CONTEXT)
+        .collect();
+    if before.len() + after.len() < 4 {
+        return None;
+    }
+    let needle: Vec<char> = [before, &breaks, &after].concat();
+    let allocator = Allocator::default();
+    let options = oxc_parser::ParseOptions {
+        allow_return_outside_function: true,
+        ..Default::default()
+    };
+    let parsed = Parser::new(&allocator, script, SourceType::ts())
+        .with_options(options)
+        .parse();
+    if !parsed.diagnostics.is_empty() {
+        return None;
+    }
+    let mut literals = Literals {
+        script,
+        found: Vec::new(),
+    };
+    literals.visit_program(&parsed.program);
+    let mut found = None;
+    for (offset, raw) in literals.found {
+        let cooked = cook(raw);
+        for window in 0..=cooked.len().saturating_sub(needle.len()) {
+            let Some(candidate) = cooked.get(window..window + needle.len()) else {
+                break;
+            };
+            if !candidate.iter().map(|c| c.value).eq(needle.iter().copied()) {
+                continue;
+            }
+            let escapes = &candidate[before.len()..before.len() + breaks.len()];
+            if found.is_some() || !escapes.iter().all(|c| c.escaped) {
+                return None;
+            }
+            let (first, last) = (escapes.first()?, escapes.last()?);
+            found = Some(offset + first.raw.start..offset + last.raw.end);
+        }
+    }
+    let found = found?;
+    let text = script.get(found.clone())?;
+    let preceding = script.get(..found.start)?;
+    let line_start = preceding.rfind('\n').map_or(0, |i| i + 1);
+    let line = preceding.matches('\n').count() + 1;
+    let column = preceding[line_start..].chars().count() + 1;
+    Some((line, column, text))
+}
+
+/// The raw text, and its byte offset in the script, of every string literal
+/// and untagged template chunk, sliced from the script itself (a template's
+/// parsed raw value drops the CR of a CRLF). A tagged template (`String.raw`,
+/// `bash`) and a shell command template (whose `\n` the compiler keeps, see
+/// [`crate::shell_literals`]) do not cook `\n` as an ordinary literal does.
+struct Literals<'s> {
+    script: &'s str,
+    found: Vec<(usize, &'s str)>,
+}
+impl Literals<'_> {
+    fn push(&mut self, start: u32, end: u32) {
+        let (start, end) = (start as usize, end as usize);
+        if let Some(raw) = self.script.get(start..end) {
+            self.found.push((start, raw));
+        }
+    }
+}
+impl<'a> Visit<'a> for Literals<'_> {
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        if it.span.size() >= 2 {
+            self.push(it.span.start + 1, it.span.end - 1);
+        }
+    }
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        for quasi in &it.quasis {
+            self.push(quasi.span.start, quasi.span.end);
+        }
+        walk::walk_template_literal(self, it);
+    }
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        self.visit_expression(&it.tag);
+        for expression in &it.quasi.expressions {
+            self.visit_expression(expression);
+        }
+    }
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if !crate::shell_literals::is_shell_callee(&it.callee) {
+            return walk::walk_call_expression(self, it);
+        }
+        self.visit_expression(&it.callee);
+        for (index, argument) in it.arguments.iter().enumerate() {
+            match argument {
+                Argument::TemplateLiteral(command) if index == 0 => {
+                    for expression in &command.expressions {
+                        self.visit_expression(expression);
+                    }
+                }
+                Argument::ObjectExpression(object) if index == 0 => {
+                    for property in &object.properties {
+                        match property {
+                            ObjectPropertyKind::ObjectProperty(p)
+                                if p.key.static_name().is_some_and(|k| k == "command")
+                                    && let Expression::TemplateLiteral(command) = &p.value =>
+                            {
+                                for expression in &command.expressions {
+                                    self.visit_expression(expression);
+                                }
+                            }
+                            property => self.visit_object_property_kind(property),
+                        }
+                    }
+                }
+                argument => self.visit_argument(argument),
+            }
+        }
+    }
+}
+
+/// One character of a cooked literal and the raw text that produced it.
+struct Cooked {
+    value: char,
+    raw: std::ops::Range<usize>,
+    escaped: bool,
+}
+
+/// Cook a literal's raw text as JavaScript does, keeping for each character
+/// the bytes of `raw` it came from and whether an escape produced it. Legacy
+/// octal escapes are taken literally; that only costs a match, never a wrong one.
+fn cook(raw: &str) -> Vec<Cooked> {
+    let mut cooked = Vec::with_capacity(raw.len());
+    let mut chars = raw.char_indices().peekable();
+    let end = |chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>| {
+        chars.peek().map_or(raw.len(), |(at, _)| *at)
+    };
+    while let Some((at, c)) = chars.next() {
+        if c == '\r' {
+            // A template normalizes CRLF and CR to LF.
+            chars.next_if(|(_, c)| *c == '\n');
+            let raw = at..end(&mut chars);
+            cooked.push(Cooked {
+                value: '\n',
+                raw,
+                escaped: false,
+            });
+            continue;
+        }
+        if c != '\\' {
+            let raw = at..end(&mut chars);
+            cooked.push(Cooked {
+                value: c,
+                raw,
+                escaped: false,
+            });
+            continue;
+        }
+        let Some((_, e)) = chars.next() else { break };
+        let hex = |chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, n: usize| {
+            let mut value = 0u32;
+            for _ in 0..n {
+                value = value * 16
+                    + chars
+                        .next_if(|(_, c)| c.is_ascii_hexdigit())?
+                        .1
+                        .to_digit(16)?;
+            }
+            Some(value)
+        };
+        let value = match e {
+            'n' => Some('\n'),
+            't' => Some('\t'),
+            'r' => Some('\r'),
+            'b' => Some('\u{8}'),
+            'f' => Some('\u{c}'),
+            'v' => Some('\u{b}'),
+            '0' => Some('\0'),
+            'x' => hex(&mut chars, 2).and_then(char::from_u32),
+            'u' if chars.next_if(|(_, c)| *c == '{').is_some() => {
+                let mut value = 0u32;
+                while let Some((_, d)) = chars.next_if(|(_, c)| c.is_ascii_hexdigit()) {
+                    value = value
+                        .saturating_mul(16)
+                        .saturating_add(d.to_digit(16).unwrap_or(0));
+                }
+                chars.next_if(|(_, c)| *c == '}');
+                char::from_u32(value)
+            }
+            'u' => hex(&mut chars, 4).and_then(char::from_u32),
+            // A line continuation cooks to nothing.
+            '\r' => {
+                chars.next_if(|(_, c)| *c == '\n');
+                continue;
+            }
+            e if is_line_terminator(e) => continue,
+            e => Some(e),
+        };
+        cooked.push(Cooked {
+            value: value.unwrap_or('\u{fffd}'),
+            raw: at..end(&mut chars),
+            escaped: true,
+        });
+    }
+    cooked
 }
 
 // Render lazily: formatting every diagnostic against a long source line can
@@ -536,30 +883,34 @@ mod source_map_tests {
     fn named_modules_use_the_file_language_and_strict_esm_syntax() {
         for extension in ["ts", "mts", "js", "mjs"] {
             let name = format!("file:///tmp/a%20directory/module.{extension}");
-            let generated = transpile_module("export default await Promise.resolve(1);", &name)
-                .expect("all supported extensions are ESM");
+            let generated =
+                transpile_module("export default await Promise.resolve(1);", &name, None)
+                    .expect("all supported extensions are ESM");
             assert_eq!(generated.line_one_shift, 0);
             assert_eq!(
                 generated.map.get_sources().collect::<Vec<_>>(),
                 [name.as_str()]
             );
             for source in ["return 1;", "if (true) { return 1; }", "with ({}) {}"] {
-                assert!(transpile_module(source, &name).is_err(), "{name}: {source}");
+                assert!(
+                    transpile_module(source, &name, None).is_err(),
+                    "{name}: {source}"
+                );
             }
             let typescript = "enum Choice { One, Two }; export const value: Choice = Choice.Two;";
             if matches!(extension, "ts" | "mts") {
-                let generated = transpile_module(typescript, &name).unwrap();
+                let generated = transpile_module(typescript, &name, None).unwrap();
                 assert!(!generated.code.contains("enum Choice"));
                 assert!(!generated.code.contains(": Choice"));
             } else {
-                assert!(transpile_module(typescript, &name).is_err(), "{name}");
+                assert!(transpile_module(typescript, &name, None).is_err(), "{name}");
             }
         }
         for name in [
             "dep.cjs", "dep.cts", "dep.jsx", "dep.tsx", "dep.json", "dep",
         ] {
             assert!(
-                transpile_module("export default 1;", name).is_err(),
+                transpile_module("export default 1;", name, None).is_err(),
                 "{name}"
             );
         }
@@ -593,15 +944,18 @@ mod source_map_tests {
                 format!("export * as all from '{specifier}';"),
             ] {
                 assert!(transpile(&source).is_ok(), "{source}");
-                assert!(transpile_module(&source, "dep.mjs").is_ok(), "{source}");
+                assert!(
+                    transpile_module(&source, "dep.mjs", None).is_ok(),
+                    "{source}"
+                );
             }
         }
         let source = "import type {T} from './types.ts'; export type {T} from '../types.mts'; export type * from '/tmp/types.ts'; export const value: T = 1;";
-        assert!(transpile_module(source, "dep.ts").is_ok());
+        assert!(transpile_module(source, "dep.ts", None).is_ok());
         // Resolution of dynamic specifiers, and import.meta values, belong to
         // the runtime. The compiler neither rejects nor rewrites them.
         let source = "const path = 'unsupported-package'; export default [import(path), import('https://example.org/dep.js'), import.meta.url];";
-        let generated = transpile_module(source, "dep.mjs").unwrap();
+        let generated = transpile_module(source, "dep.mjs", None).unwrap();
         assert!(generated.code.contains("import(path)"));
         assert!(generated.code.contains("import.meta.url"));
     }
@@ -625,7 +979,10 @@ mod source_map_tests {
                 format!("export {{value}} from '{specifier}';"),
                 format!("export * from '{specifier}';"),
             ] {
-                for result in [transpile(&source), transpile_module(&source, "dep.ts")] {
+                for result in [
+                    transpile(&source),
+                    transpile_module(&source, "dep.ts", None),
+                ] {
                     let error = result.err().expect("unsupported specifier accepted");
                     assert!(
                         error.0.contains("Only imports from explicit local paths"),
@@ -651,7 +1008,7 @@ mod source_map_tests {
                 Some("TypeScript export assignment is unsupported"),
             ),
         ] {
-            for result in [transpile(source), transpile_module(source, "dep.ts")] {
+            for result in [transpile(source), transpile_module(source, "dep.ts", None)] {
                 let error = result.err().expect("unsupported syntax accepted");
                 if let Some(expected) = expected {
                     assert!(error.0.contains(expected), "{source}: {}", error.0);
@@ -664,7 +1021,7 @@ mod source_map_tests {
     fn named_modules_remap_file_urls_without_rescanning_replacements() {
         let name = "file:///tmp/a%20directory/dep.ts";
         let source = "enum Choice { One, Two }\n\nthrow new Error('failure');";
-        let generated = transpile_module(source, name).unwrap();
+        let generated = transpile_module(source, name, None).unwrap();
         let token = generated
             .map
             .get_tokens()
@@ -969,11 +1326,196 @@ second line""""#,
 
     #[test]
     fn parse_diagnostics_name_the_imported_source() {
-        let error = transpile_module("const greeting = 1;\nexport default `hello", "dep.mjs")
-            .err()
-            .expect("invalid source accepted");
+        let error = transpile_module(
+            "const greeting = 1;\nexport default `hello",
+            "dep.mjs",
+            None,
+        )
+        .err()
+        .expect("invalid source accepted");
         assert!(error.0.contains("dep.mjs:2:"), "{}", error.0);
         assert!(error.0.contains("export default `hello"), "{}", error.0);
+    }
+
+    /// The script's cooked text, as its longest literal would write it.
+    fn written_by(script: &str) -> String {
+        let allocator = Allocator::default();
+        let options = oxc_parser::ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        };
+        let parsed = Parser::new(&allocator, script, SourceType::ts())
+            .with_options(options)
+            .parse();
+        let mut literals = Literals {
+            script,
+            found: Vec::new(),
+        };
+        literals.visit_program(&parsed.program);
+        let (offset, raw) = literals
+            .found
+            .into_iter()
+            .max_by_key(|(_, raw)| raw.len())
+            .unwrap();
+        assert_eq!(&script[offset..offset + raw.len()], raw);
+        cook(raw).into_iter().map(|c| c.value).collect()
+    }
+
+    #[test]
+    fn a_line_break_a_script_wrote_into_a_string_points_at_its_escape() {
+        // The TB4.1 smoke: \n and \t inside the template were cooked.
+        let script = r"const dir = '/tmp';
+await write(dir + '/align.mjs', BT import fs from 'node:fs';
+export const pairs = fs.readFileSync('t.tsv', 'utf8').split('\n').map(l => l.split('\t'));
+BT);
+return import('/tmp/align.mjs');"
+            .replace("BT ", "\x60")
+            .replace("BT", "\x60");
+        let written = written_by(&script);
+        assert!(written.contains("split('\n')"), "{written}");
+        let error = transpile_module(&written, "file:///tmp/align.mjs", Some(&script))
+            .err()
+            .expect("broken module accepted");
+        assert!(error.0.contains("Unterminated string"), "{}", error.0);
+        let flat = error.0.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Line 3, at the backslash of split('\n').
+        let column = script.lines().nth(2).unwrap().find(r"\n").unwrap() + 1;
+        assert!(
+            flat.contains(&format!(r"It was the \n at script.ts:3:{column}:")),
+            "{}",
+            error.0
+        );
+        assert!(flat.contains(r"Write \\n there"), "{}", error.0);
+        assert!(flat.contains("String.raw"), "{}", error.0);
+        assert!(!flat.contains("opening quote"), "{}", error.0);
+
+        // A regular expression broken the same way.
+        let script = "write('s.mjs', \x60export const lines = text => text.split(/\\r?\\n/);\x60)";
+        let written = written_by(script);
+        let error = transpile_module(&written, "file:///tmp/s.mjs", Some(script))
+            .err()
+            .expect("broken module accepted");
+        let flat = error.0.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("ends this regular expression"), "{}", error.0);
+        assert!(
+            flat.contains(r"It was the \r at script.ts:1:"),
+            "{}",
+            error.0
+        );
+
+        // The hint quotes the escape as the script wrote it.
+        let script = r#"write('x.mjs', "export const nl = '\x0a';")"#;
+        let written = written_by(script);
+        let error = transpile_module(&written, "file:///tmp/x.mjs", Some(script))
+            .err()
+            .expect("broken module accepted");
+        let flat = error.0.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(r"It was the \x0a at script.ts:1:36:"),
+            "{}",
+            error.0
+        );
+        assert!(flat.contains(r"Write \\x0a there"), "{}", error.0);
+
+        // An escaped CRLF is one break; the hint quotes and doubles both.
+        let script = r"write('x.mjs', 'export const rows = text.split(\'\r\n\');')";
+        let written = written_by(script);
+        assert!(written.contains("split('\r\n')"), "{written}");
+        let error = transpile_module(&written, "file:///tmp/x.mjs", Some(script))
+            .err()
+            .expect("broken module accepted");
+        let flat = error.0.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains(r"It was the \r\n at script.ts:1:"),
+            "{}",
+            error.0
+        );
+        assert!(flat.contains(r"Write \\r\\n there"), "{}", error.0);
+
+        // A script with CRLF line endings, and a multibyte character right
+        // before the escape: positions come from the script's own bytes.
+        let script = "await write('x.mjs', `x\r\nexport const r = 'é\\n';`);\r\n";
+        let written = written_by(script);
+        assert_eq!(written, "x\nexport const r = 'é\n';");
+        let error = transpile_module(&written, "file:///tmp/x.mjs", Some(script))
+            .err()
+            .expect("broken module accepted");
+        let flat = error.0.split_whitespace().collect::<Vec<_>>().join(" ");
+        let column =
+            script.lines().nth(1).unwrap().chars().count() - "\\n';`);".chars().count() + 1;
+        assert!(
+            flat.contains(&format!(r"It was the \n at script.ts:2:{column}:")),
+            "{}",
+            error.0
+        );
+    }
+
+    #[test]
+    fn a_line_break_in_an_imported_string_without_a_known_writer_names_the_usual_cause() {
+        let module = "export const rows = text.split('\n').length;";
+        let cases = [
+            // Written elsewhere, or no entry script at all.
+            None,
+            Some("return import('./rows.mjs');"),
+            // Two literals cook to the same text: no position is certain.
+            Some(
+                "write('a.mjs', \"export const rows = text.split('\\n').length;\"); write('b.mjs', \"export const rows = text.split('\\n').length;\");",
+            ),
+            // A real line break in the script is not a consumed escape.
+            Some("write('rows.mjs', \x60export const rows = text.split('\n').length;\x60);"),
+            // A shell command template keeps its \n (see shell_literals): the
+            // shell, not the script's literal, made this line break.
+            Some(
+                "await bash(\x60printf '%s' \"export const rows = text.split('\\n').length;\" > rows.mjs\x60);",
+            ),
+            Some(
+                "await bash({command: \x60printf '%s' \"export const rows = text.split('\\n').length;\" > rows.mjs\x60});",
+            ),
+            // String.raw keeps the escape; it cannot have written this.
+            Some(
+                "write('rows.mjs', String.raw\x60export const rows = text.split('\\n').length;\x60);",
+            ),
+            // The script does not parse: no position.
+            Some("write('rows.mjs', \x60export const rows = text.split('\\n').length;\x60"),
+        ];
+        for script in cases {
+            let error = transpile_module(module, "file:///tmp/rows.mjs", script)
+                .err()
+                .expect("broken module accepted");
+            let flat = error.0.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                flat.contains(r"If a script wrote this file, an escape such as \n"),
+                "{script:?}: {}",
+                error.0
+            );
+            assert!(!flat.contains("script.ts:"), "{script:?}: {}", error.0);
+        }
+        // The inline script keeps its own hint: it was typed, not written.
+        let error = transpile("return 'line one\nline two").err().unwrap();
+        assert!(error.0.contains("opening quote"), "{}", error.0);
+        assert!(!error.0.contains("wrote this file"), "{}", error.0);
+        // Not a line break: an unterminated string at the end of the file.
+        let error = transpile_module("export const a = 'open", "dep.mjs", Some(""))
+            .err()
+            .unwrap();
+        assert!(!error.0.contains("line break"), "{}", error.0);
+    }
+
+    #[test]
+    fn cooking_follows_javascript_escapes() {
+        let cooked: String = cook("a\\x41\\u0042\\u{43}\\n\\t\\'\\\\\\\nz")
+            .into_iter()
+            .map(|c| c.value)
+            .collect();
+        assert_eq!(cooked, "aABC\n\t'\\z");
+        let positions: Vec<_> = cook(r"a\nb\u{a}")
+            .into_iter()
+            .map(|c| (c.raw, c.escaped))
+            .collect();
+        assert_eq!(
+            positions,
+            [(0..1, false), (1..3, true), (3..4, false), (4..9, true)]
+        );
     }
 
     #[test]

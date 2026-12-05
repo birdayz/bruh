@@ -514,6 +514,19 @@ template), or an unterminated string; `self` used as a global; `node:crypto` and
 says the limit, that its logs are above, and to use `background: true` or
 `bash.bg` for longer work.
 
+An imported module whose quoted string or regular expression a line break ends
+was usually written by a script whose own string or template literal cooked an
+escape such as `\n` into a real line break (code text in a template,
+`split('\n')`). Its hint names that cause and suggests `\\n` or `String.raw`.
+When exactly one literal of the entry script cooks to the text around the
+break, the hint names that escape's `script.ts` position and quotes it as
+written (`\r\n` for an escaped CRLF); otherwise it names the usual cause only.
+Tagged templates and shell command templates, which keep their `\n`, are not
+candidates. The file is reported as written, never rewritten. The
+inline script keeps the unterminated-string hint above: it was typed, not
+written. Hints follow the rendered diagnostic unwrapped, so an escape such as
+`\\n` is never split across lines.
+
 ## Invocation and ownership
 
 Every nested call uses core's common admission path: pinned definition/executor,

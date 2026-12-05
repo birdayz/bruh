@@ -1049,3 +1049,28 @@ async fn unsupported_syntax_and_entry_only_return_are_rejected_inside_dependenci
         assert_eq!(host.effects(), 0);
     }
 }
+
+#[tokio::test]
+async fn a_module_the_script_wrote_with_a_cooked_escape_names_that_escape() {
+    let mut host = LocalModules::new(None);
+    Arc::get_mut(&mut host).unwrap().allow_writes = true;
+    let source = "import { writeFileSync } from 'node:fs';\nwriteFileSync('lines.mjs', \x60export const lines = text => text.split('\\n');\x60);\nconst { lines } = await import('./lines.mjs');\nreturn lines('a\\nb');";
+    let error = execute(source, host.clone(), limits(SourceLimits::default()))
+        .await
+        .expect_err("a broken module was imported");
+    let url = host.url("lines.mjs");
+    assert!(error.0.contains(&format!("{url}:1:")), "{}", error.0);
+    assert!(error.0.contains("Unterminated string"), "{}", error.0);
+    let column = source.lines().nth(1).unwrap().find("\\n").unwrap() + 1;
+    assert!(
+        error
+            .0
+            .contains(&format!("It was the \\n at script.ts:2:{column}:")),
+        "{}",
+        error.0
+    );
+    // Nothing was rewritten: the file is what the script wrote.
+    let written = std::fs::read_to_string(host.cwd.path().join("lines.mjs")).unwrap();
+    assert_eq!(written, "export const lines = text => text.split('\n');");
+    assert!(host.open_files.lock().unwrap().is_empty());
+}

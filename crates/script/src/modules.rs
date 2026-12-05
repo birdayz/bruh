@@ -33,6 +33,8 @@ struct State {
     attempted: BTreeSet<String>,
     bytes: usize,
     maps: BTreeMap<String, oxc_sourcemap::SourceMap<'static>>,
+    /// The authored entry script, for diagnosing files it wrote.
+    script: Rc<str>,
 }
 
 struct Failure {
@@ -66,14 +68,15 @@ impl Failure {
 }
 
 impl Modules {
-    pub(crate) fn new(cwd: Option<&Path>, limits: SourceLimits, bytes: usize) -> Self {
+    pub(crate) fn new(cwd: Option<&Path>, limits: SourceLimits, script: &str) -> Self {
         Self(Rc::new(RefCell::new(State {
             entry: cwd.and_then(|cwd| Url::from_file_path(cwd.join("__bruh_script__.ts")).ok()),
             host: None,
             limits,
             attempted: BTreeSet::new(),
-            bytes,
+            bytes: script.len(),
             maps: BTreeMap::new(),
+            script: script.into(),
         })))
     }
 
@@ -529,15 +532,20 @@ impl rquickjs::loader::Loader for Loader {
             )
             .throw(ctx)
         })?;
-        let limits = self.0.0.borrow().limits.clone();
+        let (limits, script) = {
+            let state = self.0.0.borrow();
+            (state.limits.clone(), state.script.clone())
+        };
         crate::check_complexity(&text, &limits).map_err(|error| {
             Failure::new("ERR_SCRIPT_SOURCE_LIMIT", format!("{name}: {error}")).throw(ctx)
         })?;
         let module = match format_of(name).map_err(|error| error.throw(ctx))? {
             Format::JavaScript => {
-                let transformed = transform::transpile_module(&text, name).map_err(|error| {
-                    Failure::new("ERR_INVALID_MODULE_SOURCE", format!("{name}: {error}")).throw(ctx)
-                })?;
+                let transformed =
+                    transform::transpile_module(&text, name, Some(&script)).map_err(|error| {
+                        Failure::new("ERR_INVALID_MODULE_SOURCE", format!("{name}: {error}"))
+                            .throw(ctx)
+                    })?;
                 let source_key =
                     rquickjs::Symbol::new_global(ctx.clone(), "bruh.node.registerSource")?;
                 let register: Function = ctx.globals().get(source_key.as_atom())?;
