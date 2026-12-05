@@ -1105,3 +1105,48 @@ fn retry_hints_parse_from_googles_text() {
     assert_eq!(wire::retry_in("retry in 250ms").unwrap().as_millis(), 250);
     assert!(wire::retry_in("no hint").is_none());
 }
+
+/// A refused key reads as a refused key in the catalog error, not as an empty
+/// catalog, and a later successful load clears it.
+#[tokio::test]
+async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
+    let (origin, _requests) = serve(|_, n| {
+        if n == 0 {
+            Reply::json(
+                400,
+                serde_json::from_str(include_str!(
+                    "../tests/fixtures/catalog_400_api_key_invalid.json"
+                ))
+                .unwrap(),
+            )
+        } else {
+            Reply::json(200, json!({ "models": [
+                { "name": "models/gemini-3.5-pro", "supportedGenerationMethods": ["generateContent"] },
+            ] }))
+        }
+    })
+    .await;
+    let provider = GoogleAi::api_key_for_test("AIza-revoked", &origin);
+    assert_eq!(provider.catalog_error(), None);
+    assert!(
+        !provider
+            .models()
+            .await
+            .contains(&"gemini-3.5-pro".to_string())
+    );
+    assert_eq!(
+        provider.catalog_error().as_deref(),
+        Some(
+            "gemini: model catalog returned 400 Bad Request: API key not valid. Please pass a \
+             valid API key.; check GEMINI_API_KEY or providers.gemini.<name>.api_key (create \
+             one at https://aistudio.google.com/apikey)"
+        )
+    );
+    assert!(
+        provider
+            .models()
+            .await
+            .contains(&"gemini-3.5-pro".to_string())
+    );
+    assert_eq!(provider.catalog_error(), None);
+}

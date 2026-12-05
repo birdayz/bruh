@@ -73,6 +73,8 @@ pub struct Anthropic {
     catalog_cache: Option<PathBuf>,
     /// At most one background refresh per process.
     refreshing: Arc<AtomicBool>,
+    /// Why the last live load failed; see [`Provider::catalog_error`].
+    catalog_error: std::sync::Mutex<Option<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -169,6 +171,7 @@ impl Anthropic {
             models: Arc::new(tokio::sync::Mutex::new(None)),
             catalog_cache: default_catalog_cache(),
             refreshing: Arc::new(AtomicBool::new(false)),
+            catalog_error: std::sync::Mutex::new(None),
         }
         .with_base_url(base_url)
     }
@@ -320,6 +323,15 @@ impl Provider for Anthropic {
                 default: None,
             })
             .unwrap_or_default()
+    }
+
+    /// Set when a live load fails, with the status, Anthropic's own message and,
+    /// for a refused key, where the key comes from; cleared by any catalog.
+    fn catalog_error(&self) -> Option<String> {
+        self.catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn ready(&self) -> anyhow::Result<()> {
@@ -540,20 +552,33 @@ impl Anthropic {
         {
             *cached = Some(models.clone());
             drop(cached);
+            self.remember_catalog_error(None);
             self.refresh_in_background();
             return models;
         }
-        let Ok(models) = self.fetch_catalog().await else {
-            // Catalog data is live provider truth. Do not synthesize a menu or
-            // cache a transient auth/network failure.
-            return Vec::new();
+        let models = match self.fetch_catalog().await {
+            Ok(models) => models,
+            Err(error) => {
+                // Catalog data is live provider truth. Do not synthesize a menu
+                // or cache a transient auth/network failure; say why instead.
+                self.remember_catalog_error(Some(format!("{error:#}")));
+                return Vec::new();
+            }
         };
+        self.remember_catalog_error(None);
         *cached = Some(models.clone());
         if let Some(path) = self.catalog_cache.clone() {
             let copy = models.clone();
             tokio::task::spawn_blocking(move || write_catalog_cache(&path, &copy));
         }
         models
+    }
+
+    fn remember_catalog_error(&self, error: Option<String>) {
+        *self
+            .catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
     }
 
     fn refresh_in_background(&self) {
@@ -637,8 +662,15 @@ impl CatalogFetch {
             .header("anthropic-version", API_VERSION)
             .header("user-agent", USER_AGENT)
             .send()
-            .await?
-            .error_for_status()?;
+            .await
+            .context("anthropic: model catalog request failed")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = transport::read_body(response, 64 * 1024)
+                .await
+                .unwrap_or_default();
+            return Err(catalog_failure(status, &body, key));
+        }
         let bytes = transport::read_body(response, CATALOG_CACHE_MAX_BYTES as usize).await?;
         let body = serde_json::from_slice(&bytes).context("anthropic: invalid catalog response")?;
 
@@ -648,6 +680,43 @@ impl CatalogFetch {
         }
         Ok(models)
     }
+}
+
+/// A catalog request the API refused: its status, Anthropic's own message and,
+/// for a refused key, where the key comes from. A rate limit or a server error
+/// stays retryable.
+fn catalog_failure(status: reqwest::StatusCode, body: &[u8], key: &str) -> anyhow::Error {
+    let mut message = format!("anthropic: model catalog returned {status}");
+    let mut detail = error_message(body);
+    if !key.is_empty() {
+        detail = detail.replace(key, "[redacted]");
+    }
+    if !detail.is_empty() {
+        message.push_str(": ");
+        message.push_str(&detail);
+    }
+    if matches!(status.as_u16(), 401 | 403) {
+        message.push_str("; check ANTHROPIC_API_KEY or providers.anthropic.<name>.api_key");
+    }
+    let error = anyhow::anyhow!(message);
+    if status.as_u16() == 429 || status.is_server_error() {
+        Transient(error).into()
+    } else {
+        error
+    }
+}
+
+/// The service's own words in an error body: `error.message` from Anthropic's
+/// JSON envelope, else the body's text, bounded.
+fn error_message(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| text.trim().to_owned())
+        .chars()
+        .take(300)
+        .collect()
 }
 
 /// A rate limit, a server error or a connection that failed: worth another try.
@@ -1263,6 +1332,55 @@ mod tests {
         provider.http = transport::client_builder().no_proxy().build().unwrap();
         assert!(provider.models().await.is_empty());
         assert_eq!(seen.try_iter().count(), 1);
+    }
+
+    /// A revoked key reads as a revoked key, not as a model without efforts:
+    /// the status, Anthropic's own message and where the key comes from.
+    #[tokio::test]
+    async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
+        let catalog = r#"{"data":[{"id":"claude-test","capabilities":{"effort":{"max":{"supported":true}}}}]}"#;
+        let (url, _seen) = serve(vec![
+            (401, include_str!("../tests/fixtures/catalog_401.json")),
+            (200, catalog),
+        ]);
+        let mut provider = Anthropic::new()
+            .with_catalog_cache(None)
+            .with_api_key("test");
+        provider.models_endpoint = url;
+        provider.http = transport::client_builder().no_proxy().build().unwrap();
+        assert_eq!(provider.catalog_error(), None);
+        assert!(
+            provider
+                .effort_options("claude-test")
+                .await
+                .levels
+                .is_empty()
+        );
+        assert_eq!(
+            provider.catalog_error().as_deref(),
+            Some(
+                "anthropic: model catalog returned 401 Unauthorized: invalid x-api-key; \
+                 check ANTHROPIC_API_KEY or providers.anthropic.<name>.api_key"
+            )
+        );
+        assert_eq!(provider.effort_options("claude-test").await.levels, ["max"]);
+        assert_eq!(provider.catalog_error(), None);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_catalog_reports_the_connection_failure() {
+        let mut provider = Anthropic::new()
+            .with_catalog_cache(None)
+            .with_api_key("test");
+        // Nothing listens on the discard port.
+        provider.models_endpoint = "http://127.0.0.1:9/v1/models".into();
+        provider.http = transport::client_builder().no_proxy().build().unwrap();
+        assert!(provider.models().await.is_empty());
+        let error = provider.catalog_error().unwrap();
+        assert!(
+            error.starts_with("anthropic: model catalog request failed: "),
+            "{error}"
+        );
     }
 
     /// Keyed, aimed at `endpoint`, with the recorded catalog and no way to

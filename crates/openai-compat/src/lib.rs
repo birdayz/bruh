@@ -49,6 +49,8 @@ pub struct OpenAiCompat {
     default_model: String,
     models: tokio::sync::Mutex<Option<Vec<String>>>,
     catalog_timeout: Duration,
+    /// Why the last `/models` load failed; see [`Provider::catalog_error`].
+    catalog_error: std::sync::Mutex<Option<String>>,
 }
 
 impl OpenAiCompat {
@@ -72,6 +74,7 @@ impl OpenAiCompat {
             default_model: std::env::var("OPENAI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
             models: tokio::sync::Mutex::new(None),
             catalog_timeout: CATALOG_TIMEOUT,
+            catalog_error: std::sync::Mutex::new(None),
         }
     }
 
@@ -145,7 +148,19 @@ impl OpenAiCompat {
                 .context("openai-compat: model catalog request failed")?;
             let status = response.status();
             if !status.is_success() {
-                bail!("openai-compat: model catalog returned {status}");
+                let body = response.text().await.unwrap_or_default();
+                let mut message = format!("openai-compat: model catalog returned {status}");
+                let detail = error_message(&body);
+                if !detail.is_empty() {
+                    message.push_str(": ");
+                    message.push_str(&detail);
+                }
+                if matches!(status.as_u16(), 401 | 403) {
+                    message.push_str(
+                        "; check OPENAI_API_KEY or providers.openai-compat.<name>.api_key",
+                    );
+                }
+                bail!(message);
             }
             let body: serde_json::Value = response
                 .json()
@@ -161,6 +176,25 @@ impl OpenAiCompat {
         .await
         .context("openai-compat: model catalog request timed out")?
     }
+
+    fn remember_catalog_error(&self, error: Option<String>) {
+        *self
+            .catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
+    }
+}
+
+/// The server's own words in an error body: `error.message` from the OpenAI
+/// envelope, else the body's text, bounded.
+fn error_message(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| body.trim().to_owned())
+        .chars()
+        .take(300)
+        .collect()
 }
 
 impl Default for OpenAiCompat {
@@ -183,9 +217,18 @@ impl Provider for OpenAiCompat {
         if let Some(models) = self.models.lock().await.as_ref() {
             return models.clone();
         }
-        let Ok(mut models) = self.fetch_models().await else {
-            return vec![self.default_model.clone()];
+        let mut models = match self.fetch_models().await {
+            Ok(models) => models,
+            Err(error) => {
+                // The list is advisory: the configured default stands in, and
+                // the failure is remembered unless a concurrent load succeeded.
+                if self.models.lock().await.is_none() {
+                    self.remember_catalog_error(Some(format!("{error:#}")));
+                }
+                return vec![self.default_model.clone()];
+            }
         };
+        self.remember_catalog_error(None);
         if models.is_empty() {
             models.push(self.default_model.clone());
         }
@@ -195,6 +238,15 @@ impl Provider for OpenAiCompat {
         }
         *cached = Some(models.clone());
         models
+    }
+
+    /// Set when `/models` fails, with the status, the server's message and,
+    /// for a refused key, where it comes from; cleared by a successful load.
+    fn catalog_error(&self) -> Option<String> {
+        self.catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn supports_json_schema(&self) -> bool {

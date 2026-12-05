@@ -91,6 +91,93 @@ pub struct EffortOptions {
     pub default: Option<String>,
 }
 
+/// Why a requested effort is not among a model's options.
+///
+/// Tells a catalog that could not be loaded apart from one that does not offer
+/// the model or the effort, so a revoked key is not reported as a missing
+/// effort level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffortRefusal {
+    /// The model offered no effort and the provider's catalog failed to load:
+    /// nothing could be checked. Carries [`Provider::catalog_error`].
+    CatalogUnavailable(String),
+    /// The catalog loaded and lists models, but not this one.
+    ModelNotListed { have: Vec<String> },
+    /// The model does not offer the effort; `have` is what it does offer.
+    NotOffered { have: Vec<String> },
+}
+
+/// How many listed models a refusal names before it stops.
+const REFUSAL_MODELS_SHOWN: usize = 12;
+
+impl EffortRefusal {
+    /// Why `options`, just read for `model`, lack the requested effort.
+    ///
+    /// Reads the model list only when the model offered no effort at all, and
+    /// only here, on the refusal path: a startup that selected nothing, or
+    /// selected something valid, never pays for it.
+    pub async fn explain(provider: &dyn Provider, model: &str, options: &EffortOptions) -> Self {
+        if !options.levels.is_empty() {
+            return EffortRefusal::NotOffered {
+                have: options.levels.clone(),
+            };
+        }
+        if let Some(error) = provider.catalog_error() {
+            return EffortRefusal::CatalogUnavailable(error);
+        }
+        let models = provider.models().await;
+        // A provider whose list is separate from its effort catalog may only
+        // now have tried to load it.
+        if let Some(error) = provider.catalog_error() {
+            return EffortRefusal::CatalogUnavailable(error);
+        }
+        if !models.is_empty() && !models.iter().any(|listed| listed == model) {
+            return EffortRefusal::ModelNotListed { have: models };
+        }
+        EffortRefusal::NotOffered { have: Vec::new() }
+    }
+
+    /// The refusal in words. `subject` names the selection, such as
+    /// `effort \`max\`` or `saved effort \`max\``.
+    pub fn message(&self, subject: &str, provider: &ProviderId, model: &str) -> String {
+        match self {
+            EffortRefusal::CatalogUnavailable(error) => format!(
+                "cannot check {subject} for {model}: {}",
+                catalog_unavailable(provider, error)
+            ),
+            EffortRefusal::ModelNotListed { have } => {
+                let mut listed = have
+                    .iter()
+                    .take(REFUSAL_MODELS_SHOWN)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if have.len() > REFUSAL_MODELS_SHOWN {
+                    listed.push_str(", …");
+                }
+                format!(
+                    "{subject} is not available for {model}: the {provider} model catalog \
+                     does not list {model} (have: {listed})"
+                )
+            }
+            EffortRefusal::NotOffered { have } => format!(
+                "{subject} is not available for {model} (have: {})",
+                if have.is_empty() {
+                    "none".into()
+                } else {
+                    have.join("|")
+                }
+            ),
+        }
+    }
+}
+
+/// The clause naming a provider's unavailable catalog and why, shared by every
+/// selection check so they read alike.
+pub fn catalog_unavailable(provider: &ProviderId, error: &str) -> String {
+    format!("the {provider} model catalog is unavailable: {error}")
+}
+
 pub struct Response {
     pub items: Vec<Item>,
     pub usage: Usage,
@@ -303,6 +390,19 @@ pub trait Provider: Send + Sync {
     /// Named reasoning efforts accepted by `model`, in increasing order.
     async fn effort_options(&self, _model: &str) -> EffortOptions {
         EffortOptions::default()
+    }
+
+    /// Why the last load of this provider's live model catalog failed, for a
+    /// person: the HTTP status, the service's own message and, when the
+    /// provider knows it, the fix (a sign-in command, the variable or setting
+    /// that holds the key). `None` once a load succeeds, before any attempt,
+    /// and for a provider without a live catalog.
+    ///
+    /// Reads remembered state and never fetches. Callers ask after a catalog
+    /// read (`models`, `effort_options`) came back without what they needed,
+    /// so that an empty or fallback answer is not taken for the catalog's word.
+    fn catalog_error(&self) -> Option<String> {
+        None
     }
 
     /// Whether this provider's local prerequisites are available. Direct
@@ -736,6 +836,93 @@ mod registry_tests {
         assert_eq!(Bare.model_display_name("only-one").await, None);
         // And readiness defaults to "fine" so a provider needing no login works.
         assert!(Bare.ready().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_effort_refusal_tells_an_unavailable_catalog_from_a_missing_model_or_effort() {
+        /// A catalog listing `listed`, or failing with `error`; counts list reads.
+        struct Catalog {
+            listed: Vec<&'static str>,
+            error: Option<&'static str>,
+            reads: std::sync::atomic::AtomicUsize,
+        }
+        #[async_trait]
+        impl Provider for Catalog {
+            fn name(&self) -> &str {
+                "catalog"
+            }
+            fn default_model(&self) -> &str {
+                "m"
+            }
+            async fn models(&self) -> Vec<String> {
+                self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.listed.iter().map(|s| s.to_string()).collect()
+            }
+            fn catalog_error(&self) -> Option<String> {
+                self.error.map(str::to_string)
+            }
+            async fn stream(&self, _: Request<'_>, _: &EventTx) -> anyhow::Result<Response> {
+                unimplemented!()
+            }
+        }
+        let catalog = |listed: Vec<&'static str>, error| Catalog {
+            listed,
+            error,
+            reads: Default::default(),
+        };
+        let none = EffortOptions::default();
+        let id = ProviderId::default_instance("catalog");
+
+        // Offered levels answer it without reading the list.
+        let offered = catalog(vec!["m"], None);
+        let options = EffortOptions {
+            levels: vec!["low".into(), "high".into()],
+            default: None,
+        };
+        let refusal = EffortRefusal::explain(&offered, "m", &options).await;
+        assert_eq!(
+            refusal.message("effort `max`", &id, "m"),
+            "effort `max` is not available for m (have: low|high)"
+        );
+        assert_eq!(offered.reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let failed = catalog(
+            vec![],
+            Some("catalog: 401 Unauthorized: revoked; sign in again"),
+        );
+        let refusal = EffortRefusal::explain(&failed, "m", &none).await;
+        assert_eq!(
+            refusal,
+            EffortRefusal::CatalogUnavailable(
+                "catalog: 401 Unauthorized: revoked; sign in again".into()
+            )
+        );
+        assert_eq!(
+            refusal.message("effort `max`", &id, "m"),
+            "cannot check effort `max` for m: the catalog/default model catalog is \
+             unavailable: catalog: 401 Unauthorized: revoked; sign in again"
+        );
+        assert_eq!(failed.reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let listed = catalog(vec!["a", "b"], None);
+        assert_eq!(
+            EffortRefusal::explain(&listed, "m", &none)
+                .await
+                .message("effort `max`", &id, "m"),
+            "effort `max` is not available for m: the catalog/default model catalog does \
+             not list m (have: a, b)"
+        );
+
+        // A listed model, or a provider that lists nothing, offers no effort.
+        for (provider, model) in [
+            (catalog(vec!["a", "m"], None), "m"),
+            (catalog(vec![], None), "x"),
+        ] {
+            assert_eq!(
+                EffortRefusal::explain(&provider, model, &none).await,
+                EffortRefusal::NotOffered { have: Vec::new() }
+            );
+        }
     }
 
     #[test]

@@ -71,6 +71,8 @@ pub struct KimiCode {
     default_model: String,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
     quota_cache: bruh_core::provider::quota::QuotaCache<[u8; 32]>,
+    /// Why the last catalog load failed; see [`Provider::catalog_error`].
+    catalog_error: std::sync::Mutex<Option<String>>,
 }
 
 impl KimiCode {
@@ -95,6 +97,7 @@ impl KimiCode {
                 .unwrap_or_else(|_| DEFAULT_MODEL.into()),
             models: tokio::sync::Mutex::new(None),
             quota_cache: bruh_core::provider::quota::QuotaCache::new(),
+            catalog_error: std::sync::Mutex::new(None),
         }
     }
 
@@ -165,7 +168,17 @@ impl KimiCode {
         let status = response.status();
         if !status.is_success() {
             let detail = error_detail(response).await;
-            bail!("kimi-code: model catalog returned {status}: {detail}");
+            // Moonshot's envelope carries the message; anything else is shown as sent.
+            let detail = serde_json::from_str::<serde_json::Value>(&detail)
+                .ok()
+                .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+                .unwrap_or(detail);
+            let hint = if matches!(status.as_u16(), 401 | 403) {
+                "; create or replace KIMI_CODE_API_KEY at https://www.kimi.ai/code/console"
+            } else {
+                ""
+            };
+            bail!("kimi-code: model catalog returned {status}: {detail}{hint}");
         }
         let body: serde_json::Value = response
             .json()
@@ -182,15 +195,30 @@ impl KimiCode {
         if let Some(models) = self.models.lock().await.as_ref() {
             return models.clone();
         }
-        let Ok(models) = self.fetch_catalog().await else {
-            return Vec::new();
+        let models = match self.fetch_catalog().await {
+            Ok(models) => models,
+            Err(error) => {
+                // Remembered unless a concurrent load has already succeeded.
+                if self.models.lock().await.is_none() {
+                    self.remember_catalog_error(Some(format!("{error:#}")));
+                }
+                return Vec::new();
+            }
         };
+        self.remember_catalog_error(None);
         let mut cached = self.models.lock().await;
         if let Some(existing) = cached.as_ref() {
             return existing.clone();
         }
         *cached = Some(models.clone());
         models
+    }
+
+    fn remember_catalog_error(&self, error: Option<String>) {
+        *self
+            .catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
     }
 
     async fn model(&self, id: &str) -> Option<ModelEntry> {
@@ -238,6 +266,15 @@ impl Provider for KimiCode {
                 default: model.default_effort,
             })
             .unwrap_or_default()
+    }
+
+    /// Set when `/models` fails, with the status, Moonshot's message and, for
+    /// a refused key, where to replace it; cleared by a successful load.
+    fn catalog_error(&self) -> Option<String> {
+        self.catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn ready(&self) -> Result<()> {
@@ -710,6 +747,48 @@ mod tests {
             1,
             "{rendered}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (status, body) in [
+                (
+                    "401 Unauthorized",
+                    include_str!("../tests/fixtures/catalog_401.json"),
+                ),
+                (
+                    "200 OK",
+                    r#"{"data":[{"id":"listed","context_length":1000}]}"#,
+                ),
+            ] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0_u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let mut provider = KimiCode::new().with_base_url(url).with_api_key("revoked");
+        provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert!(provider.catalog().await.is_empty());
+        assert_eq!(
+            provider.catalog_error().as_deref(),
+            Some(
+                "kimi-code: model catalog returned 401 Unauthorized: Invalid Authentication; \
+                 create or replace KIMI_CODE_API_KEY at https://www.kimi.ai/code/console"
+            )
+        );
+        assert_eq!(provider.catalog().await.len(), 1);
+        assert_eq!(provider.catalog_error(), None);
+        server.await.unwrap();
     }
 
     #[tokio::test]

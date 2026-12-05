@@ -745,6 +745,47 @@ per-model. Providers translate the selection at the wire, each as its API
 takes it; each crate documents its translation. Routing to an alias or tiered id
 must not erase the effort selection.
 
+## Catalog failures
+
+**implemented.** Catalog reads (`models`, `effort_options`, …) never fail: a
+provider whose live catalog could not be loaded answers with what it knows —
+nothing, or its configured default where its list is only advisory. So that an
+empty answer is not mistaken for the catalog's word, such a provider remembers
+why its last load failed and reports it through
+`fn catalog_error(&self) -> Option<String>`: the HTTP status, the service's own
+message, and the fix when the provider knows one (a sign-in command, the
+variable or setting that holds the key). A successful load clears it; before any
+attempt, and for a provider without a live catalog, it is `None`. It reads
+remembered state and never fetches. A failed background refresh behind a cached
+copy is not a failure: the copy is still what the endpoint last said. Wrappers
+delegate it.
+
+Validation of a startup selection — an explicit `--effort`, a saved choice, an
+agent spawn's `model` and `effort` — tells three answers apart
+(`EffortRefusal`) when the effort is not among the model's options:
+
+- **catalog unavailable**: the model offered no effort and the provider reports
+  a catalog error. Nothing could be checked; the message says
+  `cannot check effort \`max\` for <model>: the <provider> model catalog is
+  unavailable: <catalog error>`.
+- **model not listed**: the model offered no effort, the catalog loaded, and it
+  lists other models but not this one.
+- **effort not offered**: `effort \`max\` is not available for <model> (have: …)`.
+
+An explicit selection fails startup with that message; a saved one becomes a
+warning and the model default is used. The model list is read only on that
+refusal path, after the effort lookup, so a startup that selected nothing makes
+no catalog request and a valid selection makes no more than it did.
+
+`-m` is not checked against the catalog at startup: any model id may be
+requested, and a provider without a catalog, or with an advisory one, keeps
+serving arbitrary models. An agent spawn checks its `model`: a listed model, or
+any model when the provider lists none and reports no failure, is accepted; when
+the provider reports a catalog error, an unlisted model is refused with that
+error rather than with a stale or fallback list. A spawn's `effort` is refused
+only when the model offers efforts that exclude it, or when the catalog is
+unavailable; a model that offers none accepts one as before.
+
 ---
 
 ## Switching

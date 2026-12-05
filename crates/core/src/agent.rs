@@ -27,7 +27,8 @@ use crate::interceptor::{
 use crate::item::{Cost, Item, Role, Usage};
 use crate::plugin::{Commands, PluginHost, PluginRuntime};
 use crate::provider::{
-    EffortOptions, Provider, ProviderId, Providers, Request, Response, ResponseFailure,
+    EffortOptions, EffortRefusal, Provider, ProviderId, Providers, Request, Response,
+    ResponseFailure,
 };
 use crate::session::{
     AuxiliaryCall, AuxiliaryOutcome, ItemShape, PostCommitError, SessionRecord, SessionWriter,
@@ -883,21 +884,25 @@ impl Agent {
         self.inbox
             .observe_effort_options(&provider_id, &model, options.clone());
         if !options.levels.contains(&effort) {
-            let message = format!(
-                "effort `{effort}` is not available for {model} (have: {})",
-                if options.levels.is_empty() {
-                    "none".into()
-                } else {
-                    options.levels.join("|")
-                }
-            );
+            let refusal = self
+                .during_controls(
+                    EffortRefusal::explain(provider.as_ref(), &model, &options),
+                    tx,
+                )
+                .await?;
+            let subject = if explicit {
+                format!("effort `{effort}`")
+            } else {
+                format!("saved effort `{effort}`")
+            };
+            let message = refusal.message(&subject, &provider_id, &model);
             anyhow::ensure!(!explicit, "{message}");
             self.state.set_effort(None)?;
             self.inbox.set_settings(self.settings());
             self.publish_snapshot();
             let _ = tx.send(Event::Notice {
                 source: "startup".into(),
-                message: format!("warning: saved {message}; using the model default"),
+                message: format!("warning: {message}; using the model default"),
             });
         }
         self.startup_effort = None;
@@ -943,6 +948,12 @@ impl Agent {
         self.inbox
             .observe_effort_options(&self.provider_id(), self.model(), options.clone());
         options
+    }
+
+    /// Why `options`, read by [`Self::effort_options`], lack a requested
+    /// effort for the current model. See [`EffortRefusal::explain`].
+    pub async fn effort_refusal(&self, options: &EffortOptions) -> EffortRefusal {
+        EffortRefusal::explain(self.provider.as_ref(), self.state.model(), options).await
     }
 
     /// Abandon whatever is in flight, leaving history sendable. Returns the
@@ -4034,6 +4045,82 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, Event::SettingsChanged(_)))
         );
+    }
+
+    /// A provider whose catalog load was refused, counting every catalog read.
+    struct RefusedCatalog {
+        script: Arc<Script>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Provider for RefusedCatalog {
+        fn name(&self) -> &str {
+            "refused"
+        }
+        fn default_model(&self) -> &str {
+            "test-model"
+        }
+        async fn models(&self) -> Vec<String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Vec::new()
+        }
+        async fn effort_options(&self, _: &str) -> EffortOptions {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            EffortOptions::default()
+        }
+        fn catalog_error(&self) -> Option<String> {
+            Some("refused: model catalog returned 401 Unauthorized: token revoked".into())
+        }
+        async fn stream(&self, req: Request<'_>, tx: &EventTx) -> Result<Response> {
+            self.script.stream(req, tx).await
+        }
+    }
+
+    fn refused_agent() -> (Agent, Arc<RefusedCatalog>) {
+        let provider = Arc::new(RefusedCatalog {
+            script: Script::new(vec![vec![Item::assistant("done")]]),
+            reads: Default::default(),
+        });
+        let agent = Agent::new(
+            provider.clone(),
+            crate::mock::tools(),
+            ToolCtx {
+                cwd: std::env::temp_dir(),
+            },
+        );
+        (agent, provider)
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_catalog_is_reported_as_such_not_as_a_missing_effort() {
+        let (mut a, provider) = refused_agent();
+        a.set_startup_effort("max".into(), true).unwrap();
+        let (tx, _rx) = crate::event::channel();
+        let error = a.run("hello", &tx).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot check effort `max` for test-model: the refused/default model catalog is \
+             unavailable: refused: model catalog returned 401 Unauthorized: token revoked"
+        );
+        assert_eq!(provider.script.requests(), 0);
+
+        let (mut a, provider) = refused_agent();
+        a.set_startup_effort("max".into(), false).unwrap();
+        let (tx, rx) = crate::event::channel();
+        a.run("hello", &tx).await.unwrap();
+        assert_eq!(a.effort(), None);
+        assert_eq!(provider.script.requests(), 1);
+        assert!(drain(rx).iter().any(|event| matches!(event, Event::Notice { source, message } if source == "startup" && message == "warning: cannot check saved effort `max` for test-model: the refused/default model catalog is unavailable: refused: model catalog returned 401 Unauthorized: token revoked; using the model default")));
+    }
+
+    #[tokio::test]
+    async fn a_startup_that_selected_nothing_reads_no_catalog() {
+        let (mut a, provider) = refused_agent();
+        let (tx, _rx) = crate::event::channel();
+        a.run("hello", &tx).await.unwrap();
+        assert_eq!(provider.script.requests(), 1);
+        assert_eq!(provider.reads.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

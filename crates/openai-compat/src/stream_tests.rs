@@ -462,3 +462,49 @@ async fn unreachable_connection_is_retryable() {
         "{rendered}"
     );
 }
+
+/// A refused `/models` keeps the advisory default, and says why it had to.
+#[tokio::test]
+async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for (status, body) in [
+            (
+                "401 Unauthorized",
+                include_str!("../tests/fixtures/catalog_401.json"),
+            ),
+            ("200 OK", r#"{"data":[{"id":"listed"}]}"#),
+        ] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let provider = OpenAiCompat::new()
+        .with_base_url(format!("http://{addr}/v1"))
+        .with_api_key("revoked")
+        .with_model("fallback-model");
+    assert_eq!(provider.catalog_error(), None);
+    assert_eq!(provider.models().await, ["fallback-model"]);
+    assert_eq!(
+        provider.catalog_error().as_deref(),
+        Some(
+            "openai-compat: model catalog returned 401 Unauthorized: Incorrect API key provided: \
+             sk-proj-****abcd. You can find your API key at \
+             https://platform.openai.com/account/api-keys.; check OPENAI_API_KEY or \
+             providers.openai-compat.<name>.api_key"
+        )
+    );
+    assert_eq!(provider.models().await, ["listed"]);
+    assert_eq!(provider.catalog_error(), None);
+    server.await.unwrap();
+}

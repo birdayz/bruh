@@ -275,13 +275,11 @@ pub async fn run(
         root.switch_model(model)?;
     }
     if let Some(effort) = &opts.effort {
-        let available = root.effort_options().await.levels;
-        root.set_effort(crate::startup_effort(
-            effort,
-            opts.effort_explicit,
-            root.model(),
-            &available,
-        )?)?;
+        let effort = crate::startup_effort(&root, effort, opts.effort_explicit, |message| {
+            eprintln!("{message}");
+        })
+        .await?;
+        root.set_effort(effort)?;
     }
     agents.attach_root(root.inbox(), None);
     let review_env = crate::agents::review_env()?;

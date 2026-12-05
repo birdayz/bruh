@@ -639,8 +639,11 @@ def credentials_expired(trial_dir: Path) -> bool:
         text = (agent / "bruh.txt").read_text(errors="replace")
     except OSError:
         return False
-    return not (agent / "bruh" / "session.jsonl").exists() and "is not available for" in text \
-        and "(have: none)" in text
+    if (agent / "bruh" / "session.jsonl").exists():
+        return False
+    # bruh names the cause; builds before that said only "(have: none)".
+    return "model catalog is unavailable" in text \
+        or ("is not available for" in text and "(have: none)" in text)
 
 
 def drop_cancelled(job_dir: Path) -> None:

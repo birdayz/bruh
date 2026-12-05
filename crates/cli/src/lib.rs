@@ -540,39 +540,47 @@ fn restore_resume_startup(opts: &mut Opts, meta: &Meta) {
 
 /// A stale saved choice must not prevent startup and access to the picker.
 /// Explicit flags still fail rather than silently changing what was requested.
-fn startup_effort(
+/// Either way the reason is the catalog's, including a catalog that could not
+/// be loaded at all.
+async fn startup_effort(
+    agent: &bruh_core::Agent,
     effort: &str,
     explicit: bool,
-    model: &str,
-    available: &[String],
-) -> Result<Option<String>> {
-    startup_effort_with_notice(effort, explicit, model, available, |message| {
-        eprintln!("{message}");
-    })
-}
-
-fn startup_effort_with_notice(
-    effort: &str,
-    explicit: bool,
-    model: &str,
-    available: &[String],
     notice: impl FnOnce(String),
 ) -> Result<Option<String>> {
-    if available.iter().any(|level| level == effort) {
+    let options = agent.effort_options().await;
+    if options.levels.iter().any(|level| level == effort) {
         return Ok(Some(effort.to_string()));
     }
-    let message = format!(
-        "effort `{effort}` is not available for {model} (have: {})",
-        if available.is_empty() {
-            "none".into()
-        } else {
-            available.join("|")
-        }
-    );
+    let refusal = agent.effort_refusal(&options).await;
+    refused_startup_effort(
+        effort,
+        explicit,
+        &agent.provider_id(),
+        agent.model(),
+        &refusal,
+        notice,
+    )
+}
+
+fn refused_startup_effort(
+    effort: &str,
+    explicit: bool,
+    provider: &ProviderId,
+    model: &str,
+    refusal: &bruh_core::provider::EffortRefusal,
+    notice: impl FnOnce(String),
+) -> Result<Option<String>> {
+    let subject = if explicit {
+        format!("effort `{effort}`")
+    } else {
+        format!("saved effort `{effort}`")
+    };
+    let message = refusal.message(&subject, provider, model);
     if explicit {
         bail!("{message}");
     }
-    notice(format!("warning: saved {message}; using the model default"));
+    notice(format!("warning: {message}; using the model default"));
     Ok(None)
 }
 
@@ -1523,14 +1531,8 @@ async fn app(extensions: Extensions) -> Result<()> {
         agent.switch_model(model)?;
     }
     if !interactive && let Some(effort) = &opts.effort {
-        let available = agent.effort_options().await.levels;
-        agent.set_effort(startup_effort_with_notice(
-            effort,
-            opts.effort_explicit,
-            agent.model(),
-            &available,
-            &notice,
-        )?)?;
+        let effort = startup_effort(&agent, effort, opts.effort_explicit, &notice).await?;
+        agent.set_effort(effort)?;
     }
 
     // Kept so the way out can name it; the session itself is handed to the
@@ -2678,13 +2680,35 @@ mod browser_profile_tests {
 #[cfg(test)]
 mod effort_tests {
     use super::*;
+    use bruh_core::provider::EffortRefusal;
+
+    fn not_offered() -> EffortRefusal {
+        EffortRefusal::NotOffered {
+            have: vec!["low".into(), "high".into()],
+        }
+    }
+
+    fn refused(
+        effort: &str,
+        explicit: bool,
+        refusal: &EffortRefusal,
+        notice: impl FnOnce(String),
+    ) -> Result<Option<String>> {
+        refused_startup_effort(
+            effort,
+            explicit,
+            &ProviderId::default_instance("anthropic"),
+            "model",
+            refusal,
+            notice,
+        )
+    }
 
     #[test]
     fn unavailable_saved_effort_queues_its_warning_before_the_ui_starts() {
-        let available = vec!["low".into(), "high".into()];
         let (notices, mut pending) = tokio::sync::mpsc::unbounded_channel();
         assert_eq!(
-            startup_effort_with_notice("removed", false, "model", &available, |message| {
+            refused("removed", false, &not_offered(), |message| {
                 notices.send(message).unwrap();
             })
             .unwrap(),
@@ -2698,53 +2722,133 @@ mod effort_tests {
     }
 
     #[test]
-    fn explicit_or_valid_effort_never_emits_a_warning() {
-        let available = vec!["high".into()];
-        let unexpected = |_| panic!("unexpected effort warning");
-        assert!(
-            startup_effort_with_notice("removed", true, "model", &available, unexpected).is_err()
-        );
-        for explicit in [false, true] {
-            assert_eq!(
-                startup_effort_with_notice("high", explicit, "model", &available, unexpected)
-                    .unwrap(),
-                Some("high".into())
-            );
-        }
-    }
-
-    #[test]
-    fn unavailable_saved_effort_restores_the_default() {
-        let available = vec!["low".into(), "high".into()];
-        assert_eq!(
-            startup_effort("removed", false, "model", &available).unwrap(),
-            None
-        );
-        assert_eq!(
-            startup_effort("removed", false, "model", &[]).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn unavailable_explicit_effort_is_still_an_error() {
-        let available = vec!["low".into(), "high".into()];
-        let error = startup_effort("removed", true, "model", &available).unwrap_err();
+    fn unavailable_explicit_effort_is_an_error_without_a_warning() {
+        let error = refused("removed", true, &not_offered(), |_| {
+            panic!("unexpected effort warning")
+        })
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             "effort `removed` is not available for model (have: low|high)"
         );
     }
 
+    /// The bench's failure: a revoked key used to read as a missing effort.
     #[test]
-    fn available_effort_is_kept_whether_saved_or_explicit() {
-        let available = vec!["low".into(), "high".into()];
+    fn an_unavailable_catalog_names_its_cause_not_a_missing_effort() {
+        let refusal = EffortRefusal::CatalogUnavailable(
+            "anthropic: model catalog returned 401 Unauthorized: invalid x-api-key; \
+             check ANTHROPIC_API_KEY or providers.anthropic.<name>.api_key"
+                .into(),
+        );
+        let error = refused("max", true, &refusal, |_| panic!("unexpected warning")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot check effort `max` for model: the anthropic/default model catalog is \
+             unavailable: anthropic: model catalog returned 401 Unauthorized: invalid x-api-key; \
+             check ANTHROPIC_API_KEY or providers.anthropic.<name>.api_key"
+        );
+        assert!(!error.to_string().contains("have: none"));
+
+        let mut warned = None;
+        assert_eq!(
+            refused("max", false, &refusal, |message| warned = Some(message)).unwrap(),
+            None
+        );
+        let warned = warned.unwrap();
+        assert!(
+            warned.starts_with("warning: cannot check saved effort `max` for model: the anthropic/default model catalog is unavailable: anthropic: model catalog returned 401"),
+            "{warned}"
+        );
+        assert!(warned.ends_with("; using the model default"), "{warned}");
+    }
+
+    /// A provider whose catalog was refused, or loaded with one model offering
+    /// `low` and `high`.
+    struct Catalog {
+        refused: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl bruh_core::provider::Provider for Catalog {
+        fn name(&self) -> &str {
+            "catalog"
+        }
+        fn default_model(&self) -> &str {
+            "model"
+        }
+        async fn models(&self) -> Vec<String> {
+            if self.refused {
+                Vec::new()
+            } else {
+                vec!["model".into()]
+            }
+        }
+        async fn effort_options(&self, _: &str) -> bruh_core::provider::EffortOptions {
+            bruh_core::provider::EffortOptions {
+                levels: if self.refused {
+                    Vec::new()
+                } else {
+                    vec!["low".into(), "high".into()]
+                },
+                default: None,
+            }
+        }
+        fn catalog_error(&self) -> Option<String> {
+            self.refused
+                .then(|| "catalog: model catalog returned 401 Unauthorized: revoked".into())
+        }
+        async fn stream(
+            &self,
+            _: bruh_core::provider::Request<'_>,
+            _: &bruh_core::event::EventTx,
+        ) -> Result<bruh_core::provider::Response> {
+            unreachable!("startup validation makes no request")
+        }
+    }
+
+    fn agent(refused: bool) -> bruh_core::Agent {
+        bruh_core::Agent::new(
+            Arc::new(Catalog { refused }),
+            bruh_core::mock::tools(),
+            ToolCtx {
+                cwd: std::env::temp_dir(),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn startup_effort_keeps_an_offered_effort_and_explains_a_refused_catalog() {
         for explicit in [false, true] {
             assert_eq!(
-                startup_effort("high", explicit, "model", &available).unwrap(),
+                startup_effort(&agent(false), "high", explicit, |_| panic!("warned"))
+                    .await
+                    .unwrap(),
                 Some("high".into())
             );
         }
+        let error = startup_effort(&agent(true), "max", true, |_| panic!("warned"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot check effort `max` for model: the catalog/default model catalog is \
+             unavailable: catalog: model catalog returned 401 Unauthorized: revoked"
+        );
+    }
+
+    #[test]
+    fn a_model_the_catalog_does_not_list_is_named_as_such() {
+        let refusal = EffortRefusal::ModelNotListed {
+            have: vec!["a".into(), "b".into()],
+        };
+        assert_eq!(
+            refused("max", true, &refusal, |_| ())
+                .unwrap_err()
+                .to_string(),
+            "effort `max` is not available for model: the anthropic/default model catalog \
+             does not list model (have: a, b)"
+        );
     }
 }
 

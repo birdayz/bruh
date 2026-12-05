@@ -100,6 +100,10 @@ impl Provider for Instance {
         self.provider.effort_options(model).await
     }
 
+    fn catalog_error(&self) -> Option<String> {
+        self.provider.catalog_error()
+    }
+
     fn ready(&self) -> anyhow::Result<()> {
         self.provider.ready()
     }

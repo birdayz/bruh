@@ -147,6 +147,8 @@ pub struct GoogleAi {
     default_model: String,
     caps: std::sync::Mutex<HashMap<String, Cap>>,
     api_models: tokio::sync::Mutex<Option<Vec<ApiModel>>>,
+    /// Why the last API-key catalog load failed; see [`Provider::catalog_error`].
+    catalog_error: std::sync::Mutex<Option<String>>,
     /// Latest `DPoP-Nonce` the Gemini API issued; separate from the token endpoint's.
     api_nonce: std::sync::Mutex<Option<String>>,
     propagation_delays: Vec<Duration>,
@@ -350,6 +352,7 @@ impl GoogleAi {
             default_model,
             caps: std::sync::Mutex::new(HashMap::new()),
             api_models: tokio::sync::Mutex::new(None),
+            catalog_error: std::sync::Mutex::new(None),
             api_nonce: std::sync::Mutex::new(None),
             propagation_delays: PROPAGATION_DELAYS.to_vec(),
             idle_timeout: READ_IDLE_TIMEOUT,
@@ -367,11 +370,26 @@ impl GoogleAi {
         if let Some(models) = self.api_models.lock().await.as_ref() {
             return models.clone();
         }
-        let Ok(models) = self.fetch_api_catalog(key).await else {
-            return Vec::new();
+        let models = match self.fetch_api_catalog(key).await {
+            Ok(models) => models,
+            Err(error) => {
+                // Remembered unless a concurrent load has already succeeded.
+                if self.api_models.lock().await.is_none() {
+                    self.remember_catalog_error(Some(format!("{error:#}")));
+                }
+                return Vec::new();
+            }
         };
+        self.remember_catalog_error(None);
         let mut cached = self.api_models.lock().await;
         cached.get_or_insert(models).clone()
+    }
+
+    fn remember_catalog_error(&self, error: Option<String>) {
+        *self
+            .catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
     }
 
     async fn fetch_api_catalog(&self, key: &str) -> Result<Vec<ApiModel>> {
@@ -382,9 +400,35 @@ impl GoogleAi {
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .timeout(CATALOG_TIMEOUT)
             .send()
-            .await?
-            .error_for_status()?;
-        let body: serde_json::Value = response.json().await?;
+            .await
+            .context("gemini: model catalog request failed")?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            let error: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let detail = error["error"]["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| body.trim().chars().take(300).collect());
+            // Google answers a bad key with 400 and `API_KEY_INVALID`.
+            let refused = matches!(status.as_u16(), 401 | 403)
+                || error["error"]["details"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|detail| detail["reason"] == "API_KEY_INVALID");
+            let hint = if refused {
+                "; check GEMINI_API_KEY or providers.gemini.<name>.api_key \
+                 (create one at https://aistudio.google.com/apikey)"
+            } else {
+                ""
+            };
+            bail!("gemini: model catalog returned {status}: {detail}{hint}");
+        }
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .context("gemini: invalid model catalog")?;
         let models = body["models"]
             .as_array()
             .into_iter()
@@ -617,6 +661,15 @@ impl Provider for GoogleAi {
             .into_iter()
             .find(|m| m.id == model)
             .and_then(|m| m.window)
+    }
+
+    /// The API-key catalog's last failure, with Google's message and, for a
+    /// refused key, where it comes from. The plan's catalog is built in.
+    fn catalog_error(&self) -> Option<String> {
+        self.catalog_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     async fn effort_options(&self, model: &str) -> EffortOptions {
