@@ -1022,9 +1022,17 @@ fn open_browser_command(mut command: std::process::Command) -> Result<()> {
 }
 
 /// Run bruh with these extensions and the current process arguments.
-/// Call once from the binary entry point, outside of a Tokio runtime.
-pub fn run(extensions: Extensions) -> std::process::ExitCode {
-    secrets::strip_startup_env();
+///
+/// Call once from the binary entry point, outside a Tokio runtime.
+///
+/// # Safety
+///
+/// Call while the process is still single-threaded, before anything starts
+/// other threads (including extension initialization). Startup mutates the
+/// process environment to prevent child processes inheriting credentials.
+pub unsafe fn run(extensions: Extensions) -> std::process::ExitCode {
+    // SAFETY: The caller guarantees single-threaded startup.
+    unsafe { secrets::strip_startup_env() };
     // Resource commands own their arguments, help and exit codes. Dispatch before
     // agent parsing/configuration, preserving non-UTF-8 paths and remote argv.
     let mut args = std::env::args_os().skip(1);

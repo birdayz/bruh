@@ -260,12 +260,26 @@ class JournalsAndRunner(unittest.TestCase):
                     self.assertEqual(result["provider"], identity)
                     self.assertEqual(command[command.index("--provider") + 1], kind + "/default")
 
+    def test_custom_live_provider_without_opt_in_never_uses_an_ambient_openai_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "results"
+            args = ["--binary", "/bin/true", "--out", str(out), "--tasks", "reuse", "--live",
+                    "--provider", "Custom_2/work"]
+            with patch.object(run, "run_process") as process, \
+                    patch.dict(run.os.environ, {"OPENAI_API_KEY": "canary"}), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as raised:
+                run.main(args)
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("opt in with --provider-env or --provider-settings", stderr.getvalue())
+            self.assertFalse(out.exists())
+            process.assert_not_called()
+
     def test_custom_live_settings_do_not_import_host_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             out = root / "results"
             settings = root / "settings.json"
-            settings.write_text('["registry", "decodes", "this"]')
+            settings.write_text('{"nested": ["registry", "decodes", "this"]}')
             args = ["--binary", "/bin/true", "--out", str(out), "--tasks", "reuse", "--live",
                     "--provider", "Custom_2/work", "--provider-settings", str(settings), "--provider-env", "FIXTURE_KEY"]
             with patch.object(run, "run_process", return_value=(0, False, False, "", "")) as process, \
@@ -277,7 +291,7 @@ class JournalsAndRunner(unittest.TestCase):
             self.assertEqual(env["FIXTURE_KEY"], "fake key")
             self.assertNotIn("OPENAI_API_KEY", env)
             config = json.loads((Path(env["HOME"]) / ".bruh/config.yaml").read_text())
-            self.assertEqual(config["providers"], {"Custom_2": {"work": ["registry", "decodes", "this"]}})
+            self.assertEqual(config["providers"], {"Custom_2": {"work": {"nested": ["registry", "decodes", "this"]}}})
             self.assertEqual(config["mcp"], {})
             self.assertEqual(config["retry"], {"max_retries": 0})
             self.assertNotIn("fake key", (out / "manifest.json").read_text())

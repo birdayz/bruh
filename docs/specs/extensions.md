@@ -5,9 +5,13 @@
 create the same `Extensions`, register additional provider kinds, and call the
 same entry point. This is trusted Rust running in the process, not dynamic
 loading, a sandbox, or an ABI. The entry point owns command-line parsing, the
-runtime, and process-wide resources; call it once from the binary's main, not
-from an existing Tokio runtime. Registration has no effect on a separately
-running stock binary. Install or restart the extended binary itself to change
+runtime, and process-wide resources. It clears inherited credentials from the
+process environment before starting the runtime so child processes do not
+inherit them. Because environment mutation is not safe with concurrent native
+environment access, `run` is an unsafe startup entry point. Call it once from a
+single-threaded binary's main, before starting any threads or Tokio runtime;
+registration before that point must not start threads. Registration has no
+effect on a separately running stock binary. Install or restart the extended binary itself to change
 the kinds present in the daemon. An attached terminal uses the daemon's
 instance catalog, not its own compiled kinds.
 

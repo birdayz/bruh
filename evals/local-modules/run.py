@@ -392,7 +392,9 @@ def main(argv=None):
     if args.live:
         try:
             args.settings = provider_settings(args.provider_settings)
-            default_env = ("OPENAI_API_KEY",) if args.settings is None or args.provider["type"] == "openai-compat" else ()
+            default_env = ("OPENAI_API_KEY",) if args.provider["type"] == "openai-compat" else ()
+            if not default_env and args.provider_env is None and args.settings is None:
+                raise ValueError(f"{provider_selector(args.provider)}: opt in with --provider-env or --provider-settings")
             args.credentials = credential_env(os.environ.get, default_env, args.provider_env)
         except ValueError as error:
             parser.error(str(error))

@@ -115,9 +115,10 @@ rquickjs-sys = { path = "../bruh/third_party/rquickjs-sys" }
 Cargo only applies patches from the workspace root: add that patch to your own
 root manifest even though bruh's workspace already declares it. Implement
 `bruh_core::provider::Provider` and a Serde settings type, then register a
-`bruh_cli::ProviderKind` on `Extensions::default()` and return
-`bruh_cli::run(extensions)` from `main`. See
-[the offline example](examples/extension/src/main.rs) for the factory and
+`bruh_cli::ProviderKind` on `Extensions::default()`. Before starting any threads,
+return `unsafe { bruh_cli::run(extensions) }` from `main`: startup removes inherited
+credentials from the process environment before creating its runtime. See
+[the offline example](crates/cli/examples/extension/src/main.rs) for the factory and
 optional login/logout hooks and the [extension spec](docs/specs/extensions.md)
 for composition rules.
 

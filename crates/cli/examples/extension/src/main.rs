@@ -74,5 +74,6 @@ fn main() -> ExitCode {
             }),
         )
         .expect("a valid and unique provider kind");
-    bruh_cli::run(extensions)
+    // SAFETY: We only registered factories and have not started any threads.
+    unsafe { bruh_cli::run(extensions) }
 }

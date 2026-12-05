@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-bruh-cli = { path = "../../crates/cli" }
-bruh-core = { path = "../../crates/core" }
+bruh-cli = { path = "../.." }
+bruh-core = { path = "../../../core" }
 anyhow = "1"
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }

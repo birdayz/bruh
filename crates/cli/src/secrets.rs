@@ -32,11 +32,14 @@ static STARTUP_CLASSIFIER_KEY: std::sync::OnceLock<
 /// start of `main()` before the Tokio runtime spawns worker threads, capturing
 /// what `daemon` and `classifier` need in process memory so child processes
 /// (`bash`, `script`, `mcp`) never inherit ambient secrets.
-pub fn strip_startup_env() {
+///
+/// # Safety
+///
+/// Must run while the process is still single-threaded.
+pub(crate) unsafe fn strip_startup_env() {
     let _ = STARTUP_WEB_TOKEN.set(std::env::var("BRUH_WEB_TOKEN"));
     let _ = STARTUP_CLASSIFIER_KEY.set(std::env::var("BRUH_CLASSIFIER_MODEL_API_KEY"));
-    // SAFETY: Called at the very start of `main()` while the process is
-    // still single-threaded, before spawning any threads or Tokio runtime.
+    // SAFETY: No other threads can access the environment during mutation.
     unsafe {
         std::env::remove_var("BW_SESSION");
         std::env::remove_var("BRUH_WEB_TOKEN");
