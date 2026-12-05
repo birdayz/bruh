@@ -180,6 +180,7 @@ async fn a_child_selection_without_a_coordinator_keeps_the_direct_fallback() {
         .tools_for(
             &child_spec(&s, "narrow", Some(vec!["read".into(), "browser".into()])),
             s.agents.new_life(),
+            &s.agents.shared.base.snapshot(),
         )
         .unwrap();
 

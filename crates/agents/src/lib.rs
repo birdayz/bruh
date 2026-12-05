@@ -1141,7 +1141,6 @@ impl Agents {
             .await?;
         // The factory fills in the provider's default model when none was
         // named; record what the agent actually runs.
-        let mut spec = spec;
         spec.provider = agent.provider_id();
         spec.model = agent.model().to_string();
         spec.effort = agent.effort().map(str::to_owned);
