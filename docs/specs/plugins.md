@@ -81,7 +81,9 @@ or pin refuses the call before running the executor, with no controller fallback
 Without a computer catalog the tool runs locally only when no explicit target
 is supplied. An explicit `computer` argument is refused before invocation, even
 if the tool's schema admits additional properties. A tool whose implementation
-is independent of the selected computer uses `PluginHost::tool`.
+is independent of the selected computer uses `PluginHost::tool`. Coordinators
+are not machine tools; they run host operations through the existing dynamic
+policy instead of a single machine-tool admission.
 Child agents install their own plugin bindings rather than borrowing a
 root plugin executor. Each static or reactive publication is limited to the
 same plugin namespace and tool names visible in the creator's effective catalog

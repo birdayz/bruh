@@ -546,6 +546,7 @@ fn project_tool(
 pub struct PluginHost {
     pub(crate) owner: String,
     pub(crate) tools: Vec<(Arc<dyn Tool>, ToolDef)>,
+    declared_tools: BTreeSet<String>,
     pub(crate) machine_tool_router: Option<MachineToolRouter>,
     pub(crate) tool_projection: Option<ToolProjection>,
     reactive_tools: Option<PluginTools>,
@@ -563,6 +564,7 @@ impl PluginHost {
         Ok(Self {
             owner: owner.into(),
             tools: Vec::new(),
+            declared_tools: BTreeSet::new(),
             machine_tool_router: None,
             tool_projection: None,
             reactive_tools: None,
@@ -592,10 +594,7 @@ impl PluginHost {
             "use the plugin tool-set publisher for further tools"
         );
         ensure!(
-            !self
-                .tools
-                .iter()
-                .any(|(_, def)| def.name == definition.name),
+            self.declared_tools.insert(definition.name.clone()),
             "duplicate plugin tool `{}`",
             definition.name
         );
@@ -620,6 +619,11 @@ impl PluginHost {
     /// apply before the executor runs. The routing layer owns the `computer`
     /// argument; the implementation never receives it.
     pub fn machine_tool(&mut self, tool: Arc<dyn Tool>, definition: ToolDef) -> Result<()> {
+        ensure!(
+            tool.coordinator().is_none(),
+            "machine tool `{}` cannot be a coordinator; register coordinators with PluginHost::tool",
+            definition.name
+        );
         let properties = definition.parameters.get("properties");
         ensure!(
             definition.parameters.is_object()
@@ -652,7 +656,7 @@ impl PluginHost {
     /// One owner-scoped source whose immutable schema/executor bindings can change.
     pub fn tools(&mut self, initial: crate::tool::ToolSet) -> Result<PluginTools> {
         ensure!(
-            self.tools.is_empty() && self.reactive_tools.is_none(),
+            self.declared_tools.is_empty() && self.reactive_tools.is_none(),
             "plugin already registered a tool source"
         );
         let publisher = PluginTools {
@@ -821,7 +825,11 @@ impl Tool for OwnedTool {
         self.inner.supports_nested()
     }
     fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
-        self.inner.coordinator()
+        if self.reject_machine_arg {
+            None
+        } else {
+            self.inner.coordinator()
+        }
     }
     fn output_schema(&self) -> Option<serde_json::Value> {
         self.inner.output_schema()
@@ -1378,6 +1386,43 @@ mod pending_tests {
         };
         assert_eq!(work.started, started, "wrapping must not reset the clock");
         work
+    }
+
+    #[test]
+    fn machine_tool_rejects_coordinator_executors() {
+        struct Program;
+        #[async_trait]
+        impl crate::execution::Coordinator for Program {
+            async fn execute(
+                &self,
+                _: serde_json::Value,
+                _: Arc<dyn crate::execution::Host>,
+            ) -> Result<serde_json::Value, String> {
+                unreachable!("registration test cannot execute the coordinator");
+            }
+        }
+        #[async_trait]
+        impl Tool for Program {
+            fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+                Some(self)
+            }
+            async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
+                unreachable!("registration test cannot run the tool");
+            }
+        }
+        let mut host = PluginHost::new("coordinator-fixture").unwrap();
+        let definition = ToolDef {
+            name: "program".into(),
+            description: "Fixture".into(),
+            parameters: serde_json::json!({"type":"object"}),
+            asyncness: Async::Never,
+            concurrency: Default::default(),
+        };
+        let error = host
+            .machine_tool(Arc::new(Program), definition.clone())
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot be a coordinator"));
+        assert!(host.tool(Arc::new(Program), definition).is_ok());
     }
 
     #[tokio::test]

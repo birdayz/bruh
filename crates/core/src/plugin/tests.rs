@@ -67,6 +67,7 @@ async fn owned_tool_forks_keep_fact_ownership_and_immediate_policy() {
             owner: "fixture".into(),
             inner: Arc::new(Facts(AtomicUsize::new(0), forked.clone())),
             immediate,
+            reject_machine_arg: false,
         };
         let child = tool
             .fork_for_agent("child")
@@ -91,6 +92,7 @@ async fn owned_tool_forks_keep_fact_ownership_and_immediate_policy() {
         owner: "fixture".into(),
         inner: Arc::new(crate::tools::Read),
         immediate: false,
+        reject_machine_arg: false,
     };
     assert!(shared.fork_for_agent("child").is_none());
 }
