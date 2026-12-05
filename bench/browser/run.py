@@ -40,7 +40,10 @@ ROOT = HERE.parent.parent
 
 # Direct script invocations need the repository root to import the shared seam.
 sys.path.insert(0, str(ROOT))
-from bench.provider import parse_provider, provider_selector  # noqa: E402
+from bench.provider import (  # noqa: E402
+    add_provider_options, credential_env, parse_provider, provider_config, provider_selector,
+    provider_settings, write_config,
+)
 
 # Filled by the request handler, read by the runner. One task at a time, so a
 # single dict needs no locking beyond the GIL.
@@ -183,19 +186,25 @@ CALLS = {
 
 
 def agent_env(profile, args):
-    """The agent's environment: an isolated HOME and one explicit API key.
+    """The agent's environment: an isolated HOME and selected provider variables.
 
     Neither agent sees the operator's home, so no CLI login, config or MCP
     setup there can authenticate or shape a run. npm keeps its package cache,
     which holds no credentials, so the pinned MCP server is not refetched.
     """
     kind = "anthropic" if args.agent == "claude" else bruh_provider(args)["type"]
-    if kind not in API_KEY_ENV:
-        sys.exit(f"{kind} is not supported here: use a general-purpose API key from "
-                 + ", ".join(API_KEY_ENV))
-    names = API_KEY_ENV[kind]
-    if not os.environ.get(names[0]):
-        sys.exit(f"set {names[0]}: the {args.agent} agent authenticates with it and nothing else")
+    if kind == "kimi-code":
+        sys.exit("kimi-code is not supported here: use a general-purpose provider")
+    settings = None
+    try:
+        if args.agent == "bruh":
+            settings = provider_settings(args.provider_settings)
+        if kind not in API_KEY_ENV and args.provider_env is None and settings is None:
+            sys.exit(f"{kind}: opt in with --provider-env or --provider-settings")
+        selected = credential_env(os.environ.get, API_KEY_ENV.get(kind, ()), args.provider_env,
+                                  denied=("KIMI_CODE_API_KEY",))
+    except ValueError as error:
+        sys.exit(str(error))
     home = pathlib.Path(profile) / "home"
     home.mkdir()
     # Every browser setting arrives as a flag, and the environment that could
@@ -205,7 +214,11 @@ def agent_env(profile, args):
     # the task, not just the setting.
     keep = ("PATH", "LANG", "LC_ALL", "TZ", "TERM", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
-    env.update({n: os.environ[n] for n in names if os.environ.get(n)})
+    env.update(selected)
+    if args.agent == "bruh":
+        config = provider_config(bruh_provider(args), settings)
+        if config:
+            write_config(home / ".bruh/config.yaml", {"version": 1, **config})
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"),
                npm_config_cache=os.environ.get("npm_config_cache", str(pathlib.Path.home() / ".npm")))
@@ -223,17 +236,12 @@ def run_one(bruh, task, port, args):
     # inherit the last task's cookies.
     profile = tempfile.mkdtemp(prefix="bruh-bench-")
 
-    env = agent_env(profile, args)
-
-    cmd = (
-        claude_command(prompt, profile, args)
-        if args.agent == "claude"
-        else bruh_command(bruh, prompt, profile, args)
-    )
-
     REPORTED.pop(task["task"], None)
     started = time.monotonic()
     try:
+        env = agent_env(profile, args)
+        cmd = (claude_command(prompt, profile, args) if args.agent == "claude"
+               else bruh_command(bruh, prompt, profile, args))
         done = subprocess.run(
             cmd,
             env=env,
@@ -283,19 +291,26 @@ def parse_args(argv=None):
     p.add_argument("--firefox", help="which binary to drive")
     p.add_argument("--headful", action="store_true", help="show the window")
     p.add_argument("--bruh", default=str(ROOT / "target" / "debug" / "bruh"))
+    add_provider_options(p)
     p.add_argument("-v", "--verbose", action="store_true", help="print each run's output")
     p.add_argument(
         "-a", "--agent", default="bruh", choices=sorted(ACTIONS),
         help="which harness to score: bruh, or claude (Claude Code + Playwright MCP)",
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.agent == "claude" and (args.provider_env is not None or args.provider_settings is not None):
+        p.error("--provider-env and --provider-settings apply only to bruh")
+    return args
 
 
 def main():
     args = parse_args()
 
-    if not pathlib.Path(args.bruh).exists():
-        sys.exit(f"no bruh at {args.bruh} — cargo build first")
+    if args.agent == "bruh":
+        binary = pathlib.Path(args.bruh).expanduser().resolve()
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            sys.exit(f"no executable bruh at {binary} — cargo build first")
+        args.bruh = str(binary)
 
     tasks = json.loads((HERE / "tasks.json").read_text())
     # `tasks/index.html` is for a human to click through, not a task.

@@ -51,6 +51,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != Path(__file__).resolve().parent]
 sys.path.insert(0, str(ROOT))
 from bench.harbor.journal import session_stats  # noqa: E402  (stdlib only)
+from bench.harbor.provider import credentials, selected_provider  # noqa: E402
+from bench.provider import credential_env  # noqa: E402
 
 SUITES = ROOT / "bench" / "tbench.toml"
 RUNS = ROOT / "bench" / "runs"
@@ -185,29 +187,40 @@ def binary_state() -> dict[str, Any] | None:
     return info
 
 
-def api_key() -> tuple[str, str]:
-    """The Anthropic API key every arm authenticates with, and where it came from.
-
-    Both arms call the Anthropic Messages API with the same key, passed into the
-    containers as ANTHROPIC_API_KEY. Nothing else on the host is read."""
-    if key := os.environ.get("ANTHROPIC_API_KEY"):
-        return key, "env ANTHROPIC_API_KEY"
-    sys.exit("tbench: set ANTHROPIC_API_KEY; every arm calls the Anthropic Messages API with it")
+def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -> str:
+    """Preflight each arm's credential names without persisting any values."""
+    names = set()
+    get = os.environ.get if check else lambda _: "dry run"
+    for arm, spec in arms.items():
+        arm_env = spec.get("env", {})
+        try:
+            if "bruh_agent:" in spec["agent"]:
+                kwargs = spec.get("kwargs", {})
+                provider = selected_provider(model, arm_env.get("BRUH_PROVIDER", os.environ.get("BRUH_PROVIDER")))
+                selected = credentials(provider, get, kwargs.get("provider_env"),
+                                       has_config=kwargs.get("config") is not None)
+            else:
+                selected = credential_env(get, ("ANTHROPIC_API_KEY",))
+            overlap = selected.keys() & arm_env.keys()
+            if overlap:
+                raise ValueError(f"set {', '.join(sorted(overlap))} in the invoking shell; arm env is saved to disk")
+        except ValueError as error:
+            sys.exit(f"tbench: arm {arm}: {error}")
+        names.update(selected)
+    return "env " + ", ".join(sorted(names)) if names else "no forwarded credential variables"
 
 
 def require_guest_key_opt_in(args: argparse.Namespace) -> None:
-    """Trials pass the key into task containers, which run whatever the model
-    asks. That is only done when the operator says so, with a key meant for it."""
+    """Trials can pass credentials into task containers that run model commands."""
     if not args.allow_key_in_guest:
-        sys.exit("tbench: trials pass ANTHROPIC_API_KEY into each task container, which runs model-chosen\n"
+        sys.exit("tbench: trials pass provider credentials into each task container, which runs model-chosen\n"
                  "commands; pass --allow-key-in-guest to accept that, with a separate, spend-limited key\n"
                  "you can revoke after the run")
 
 
-def harbor_env(key: str) -> dict[str, str]:
+def harbor_env() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
-    env["ANTHROPIC_API_KEY"] = key
     env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     return env
 
@@ -445,9 +458,8 @@ def ready_wanted(plan: dict[str, Any], args: argparse.Namespace) -> bool:
 
 def cmd_prepare(args: argparse.Namespace) -> int:
     plan = resolve(load_suites(), args)
-    key, _ = api_key()
     tasks = None if plan["tasks"] == "*" else list(plan["tasks"])
-    ready = prepare_images(plan, tasks, harbor_env(key), parallel=args.parallel)
+    ready = prepare_images(plan, tasks, harbor_env(), parallel=args.parallel)
     for task, image in sorted(ready["images"].items()):
         print(f"{task:28} {image['ready']}  {(image['id'] or '')[:19]}")
     return 0
@@ -490,14 +502,14 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     if not args.dry_run:
         require_guest_key_opt_in(args)
-    key, key_source = api_key()
+    key_source = credential_source(plan["arm_specs"], plan["model"], check=not args.dry_run)
     tasks = None if plan["tasks"] == "*" else list(plan["tasks"])
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_id = f"{stamp}-{plan['suite']}" + (f"-{args.label}" if args.label else "")
     run_dir = RUNS / run_id
 
     if tasks is None and plan["chunk"]:
-        tasks = all_task_names(plan["dataset"], harbor_env(key))
+        tasks = all_task_names(plan["dataset"], harbor_env())
     chunks: list[list[str] | None]
     if tasks is not None and plan["chunk"]:
         chunks = [tasks[i:i + plan["chunk"]] for i in range(0, len(tasks), plan["chunk"])]
@@ -563,6 +575,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
 
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
+    credential_source(manifest["arms"], manifest["model"])
     lanes = max(1, lanes or manifest.get("lanes") or 1)
     lock = threading.Lock()
 
@@ -570,8 +583,7 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
         drop_cancelled(run_dir / name)
         if job_done(run_dir / name):
             return 0
-        key, _ = api_key()
-        env = harbor_env(key)
+        env = harbor_env()
         # Taken before this job's images are built, so its prune removes
         # exactly what this job pulled.
         before = docker_images()
@@ -1337,7 +1349,7 @@ def main() -> int:
                    help="install the agents' packages at every trial start instead of using ready images")
     r.add_argument("--dry-run", action="store_true", help="print the manifest and job files, run nothing")
     r.add_argument("--allow-key-in-guest", action="store_true",
-                   help="pass ANTHROPIC_API_KEY into task containers; use a separate, spend-limited, revocable key")
+                   help="pass provider credentials into task containers; use a separate, spend-limited, revocable key")
     r.set_defaults(fn=cmd_run)
 
     pr = sub.add_parser("prepare", help="build the suite's ready images without running anything")
@@ -1353,7 +1365,7 @@ def main() -> int:
     s.add_argument("run")
     s.add_argument("--prune", action=argparse.BooleanOptionalAction, default=False)
     s.add_argument("--allow-key-in-guest", action="store_true",
-                   help="pass ANTHROPIC_API_KEY into task containers; use a separate, spend-limited, revocable key")
+                   help="pass provider credentials into task containers; use a separate, spend-limited, revocable key")
     s.add_argument("--lanes", type=int, help="Harbor jobs at once (default: the run's)")
     s.set_defaults(fn=cmd_resume)
 

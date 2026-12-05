@@ -15,6 +15,12 @@ from scenarios import EXPECTED, FIXTURES, PROMPTS, TASKS, mock_program
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(REPO))
+from bench.provider import (  # noqa: E402
+    add_provider_options, credential_env, parse_provider, provider_config, provider_selector,
+    provider_settings, write_config,
+)
+
 TOOLS = "script,read,write,tasks"
 AGENT_AWAITS = ",agents.spawn,agents.ask,agents.send,agents.list,agents.models,agents.stop,agents.delete"
 USAGE = ("input", "cached_input", "cache_write", "output", "reasoning")
@@ -263,11 +269,11 @@ def grade(task, root, parent, children, identity):
     return checks
 
 
-def environment(home, temporary, api_key_env=None):
-    # Do not expose unrelated API credentials or BRUH_* overrides to child code;
-    # a live run passes exactly the one key variable its provider reads.
-    keep = ("PATH", "LANG", "LC_ALL", "TZ", "TERM") + ((api_key_env,) if api_key_env else ())
+def environment(home, temporary, credentials=None):
+    # Do not expose unrelated API credentials or BRUH_* overrides to child code.
+    keep = ("PATH", "LANG", "LC_ALL", "TZ", "TERM")
     env = {key: os.environ[key] for key in keep if key in os.environ}
+    env.update(credentials or {})
     env.update(HOME=str(home), USERPROFILE=str(home), TMPDIR=str(temporary),
                XDG_CONFIG_HOME=str(home / ".config"), XDG_CACHE_HOME=str(home / ".cache"),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"))
@@ -302,7 +308,7 @@ def run_process(command, work, env, timeout):
 
 
 def selection(args):
-    return ((dict(zip(("type", "name"), args.provider.split("/", 1))), args.model, args.effort) if args.live else
+    return ((args.provider, args.model, args.effort) if args.live else
             ({"type": "mock", "name": "default"}, "local-modules-mock", "low"))
 
 
@@ -313,9 +319,12 @@ def run_one(args, task, binary_sha):
     (home / ".bruh").mkdir(parents=True)
     work.mkdir()
     temporary.mkdir()
-    save_json(home / ".bruh/config.yaml", {"version": 1, "retry": {"max_retries": 0}, "mcp": {}, "computers": {}})
-    env = environment(home, temporary, args.api_key_env if args.live else None)
     identity = selection(args)
+    config = {"version": 1, "retry": {"max_retries": 0}, "mcp": {}, "computers": {}}
+    if args.live:
+        config.update(provider_config(args.provider, args.settings))
+    write_config(home / ".bruh/config.yaml", config)
+    env = environment(home, temporary, args.credentials)
     if not args.live:
         save_json(root / "provider.json", mock_program(task))
         env["BRUH_MOCK_SCRIPT"] = str(root / "provider.json")
@@ -324,7 +333,7 @@ def run_one(args, task, binary_sha):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     (root / "prompt.txt").write_text(PROMPTS[task] + "\n")
-    selector = f"{identity[0]['type']}/{identity[0]['name']}"
+    selector = provider_selector(identity[0])
     command = [str(args.binary), "--provider", selector, "--model", identity[1], "--effort", identity[2],
                "--plain", "--storage", "jsonl", "--session", str(root / "session.jsonl"),
                "--no-context-files", "--no-browser", "--no-desktop", "--no-skills", "--only",
@@ -366,9 +375,8 @@ def main(argv=None):
     parser.add_argument("--binary", type=Path, default=REPO / "target/debug/bruh")
     parser.add_argument("--out", type=Path, required=True, help="NEW directory; no resume or hidden retries")
     parser.add_argument("--live", action="store_true", help="opt in to paid inference; default is offline mock")
-    parser.add_argument("--provider", default="openai-compat/default", help="live provider as TYPE/NAME")
-    parser.add_argument("--api-key-env", default="OPENAI_API_KEY",
-                        help="environment variable holding the live provider's API key, passed through unchanged")
+    parser.add_argument("--provider", type=parse_provider, default="openai-compat/default", help="live provider as TYPE/NAME")
+    add_provider_options(parser, "--api-key-env")
     parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--timeout", type=float, default=180)
@@ -380,10 +388,16 @@ def main(argv=None):
     args.binary, args.out = args.binary.resolve(), args.out.resolve()
     if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
         parser.error(f"binary is not executable: {args.binary}")
-    if args.live and not re.fullmatch(r"[a-z0-9-]+/[A-Za-z0-9_-]+", args.provider):
-        parser.error("--provider must be TYPE/NAME, for example openai-compat/default")
-    if args.live and not os.environ.get(args.api_key_env):
-        parser.error(f"live mode needs {args.api_key_env} in the environment")
+    args.credentials, args.settings = {}, None
+    if args.live:
+        try:
+            args.settings = provider_settings(args.provider_settings)
+            default_env = ("OPENAI_API_KEY",) if args.settings is None or args.provider["type"] == "openai-compat" else ()
+            args.credentials = credential_env(os.environ.get, default_env, args.provider_env)
+        except ValueError as error:
+            parser.error(str(error))
+    elif args.provider_env is not None or args.provider_settings is not None:
+        parser.error("--provider-env and --provider-settings require --live")
     binary_sha = file_sha(args.binary)
     try:
         args.out.mkdir(parents=True, exist_ok=False)
@@ -392,6 +406,8 @@ def main(argv=None):
     manifest = {"version": 1, "mode": "live" if args.live else "mock", "binary": str(args.binary),
                 "binary_sha256": binary_sha, "provider": selection(args)[0],
                 "model": args.model if args.live else "local-modules-mock", "effort": args.effort if args.live else "low",
+                "provider_env": sorted(args.credentials),
+                "provider_settings_sha256": sha(json.dumps(args.settings, sort_keys=True).encode()) if args.settings is not None else None,
                 "timeout_s": args.timeout, "tasks": selected, "automatic_retries": 0,
                 "only_tools": {task: TOOLS + (AGENT_AWAITS if task == "delegate" else "") for task in selected},
                 "harness_sha256": {path.name: file_sha(path) for path in sorted(HERE.glob("*.py"))},

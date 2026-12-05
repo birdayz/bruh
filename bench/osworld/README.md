@@ -142,13 +142,23 @@ such as `openai-compat/work` are accepted too. The API key variable passed into
 the guest follows the provider type, while results retain both the type and instance name.
 For a non-default bruh instance, if the guest has no `~/.bruh/config.yaml`, the
 runner creates one with empty settings for that name, using the explicit
-credential rather than host instance settings. Default selections and Claude
-Code do not touch that config.
+credential rather than host instance settings. Default selections without
+explicit settings and Claude Code do not touch that config.
 
 Existing guest configs are never read back or modified. They must already
 declare the chosen `type/name` pair; otherwise bruh fails its registry lookup
 rather than falling back to another instance. Existing instance settings,
 including credential paths, remain authoritative.
+
+To use a custom provider, pass a guest-compatible `--binary PATH`,
+`--provider TYPE/NAME`, and repeat `--provider-env NAME` for the variables to
+copy from the invoking environment, replacing the default names. If the custom
+kind needs a declaration or nonempty settings, pass `--provider-settings FILE.json`:
+this is just the instance's settings, not a full bruh config. The runner uploads
+these as a separate file and refuses to replace an existing config. The binary
+validates the kind and settings. The guest never gets the host config or login
+files automatically. Keep credentials out of the settings file; pass only
+disposable credentials, and use `--allow-key-in-guest` for every live run.
 
 Use a scoped key. It is the only thing on that machine worth stealing.
 

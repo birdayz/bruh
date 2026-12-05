@@ -20,29 +20,56 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import data  # noqa: E402
 from fake_mcp import TOOLS  # noqa: E402
+ROOT = HERE.parent.parent
+sys.path.insert(0, str(ROOT))
+from bench.provider import (  # noqa: E402
+    add_provider_options, credential_env, parse_provider, provider_config, provider_selector,
+    provider_settings, write_config,
+)
 
 BRUH = str(Path(os.environ.get("BRUH", str(Path.home() / "bin/bruh"))).expanduser().resolve())
-PROVIDER = dict(zip(("type", "name"), os.environ.get("EVAL_PROVIDER", "anthropic/default").split("/", 1)))
+PROVIDER = parse_provider("anthropic/default")
 SERVERS = list(TOOLS)
 # What bruh inherits from this process: runtime essentials and the selected
 # provider's one credential variable. Other keys, tokens and sockets stay out.
 ESSENTIAL_ENV = ("PATH", "LANG", "TERM", "TMPDIR")
-API_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "openai-compat": "OPENAI_API_KEY", "kimi-code": "KIMI_CODE_API_KEY"}
+API_KEY_ENV = {
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "openai-compat": ("OPENAI_API_KEY",),
+    "kimi-code": ("KIMI_CODE_API_KEY",),
+}
 
 
-def child_env(home):
+@dataclass(frozen=True)
+class Launch:
+    binary: str
+    provider: dict
+    credentials: dict
+    settings: object = None
+
+
+def launch_settings(binary, provider, explicit=None, settings=None):
+    defaults = API_KEY_ENV.get(provider["type"], ())
+    if not defaults and explicit is None and settings is None:
+        raise ValueError(f"{provider_selector(provider)}: opt in with --provider-env or --provider-settings")
+    credentials = credential_env(os.environ.get, defaults, explicit, required=False)
+    return Launch(binary, provider, credentials, settings)
+
+
+def child_env(home, credentials):
     env = {k: os.environ[k] for k in ESSENTIAL_ENV if k in os.environ}
-    credential = API_KEY_ENV.get(PROVIDER["type"])
-    if credential and os.environ.get(credential):
-        env[credential] = os.environ[credential]
+    env.update(credentials)
     env["HOME"] = str(home)
     return env
+
+
 TOOL_NAMES = [f"{server}.{name}" for server in SERVERS for name, *_ in TOOLS[server]]
 
 
@@ -195,13 +222,18 @@ def acquire_lock(out):
     return lock
 
 
-def ensure_manifest(out, models, modes, scenarios, timeout, workers):
+def ensure_manifest(out, models, modes, scenarios, timeout, workers, launch=None):
     """Refuse mixing revisions/settings; repetitions may be extended on resume."""
-    binary = Path(BRUH)
+    launch = launch or launch_settings(BRUH, PROVIDER)
+    binary = Path(launch.binary)
     manifest = {
         "version": 1,
-        "provider": PROVIDER,
+        "provider": launch.provider,
+        "provider_env": sorted(launch.credentials),
+        "provider_settings_sha256": hashlib.sha256(json.dumps(launch.settings, sort_keys=True).encode()).hexdigest()
+        if launch.settings is not None else None,
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "provider_adapter_sha256": hashlib.sha256((ROOT / "bench/provider.py").read_bytes()).hexdigest(),
         "files_sha256": {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
                          for name in ("run.py", "fake_mcp.py", "data.py", "report.py", "friction.py")},
         "models": sorted([[model, effort] for model, effort in models], key=lambda x: (x[0], x[1] or "")),
@@ -269,7 +301,8 @@ def journal_metrics(path):
     }, answer
 
 
-def run_one(out, model, effort, mode, scenario, rep, timeout):
+def run_one(out, model, effort, mode, scenario, rep, timeout, launch=None):
+    launch = launch or launch_settings(BRUH, PROVIDER)
     category, prompt, grade = SCENARIOS[scenario]
     name = run_name(model, effort, mode, scenario, rep)
     root = out / "runs" / name
@@ -281,16 +314,17 @@ def run_one(out, model, effort, mode, scenario, rep, timeout):
     (root / "stderr.txt").unlink(missing_ok=True)
     servers = {s: {"stdio": {"command": sys.executable, "args": [str(HERE / "fake_mcp.py"), s, str(state)]}} for s in SERVERS}
     config = {"version": 1, "featureflags": {"tools_mcp_only": mode == "script"}, "mcp": servers}
-    (home / ".bruh/config.yaml").write_text(json.dumps(config, indent=2))  # YAML accepts JSON
+    config.update(provider_config(launch.provider, launch.settings))
+    write_config(home / ".bruh/config.yaml", config)
     session = root / "session.jsonl"
     session.unlink(missing_ok=True)
-    selector = f"{PROVIDER['type']}/{PROVIDER['name']}"
-    cmd = [BRUH, "-p", selector, "-m", model, "--plain", "--no-context-files", "--no-browser",
+    selector = provider_selector(launch.provider)
+    cmd = [launch.binary, "-p", selector, "-m", model, "--plain", "--no-context-files", "--no-browser",
            "--no-desktop", "--no-skills", "--session", str(session), "--only", ",".join(["script", *TOOL_NAMES])]
     if effort:
         cmd += ["--effort", effort]
     cmd.append(prompt)
-    env = child_env(home)
+    env = child_env(home, launch.credentials)
     started = time.monotonic()
     try:
         proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
@@ -306,7 +340,7 @@ def run_one(out, model, effort, mode, scenario, rep, timeout):
     wall = time.monotonic() - started
     metrics, answer = journal_metrics(session)
     ok, detail = grade_run(answer, state, scenario, exit_code, timed_out)
-    return {"provider": PROVIDER, "model": model, "effort": effort, "mode": mode, "scenario": scenario, "category": category, "rep": rep,
+    return {"provider": launch.provider, "model": model, "effort": effort, "mode": mode, "scenario": scenario, "category": category, "rep": rep,
             "ok": ok, "detail": detail, "exit": exit_code, "timed_out": timed_out, "wall_s": round(wall, 1),
             "outcome": outcome(ok, metrics["steps"], exit_code, timed_out),
             "stderr_excerpt": " ".join(stderr.split())[-600:] if exit_code != 0 or timed_out else "",
@@ -315,6 +349,9 @@ def run_one(out, model, effort, mode, scenario, rep, timeout):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--binary", type=Path, default=BRUH, help="bruh executable (default: BRUH or ~/bin/bruh)")
+    ap.add_argument("--provider", type=parse_provider, default=os.environ.get("EVAL_PROVIDER", provider_selector(PROVIDER)))
+    add_provider_options(ap)
     ap.add_argument("--models", default="claude-opus-5-5:high,claude-haiku-5-5")
     ap.add_argument("--modes", default="script,direct")
     ap.add_argument("--scenarios", default=",".join(SCENARIOS))
@@ -323,6 +360,11 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--out", default="results/latest")
     args = ap.parse_args()
+    try:
+        launch = launch_settings(str(args.binary.expanduser().resolve()), args.provider, args.provider_env,
+                                 provider_settings(args.provider_settings))
+    except ValueError as error:
+        ap.error(str(error))
     if min(args.reps, args.workers, args.timeout) <= 0:
         ap.error("--reps, --workers and --timeout must be positive")
     modes, scenarios = args.modes.split(","), args.scenarios.split(",")
@@ -342,7 +384,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     try:
         lock = acquire_lock(out)
-        ensure_manifest(out, models, modes, scenarios, args.timeout, args.workers)
+        ensure_manifest(out, models, modes, scenarios, args.timeout, args.workers, launch)
     except (OSError, ValueError) as e:
         ap.error(str(e))
     jobs = []
@@ -370,7 +412,7 @@ def main():
                 job = next(jobs, None)
                 if job is None:
                     break
-                pending[pool.submit(run_one, out, *job, args.timeout)] = job
+                pending[pool.submit(run_one, out, *job, args.timeout, launch)] = job
 
         admit()
         while pending:

@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -41,9 +42,14 @@ VENV = HERE / ".venv" / "bin" / "python"
 sys.path.insert(0, str(ROOT))
 from bench.provider import (  # noqa: E402
     PROVIDER_CONFIG_READY,
+    add_provider_options,
+    credential_env,
     guest_provider_config_command,
     parse_provider,
+    provider_config,
     provider_selector,
+    provider_settings,
+    write_config,
 )
 
 # OSWorld's dependency set is large and pinned, so setup.sh gives it its own
@@ -179,7 +185,13 @@ def guest_binary(given):
     return built
 
 
-def credential(provider):
+GUEST_PROVIDER_ENV = {
+    "openai-compat": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"),
+    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"),
+}
+
+
+def credential(provider, explicit=None, *, has_settings=False):
     """What the guest needs to reach a model, and where it comes from.
 
     Deliberately explicit. A benchmark guest is a machine with an agent, a
@@ -188,25 +200,17 @@ def credential(provider):
     around in the user's home directory. The provider's API key variable is
     passed through from this shell, and nothing else.
     """
-    passes = {
-        "openai-compat": ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"],
-        "anthropic": ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
-    }
     # Not kimi-code: its keys belong to a programming membership meant for
     # coding tools, and OSWorld is general desktop automation.
     kind = provider["type"]
-    if kind not in passes:
-        sys.exit(f"{provider_selector(provider)} has no credential channel into a guest")
-    env = {n: os.environ[n] for n in passes[kind] if os.environ.get(n)}
-    key = passes[kind][0]
-    if not env.get(key):
-        sys.exit(
-            f"{kind} needs {key} in this shell to pass into the guest.\n"
-            "A scoped key, please: this goes onto a throwaway machine that runs task\n"
-            "instructions off the internet, and it is the only thing on that machine\n"
-            "worth stealing."
-        )
-    return env
+    if kind == "kimi-code" or (kind not in GUEST_PROVIDER_ENV and explicit is None and not has_settings):
+        sys.exit(f"{provider_selector(provider)} has no credential channel into a guest; "
+                 "custom providers require --provider-env or --provider-settings (kimi-code is unsupported)")
+    try:
+        return credential_env(os.environ.get, GUEST_PROVIDER_ENV.get(kind, ()), explicit,
+                              denied=("KIMI_CODE_API_KEY",))
+    except ValueError as error:
+        sys.exit(str(error))
 
 
 def claude_binary(given):
@@ -227,15 +231,26 @@ def claude_binary(given):
     return Path(found).resolve()
 
 
-def install(env, binary, provider, agent="bruh", mcp=None):
+def install(env, binary, provider, agent="bruh", mcp=None, settings=None):
     """Put bruh in the guest.
 
     After `reset`, always: reset reverts the snapshot when the environment has
     been used, which throws away anything installed before it.
     """
-    command = guest_provider_config_command(provider) if agent == "bruh" else None
-    if command is not None and PROVIDER_CONFIG_READY not in shell(env, command).splitlines():
-        raise RuntimeError("could not prepare the guest's named provider config")
+    if agent == "bruh":
+        staged = None
+        if settings is not None:
+            staged = f"/tmp/bruh-provider-{uuid.uuid4().hex}.json"
+            with tempfile.TemporaryDirectory(prefix="bruh-provider-") as temp:
+                config_path = Path(temp) / "config.json"
+                write_config(config_path, {"version": 1, **provider_config(provider, settings)})
+                env.setup_controller.setup([{"type": "upload_file", "parameters": {"files": [
+                    {"local_path": str(config_path), "path": staged},
+                ]}}])
+        command = guest_provider_config_command(provider, staged=staged,
+                                                keep_default=provider["type"] in GUEST_PROVIDER_ENV)
+        if command is not None and PROVIDER_CONFIG_READY not in shell(env, command).splitlines():
+            raise RuntimeError("could not prepare the guest's named provider config; will not replace an existing config")
 
     files = [{"local_path": str(binary), "path": GUEST_BIN if agent == "bruh" else GUEST_CLAUDE}]
     if mcp:
@@ -614,6 +629,7 @@ def parse_args(argv=None):
         "agents have a screen and nothing else.",
     )
     ap.add_argument("--binary", default=None, help="a guest bruh binary to use as-is")
+    add_provider_options(ap)
     ap.add_argument(
         "--claude-binary",
         default=None,
@@ -676,6 +692,8 @@ def main():
     if args.agent == "claude":
         if args.only:
             sys.exit("--only is a bruh flag; Claude Code's tool set is not ours to trim")
+        if args.provider_env is not None or args.provider_settings is not None:
+            sys.exit("--provider-env and --provider-settings apply only to bruh")
     elif args.claude_mcp or args.claude_binary:
         sys.exit("--claude-mcp and --claude-binary only mean something with -a claude")
     if not (args.dry or args.list or args.allow_key_in_guest):
@@ -684,6 +702,15 @@ def main():
             "instructions with an agent and a shell; pass --allow-key-in-guest to accept\n"
             "that, with a separate, spend-limited key you can revoke after the run."
         )
+
+    settings = None
+    if not (args.dry or args.list):
+        try:
+            settings = provider_settings(args.provider_settings)
+        except ValueError as error:
+            sys.exit(str(error))
+    if args.binary:
+        args.binary = Path(args.binary).expanduser().resolve()
 
     if not VENDOR.exists():
         sys.exit("no vendor/ — run ./setup.sh first")
@@ -715,7 +742,12 @@ def main():
         binary = guest_binary(args.binary)
         provider = args.provider
         mcp = None
-    guest_env = {} if args.dry else credential(provider)
+    if args.dry:
+        guest_env = {}
+    elif args.provider_env is None and settings is None:
+        guest_env = credential(provider)
+    else:
+        guest_env = credential(provider, args.provider_env, has_settings=settings is not None)
 
     out.mkdir(parents=True, exist_ok=True)
 
@@ -765,7 +797,7 @@ def main():
             }
             try:
                 env.reset(task_config=config)
-                missing = install(env, binary, provider, args.agent, mcp)
+                missing = install(env, binary, provider, args.agent, mcp, settings=settings)
                 if missing:
                     row["missing_tools"] = missing
                 if args.dry:

@@ -4,7 +4,7 @@ Compare legacy direct MCP tools with script-only MCP tools using six fake stdio 
 
 ## Run
 
-Requires a POSIX system, Python 3.10+ (standard library only), a built `bruh` binary, and provider credentials in the environment (for the default `anthropic/default`, `ANTHROPIC_API_KEY`). `EVAL_PROVIDER=<type>/<name>` selects another provider.
+Requires a POSIX system, Python 3.10+ (standard library only), a built `bruh` binary, and provider credentials in the environment (for the default `anthropic/default`, `ANTHROPIC_API_KEY`). `--provider TYPE/NAME` (or `EVAL_PROVIDER`) selects another provider.
 
 From the repository root:
 
@@ -25,7 +25,7 @@ python3 report.py results/full
 python3 friction.py results/full
 ```
 
-`BRUH` defaults to `~/bin/bruh`. A relative binary path is resolved before changing to each run's working directory. Models use `model[:effort]`; omit effort to use the provider default. Use model IDs available to the account. `--modes direct,script` and `--scenarios email,refunds` restrict the matrix. Output paths are relative to this directory unless absolute.
+`--binary` overrides `BRUH` (default `~/bin/bruh`). A relative binary path is resolved before changing to each run's working directory. Models use `model[:effort]`; omit effort to use the provider default. Use model IDs available to the account. `--modes direct,script` and `--scenarios email,refunds` restrict the matrix. Output paths are relative to this directory unless absolute.
 
 Repeat the same command to resume completed runs, or increase `--reps` to add repetitions. Use a new output directory when changing the binary, harness, models, modes, scenarios, worker count or timeout; the manifest prevents combining incompatible runs. A directory lock prevents simultaneous invocations from sharing an output directory. Completed failures are retained, not silently retried. A nonzero exit before any model step stops new admissions, records the in-flight runs, prints the startup error and exits nonzero. Fix the cause and use a new directory to retry those runs. To measure a new implementation, rebuild and use a different directory.
 
@@ -37,9 +37,9 @@ python3 -m unittest discover -p 'test_*.py'
 
 ## Isolation
 
-Each run gets a fresh working directory and a separate `HOME` containing a `.bruh/config.yaml` with only the six fake servers. Context files, skills, browser and desktop tools are disabled. `--only` permits `script` and the 24 fake tools; shell, file and other machine tools are not available to the model. The fake servers have no network client.
+Each run gets a fresh working directory and a separate `HOME` containing a `.bruh/config.yaml` with only the six fake servers and, when needed, the selected provider instance. Context files, skills, browser and desktop tools are disabled. `--only` permits `script` and the 24 fake tools; shell, file and other machine tools are not available to the model. The fake servers have no network client.
 
-Each run gets a fresh environment: `PATH`, `LANG`, `TERM`, `TMPDIR`, its own `HOME` and the selected provider's one API key variable, nothing else from the invoking shell. The run home holds no login. This is config/tool isolation, **not an OS security sandbox**. Do not commit credentials. Generated `results/` directories are ignored.
+Each run gets a fresh environment: `PATH`, `LANG`, `TERM`, `TMPDIR`, its own `HOME` and the selected provider's credential variables, nothing else from the invoking shell. To use a custom provider, repeat `--provider-env NAME` for credential variables (replacing the default names), and/or pass `--provider-settings FILE.json` to provide just that instance's settings. The binary validates settings without borrowing host config. Keep secrets in the environment, not the settings file. The run home holds no login. This is config/tool isolation, **not an OS security sandbox**. Do not commit credentials. Generated `results/` directories are ignored.
 
 - **direct:** `featureflags.tools_mcp_only: false`. Full MCP definitions are advertised. `script` remains available, as it does in the real legacy configuration; a model can choose to use it.
 - **script:** `featureflags.tools_mcp_only: true`. MCP definitions are hidden behind script discovery; ordinary tools would remain direct, but none are allowed here.

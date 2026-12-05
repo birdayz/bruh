@@ -24,6 +24,12 @@ from incident_site import CONFIRMATION_CODE, EXPECTED_INCIDENT, serve_incident_a
 from mcp_servers import EXPECTED_QUOTE
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent))
+from bench.provider import (  # noqa: E402
+    add_provider_options, credential_env, parse_provider, provider_config, provider_selector,
+    provider_settings, write_config,
+)
+
 TASKS = ("codebase", "mcp_hyphen", "bg_tasks", "skill", "agents", "browser")
 MODES = ("standard", "minimal", "script", "claude-code")
 DEFAULT_BROWSER_MCP = HERE / "browser-mcp/target/release/bruh-eval-browser-mcp"
@@ -327,17 +333,6 @@ NUMERIC_METRICS = (
     "failed_direct_calls",
     "failed_nested_calls",
 )
-
-
-def parse_provider(value: str) -> dict:
-    if not re.fullmatch(r"[a-z0-9-]+/[A-Za-z0-9_-]+", value):
-        raise argparse.ArgumentTypeError("provider must be <type>/<name>, for example anthropic/default")
-    kind, name = value.split("/", 1)
-    return {"type": kind, "name": name}
-
-
-def format_provider(provider: dict) -> str:
-    return f"{provider['type']}/{provider['name']}"
 
 
 def write_json(path: Path, data) -> None:
@@ -833,7 +828,7 @@ def grade_task(task: str, root: Path, original: dict[str, bytes], parent: dict, 
     return all(checks.values()), checks
 
 
-def configure_home(home: Path, provider: dict, mode: str, mcp_state: Path) -> None:
+def configure_home(home: Path, provider: dict, mode: str, mcp_state: Path, settings=None) -> None:
     (home / ".bruh").mkdir(parents=True, exist_ok=True)
     # In `standard` ("off") mode, expose MCP and built-ins directly; in `minimal` and `script`, keep MCP nested.
     mcp_only = mode != "standard"
@@ -859,12 +854,8 @@ def configure_home(home: Path, provider: dict, mode: str, mcp_state: Path) -> No
             }
         },
     }
-    # Credentials come from the caller's environment (for example ANTHROPIC_API_KEY);
-    # only a non-default instance name needs a config entry.
-    ptype, pname = provider["type"], provider["name"]
-    if pname != "default":
-        cfg["providers"] = {ptype: {pname: {}}}
-    write_json(home / ".bruh/config.yaml", cfg)
+    cfg.update(provider_config(provider, settings))
+    write_config(home / ".bruh/config.yaml", cfg)
 
 
 def claude_mcp_config(args, home: Path, mcp_state: Path, bcalls_log: Path) -> dict:
@@ -895,17 +886,16 @@ def claude_mcp_config(args, home: Path, mcp_state: Path, bcalls_log: Path) -> di
 # API keys, CLI tokens, agent sockets) stays out.
 ESSENTIAL_ENV = ("PATH", "LANG", "TERM", "TMPDIR")
 API_KEY_ENV = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai-compat": "OPENAI_API_KEY",
-    "kimi-code": "KIMI_CODE_API_KEY",
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "openai-compat": ("OPENAI_API_KEY",),
+    "kimi-code": ("KIMI_CODE_API_KEY",),
 }
 
 
-def child_env(home: Path, root: Path, credential: str) -> dict:
+def child_env(home: Path, root: Path, credentials: dict) -> dict:
     """A fresh environment from the allowlist, with an isolated HOME."""
     env = {k: os.environ[k] for k in ESSENTIAL_ENV if k in os.environ}
-    if os.environ.get(credential):
-        env[credential] = os.environ[credential]
+    env.update(credentials)
     env.update(
         HOME=str(home),
         USERPROFILE=str(home),
@@ -916,11 +906,11 @@ def child_env(home: Path, root: Path, credential: str) -> dict:
     return env
 
 
-def provider_credential(provider: dict) -> str:
-    try:
-        return API_KEY_ENV[provider["type"]]
-    except KeyError:
-        raise RuntimeError(f"no API key variable known for provider type {provider['type']}") from None
+def provider_credentials(provider: dict, explicit=None, *, has_settings=False) -> dict:
+    defaults = API_KEY_ENV.get(provider["type"], ())
+    if not defaults and explicit is None and not has_settings:
+        raise ValueError(f"{provider_selector(provider)}: opt in with --provider-env or --provider-settings")
+    return credential_env(os.environ.get, defaults, explicit, required=False)
 
 
 def claude_env(home: Path, root: Path) -> dict:
@@ -931,7 +921,7 @@ def claude_env(home: Path, root: Path) -> dict:
     """
     if not os.environ.get("ANTHROPIC_API_KEY"):
         raise RuntimeError("claude-code mode needs ANTHROPIC_API_KEY in the environment")
-    env = child_env(home, root, "ANTHROPIC_API_KEY")
+    env = child_env(home, root, {"ANTHROPIC_API_KEY": os.environ["ANTHROPIC_API_KEY"]})
     # Standard tools, even if a later release turns its experimental Code Mode on.
     env["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] = "0"
     env["DISABLE_TELEMETRY"] = "1"
@@ -1045,11 +1035,11 @@ def run_attempt_in(args, mode: str, task: str, rep: int) -> dict:
     original = setup_workspace(task, work)
     if mode == "claude-code":
         return run_claude_code_attempt(args, root, home, work, original, task, rep)
-    configure_home(home, args.provider, mode, root / "mcp-state.jsonl")
+    configure_home(home, args.provider, mode, root / "mcp-state.jsonl", args.settings)
 
     cmd = [
         str(args.binary),
-        "-p", format_provider(args.provider),
+        "-p", provider_selector(args.provider),
         "-m", args.model,
         "--effort", args.effort,
         "--plain",
@@ -1063,7 +1053,7 @@ def run_attempt_in(args, mode: str, task: str, rep: int) -> dict:
         "--browser-headless",
         "--browser-viewport", "960x720",
     ]
-    env = child_env(home, root, provider_credential(args.provider))
+    env = child_env(home, root, args.credentials)
 
     site_ctx = serve_incident_app(root / "incident-state.jsonl") if task == "browser" else contextlib.nullcontext("")
     with site_ctx as url:
@@ -1132,7 +1122,8 @@ def main():
     parser.add_argument("--browser-mcp-binary", type=Path, default=DEFAULT_BROWSER_MCP)
     parser.add_argument("--modes", default="script,claude-code")
     parser.add_argument("--tasks", default=",".join(TASKS))
-    parser.add_argument("--provider", type=parse_provider, default={"type": "anthropic", "name": "default"})
+    parser.add_argument("--provider", type=parse_provider, default="anthropic/default")
+    add_provider_options(parser)
     parser.add_argument("--model", default="claude-sonnet-5-5")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--reps", type=int, default=2)
@@ -1143,7 +1134,7 @@ def main():
     parser.add_argument("--keep-homes", action="store_true",
                         help="keep each attempt's isolated home (transcripts, preferences) for debugging")
     args = parser.parse_args()
-    args.binary = args.binary.resolve()
+    args.binary = args.binary.expanduser().resolve()
     args.browser_mcp_binary = args.browser_mcp_binary.resolve()
     args.out = args.out.resolve()
 
@@ -1155,6 +1146,15 @@ def main():
     for t in tasks:
         if t not in TASKS:
             parser.error(f"unknown task {t}; choose from {TASKS}")
+
+    if any(mode != "claude-code" for mode in modes):
+        try:
+            args.settings = provider_settings(args.provider_settings)
+            args.credentials = provider_credentials(args.provider, args.provider_env, has_settings=args.settings is not None)
+        except ValueError as error:
+            parser.error(str(error))
+    elif args.provider_env is not None or args.provider_settings is not None:
+        parser.error("--provider-env and --provider-settings apply only to bruh modes")
 
     args.out.mkdir(parents=True, exist_ok=True)
     for mode in modes:

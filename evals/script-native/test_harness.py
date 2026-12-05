@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import subprocess
@@ -23,13 +24,40 @@ class ScriptNativeEvalHarnessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(run.os.environ, parent, clear=True):
             home, root = Path(tmp) / "home", Path(tmp)
             for env in (run.claude_env(home, root),
-                        run.child_env(home, root, run.provider_credential({"type": "anthropic", "name": "default"}))):
+                        run.child_env(home, root, run.provider_credentials({"type": "anthropic", "name": "default"}))):
                 self.assertEqual(env["ANTHROPIC_API_KEY"], "selected-key")
                 self.assertEqual(env["HOME"], str(home))
                 self.assertEqual(env["PATH"], "/usr/bin")
                 for name in ("OPENAI_API_KEY", "GH_TOKEN", "SSH_AUTH_SOCK", "CANARY_SECRET"):
                     self.assertNotIn(name, env)
                 self.assertNotIn("canary", json.dumps(env))
+
+    def test_custom_launch_keeps_tool_mode_and_fixture_servers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = root / "settings.json"
+            binary = root / "custom-bruh"
+            settings.write_text('{"fixture":"explicit"}')
+            args = ["run.py", "--binary", str(binary), "--out", str(root / "results"),
+                    "--modes", "script", "--tasks", "codebase", "--reps", "1", "--keep-homes",
+                    "--provider", "Custom_2/default", "--provider-settings", str(settings),
+                    "--provider-env", "CUSTOM_TOKEN"]
+            with mock.patch.object(run.subprocess, "Popen") as launch, mock.patch.object(sys, "argv", args), \
+                    mock.patch.dict(run.os.environ, {"CUSTOM_TOKEN": "key", "ANTHROPIC_API_KEY": "canary"}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                launch.return_value.communicate.return_value = "", "offline test"
+                launch.return_value.returncode = 1
+                run.main()
+            command = launch.call_args.args[0]
+            self.assertEqual(command[0], str(binary))
+            self.assertEqual(command[command.index("-p") + 1], "Custom_2/default")
+            env = launch.call_args.kwargs["env"]
+            self.assertEqual(env["CUSTOM_TOKEN"], "key")
+            self.assertNotIn("ANTHROPIC_API_KEY", env)
+            cfg = json.loads((Path(env["HOME"]) / ".bruh/config.yaml").read_text())
+            self.assertEqual(cfg["providers"], {"Custom_2": {"default": {"fixture": "explicit"}}})
+            self.assertEqual(cfg["tools"], {"mode": "script"})
+            self.assertEqual(set(cfg["mcp"]["servers"]), {"price-catalog", "order-hub"})
 
     def test_buggy_billing_fails_then_reference_fix_passes_and_matches_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
