@@ -315,8 +315,9 @@ Both modes perform the same bounded initialize/initialized/tools-list exchange.
 Streamable HTTP accepts both JSON and SSE POST responses; session IDs and the
 negotiated MCP protocol version accompany subsequent requests. Legacy HTTP+SSE
 keeps one GET open, POSTs JSON-RPC to the announced endpoint, and receives all
-server messages on the GET stream. Relative endpoints resolve against the
-configured URL; absolute and relative endpoints must stay on the same origin
+server messages on the GET stream. Any successful (2xx) POST acknowledges
+receipt; its response body is not interpreted as JSON-RPC. Relative endpoints
+resolve against the configured URL; all endpoints must stay on the same origin
 (scheme, host and port), without userinfo or fragment. A server-closed legacy
 stream revokes the connection; the reconciler starts a new session with a
 fresh GET and endpoint. It never resumes the old one or replays calls.
@@ -396,7 +397,7 @@ login, and the URL is also displayed for manual use.
 Management actions are generation-checked. Reconnect/login create a fresh
 revocable generation; removal or disabling invalidates stale UI actions and
 late login completions. Auth-required generations do not busy-retry. Runtime
-I/O and login work stay outside the render loop. Tests use recorded HTTP
-responses, in-memory transports and loopback fixtures, never external network
-access; live interoperability
-checks are explicit manual runs rather than ordinary tests.
+I/O and login work stay outside the render loop. Ordinary tests use recorded
+HTTP responses and in-memory transports without sockets. Run the loopback
+wire fixture explicitly with `cargo test -p bruh-mcp loopback_sse -- --ignored`.
+Live interoperability checks are also explicit runs.

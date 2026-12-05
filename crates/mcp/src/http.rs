@@ -42,7 +42,9 @@ pub(crate) mod diagnostics;
 mod legacy;
 #[cfg(test)]
 mod legacy_tests;
+mod wire;
 use diagnostics::{Diagnostics, Sink};
+use wire::{SelectLegacy, Wire};
 
 pub struct HttpConnector<C = reqwest::Client> {
     client: C,
@@ -94,12 +96,21 @@ impl<C: StreamableHttpClient + Sync> HttpConnector<C> {
         self
     }
 
-    async fn setup(&self, id: &str, config: &HttpMcpServer) -> Result<Connected, ConnectError> {
+    async fn setup(
+        &self,
+        id: &str,
+        config: &HttpMcpServer,
+        probe_rejection: &mut Option<ProbeRejection>,
+    ) -> Result<Connected, ConnectError>
+    where
+        C: Wire,
+    {
         let elicitation = self
             .elicitation
             .clone()
             .or_else(crate::elicitation::current);
         let url = validated_url(config)?;
+        let client = wire::Client::new(self.client.clone());
         let use_oauth = oauth_allowed(config, &url);
         let store = Store::new(&self.auth_directory, url.as_str());
         let result = if use_oauth && store.load().await.map_err(oauth::diagnostic)?.is_some() {
@@ -112,20 +123,22 @@ impl<C: StreamableHttpClient + Sync> HttpConnector<C> {
             establish(
                 id,
                 config,
-                AuthClient::new(self.client.clone(), manager),
+                AuthClient::new(client, manager),
                 true,
                 Diagnostics::new(id, self.diagnostics.clone()),
                 elicitation,
+                probe_rejection,
             )
             .await
         } else {
             establish(
                 id,
                 config,
-                self.client.clone(),
+                client,
                 static_auth(config),
                 Diagnostics::new(id, self.diagnostics.clone()),
                 elicitation,
+                probe_rejection,
             )
             .await
         };
@@ -162,7 +175,7 @@ impl<C: StreamableHttpClient + Sync> HttpConnector<C> {
     }
 }
 #[async_trait]
-impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
+impl<C: Wire> Connector for HttpConnector<C> {
     async fn authorization_change(&self, config: &McpServer) -> Option<crate::RetrySignal> {
         let http = config.http.as_ref()?;
         let url = validated_url(http).ok()?;
@@ -189,9 +202,17 @@ impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
             return crate::stdio::connect_with_elicitation(id, config, cancellation, elicitation)
                 .await;
         };
-        tokio::select! {
-            _ = cancellation.cancelled() => Err(ConnectError::new("MCP initialization cancelled")),
-            result = tokio::time::timeout(CONNECT, self.setup(id, http)) => result.unwrap_or_else(|_| Err(ConnectError::new("MCP initialization timed out"))),
+        let mut probe_rejection = None;
+        let result = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ConnectError::new("MCP initialization cancelled")),
+            result = tokio::time::timeout(CONNECT, self.setup(id, http, &mut probe_rejection)) => result,
+        };
+        match result {
+            Ok(result) => result,
+            Err(_) => {
+                report_probe_rejection(probe_rejection).await;
+                Err(ConnectError::new("MCP initialization timed out"))
+            }
         }
     }
     async fn authorize(
@@ -215,15 +236,17 @@ impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
         if resource.scheme() != "https" {
             return Err(ConnectError::new("MCP OAuth requires HTTPS"));
         }
+        let mut probe_rejection = None;
         let flow = async {
             // Re-obtain the actual server challenge, not a URL from a stale panel.
             let challenge = match establish(
                 id,
                 http,
-                self.client.clone(),
+                wire::Client::new(self.client.clone()),
                 false,
                 Diagnostics::new(id, self.diagnostics.clone()),
                 None,
+                &mut probe_rejection,
             )
             .await
             {
@@ -252,10 +275,17 @@ impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
             .await?;
             oauth::login(manager, store, url).await
         };
-        tokio::select! {
+        let result = tokio::select! {
             _ = cancellation.cancelled() => return Err(ConnectError::new("MCP authorization cancelled")),
-            result = tokio::time::timeout(Duration::from_secs(300), flow) => {
-                result.unwrap_or_else(|_| Err(ConnectError::authorization("OAuth login timed out; authenticate again")))?;
+            result = tokio::time::timeout(Duration::from_secs(300), flow) => result,
+        };
+        match result {
+            Ok(result) => result?,
+            Err(_) => {
+                report_probe_rejection(probe_rejection).await;
+                return Err(ConnectError::authorization(
+                    "OAuth login timed out; authenticate again",
+                ));
             }
         }
         self.connect(id, config, 0, cancellation).await
@@ -358,25 +388,46 @@ fn transport_rejected<E: std::error::Error + Send + Sync + 'static>(
         .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
 }
 
-fn initialize_rejected<E: std::error::Error + Send + Sync + 'static>(
+fn initialize_rejection<E: std::error::Error + Send + Sync + 'static>(
     error: &ClientInitializeError,
-) -> bool {
-    matches!(error, ClientInitializeError::TransportError { error, context }
-        if context == "send initialize request"
-            && error.error.downcast_ref::<StreamableHttpError<E>>().is_some_and(transport_rejected))
+) -> Option<&StreamableHttpError<E>> {
+    match error {
+        ClientInitializeError::TransportError { error, context }
+            if context == "send initialize request" =>
+        {
+            error
+                .error
+                .downcast_ref()
+                .filter(|error| transport_rejected(*error))
+        }
+        _ => None,
+    }
+}
+
+// Suppress the expected probe rejection on successful fallback, but retain
+// the server's evidence even if the outer deadline drops legacy setup.
+type ProbeRejection = (Diagnostics, String);
+
+async fn report_probe_rejection(rejection: Option<ProbeRejection>) {
+    if let Some((diagnostics, detail)) = rejection {
+        diagnostics
+            .transport("initialize (Streamable HTTP)", detail)
+            .await;
+    }
 }
 
 enum SetupError {
     Initialize(Box<ClientInitializeError>),
     Catalog(ConnectError),
 }
-async fn establish<C: StreamableHttpClient>(
+async fn establish<C: SelectLegacy>(
     id: &str,
     config: &HttpMcpServer,
-    client: C,
+    mut client: C,
     authenticated: bool,
     diagnostics: Diagnostics,
     elicitation: Option<Arc<crate::elicitation::ElicitationRouter>>,
+    probe_rejection: &mut Option<ProbeRejection>,
 ) -> Result<Connected, SetupError> {
     let url = validated_url(config).map_err(SetupError::Catalog)?;
     let transport_config = transport_config(config, &url).map_err(SetupError::Catalog)?;
@@ -392,35 +443,60 @@ async fn establish<C: StreamableHttpClient>(
             None,
         )
         .await;
-        if !fallback
-            || !matches!(&result, Err(SetupError::Initialize(error)) if initialize_rejected::<C::Error>(error))
-        {
-            return result;
+        match result {
+            Err(SetupError::Initialize(error)) if fallback => {
+                let Some(rejection) = initialize_rejection::<C::Error>(&error) else {
+                    return Err(SetupError::Initialize(error));
+                };
+                *probe_rejection =
+                    Some((diagnostics.clone(), diagnostics::transport_error(rejection)));
+            }
+            result => return result,
         }
     }
-    let stop = CancellationToken::new();
-    let transport = match legacy::Legacy::open(
+    client.use_legacy();
+    let result = establish_legacy(
+        id,
         client,
         url,
         transport_config.custom_headers,
-        stop.clone(),
-        diagnostics.clone(),
+        authenticated,
+        diagnostics,
+        elicitation,
     )
-    .await
-    {
-        Ok(transport) => transport,
-        Err(error) => {
-            diagnostics
-                .transport("legacy SSE GET", diagnostics::transport_error(&error))
-                .await;
-            return Err(SetupError::Initialize(Box::new(
-                ClientInitializeError::transport::<legacy::Legacy<C>>(
-                    error,
-                    "open legacy SSE stream",
-                ),
-            )));
-        }
-    };
+    .await;
+    let rejection = probe_rejection.take();
+    if result.is_err() {
+        report_probe_rejection(rejection).await;
+    }
+    result
+}
+
+async fn establish_legacy<C: StreamableHttpClient>(
+    id: &str,
+    client: C,
+    url: url::Url,
+    headers: std::collections::HashMap<http::HeaderName, http::HeaderValue>,
+    authenticated: bool,
+    diagnostics: Diagnostics,
+    elicitation: Option<Arc<crate::elicitation::ElicitationRouter>>,
+) -> Result<Connected, SetupError> {
+    let stop = CancellationToken::new();
+    let transport =
+        match legacy::Legacy::open(client, url, headers, stop.clone(), diagnostics.clone()).await {
+            Ok(transport) => transport,
+            Err(error) => {
+                diagnostics
+                    .transport("legacy SSE GET", diagnostics::transport_error(&error))
+                    .await;
+                return Err(SetupError::Initialize(Box::new(
+                    ClientInitializeError::transport::<legacy::Legacy<C>>(
+                        error,
+                        "open legacy SSE stream",
+                    ),
+                )));
+            }
+        };
     serve_http(
         id,
         transport,
@@ -474,7 +550,9 @@ where
     let mut service = match handler.serve(transport).await {
         Ok(service) => service,
         Err(error) => {
-            if !(diagnostics.transport_reported() || fallback && initialize_rejected::<E>(&error)) {
+            if !(diagnostics.transport_reported()
+                || fallback && initialize_rejection::<E>(&error).is_some())
+            {
                 diagnostics.report("initialize", error.to_string()).await;
             }
             return Err(SetupError::Initialize(Box::new(error)));
@@ -808,6 +886,7 @@ mod tests {
         fail_method: Option<&'static str>,
         fail_detail: String,
     }
+    impl Wire for Recorded {}
     impl StreamableHttpClient for Recorded {
         type Error = io::Error;
         async fn post_message(

@@ -169,6 +169,7 @@ impl Live {
     }
 }
 
+impl super::Wire for Live {}
 impl StreamableHttpClient for Live {
     type Error = io::Error;
 
