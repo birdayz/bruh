@@ -200,7 +200,7 @@ fn end_of_input_ends_background_commands_gracefully() {
 fn a_detached_script_launch_outlives_the_one_shot_run() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"
-        const receipt = await bash('echo $$ > pgid.tmp; mv pgid.tmp pgid; exec sleep 40', {detach: true});
+        const receipt = await bash('trap -p DEBUG EXIT > traps; echo $$ > pgid.tmp; mv pgid.tmp pgid; exec sleep 40', {detach: true});
         if (!Number.isInteger(receipt.pgid)) throw new Error('expected a process group');
         await write('receipt', String(receipt.pgid));
     "#;
@@ -221,6 +221,8 @@ fn a_detached_script_launch_outlives_the_one_shot_run() {
         "not in its own session"
     );
     assert!(group_exists(run.pgid), "detached launch ended with bruh");
+    let traps = std::fs::read_to_string(marker(run.dir.path(), "traps")).unwrap();
+    assert!(!traps.contains("__bruh_pipes"), "{traps}");
 }
 
 fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdin: bool) -> Run {

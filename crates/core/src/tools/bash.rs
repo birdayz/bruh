@@ -432,7 +432,8 @@ impl Tool for Bash {
             // a temporary file the command runs unwatched rather than not at all.
             // Elevated commands are not watched: root may not append to a file
             // the user owns in a sticky temporary directory (protected_regular).
-            let pipe_log = if elevation.is_none() {
+            // Detached commands have no result reader and outlive the log file.
+            let pipe_log = if !detach && elevation.is_none() {
                 tempfile::Builder::new()
                     .prefix("bruh-pipes-")
                     .tempfile()

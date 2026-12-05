@@ -624,8 +624,8 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   command runs (unless `set -T` carries the trap into a function), pipelines
   when `FUNCNEST` is set (the recorder itself uses a function frame), a trap
   that login files already set (it is kept), commands that set their own
-  DEBUG or EXIT trap (theirs replaces the watch), elevated commands, and
-  commands routed to another computer, and Bash before 4.2 (including macOS's
+  DEBUG or EXIT trap (theirs replaces the watch), elevated and detached
+  commands, commands routed to another computer, and Bash before 4.2 (including macOS's
   `/bin/bash` 3.2). The note names at most three stages and counts the rest,
   so it adds a few hundred bytes to the 60 KB cap. In `script`, the note is
   part of the result text: `bash()` then returns a string rather than parsed

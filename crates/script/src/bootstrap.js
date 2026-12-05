@@ -757,9 +757,15 @@
     };
     // The call itself; bash() adds what an exit status means, nothrow() does not need it.
     const bashCall = (cmdOrStrings, rest, foregroundOnly = false) => {
-      const invoke = payload => foregroundOnly && payload.background === true
-        ? Promise.reject(new TypeError('bash.nothrow requires a foreground command; use bash.bg for background work'))
-        : run(payload);
+      const invoke = payload => {
+        if (foregroundOnly && payload.background === true) {
+          return Promise.reject(new TypeError('bash.nothrow requires a foreground command; use bash.bg for background work'));
+        }
+        if (foregroundOnly && payload.detach === true) {
+          return Promise.reject(new TypeError('bash.nothrow does not observe detached commands; use bash(command, {detach: true}) for a process group ID'));
+        }
+        return run(payload);
+      };
       if (Array.isArray(cmdOrStrings) && Array.isArray(cmdOrStrings.raw)) {
         let command = cmdOrStrings[0];
         for (let i = 0; i < rest.length; i++) {

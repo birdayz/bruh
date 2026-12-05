@@ -277,8 +277,9 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     without a reliable shell exit status still reject. This includes SSH and
     native elevation failures, where a launcher can report the same codes as
     a shell. Use `try/catch` or `Promise.allSettled` to handle those failures.
-    `bash.nothrow` requires a foreground call; use `bash.bg` for a background
-    receipt, not an exit status.
+    `bash.nothrow` rejects both `background: true` and `detach: true` because
+    neither mode observes the command exit. Use `bash.bg` for a task receipt or
+    `bash(command, {detach: true})` for a process group ID.
     A nonzero exit that rejects carries `error.details.exitCode` alongside the
     error text. Both modes leave a nonzero exit recorded as a failed nested call.
   - Exit 1 from a command whose last line ends in one that uses it as an answer

@@ -317,6 +317,8 @@ async fn refusal_is_not_an_exit_even_if_its_message_looks_like_one() {
             remoteOther: await failure(() => bash('false remote')),
             misuse: await failure(() => bash.nothrow(42)),
             background: await failure(() => bash.nothrow('exit 7', {background: true})),
+            detachedOptions: await failure(() => bash.nothrow('exit 7', {detach: true})),
+            detachedObject: await failure(() => bash.nothrow({command: 'exit 7', detach: true})),
         };
     "#).await;
     for key in ["ordinary", "nothrow"] {
@@ -339,6 +341,14 @@ async fn refusal_is_not_an_exit_even_if_its_message_looks_like_one() {
             .contains("use bash.bg"),
         "{value}"
     );
+    for key in ["detachedOptions", "detachedObject"] {
+        assert!(
+            value[key]
+                .as_str()
+                .is_some_and(|text| text.contains("does not observe detached commands")),
+            "{value}"
+        );
+    }
 }
 
 #[tokio::test]
