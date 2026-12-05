@@ -218,7 +218,9 @@ bruh review [target] [--post]
 bruh review validate <file>        # internal: what reviewers run
 ```
 
-- `review` is a command word like `web` and `daemon`: a prompt can no longer start with it.
+- `review` is a command word like `web` and `daemon`: when the first positional argument is
+  exactly `review`, `--` makes it prompt text (`bruh -- review this diff`); a single
+  argument such as `"review this diff"` is a prompt without it.
 - `target` as above; in GitHub Actions or GitLab CI the event's pull/merge request when
   none is given (`GITHUB_ACTIONS`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`; `GITLAB_CI`,
   `CI_PROJECT_PATH`, `CI_MERGE_REQUEST_IID`). `--post` posts as

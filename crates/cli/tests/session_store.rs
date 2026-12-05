@@ -57,6 +57,7 @@ fn success(output: &Output) -> String {
 fn finite_frontends_drain_agent_replies_before_exiting() {
     for (args, input) in [
         (vec!["--no-session", "delegate"], ""),
+        (vec!["--no-session", "--prompt-stdin"], "delegate\n"),
         (vec!["--no-session"], "delegate\n"),
     ] {
         let home = tempfile::tempdir().unwrap();

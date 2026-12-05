@@ -39,6 +39,24 @@ When base history has no human instruction, compaction instead preserves its
 latest non-checkpoint user-role input, including agent or runtime input. This
 fallback does not make that input human or change tool-gate intent selection.
 
+## One-shot CLI input
+
+A positional prompt or `--prompt-stdin` selects one-shot mode. The stdin
+option reads UTF-8 through EOF before opening a session; blank lines, line
+endings and trailing whitespace are kept, including a nonempty prompt consisting
+only of whitespace. Zero-length input and invalid UTF-8 are errors. This option
+cannot be combined with a positional prompt, a subcommand, or `--attach`.
+The resulting prompt follows the same turn, goal and teardown path as a
+positional prompt. Without either source, the existing interactive or
+line-oriented stdin modes are unchanged.
+
+Use a file redirection or pipe when the prompt should not appear in the bruh
+process's arguments. This also keeps prompt words from accidentally matching
+process-selection tools that inspect command lines. Launchers must keep the
+prompt out of their own persistent command lines as well. This is not a
+secrecy or signal-isolation boundary: normal model delivery and journaling still
+apply where enabled, and a process that can signal bruh can still stop it.
+
 ## Terminal clipboard input
 
 Bracketed paste inserts one editable draft; embedded line breaks never submit.
