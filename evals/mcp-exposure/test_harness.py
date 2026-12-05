@@ -144,7 +144,7 @@ class HarnessTests(unittest.TestCase):
         out = self.root / "out"
         barrier = threading.Barrier(2)
 
-        def fake_run(out, model, effort, mode, scenario, rep, timeout):
+        def fake_run(out, model, effort, mode, scenario, rep, timeout, launch):
             barrier.wait(timeout=5)
             return {"model": model, "effort": effort, "mode": mode, "scenario": scenario, "rep": rep,
                     "ok": False, "outcome": "startup_failure", "steps": 0, "exit": 1, "timed_out": False,
@@ -173,6 +173,33 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(env["ANTHROPIC_API_KEY"], "selected-key")
         self.assertEqual(env["PATH"], "/usr/bin")
         self.assertNotIn("canary", json.dumps(env))
+
+    def test_custom_launch_keeps_fixture_mcp_tools_and_records_only_credential_names(self):
+        binary = self.root / "custom-bruh"
+        binary.write_bytes(b"not executed")
+        settings = self.root / "fixture.json"
+        settings.write_text('{"route":"fixture-only"}')
+        out = self.root / "out"
+        args = ["run.py", "--binary", str(binary), "--out", str(out), "--provider", "Custom_2/work",
+                "--provider-env", "FIXTURE_SECRET", "--provider-settings", str(settings),
+                "--models", "model", "--scenarios", "email", "--modes", "script", "--reps", "1"]
+        with patch.object(run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as process, \
+                patch.dict(run.os.environ, {"FIXTURE_SECRET": "key", "OPENAI_API_KEY": "canary"}), \
+                patch.object(sys, "argv", args), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run.main(), 0)
+        command = process.call_args.args[0]
+        self.assertEqual(command[0], str(binary))
+        self.assertEqual(command[command.index("-p") + 1], "Custom_2/work")
+        env = process.call_args.kwargs["env"]
+        self.assertEqual(env["FIXTURE_SECRET"], "key")
+        self.assertNotIn("OPENAI_API_KEY", env)
+        config = json.loads((Path(env["HOME"]) / ".bruh/config.yaml").read_text())
+        self.assertEqual(config["providers"], {"Custom_2": {"work": {"route": "fixture-only"}}})
+        self.assertEqual(set(config["mcp"]), set(run.SERVERS))
+        manifest = json.loads((out / "manifest.json").read_text())
+        self.assertEqual(manifest["provider_env"], ["FIXTURE_SECRET"])
+        self.assertEqual(manifest["provider"], {"type": "Custom_2", "name": "work"})
+        self.assertNotIn("route", manifest)
 
     def test_run_one_preserves_infrastructure_reason(self):
         proc = subprocess.CompletedProcess([], 1, "", "429 quota exceeded")

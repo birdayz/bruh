@@ -94,6 +94,39 @@ bundled skills (code review, dictation).
 bruh's shell and file tools run as the user who started it; vault approval is
 not a sandbox. For a first try, use a disposable checkout.
 
+## Build a binary with extra providers
+
+Create a separate Rust binary crate. Point these paths at the same bruh checkout
+and pin that checkout to a revision. The application owns the choice of
+providers; bruh does not load code from its YAML configuration.
+
+```toml
+[dependencies]
+bruh-cli = { path = "../bruh/crates/cli" }
+bruh-core = { path = "../bruh/crates/core" }
+anyhow = "1"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+
+[patch.crates-io]
+rquickjs-sys = { path = "../bruh/third_party/rquickjs-sys" }
+```
+
+Cargo only applies patches from the workspace root: add that patch to your own
+root manifest even though bruh's workspace already declares it. Implement
+`bruh_core::provider::Provider` and a Serde settings type, then register a
+`bruh_cli::ProviderKind` on `Extensions::default()`. Before starting any threads,
+return `unsafe { bruh_cli::run(extensions) }` from `main`: startup removes inherited
+credentials from the process environment before creating its runtime. See
+[the offline example](crates/cli/examples/extension/src/main.rs) for the factory and
+optional login/logout hooks and the [extension spec](docs/specs/extensions.md)
+for composition rules.
+
+Use your executable (including when starting the daemon) and configure its
+provider under `providers.<kind>.<name>` in `~/.bruh/config.yaml`. For example,
+with the offline example's `providers: {example-echo: {work: {label: hello}}}`,
+run `bruh-example-extension --provider example-echo/work --plain 'Hello'`.
+
 ## Quick start
 
 ```sh

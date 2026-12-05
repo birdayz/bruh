@@ -29,8 +29,15 @@ OPENAI_API_KEY=... uv run --no-project python evals/local-modules/run.py --live 
 ```
 
 `--tasks reuse,refresh` restricts an invocation. `--provider TYPE/NAME` selects the
-live provider (default `openai-compat/default`) and `--api-key-env` names the one
-environment variable holding its API key (default `OPENAI_API_KEY`).
+live provider (default `openai-compat/default`). Use `--binary PATH` for a
+custom executable, repeated `--provider-env NAME` flags (`--api-key-env` is an
+alias) to replace the default `OPENAI_API_KEY` variable, and/or
+`--provider-settings FILE.json` to pass only that instance's settings, not a
+full bruh config. Providers other than `openai-compat` require one of these
+explicit options and never inherit `OPENAI_API_KEY` by default. Settings are
+written into the isolated run home and validated by the binary. If a custom `default` instance is not built in, declare it
+through the settings file (`{}` if sufficient). Keep credentials in the
+selected environment, not the settings file. These options require `--live`.
 The default live identity is `openai-compat/default / gpt-6.1-terra / low`;
 children inherit it. Mock runs identify themselves as
 `mock/default / local-modules-mock / low` and their synthetic token counts are

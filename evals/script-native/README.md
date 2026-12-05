@@ -45,8 +45,13 @@ uv run --no-project python evals/script-native/report.py /tmp/bruh-vs-cc
 Each attempt runs in its own temporary home. Claude Code runs in its documented
 non-interactive print mode (`-p`); the runner writes none of its preferences or
 state, only the fixture skill. Each harness gets a fresh environment: `PATH`, `LANG`,
-`TERM`, `TMPDIR`, its own `HOME` and the selected provider's one API key
-variable, nothing else from the invoking shell; nothing derived from the key is
-written to disk. Attempt homes, with transcripts and
+`TERM`, `TMPDIR`, its own `HOME` and the selected provider's credential
+variables, nothing else from the invoking shell. For a custom bruh binary use
+`--binary PATH --provider TYPE/NAME` with repeated `--provider-env NAME` flags
+(replacing the default credential variable names) and/or `--provider-settings
+FILE.json` (just the selected instance's settings). The binary validates those
+settings; no host configuration is imported, and the fixture MCP servers and
+tool mode stay the same. Keep secrets in the environment, not the settings
+file. These options do not change Claude Code authentication. Attempt homes, with transcripts and
 preferences, are deleted once metrics are taken (`--keep-homes` keeps them);
 `results.jsonl` holds the per-attempt metrics and checks.

@@ -16,6 +16,16 @@ as `openai-compat/work`. Without it, bruh uses `openai-compat/default`, or
 `anthropic/default` when `--model` starts with `claude`. Each reads its API key
 from the environment (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
 
+For a statically linked custom provider, use `--bruh PATH --provider TYPE/NAME`
+with repeated `--provider-env NAME` flags and/or `--provider-settings FILE.json`.
+The env flags replace the default credential variable names; values come from the
+invoking environment. The JSON is only the selected instance's settings, not a
+bruh config: the runner writes it in the temporary home and the binary validates
+it. Keep secrets in the explicitly passed environment, not settings files. An
+instance named `default` without settings depends on the binary supplying an
+implicit default for that kind; use a settings file (`{}` if sufficient) to
+declare it explicitly.
+
 ## Where it stands
 
 18/18 on 2026-08-28, `gpt-5.6-sol`, 382s and 66 browser
@@ -43,8 +53,9 @@ same scoring, so the harnesses can be compared instead of argued about. It gets
 its own MCP config (`--strict-mcp-config`, Playwright MCP pinned to 0.0.86,
 `--isolated --headless`), because inheriting whatever is in someone's global
 config would make the number depend on their setup. Both agents run with a
-temporary HOME and only the selected provider's API key variable
-(`ANTHROPIC_API_KEY` for Claude Code), never the operator's CLI logins.
+temporary HOME and only the selected provider's credential environment
+(`ANTHROPIC_API_KEY` and optional `ANTHROPIC_BASE_URL` for Claude Code), never
+the operator's CLI logins.
 Kimi Code keys are refused: they come with a programming membership meant for
 coding tools, and these are general browser tasks.
 

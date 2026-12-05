@@ -38,6 +38,7 @@ the spec first when changing behaviour on purpose.
 
 - [`docs/specs/plugins.md`](docs/specs/plugins.md) — native plugin installation, journal replay, and skills.
 - [`docs/specs/provider.md`](docs/specs/provider.md) — the provider seam.
+- [`docs/specs/extensions.md`](docs/specs/extensions.md) — statically linked CLI extensions and provider kinds.
 - [`docs/specs/core-tools.md`](docs/specs/core-tools.md) — the built-in tools.
 - [`docs/specs/tools.md`](docs/specs/tools.md) — reactive tool registration and
   request snapshots.

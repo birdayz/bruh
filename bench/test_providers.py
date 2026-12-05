@@ -188,6 +188,44 @@ class BrowserProviders(unittest.TestCase):
                 browser.run_one("bruh", {"task": "click-button", "instruction": "click"}, 12345, args)
         run.assert_not_called()
 
+    def test_custom_browser_launch_uses_only_explicit_settings_and_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "fixture.json"
+            settings.write_text('{"endpoint":"local-fixture","tuning":{"test":true}}')
+            args = browser.parse_args(["-p", "Custom_2/work", "--bruh", "/test/custom-bruh",
+                                       "--provider-settings", str(settings), "--provider-env", "FIXTURE_TOKEN",
+                                       "--provider-env", "FIXTURE_ENDPOINT"])
+            observed = {}
+
+            def run(command, *, env, **kwargs):
+                observed.update(env)
+                path = Path(env["HOME"]) / ".bruh/config.yaml"
+                self.assertEqual(json.loads(path.read_text())["providers"], {
+                    "Custom_2": {"work": {"endpoint": "local-fixture", "tuning": {"test": True}}},
+                })
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(command[0], args.bruh)
+                self.assertEqual(command[command.index("-p") + 1], "Custom_2/work")
+                return types.SimpleNamespace(stdout="", stderr="")
+
+            parent = {"FIXTURE_TOKEN": "key", "FIXTURE_ENDPOINT": "endpoint", "ANTHROPIC_API_KEY": "canary"}
+            with mock.patch.object(browser.subprocess, "run", side_effect=run), mock.patch.dict(os.environ, parent):
+                row = browser.run_one(args.bruh, {"task": "click-button", "instruction": "click"}, 12345, args)
+            self.assertEqual(row["provider"], {"type": "Custom_2", "name": "work"})
+            self.assertEqual(observed["FIXTURE_TOKEN"], "key")
+            self.assertEqual(observed["FIXTURE_ENDPOINT"], "endpoint")
+            self.assertNotIn("ANTHROPIC_API_KEY", observed)
+
+    def test_explicit_browser_environment_cannot_enable_kimi_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for provider, variable, message in (
+                ("kimi-code/work", "OTHER_KEY", "kimi-code is not supported"),
+                ("Custom_2/work", "KIMI_CODE_API_KEY", "KIMI_CODE_API_KEY is not supported"),
+            ):
+                args = browser.parse_args(["-p", provider, "--provider-env", variable])
+                with self.subTest(provider=provider), self.assertRaisesRegex(SystemExit, message):
+                    browser.agent_env(tmp, args)
+
     def test_claude_prompt_flag_is_not_a_provider_selector(self):
         with tempfile.TemporaryDirectory() as tmp:
             command = browser.claude_command("a prompt / not an identity", tmp, browser.parse_args([]))
@@ -342,6 +380,29 @@ class HarborProviders(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, variable):
                     self.agent(env={"BRUH_PROVIDER": f"{kind}/work"})._credential_env()
 
+    def test_custom_trial_config_and_credential_values_are_not_command_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "guest"
+            home.mkdir()
+            config = Path(tmp) / "custom-config.json"
+            config.write_text('{"providers":{"Custom_2":{"work":{"test_mode":true}}}}')
+            with mock.patch.dict(os.environ, {"CUSTOM_CREDENTIAL": "fixture canary ' \n", "GH_TOKEN": "unrelated"}):
+                agent, launched = self.guest_agent(home, "Custom_2/work", model="fixture/test-model",
+                                                   binary="/test/custom-bruh", config=str(config),
+                                                   provider_env=["CUSTOM_CREDENTIAL"])
+                self.assertEqual(agent._binary, Path("/test/custom-bruh"))
+                asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
+            self.assertEqual(launched[0]["env"], {})
+            self.assertIn("--provider Custom_2/work --model test-model", launched[0]["command"])
+            self.assertEqual(json.loads(launched[0]["config"])["providers"], {
+                "Custom_2": {"work": {"test_mode": True}},
+            })
+            upload = agent._upload_config_text.call_args.kwargs
+            self.assertEqual(upload["content"], "export CUSTOM_CREDENTIAL=" + shlex.quote("fixture canary ' \n") + "\n")
+            for call in agent.exec_as_agent.call_args_list:
+                self.assertNotIn("fixture canary", call.kwargs["command"])
+                self.assertNotIn("GH_TOKEN", call.kwargs["command"])
+
     def test_unusable_guest_home_stops_the_run(self):
         agent = self.agent()
         agent.exec_as_agent = mock.AsyncMock(return_value=types.SimpleNamespace(stdout="\n"))
@@ -444,11 +505,26 @@ class OSWorldProviders(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "kimi-code/default has no credential channel"):
             osworld.credential(parse_provider("kimi-code/default"))
 
+    def test_osworld_custom_auth_is_explicit_and_never_enables_kimi_code(self):
+        with mock.patch.dict(os.environ, {"CUSTOM_TOKEN": "key", "KIMI_CODE_API_KEY": "canary"}, clear=True):
+            custom = parse_provider("Custom_2/work")
+            self.assertEqual(osworld.credential(custom, ["CUSTOM_TOKEN"]), {"CUSTOM_TOKEN": "key"})
+            self.assertEqual(osworld.credential(custom, has_settings=True), {})
+            with self.assertRaisesRegex(SystemExit, "has no credential channel"):
+                osworld.credential(parse_provider("kimi-code/work"), ["CUSTOM_TOKEN"], has_settings=True)
+            with self.assertRaisesRegex(SystemExit, "KIMI_CODE_API_KEY is not supported"):
+                osworld.credential(custom, ["KIMI_CODE_API_KEY"])
+
     def guest_environment(self, home):
+        staged = {}
+
         def upload(steps):
             for step in steps:
                 for file in step["parameters"]["files"]:
                     target = Path(file["path"])
+                    if target.name.startswith("bruh-provider-"):
+                        staged[str(target)] = str(home / target.name)
+                        target = Path(staged[str(target)])
                     if target.is_relative_to(home):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(Path(file["local_path"]).read_bytes())
@@ -456,7 +532,12 @@ class OSWorldProviders(unittest.TestCase):
         def execute(env, command, timeout=60):
             if command.startswith("chmod 755"):
                 return "installed"
-            return guest_shell(home, command)
+            for guest, local in staged.items():
+                command = command.replace(guest, local)
+            try:
+                return guest_shell(home, command)
+            except subprocess.CalledProcessError as error:
+                return error.stdout
 
         env = types.SimpleNamespace(setup_controller=types.SimpleNamespace(setup=mock.Mock(side_effect=upload)))
         return env, execute
@@ -494,6 +575,27 @@ class OSWorldProviders(unittest.TestCase):
                 self.assertEqual(path.read_text(), original)
                 for call in shell.call_args_list:
                     self.assertNotIn("test-secret", call.args[1])
+
+    def test_custom_osworld_settings_travel_as_a_file_without_replacing_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "guest"
+            home.mkdir()
+            path = home / ".bruh/config.yaml"
+            env, execute = self.guest_environment(home)
+            with mock.patch.object(osworld, "shell", side_effect=execute) as shell, \
+                    mock.patch.object(osworld, "ensure_tools", return_value=[]):
+                provider = parse_provider("Custom_2/default")
+                osworld.install(env, "/test/custom-bruh", provider, settings={"fixture": "canary-value"})
+                self.assertEqual(json.loads(path.read_text())["providers"], {
+                    "Custom_2": {"default": {"fixture": "canary-value"}},
+                })
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                with self.assertRaisesRegex(RuntimeError, "will not replace"):
+                    osworld.install(env, "/test/custom-bruh", provider, settings={"fixture": "different"})
+                self.assertEqual(json.loads(path.read_text())["providers"]["Custom_2"]["default"]["fixture"], "canary-value")
+                self.assertEqual(list(home.glob("bruh-provider-*")), [])
+                for call in shell.call_args_list:
+                    self.assertNotIn("canary-value", call.args[1])
 
     def test_default_and_claude_installs_leave_guest_config_alone(self):
         for agent, selector in (("bruh", "openai-compat/default"), ("claude", "anthropic/default")):

@@ -197,7 +197,7 @@ Read these before quoting a number at anyone.
   limits. Four trials in flight is the default; much more and the run measures
   the rate limiter. Harbor retries what its error policy calls transient (rate
   limit, overload, a dropped stream) up to twice, from scratch.
-- **The key goes into the container**, as `ANTHROPIC_API_KEY` in the trial's
+- **Credentials go into the container**, normally as `ANTHROPIC_API_KEY` in the trial's
   environment (never in a command line), and the container then runs whatever
   the model asks it to. `run` and `resume` therefore refuse to start without
   `--allow-key-in-guest`. Use a separate key for benchmarks, with a spending
@@ -248,19 +248,33 @@ The adapter's offline tests run against the real Harbor from uv's cache:
 uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
 ```
 
-## Adding a provider
+## Using a custom provider
 
-`_PROVIDERS` maps Harbor's `<vendor>/<model>` to a structured bruh provider
-identity (`type` and `name`), and `_API_KEY_ENV` names the environment variable
-that provider type reads its API key from. Both are in the adapter.
+Harbor's `<vendor>/<model>` still infers the built-in provider for `anthropic`,
+`openai` and `moonshot`. An arm can override this with `BRUH_PROVIDER=TYPE/NAME`
+in its `env` (or via `--ae` when using Harbor directly). Trial metadata retains
+that exact pair. Give the bruh arm a compatible static binary and list only the
+credential variable names to pass from the invoking environment. For example,
+add an arm to `bench/tbench.toml`:
 
-Select a named instance with `BRUH_PROVIDER=anthropic/work` in an arm's `env` (or
-`--ae` by hand). It must be a full `type/name` pair; credentials still follow the
-type, and trial metadata retains the exact pair. The adapter writes a guest
-`~/.bruh/config.yaml` declaring the non-default instance with empty settings,
-together with the arm's `tool_mode` and `config`, using the API key from the
-environment rather than copying host instance settings. With none of those, the
-guest config is not touched.
+```toml
+[arms.custom-bruh]
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "custom/work" }
+kwargs = { binary = "/path/to/custom-bruh", provider_env = ["CUSTOM_API_KEY"], config = "/path/to/guest-config.json" }
+```
+
+Run that arm with `--arms custom-bruh --model custom/model --allow-key-in-guest`.
+The bruh binary validates the kind and settings. The optional `config` is an
+explicit guest bruh config (YAML or JSON); place instance settings under
+`providers.custom.work`. For a named instance not explicitly configured, the
+adapter writes a declaration with empty settings. For `default`, the binary
+must provide an implicit default or the explicit config must declare it.
+`provider_env` replaces the built-in credential variable names; use an empty
+list if no variables are needed. Do not put credential values in the arm's
+`env` or `config`, which can be persisted with results. Run and resume still
+require `--allow-key-in-guest`; Anthropic credentials are not required for a
+custom-only arm unless explicitly selected.
 
 An existing guest config is never read, merged or replaced: if one is there and
 the arm needs to write its own, the trial fails rather than run on settings the

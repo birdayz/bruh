@@ -8,6 +8,7 @@ the adapter's metadata, a Claude Code trial with an ATIF trajectory.
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -327,6 +328,22 @@ class GuestKeyOptIn(unittest.TestCase):
         tbench.require_guest_key_opt_in(argparse.Namespace(allow_key_in_guest=True))
 
 
+class ProviderPreflight(unittest.TestCase):
+    def test_only_selected_arms_need_their_keys_and_never_record_values(self):
+        bruh = {"agent": "bench.harbor.bruh_agent:Bruh", "env": {"BRUH_PROVIDER": "Custom_2/work"},
+                "kwargs": {"binary": "/tmp/custom-bruh", "provider_env": ["CUSTOM_TOKEN"]}}
+        claude = {"agent": "bench.harbor.claude_code:ClaudeCode"}
+        with mock.patch.dict(os.environ, {"CUSTOM_TOKEN": "fixture-canary"}, clear=True):
+            self.assertEqual(tbench.credential_source({"custom": bruh}, "custom/model"), "env CUSTOM_TOKEN")
+            with self.assertRaisesRegex(SystemExit, "set ANTHROPIC_API_KEY"):
+                tbench.credential_source({"custom": bruh, "claude": claude}, "custom/model")
+            self.assertEqual(tbench.credential_source({"custom": bruh, "claude": claude}, "custom/model", check=False),
+                             "env ANTHROPIC_API_KEY, CUSTOM_TOKEN")
+            bruh["env"]["CUSTOM_TOKEN"] = "fixture-canary"
+            with self.assertRaisesRegex(SystemExit, "arm env is saved to disk"):
+                tbench.credential_source({"custom": bruh}, "custom/model")
+
+
 class Execute(unittest.TestCase):
     def test_a_ready_run_records_its_images_per_job(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -337,8 +354,7 @@ class Execute(unittest.TestCase):
                 "dataset": {"name": "tb", "version": "sha256:x"}, "arms": {}}))
             (run / "job.json").write_text(json.dumps({"datasets": [{"task_names": ["tb/a"]}]}))
             ready = {"recipe": "r1", "images": {"a": {"base": "x:1", "ready": "tbench-ready-x:1", "id": "sha"}}}
-            with mock.patch.object(tbench, "api_key", return_value=("k", "s")), \
-                 mock.patch.object(tbench, "prepare_images", return_value=ready) as prepare, \
+            with mock.patch.object(tbench, "prepare_images", return_value=ready) as prepare, \
                  mock.patch.object(tbench, "harbor", return_value=0), \
                  mock.patch.object(tbench, "docker_images", return_value={}), \
                  mock.patch.object(tbench, "append_ledger"):
@@ -361,8 +377,7 @@ class Execute(unittest.TestCase):
             def harbor(args, env):
                 both.wait()  # deadlocks unless the two jobs run at once
                 return 0
-            with mock.patch.object(tbench, "api_key", return_value=("k", "s")), \
-                 mock.patch.object(tbench, "harbor", side_effect=harbor), \
+            with mock.patch.object(tbench, "harbor", side_effect=harbor), \
                  mock.patch.object(tbench, "docker_images", return_value={}), \
                  mock.patch.object(tbench, "prune") as prune, \
                  mock.patch.object(tbench, "append_ledger"):
@@ -409,8 +424,7 @@ class Execute(unittest.TestCase):
                 if tasks == ["job-01"]:
                     raise tbench.ReadyImageError("mirror down")
                 return ready
-            with mock.patch.object(tbench, "api_key", return_value=("k", "s")), \
-                 mock.patch.object(tbench, "prepare_images", side_effect=prepare), \
+            with mock.patch.object(tbench, "prepare_images", side_effect=prepare), \
                  mock.patch.object(tbench, "harbor", return_value=0) as harbor, \
                  mock.patch.object(tbench, "docker_images", return_value={}), \
                  mock.patch.object(tbench, "append_ledger"):

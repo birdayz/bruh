@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import uuid
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal, override
 
@@ -45,23 +46,8 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from bench.harbor.journal import session_stats, trajectory
-from bench.provider import ProviderId, parse_provider, provider_selector
-
-# Harbor names a model `<vendor>/<model>`; use each bruh provider type's default
-# instance unless BRUH_PROVIDER selects an explicit type/name pair.
-_PROVIDERS: dict[str, ProviderId] = {
-    "anthropic": {"type": "anthropic", "name": "default"},
-    "openai": {"type": "openai-compat", "name": "default"},
-    "moonshot": {"type": "kimi-code", "name": "default"},
-}
-
-# The environment variable each provider type reads its API key from. The key is
-# passed into the trial's environment from Harbor's; nothing on the host is read.
-_API_KEY_ENV = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai-compat": "OPENAI_API_KEY",
-    "kimi-code": "KIMI_CODE_API_KEY",
-}
+from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider
+from bench.provider import ProviderId, provider_selector
 
 # What each `toolchain` option puts into the task container (see install).
 _TOOLCHAINS: dict[str, tuple[str, ...]] = {
@@ -98,6 +84,10 @@ class BruhOptions(InstalledAgentOptions):
     binary: str | None = Field(
         default=None,
         description="Host path of the static bruh binary (default bench/dist/bruh).",
+    )
+    provider_env: list[str] | None = Field(
+        default=None,
+        description="Environment variable names to pass to bruh instead of the built-in credential defaults.",
     )
     goal: Annotated[bool, Cli("--goal")] = Field(
         default=False,
@@ -167,15 +157,7 @@ class Bruh(BaseInstalledAgent):
     @property
     def _provider(self) -> ProviderId:
         """bruh's exact provider identity for the model Harbor was given."""
-        if override_ := self._get_env("BRUH_PROVIDER"):
-            return parse_provider(override_)
-        vendor = (self.model_name or "").split("/", 1)[0]
-        if vendor not in _PROVIDERS:
-            raise ValueError(
-                f"--model must be <vendor>/<model> with vendor in "
-                f"{sorted(_PROVIDERS)}; got {self.model_name!r}"
-            )
-        return _PROVIDERS[vendor].copy()
+        return selected_provider(self.model_name, self._get_env("BRUH_PROVIDER"))
 
     @property
     def _model(self) -> str:
@@ -300,15 +282,8 @@ class Bruh(BaseInstalledAgent):
         Taken from Harbor's environment (`--ae` or the arm's `env`), never
         from files on the host.
         """
-        provider = self._provider
-        variable = _API_KEY_ENV.get(provider["type"])
-        if variable is None:
-            raise ValueError(
-                f"{provider_selector(provider)} has no API key variable; add its type to _API_KEY_ENV"
-            )
-        if not (key := self._get_env(variable)):
-            raise ValueError(f"{provider_selector(provider)} needs {variable} in the trial environment")
-        return {variable: key}
+        return credentials(self._provider, self._get_env, self.options.provider_env,
+                           has_config=self.config_source is not None)
 
     def guest_config(self) -> dict[str, Any] | None:
         """The guest's ~/.bruh/config.yaml, or None to leave bruh on its defaults.
@@ -330,8 +305,8 @@ class Bruh(BaseInstalledAgent):
         provider = self._provider
         if provider["name"] != "default":
             # Keep the omitted kind's built-in default available alongside.
-            instances = config.setdefault("providers", {}).setdefault(provider["type"], {})
-            instances.setdefault("default", {})
+            default = {"default": {}} if provider["type"] in API_KEY_ENV else {}
+            instances = config.setdefault("providers", {}).setdefault(provider["type"], default)
             instances.setdefault(provider["name"], {})
         if self.options.tool_mode is not None:
             config.setdefault("tools", {})["mode"] = self.options.tool_mode
@@ -382,6 +357,17 @@ class Bruh(BaseInstalledAgent):
         if (config := self.guest_config()) is not None:
             await self._install_config(environment, home, config)
 
+        load_env = ""
+        if self.options.provider_env is not None and env:
+            # Harbor's execution logs only know how to redact conventional
+            # credential names. Upload explicit values privately by name.
+            relative = f".bruh/provider-{uuid.uuid4().hex}.env"
+            await self._upload_home_file(environment, home, relative,
+                                         "".join(f"export {name}={shlex.quote(value)}\n" for name, value in env.items()))
+            path = shlex.quote(f"{home}/{relative}")
+            load_env = f". {path} && rm -f {path} || exit 1; "
+            env = {}
+
         flags = self.build_cli_flags()
         agent_dir = self.environment_logs_dir
         session = agent_dir / self._SESSION_DIR / "session.jsonl"
@@ -399,7 +385,7 @@ class Bruh(BaseInstalledAgent):
         # every failed run into a clean one. A nonzero exit stays an error, so
         # Harbor can classify it (rate limit, auth, context) and retry it.
         command = (
-            f"mkdir -p {session.parent} && "
+            f"{load_env}mkdir -p {session.parent} && "
             f"{{ {bruh} 2>&1; echo $? > {status}; }} | stdbuf -oL tee {log}; "
             f'exit "$(cat {status} 2>/dev/null || echo 1)"'
         )

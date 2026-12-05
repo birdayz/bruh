@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/compute", "crates/compute-docker", "crates/compute-substrate", "crates/compute-sandbox", "crates/compute-gce", "crates/sandbox-api", "crates/sandbox-guestd", "crates/sandbox-hostd", "crates/sandbox-cli", "crates/goal", "crates/web", "crates/core", "crates/computers", "crates/skills", "crates/session-store", "crates/config", "crates/mcp", "crates/anthropic", "crates/kimi-code", "crates/google-ai", "crates/chat-completions", "crates/openai-compat", "crates/browser", "crates/desktop", "crates/md", "crates/shell", "crates/agents", "crates/script", "crates/secrets", "crates/speech", "crates/review", "crates/review-harness", "crates/tui", "crates/cli"]
+members = ["crates/compute", "crates/compute-docker", "crates/compute-substrate", "crates/compute-sandbox", "crates/compute-gce", "crates/sandbox-api", "crates/sandbox-guestd", "crates/sandbox-hostd", "crates/sandbox-cli", "crates/goal", "crates/web", "crates/core", "crates/computers", "crates/skills", "crates/session-store", "crates/config", "crates/mcp", "crates/anthropic", "crates/kimi-code", "crates/google-ai", "crates/chat-completions", "crates/openai-compat", "crates/browser", "crates/desktop", "crates/md", "crates/shell", "crates/agents", "crates/script", "crates/secrets", "crates/speech", "crates/review", "crates/review-harness", "crates/tui", "crates/cli", "crates/cli/examples/extension"]
 # A patched dependency, not a member (see third_party/rquickjs-sys/PATCHES.md).
 exclude = ["third_party/rquickjs-sys"]
 
