@@ -353,7 +353,7 @@ async fn embedded_text_that_breaks_the_parse_says_why() {
             .unwrap_err()
             .0;
         assert!(
-            error.contains("Hint: ") && error.contains(hint),
+            error.contains("help:") && error.contains(hint),
             "{source}: {error}"
         );
     }

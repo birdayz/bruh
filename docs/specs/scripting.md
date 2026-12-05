@@ -74,7 +74,10 @@ jobs and nextTicks have drained, ready host responses and agent-answer wakeups
 get a chance to run even when an immediate keeps scheduling another immediate. A fresh runtime context belongs to each
 execution; module state is not shared between agents or restored after restart.
 Oxc transforms TypeScript but does not semantically type-check it. Errors must
-not claim otherwise. Unsupported syntax/imports are rejected explicitly.
+not claim otherwise. Unsupported syntax/imports are rejected explicitly. Parse
+errors identify the source and show the offending excerpt when the parser
+provides a location. Diagnostics distinguish an unfinished template literal
+from an unterminated quoted string; incomplete source is not repaired or run.
 
 Runtime, transform, serialization and source-map details belong in the script
 crate. Engine heap, stack, source, wall time, output, logs,
