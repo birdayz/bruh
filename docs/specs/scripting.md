@@ -775,7 +775,9 @@ provider filter enumerates all configured instances.
 ### Project schedules
 
 Daemon-owned session roots can discover the optional `schedule` namespace via
-`tools.describe("schedule")`. See [Project schedules](project-schedules.md) for
+`tools.describe("schedule")`. The session host, not the tool registry, adds it,
+so the nested-tool pointer cannot name it; the script tool's description lists
+it among the namespaces in one short entry. See [Project schedules](project-schedules.md) for
 one-off reminders, cron, targets, and run history.
 
 ### Sessions

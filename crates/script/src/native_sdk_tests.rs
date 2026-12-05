@@ -282,8 +282,13 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
     // bytes at 58248eb7; then, each measured in its own A/B: bash-failures'
     // guidance +326, services-exit's lifetime wording -126, script-syntax's
     // shorter template note -39, collect's receipt and bounded-wait guidance
-    // +612. Growth past this needs its own measurement.
-    const FIXED_REQUEST_BYTES: usize = 11_782;
+    // +612, df91e92's optional `schedule` namespace +44 (its own sentence,
+    // +114, folded into the namespace list: daemon roots get the namespace
+    // from their session host, not the tool registry the nested-tool pointer
+    // lists, so this entry is how a model learns it exists; sized, not
+    // A/B-measured, as it only restores discovery). Growth past this
+    // needs its own measurement.
+    const FIXED_REQUEST_BYTES: usize = 11_826;
     let fixed_request = json!({
         "system": bruh_core::SYSTEM_PROMPT,
         "tool": {
