@@ -752,6 +752,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bruh-example-extension"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bruh-cli",
+ "bruh-core",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "bruh-goal"
 version = "0.1.0"
 dependencies = [

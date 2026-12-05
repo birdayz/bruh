@@ -19,7 +19,7 @@ pub(crate) struct SessionAgent {
     pub resources: Option<Box<dyn Resources>>,
 }
 
-pub async fn run(mut opts: Opts) -> Result<()> {
+pub async fn run(mut opts: Opts, extensions: &crate::Extensions) -> Result<()> {
     let daemon = matches!(opts.command, Some(crate::Command::Daemon));
     let listen = opts
         .listen
@@ -53,7 +53,7 @@ pub async fn run(mut opts: Opts) -> Result<()> {
             }
         }
     }
-    let providers = crate::providers(&config)?;
+    let providers = crate::providers(extensions, &config)?;
     let provider = providers
         .get(&opts.provider)
         .cloned()

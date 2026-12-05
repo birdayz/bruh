@@ -173,7 +173,11 @@ pub fn validate(file: &std::path::Path) -> Result<()> {
 /// `bruh review [target] [--post]`: the harness built as headless mode builds
 /// it, then the same review `review.execute` runs, natively, as the root — no
 /// script and no model turn. The command line's model is every reviewer's.
-pub async fn run(opts: crate::Opts, args: ReviewArgs) -> Result<()> {
+pub async fn run(
+    opts: crate::Opts,
+    args: ReviewArgs,
+    extensions: &crate::Extensions,
+) -> Result<()> {
     use bruh_core::tool::ToolCtx;
     use std::sync::Arc;
 
@@ -196,7 +200,7 @@ pub async fn run(opts: crate::Opts, args: ReviewArgs) -> Result<()> {
             }
         }
     }
-    let registry = crate::providers(&config)?;
+    let registry = crate::providers(extensions, &config)?;
     let Some(provider) = registry.get(&opts.provider).cloned() else {
         bail!(
             "unknown provider `{}` (have: {})",

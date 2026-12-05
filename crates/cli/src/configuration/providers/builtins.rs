@@ -1,0 +1,100 @@
+//! The stock binary's provider registrations.
+
+use anyhow::{Result, bail};
+use bruh_core::provider::ProviderId;
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+use super::{Extensions, ProviderKind};
+
+pub(super) fn register(extensions: &mut Extensions) -> Result<()> {
+    extensions.register_provider(
+        ProviderKind::new("anthropic", |_, settings| {
+            bruh_anthropic::Anthropic::from_settings(settings)
+        })
+        .with_default_instance(),
+    )?;
+    extensions.register_provider(
+        ProviderKind::new("kimi-code", |_, settings| {
+            bruh_kimi_code::KimiCode::from_settings(settings)
+        })
+        .with_default_instance(),
+    )?;
+    extensions.register_provider(
+        ProviderKind::new(bruh_google_ai::PLAN_PROVIDER, |_, settings| {
+            bruh_google_ai::GoogleAi::plan_from_settings(settings)
+        })
+        .with_default_instance()
+        .with_login(google_ai_ultra_login)
+        .with_logout(google_ai_ultra_logout),
+    )?;
+    extensions.register_provider(
+        ProviderKind::new(bruh_google_ai::API_KEY_PROVIDER, |_, settings| {
+            bruh_google_ai::GoogleAi::api_key_from_settings(settings)
+        })
+        .with_default_instance()
+        .with_login(|_, _| async {
+            bail!(
+                "the gemini provider uses an API key: set GEMINI_API_KEY or providers.gemini.<name>.api_key"
+            );
+        }),
+    )?;
+    extensions.register_provider(
+        ProviderKind::new("openai-compat", |_, settings| {
+            bruh_openai_compat::OpenAiCompat::from_settings(settings)
+        })
+        .with_default_instance(),
+    )?;
+    Ok(())
+}
+
+async fn google_ai_ultra_login(id: ProviderId, settings: bruh_google_ai::Settings) -> Result<()> {
+    // Before consent, so a user on confidential code can stop here.
+    eprintln!("{}\n", bruh_google_ai::DATA_USE_NOTICE);
+    let login = bruh_google_ai::begin_login(&settings).await?;
+    eprintln!(
+        "Open this URL to sign in with Google (Google AI Ultra plan):\n{}",
+        login.url()
+    );
+    if let Err(error) = crate::open_browser(login.url()) {
+        eprintln!("Could not open a browser ({error}); open the URL above manually.");
+    }
+    eprintln!(
+        "Waiting for Google. If the browser is on another machine, let its 127.0.0.1 page \
+         fail, then paste the final redirect URL (or authorization code) here:"
+    );
+    let manual = async {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        lines.next_line().await.map_err(Into::into)
+    };
+    let signed_in = login.complete_with_manual(manual).await?;
+    let account = signed_in.email.as_deref().unwrap_or("your Google account");
+    if signed_in.plan_granted {
+        eprintln!("Signed in as {account}; the Google AI Ultra plan permission was granted.");
+        if settings.client_id.is_none() {
+            eprintln!(
+                "Plan requests work once Google has enabled bruh's sign-in client for the plan; \
+                 until then Gemini may refuse them. See crates/google-ai/README.md."
+            );
+        }
+        eprintln!("{}", bruh_google_ai::DATA_USE_NOTICE);
+    } else {
+        eprintln!(
+            "Signed in as {account}, but the Google AI Ultra plan permission was not granted, so this provider is off. \
+             Run `bruh providers {id} login` again and allow it on Google's consent screen."
+        );
+    }
+    Ok(())
+}
+
+async fn google_ai_ultra_logout(_id: ProviderId, settings: bruh_google_ai::Settings) -> Result<()> {
+    let signed_out = bruh_google_ai::sign_out(&settings).await?;
+    match signed_out.email {
+        Some(email) => eprintln!(
+            "Signed out of {email}: the grant was revoked at Google and the stored credential deleted."
+        ),
+        None => eprintln!(
+            "Signed out: the grant was revoked at Google and the stored credential deleted."
+        ),
+    }
+    Ok(())
+}
