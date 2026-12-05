@@ -131,6 +131,8 @@ async fn legacy(http: bool) {
             http: Some(HttpMcpServer {
                 url,
                 headers: BTreeMap::new(),
+                transport: bruh_config::HttpMcpTransport::Auto,
+                allow_insecure_http: false,
             }),
             stdio: None,
         }

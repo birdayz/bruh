@@ -66,7 +66,10 @@ pub(crate) struct OAuthNetwork(pub reqwest::Client);
 impl OAuthHttpClient for OAuthNetwork {
     fn execute(&self, operation: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
         Box::pin(async move {
-            bruh_config::mcp_url(&operation.request.uri().to_string())?;
+            let endpoint = bruh_config::mcp_url(&operation.request.uri().to_string())?;
+            if endpoint.scheme() != "https" {
+                return Err("OAuth endpoints must use HTTPS".into());
+            }
             let request = reqwest::Request::try_from(operation.request)?;
             let response = self.0.execute(request).await?;
             let mut builder = http::Response::builder().status(response.status());

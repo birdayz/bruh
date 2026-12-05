@@ -173,11 +173,12 @@ teardown completes.
 
 ## Live tool catalogs
 
-Both transports handle standard `notifications/tools/list_changed` notifications.
+All transports handle standard `notifications/tools/list_changed` notifications.
 The existing default SDK legacy initialization/version negotiation is unchanged.
 For legacy protocols the SDK client handler receives them: stdio continuously
-reads notifications; HTTP uses the SDK's standalone GET SSE stream when
-supported, including while no request is in flight. If the negotiated protocol
+reads notifications, as does the legacy HTTP+SSE event stream. Streamable HTTP
+uses the SDK's standalone GET SSE stream when supported, including while no
+request is in flight. If the negotiated protocol
 is 2026-07-28 or newer and the server advertises `tools.listChanged`, the client
 instead opens an SDK `subscriptions/listen` stream requesting only
 `toolsListChanged`. Its acknowledgment must accept that filter within the setup
@@ -265,29 +266,66 @@ that a notification also triggered keeps the notification's failure semantics.
 
 ## Current boundary
 
-The transports implement tools over stdio and Streamable HTTP JSON-RPC. They do
+The transports implement tools over stdio, Streamable HTTP, and legacy HTTP+SSE. They do
 not yet implement MCP resources, prompts, sampling, elicitation, or task APIs.
 The client advertises no capability for those features.
 
-## Streamable HTTP and authorization
+## HTTP transports and authorization
 
-A server has exactly one transport: `stdio: {command, args, cwd, env}` or
-`http: {url, headers}`. Existing stdio YAML remains valid. HTTP URLs must use
-HTTPS (HTTP is allowed only for literal loopback hosts), with no userinfo or
-fragment. Configured headers support pre-provisioned authentication; OAuth never
-overwrites a configured Authorization header. MCP requests, registration and
-token exchanges do not follow redirects: neither bearer tokens nor client
-credentials may leak to a different endpoint.
+A server has exactly one transport block: `stdio: {command, args, cwd, env}` or
+`http: {url, headers, transport, allow_insecure_http}`. Existing YAML remains
+valid. HTTP URLs must have no userinfo or fragment and normally use HTTPS;
+`localhost`, `127.0.0.1`, and `[::1]` also permit HTTP. To allow plain HTTP
+to another host, explicitly set `http.allow_insecure_http: true` on that server.
+For example, on a private container network:
 
-Both stdio and HTTP use the official `rmcp` SDK. Bruh retains subprocess
-ownership, catalog conversion, generation fencing, and credential persistence.
-HTTP performs the same bounded initialize/initialized/tools-list exchange over
-Streamable HTTP, accepting both JSON and SSE POST responses. Session IDs and the
-negotiated MCP protocol version accompany subsequent requests. SSE events, stdio
-lines, pages, and catalogs are bounded. Removal cancels in-flight HTTP work, fences pinned
-executors, and attempts a bounded session DELETE. HTTP errors revoke discovery;
-individual JSON-RPC tool errors remain call-failure data. Legacy HTTP+SSE transport
-is not supported.
+```yaml
+mcp:
+  servers:
+    browser:
+      http:
+        url: http://playwright-mcp:3080/sse
+        transport: sse
+        allow_insecure_http: true
+```
+
+Plain HTTP provides no confidentiality or server authentication. Anyone with
+access to the connection can read configured headers, tool inputs and tool
+results, or tamper with them. Use this only on a trusted network. Configured
+headers are sent as configured; bruh never loads or sends stored OAuth
+credentials for a plain HTTP server, even on loopback. OAuth discovery,
+registration and token exchanges require HTTPS (the inbound loopback login
+callback is not an outbound OAuth request). A configured Authorization header
+bypasses OAuth. MCP and OAuth requests do not follow redirects.
+
+Stdio and HTTP use the official `rmcp` SDK for the MCP protocol. Bruh retains
+subprocess ownership, catalog conversion, generation fencing, and credential
+persistence. The HTTP transport selector is `auto` by default. Per MCP's
+[backwards-compatibility guidance](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#backwards-compatibility),
+`auto` POSTs initialize to the configured URL as Streamable HTTP first. If
+that POST is rejected with a transport-level 4xx other than authorization or
+rate-limit failures, it tries the same URL with a legacy GET and expects an
+`endpoint` event. A JSON-RPC error response, a network failure, or a failure
+after the initialize POST succeeded does not trigger a transport switch. Set
+`transport: streamable_http` to disable fallback, or `transport: sse` to
+start directly with the legacy GET. For compatibility probes, `bruh --help`
+reports `MCP HTTP transport: legacy SSE supported`.
+
+Both modes perform the same bounded initialize/initialized/tools-list exchange.
+Streamable HTTP accepts both JSON and SSE POST responses; session IDs and the
+negotiated MCP protocol version accompany subsequent requests. Legacy HTTP+SSE
+keeps one GET open, POSTs JSON-RPC to the announced endpoint, and receives all
+server messages on the GET stream. Relative endpoints resolve against the
+configured URL; absolute and relative endpoints must stay on the same origin
+(scheme, host and port), without userinfo or fragment. A server-closed legacy
+stream revokes the connection; the reconciler starts a new session with a
+fresh GET and endpoint. It never resumes the old one or replays calls.
+
+SSE events, stdio lines, pages and catalogs are bounded. Removal cancels
+in-flight work, fences pinned executors and closes the stream. Streamable HTTP
+also attempts a bounded session DELETE; legacy HTTP+SSE has no DELETE.
+Transport errors revoke discovery; individual JSON-RPC tool errors remain
+call-failure data.
 
 HTTP failures also emit a human-only diagnostic with the configured server name,
 request method (and remote tool name for `tools/call`), and the SDK's underlying
@@ -309,7 +347,7 @@ remote control characters visibly rather than executing terminal escapes; the
 saved report retains the original text. Diagnostic sinks must be non-blocking and
 installed before starting connections, including the first setup attempt.
 
-A 401 triggers RFC 9728 protected-resource discovery: the Bearer challenge's
+An HTTPS 401 with an OAuth challenge triggers RFC 9728 protected-resource discovery: the Bearer challenge's
 `resource_metadata` URL, or path-specific then origin-root well-known URLs. A
 successful unauthenticated server needs no discovery or authorization state.
 Only discovered OAuth metadata (a matching protected-resource document or
@@ -359,5 +397,6 @@ Management actions are generation-checked. Reconnect/login create a fresh
 revocable generation; removal or disabling invalidates stale UI actions and
 late login completions. Auth-required generations do not busy-retry. Runtime
 I/O and login work stay outside the render loop. Tests use recorded HTTP
-responses and in-memory transports, never network access; live interoperability
+responses, in-memory transports and loopback fixtures, never external network
+access; live interoperability
 checks are explicit manual runs rather than ordinary tests.

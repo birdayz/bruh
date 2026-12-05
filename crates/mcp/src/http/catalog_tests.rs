@@ -416,6 +416,8 @@ fn configured(global: CatalogTtl, server: Option<CatalogTtl>) -> Config {
             http: Some(HttpMcpServer {
                 url: "https://catalog.invalid/mcp".into(),
                 headers: BTreeMap::new(),
+                transport: bruh_config::HttpMcpTransport::Auto,
+                allow_insecure_http: false,
             }),
         },
     );

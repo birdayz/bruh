@@ -1085,20 +1085,51 @@ pub struct HttpMcpServer {
     pub url: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "HttpMcpTransport::is_auto")]
+    pub transport: HttpMcpTransport,
+    /// Allow unauthenticated, unencrypted HTTP to non-loopback hosts. This
+    /// does not enable OAuth on HTTP.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_insecure_http: bool,
 }
 
-/// Credentials must never be carried in URL userinfo or sent over remote HTTP.
+impl HttpMcpServer {
+    pub fn validated_url(&self) -> Result<url::Url, ValidationError> {
+        validate_mcp_url(&self.url, self.allow_insecure_http)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpMcpTransport {
+    #[default]
+    Auto,
+    StreamableHttp,
+    Sse,
+}
+
+impl HttpMcpTransport {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+/// Strict URL policy when there is no per-server insecure HTTP opt-in.
 pub fn mcp_url(value: &str) -> Result<url::Url, ValidationError> {
+    validate_mcp_url(value, false)
+}
+
+fn validate_mcp_url(value: &str, allow_insecure_http: bool) -> Result<url::Url, ValidationError> {
     let url = url::Url::parse(value).map_err(|_| ValidationError::new("invalid MCP/OAuth URL"))?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+    if !(url.scheme() == "https" || url.scheme() == "http" && (loopback || allow_insecure_http))
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
     {
         return Err(ValidationError::new(
-            "MCP/OAuth URL must be HTTPS (or loopback HTTP), without userinfo or fragment",
+            "MCP/OAuth URL must use HTTPS or permitted HTTP, without userinfo or fragment (non-loopback HTTP requires allow_insecure_http)",
         ));
     }
     Ok(url)
@@ -1215,7 +1246,7 @@ pub fn validate(mut config: Config, origin: &ConfigOrigin) -> Result<Config, Val
                 }
             }
             (None, Some(http)) => {
-                mcp_url(&http.url)?;
+                http.validated_url()?;
                 for (name, value) in &http.headers {
                     if name.is_empty()
                         || !name
@@ -3071,6 +3102,60 @@ mod http_mcp_tests {
         );
     }
     #[test]
+    fn legacy_sse_and_insecure_http_are_per_server_options() {
+        let yml = "version: 1
+mcp:
+  servers:
+    remote:
+      http:
+        url: http://playwright-mcp:3080/sse
+        transport: sse
+        allow_insecure_http: true
+    other:
+      http:
+        url: https://example.com/mcp
+";
+        let config = validate(
+            serde_yaml::from_str(yml).unwrap(),
+            &ConfigOrigin::detached(),
+        )
+        .unwrap();
+        let remote = config.mcp.servers["remote"].http.as_ref().unwrap();
+        assert_eq!(remote.transport, HttpMcpTransport::Sse);
+        assert!(remote.allow_insecure_http);
+        let other = config.mcp.servers["other"].http.as_ref().unwrap();
+        assert_eq!(other.transport, HttpMcpTransport::Auto);
+        assert!(!other.allow_insecure_http);
+        assert_eq!(
+            serde_yaml::from_str::<Config>(&serde_yaml::to_string(&config).unwrap())
+                .unwrap()
+                .mcp,
+            config.mcp
+        );
+
+        for yml in [
+            yml.replace("allow_insecure_http: true", "allow_insecure_http: false"),
+            yml.replace("https://example.com/mcp", "http://example.com/mcp"),
+            yml.replace(
+                "http://playwright-mcp:3080/sse",
+                "http://user:pass@playwright-mcp:3080/sse",
+            ),
+            yml.replace(
+                "http://playwright-mcp:3080/sse",
+                "http://playwright-mcp:3080/sse#fragment",
+            ),
+            yml.replace("http://playwright-mcp:3080/sse", "file:///tmp/server"),
+        ] {
+            let config = serde_yaml::from_str(&yml).unwrap();
+            assert!(validate(config, &ConfigOrigin::detached()).is_err());
+        }
+        assert!(
+            serde_yaml::from_str::<Config>(&yml.replace("transport: sse", "transport: invalid"))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn insecure_urls_and_header_injection_are_rejected() {
         for url in [
             "http://remote.example/mcp",
@@ -3106,6 +3191,8 @@ mod http_mcp_tests {
                     http: Some(HttpMcpServer {
                         url: "https://example.com/mcp".into(),
                         headers: BTreeMap::from([(name.into(), value.into())]),
+                        transport: HttpMcpTransport::Auto,
+                        allow_insecure_http: false,
                     }),
                 },
             );

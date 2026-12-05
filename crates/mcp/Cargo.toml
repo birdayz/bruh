@@ -23,11 +23,13 @@ rmcp = { version = "3.3", default-features = false, features = ["client", "auth"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 http = "1"
 tokio = { workspace = true, features = ["net"] }
+tokio-util = "0.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tokio = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 sse-stream = "0.2"

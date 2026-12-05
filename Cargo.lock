@@ -822,6 +822,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "base64 0.22.1",
  "bruh-agents",
  "bruh-config",
@@ -839,6 +840,7 @@ dependencies = [
  "sse-stream",
  "tempfile",
  "tokio",
+ "tokio-util",
  "url",
  "uuid",
 ]

@@ -63,6 +63,8 @@ Usage:
 With a positional prompt or --prompt-stdin, runs and drains delegated agent replies.
 Without, reads turns from stdin; EOF also drains accepted agent work.
 
+MCP HTTP transport: legacy SSE supported
+
 Options:
   -p, --provider <type/name>  Provider instance (default: anthropic/default)
   -m, --model <name>      Model (default: the provider's)
@@ -830,17 +832,16 @@ fn mcp_runtime_view(
                     ..
                 }
             ),
-            transport: if config
+            transport: config
                 .mcp
                 .servers
                 .get(&server.id)
-                .is_some_and(|s| s.http.is_some())
-            {
-                "HTTP"
-            } else {
-                "stdio"
-            }
-            .into(),
+                .and_then(|s| s.http.as_ref())
+                .map_or("stdio", |h| match h.transport {
+                    bruh_config::HttpMcpTransport::Sse => "HTTP+SSE",
+                    _ => "HTTP",
+                })
+                .into(),
             endpoint: config
                 .mcp
                 .servers

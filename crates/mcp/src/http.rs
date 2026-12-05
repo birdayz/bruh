@@ -4,7 +4,7 @@ use crate::{
     oauth::{self, Store},
 };
 use async_trait::async_trait;
-use bruh_config::{HttpMcpServer, McpServer};
+use bruh_config::{HttpMcpServer, HttpMcpTransport, McpServer};
 use bruh_core::{Tool, ToolCtx, ToolOut, ToolSet, tool::Done};
 use rmcp::{
     Peer, RoleClient, ServiceExt,
@@ -13,9 +13,11 @@ use rmcp::{
         ClientInitializeError, RunningService, RunningServiceCancellationToken, ServiceError,
     },
     transport::{
-        StreamableHttpClientTransport,
+        StreamableHttpClientTransport, Transport,
         auth::{AuthClient, CredentialStore, OAuthHttpClient},
-        streamable_http_client::{StreamableHttpClient, StreamableHttpClientTransportConfig},
+        streamable_http_client::{
+            StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
+        },
     },
 };
 use serde_json::Value;
@@ -29,12 +31,17 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Mutex, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 const CONNECT: Duration = Duration::from_secs(20);
 const CALL: Duration = Duration::from_secs(120);
+const MAX_SSE_EVENT_SIZE: usize = 8 * 1024 * 1024;
 #[cfg(test)]
 mod catalog_tests;
 pub(crate) mod diagnostics;
+mod legacy;
+#[cfg(test)]
+mod legacy_tests;
 use diagnostics::{Diagnostics, Sink};
 
 pub struct HttpConnector<C = reqwest::Client> {
@@ -92,12 +99,12 @@ impl<C: StreamableHttpClient + Sync> HttpConnector<C> {
             .elicitation
             .clone()
             .or_else(crate::elicitation::current);
-        let resource = resource(config)?;
-        let store = Store::new(&self.auth_directory, &resource);
-        let result = if !static_auth(config)
-            && store.load().await.map_err(oauth::diagnostic)?.is_some()
-        {
-            let mut manager = oauth::manager(&resource, store, self.oauth.clone(), None).await?;
+        let url = validated_url(config)?;
+        let use_oauth = oauth_allowed(config, &url);
+        let store = Store::new(&self.auth_directory, url.as_str());
+        let result = if use_oauth && store.load().await.map_err(oauth::diagnostic)?.is_some() {
+            let mut manager =
+                oauth::manager(url.as_str(), store.clone(), self.oauth.clone(), None).await?;
             manager
                 .initialize_from_store()
                 .await
@@ -125,17 +132,24 @@ impl<C: StreamableHttpClient + Sync> HttpConnector<C> {
         match result {
             Ok(connected) => Ok(connected),
             Err(SetupError::Initialize(error))
-                if error.is_authorization_required() && !static_auth(config) =>
+                if error.is_authorization_required() && use_oauth =>
             {
                 oauth::manager(
-                    &resource,
-                    Store::new(&self.auth_directory, &resource),
+                    url.as_str(),
+                    store,
                     self.oauth.clone(),
                     error.auth_challenge(),
                 )
                 .await?;
                 Err(ConnectError::authorization(
                     "Authenticate to use this MCP server",
+                ))
+            }
+            Err(SetupError::Initialize(error))
+                if error.is_authorization_required() && !use_oauth && !static_auth(config) =>
+            {
+                Err(ConnectError::new(
+                    "MCP OAuth requires HTTPS; use HTTPS or configure http.headers authentication",
                 ))
             }
             Err(SetupError::Initialize(_)) => Err(ConnectError::new(if static_auth(config) {
@@ -151,10 +165,11 @@ impl<C: StreamableHttpClient + Sync> HttpConnector<C> {
 impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
     async fn authorization_change(&self, config: &McpServer) -> Option<crate::RetrySignal> {
         let http = config.http.as_ref()?;
-        if static_auth(http) {
+        let url = validated_url(http).ok()?;
+        if !oauth_allowed(http, &url) {
             return None;
         }
-        Store::new(&self.auth_directory, &resource(http).ok()?)
+        Store::new(&self.auth_directory, url.as_str())
             .changed()
             .await
     }
@@ -196,7 +211,10 @@ impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
                 "Update the configured http.headers authentication instead",
             ));
         }
-        let resource = resource(http)?;
+        let resource = validated_url(http)?;
+        if resource.scheme() != "https" {
+            return Err(ConnectError::new("MCP OAuth requires HTTPS"));
+        }
         let flow = async {
             // Re-obtain the actual server challenge, not a URL from a stale panel.
             let challenge = match establish(
@@ -224,9 +242,9 @@ impl<C: StreamableHttpClient + Sync> Connector for HttpConnector<C> {
                     ));
                 }
             };
-            let store = Store::new(&self.auth_directory, &resource);
+            let store = Store::new(&self.auth_directory, resource.as_str());
             let manager = oauth::manager(
-                &resource,
+                resource.as_str(),
                 store.clone(),
                 self.oauth.clone(),
                 challenge.as_deref(),
@@ -249,18 +267,22 @@ fn static_auth(config: &HttpMcpServer) -> bool {
         .keys()
         .any(|key| key.eq_ignore_ascii_case("authorization"))
 }
-fn resource(config: &HttpMcpServer) -> Result<String, ConnectError> {
-    bruh_config::mcp_url(&config.url)
-        .map(|u| u.to_string())
+fn oauth_allowed(config: &HttpMcpServer, url: &url::Url) -> bool {
+    url.scheme() == "https" && !static_auth(config)
+}
+fn validated_url(config: &HttpMcpServer) -> Result<url::Url, ConnectError> {
+    config
+        .validated_url()
         .map_err(|e| ConnectError::new(e.to_string()))
 }
 fn transport_config(
     config: &HttpMcpServer,
+    url: &url::Url,
 ) -> Result<StreamableHttpClientTransportConfig, ConnectError> {
-    let mut transport = StreamableHttpClientTransportConfig::with_uri(resource(config)?);
+    let mut transport = StreamableHttpClientTransportConfig::with_uri(url.as_str());
     // A model-visible call must not silently replay after a session loss.
     transport.reinit_on_expired_session = false;
-    transport.max_sse_event_size = 8 * 1024 * 1024;
+    transport.max_sse_event_size = MAX_SSE_EVENT_SIZE;
     transport.control_request_timeout = Duration::from_secs(2);
     for (name, value) in &config.headers {
         transport.custom_headers.insert(
@@ -273,21 +295,22 @@ fn transport_config(
     }
     Ok(transport)
 }
-type ErrorReporter<E> = (Diagnostics, fn(&E) -> String);
+type ErrorReporter<E> = (
+    Diagnostics,
+    Arc<dyn Fn(&str, &E) -> Option<String> + Send + Sync>,
+);
 
 /// A transport that says when rmcp's serve loop lets go of it.
 ///
 /// rmcp exposes closure only as a poll (`is_transport_closed`); its join
 /// handle and peer sender are private. The loop owns the transport until it
 /// finishes, so dropping the sender here is that event, with no timer.
-struct Watched<T: rmcp::transport::Transport<RoleClient>> {
+struct Watched<T: Transport<RoleClient>> {
     inner: T,
     _dropped: oneshot::Sender<()>,
     on_send_error: Option<ErrorReporter<T::Error>>,
 }
-impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleClient>
-    for Watched<T>
-{
+impl<T: Transport<RoleClient>> Transport<RoleClient> for Watched<T> {
     type Error = T::Error;
     fn name() -> std::borrow::Cow<'static, str> {
         T::name()
@@ -303,8 +326,9 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
             let result = send.await;
             if let Err(error) = &result
                 && let Some((diagnostics, describe)) = on_error
+                && let Some(detail) = describe(&operation, error)
             {
-                diagnostics.transport(&operation, describe(error)).await;
+                diagnostics.transport(&operation, detail).await;
             }
             result
         }
@@ -318,6 +342,30 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
         self.inner.close()
     }
 }
+// Only an HTTP rejection of the first initialize POST can select legacy
+// framing. The SDK preserves raw HTTP failures in this variant; a JSON-RPC
+// response is already evidence of a working Streamable HTTP endpoint.
+fn transport_rejected<E: std::error::Error + Send + Sync + 'static>(
+    error: &StreamableHttpError<E>,
+) -> bool {
+    let StreamableHttpError::UnexpectedServerResponse(detail) = error else {
+        return false;
+    };
+    detail
+        .strip_prefix("HTTP ")
+        .and_then(|status| status.get(..3))
+        .and_then(|status| status.parse::<u16>().ok())
+        .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 401 | 403 | 429))
+}
+
+fn initialize_rejected<E: std::error::Error + Send + Sync + 'static>(
+    error: &ClientInitializeError,
+) -> bool {
+    matches!(error, ClientInitializeError::TransportError { error, context }
+        if context == "send initialize request"
+            && error.error.downcast_ref::<StreamableHttpError<E>>().is_some_and(transport_rejected))
+}
+
 enum SetupError {
     Initialize(Box<ClientInitializeError>),
     Catalog(ConnectError),
@@ -330,16 +378,90 @@ async fn establish<C: StreamableHttpClient>(
     diagnostics: Diagnostics,
     elicitation: Option<Arc<crate::elicitation::ElicitationRouter>>,
 ) -> Result<Connected, SetupError> {
+    let url = validated_url(config).map_err(SetupError::Catalog)?;
+    let transport_config = transport_config(config, &url).map_err(SetupError::Catalog)?;
+    if config.transport != HttpMcpTransport::Sse {
+        let fallback = config.transport == HttpMcpTransport::Auto;
+        let result = serve_http(
+            id,
+            StreamableHttpClientTransport::with_client(client.clone(), transport_config.clone()),
+            authenticated,
+            diagnostics.clone(),
+            elicitation.clone(),
+            fallback,
+            None,
+        )
+        .await;
+        if !fallback
+            || !matches!(&result, Err(SetupError::Initialize(error)) if initialize_rejected::<C::Error>(error))
+        {
+            return result;
+        }
+    }
+    let stop = CancellationToken::new();
+    let transport = match legacy::Legacy::open(
+        client,
+        url,
+        transport_config.custom_headers,
+        stop.clone(),
+        diagnostics.clone(),
+    )
+    .await
+    {
+        Ok(transport) => transport,
+        Err(error) => {
+            diagnostics
+                .transport("legacy SSE GET", diagnostics::transport_error(&error))
+                .await;
+            return Err(SetupError::Initialize(Box::new(
+                ClientInitializeError::transport::<legacy::Legacy<C>>(
+                    error,
+                    "open legacy SSE stream",
+                ),
+            )));
+        }
+    };
+    serve_http(
+        id,
+        transport,
+        authenticated,
+        diagnostics,
+        elicitation,
+        false,
+        Some(stop),
+    )
+    .await
+}
+
+async fn serve_http<T, E>(
+    id: &str,
+    inner: T,
+    authenticated: bool,
+    diagnostics: Diagnostics,
+    elicitation: Option<Arc<crate::elicitation::ElicitationRouter>>,
+    fallback: bool,
+    legacy_stop: Option<CancellationToken>,
+) -> Result<Connected, SetupError>
+where
+    T: Transport<RoleClient, Error = StreamableHttpError<E>> + 'static,
+    E: std::error::Error + Send + Sync + 'static,
+{
     let (dropped, transport_closed) = oneshot::channel();
+    let legacy = legacy_stop.is_some();
     let transport = Watched {
-        inner: StreamableHttpClientTransport::with_client(
-            client,
-            transport_config(config).map_err(SetupError::Catalog)?,
-        ),
+        inner,
         _dropped: dropped,
         on_send_error: Some((
             diagnostics.clone(),
-            diagnostics::transport_error::<C::Error>,
+            Arc::new(move |operation, error| {
+                if (fallback && operation == "initialize" && transport_rejected(error))
+                    || (legacy && matches!(error, StreamableHttpError::TransportChannelClosed))
+                {
+                    None
+                } else {
+                    Some(diagnostics::transport_error(error))
+                }
+            }),
         )),
     };
     let refresh = crate::catalog::Refresh::default();
@@ -352,7 +474,7 @@ async fn establish<C: StreamableHttpClient>(
     let mut service = match handler.serve(transport).await {
         Ok(service) => service,
         Err(error) => {
-            if !diagnostics.transport_reported() {
+            if !(diagnostics.transport_reported() || fallback && initialize_rejected::<E>(&error)) {
                 diagnostics.report("initialize", error.to_string()).await;
             }
             return Err(SetupError::Initialize(Box::new(error)));
@@ -388,6 +510,7 @@ async fn establish<C: StreamableHttpClient>(
         closed,
         health: health_tx,
         cancel: std::sync::Mutex::new(Some(service.cancellation_token())),
+        legacy_stop,
         peer,
         service: Mutex::new(service),
         monitor: std::sync::Mutex::new(None),
@@ -505,6 +628,7 @@ struct HttpConnection {
     peer: Peer<RoleClient>,
     service: Mutex<RunningService<RoleClient, crate::catalog::Handler>>,
     cancel: std::sync::Mutex<Option<RunningServiceCancellationToken>>,
+    legacy_stop: Option<CancellationToken>,
     monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     refresh: crate::catalog::Refresh,
     publication: crate::PublicationFence,
@@ -546,6 +670,9 @@ impl Connection for HttpConnection {
         }
         self.refresh.abort();
         self.closed.send_replace(true);
+        if let Some(stop) = &self.legacy_stop {
+            stop.cancel();
+        }
         if let Some(cancel) = self.cancel.lock().unwrap().take() {
             cancel.cancel();
         }
@@ -785,6 +912,8 @@ mod tests {
             http: Some(HttpMcpServer {
                 url: "https://weather.example.com/mcp/v1/usa-national-weather-service".into(),
                 headers: BTreeMap::new(),
+                transport: bruh_config::HttpMcpTransport::Auto,
+                allow_insecure_http: false,
             }),
         }
     }

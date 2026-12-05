@@ -22,6 +22,8 @@ async fn main() -> Result<()> {
             http: Some(HttpMcpServer {
                 url: args[0].clone(),
                 headers: BTreeMap::new(),
+                transport: bruh_config::HttpMcpTransport::Auto,
+                allow_insecure_http: false,
             }),
         },
     );
