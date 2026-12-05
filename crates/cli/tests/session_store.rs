@@ -57,6 +57,7 @@ fn success(output: &Output) -> String {
 fn finite_frontends_drain_agent_replies_before_exiting() {
     for (args, input) in [
         (vec!["--no-session", "delegate"], ""),
+        (vec!["--no-session", "--prompt-stdin"], "delegate\n"),
         (vec!["--no-session"], "delegate\n"),
     ] {
         let home = tempfile::tempdir().unwrap();
@@ -203,7 +204,7 @@ fn a_silent_answer_to_the_prompt_retries_and_fails_visibly_when_exhausted() {
 }
 
 #[test]
-fn one_shot_waits_for_root_background_work_and_delivers_its_notification() {
+fn one_shot_can_collect_background_work_before_its_final_answer() {
     let home = tempfile::tempdir().unwrap();
     let started = std::time::Instant::now();
     let output = run_script(
@@ -212,12 +213,11 @@ fn one_shot_waits_for_root_background_work_and_delivers_its_notification() {
         "",
         r#"{"steps":[
         {"calls":[{"id":"sleep","name":"sleep","args":"{\"ms\":1500,\"background\":true}"}]},
-        {"text":"root done"},
+        {"calls":[{"id":"collect","name":"tasks","args":"{\"action\":\"collect\"}","future_id_from":"sleep"}]},
         {"text":"background work finished"}
     ]}"#,
     );
     let stdout = success(&output);
-    assert!(stdout.contains("root done"), "{stdout}");
     assert!(stdout.contains("background work finished"), "{stdout}");
     assert!(started.elapsed() >= std::time::Duration::from_millis(1500));
 }

@@ -193,7 +193,22 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         const unsafeArg = "$(echo PWNED) 'quoted'";
         const echoed = await bash.text`printf '%s' ${unsafeArg}`;
         const okCheck = await bash.nothrow('printf ready');
-        const failing = await bash.nothrow('exit 7');
+        const [failing, independent] = await Promise.all([
+            bash.nothrow('printf partial; exit 7'),
+            bash.text('printf independent'),
+        ]);
+        const rejected = async f => {
+            try {
+                await f();
+                return null;
+            } catch (err) {
+                return { message: err.message, exitCode: err.details?.exitCode ?? null };
+            }
+        };
+        const strict = await rejected(() => bash.text('printf failure; exit 9'));
+        const real124 = await bash.nothrow('exit 124');
+        const timeout = await rejected(() => bash.nothrow('sleep 2', {timeoutMs: 40}));
+        const spilled = await bash.nothrow('printf "%070000d" 0; exit 42');
 
         // Background task management via TaskHandle
         const bg = await bash.bg('sleep 0.8 && printf bg-done');
@@ -202,6 +217,15 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         const bgOut = await bg.wait();
 
         const longJob = await tasks.start(bash, { command: 'sleep 30' });
+        const pending = await Promise.all([
+            longJob.collect({waitMs: 20}),
+            longJob.wait({waitMs: 20}),
+            tasks.wait(longJob.id, {waitMs: 20}),
+            tasks.collect(longJob, {waitMs: 20}),
+            tasks.collect({id: longJob.id, waitMs: 20}),
+            tasks.collect(longJob, {waitMs: 0}),
+        ]);
+        const boundedWaits = pending.every(r => r.id === longJob.id && !r.ready && !r.future_id);
         const cancelled = await longJob.cancel();
 
         await write.json('summary.json', {
@@ -210,9 +234,17 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
             okStdout: okCheck.stdout,
             failOk: failing.ok,
             failCode: failing.exitCode,
+            failOutput: failing.output,
+            independent,
+            strict,
+            normal124: !real124.ok && real124.exitCode === 124,
+            timeout: timeout?.message.includes('timed out') && timeout.exitCode === null,
+            spillCode: spilled.exitCode,
+            spillDiagnostic: spilled.output.includes('[truncated:'),
             listedCount: listed.length,
             peekTool: peek.tool,
             bgOut: bgOut.trim(),
+            boundedWaits,
             cancelled: cancelled.cancelled,
         });
         return await read.json('summary.json');
@@ -239,8 +271,32 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
 
     let mut agent = Agent::new(provider, registry.clone(), ToolCtx { cwd: cwd.clone() });
     // Even after Agent installs `tasks`, ONLY `script` is advertised!
-    let advertised: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
-    assert_eq!(advertised, vec!["script"]);
+    let advertised = registry.specs();
+    let [script] = advertised.as_slice() else {
+        panic!("expected only script, got {advertised:?}");
+    };
+    assert_eq!(script.name, "script");
+
+    // Fixed script-only request budget: no session context or optional
+    // capabilities, just the default system prompt and advertised tool. 11,009
+    // bytes at 58248eb7; then, each measured in its own A/B: bash-failures'
+    // guidance +326, services-exit's lifetime wording -126, script-syntax's
+    // shorter template note -39, collect's receipt and bounded-wait guidance
+    // +612. Growth past this needs its own measurement.
+    const FIXED_REQUEST_BYTES: usize = 11_782;
+    let fixed_request = json!({
+        "system": bruh_core::SYSTEM_PROMPT,
+        "tool": {
+            "name": script.name,
+            "description": script.description,
+            "parameters": script.parameters,
+        },
+    });
+    let bytes = fixed_request.to_string().len();
+    assert!(
+        bytes <= FIXED_REQUEST_BYTES,
+        "fixed script-only request is {bytes} bytes, above the {FIXED_REQUEST_BYTES}-byte budget"
+    );
 
     let (tx, mut rx) = bruh_core::event::channel();
     agent.run("Run script-only workflow.", &tx).await.unwrap();
@@ -261,9 +317,17 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
             "okStdout": "ready",
             "failOk": false,
             "failCode": 7,
+            "failOutput": "partial\n(exit 7)",
+            "independent": "independent",
+            "strict": {"message": "failure\n(exit 9)", "exitCode": 9},
+            "normal124": true,
+            "timeout": true,
+            "spillCode": 42,
+            "spillDiagnostic": true,
             "listedCount": 1,
             "peekTool": "bash",
             "bgOut": "bg-done",
+            "boundedWaits": true,
             "cancelled": true,
         })
     );
@@ -276,6 +340,14 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
             ..
         } = event
         {
+            assert!(exec.calls.iter().any(|call| {
+                call.name == "bash" && call.is_error && call.result == "partial\n(exit 7)"
+            }));
+            assert!(exec.calls.iter().any(|call| {
+                call.name == "bash"
+                    && !call.is_error
+                    && call.arguments.contains("printf independent")
+            }));
             for file in exec.files {
                 if let Some(path) = file.path {
                     diff_paths.push(path);

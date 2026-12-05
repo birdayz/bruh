@@ -14,6 +14,9 @@ pub struct ExecRequest {
 pub struct ExecOutput {
     pub output: Vec<u8>,
     pub exit_code: u32,
+    /// Whether this is the shell's own exit code, not a transport or launcher
+    /// status (including a signal mapped to an exit code).
+    pub shell_exited: bool,
     pub truncated: bool,
 }
 
@@ -127,6 +130,7 @@ impl Computer for Local {
         Ok(ExecOutput {
             output,
             exit_code: status.code().map(|code| code as u32).unwrap_or(255),
+            shell_exited: status.code().is_some(),
             truncated: out_cut || err_cut || keep < errors.len(),
         })
     }

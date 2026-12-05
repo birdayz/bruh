@@ -36,6 +36,23 @@ pub struct Operation {
     pub mcp: Option<McpTool>,
 }
 
+/// A nested tool failure with the original text and, for shell exits, its
+/// reliable numeric status. Admission and protocol errors carry only text.
+#[derive(Debug)]
+pub struct CallError {
+    pub message: String,
+    pub shell_exit: Option<crate::tool::ShellExit>,
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            shell_exit: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait Host: Send + Sync {
     /// Invocation-captured local session storage, not mutable frontend state.
@@ -48,6 +65,11 @@ pub trait Host: Send + Sync {
         None
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String>;
+    /// Native nested tool execution can attach shell status provenance.
+    /// Extension operations admitted by core use the message-only call contract.
+    async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
+        self.call(name, args).await.map_err(CallError::from)
+    }
     /// Run a child process with the authority of this invocation's `bash` tool.
     /// `api` names the guest API for the trace. `Err` means it was refused
     /// before anything started; a started process always yields `Ok`.
@@ -250,6 +272,8 @@ enum Traced {
 
 struct InvocationHost {
     invocation: Invocation,
+    /// Automatic handoff time shared with the coordinator observation.
+    foreground_handoff: Option<tokio::time::Instant>,
     collected: Arc<Mutex<Collected>>,
     /// The owning agent's process scope, captured where the execution runs:
     /// host calls arrive on tasks that do not inherit it.
@@ -259,6 +283,10 @@ struct InvocationHost {
     /// Files it may have changed, as they were before; diffed at its end.
     changes: Mutex<crate::fs_op::changes::Changes>,
 }
+
+/// Allow host delivery, guest promise settlement, and result publication before
+/// the outer foreground timer. This is not a deadline on the work collected.
+const COLLECT_RETURN_MARGIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Collected {
     fn settle(&mut self, traced: Traced, result: &str, is_error: bool, computer: Option<String>) {
@@ -494,12 +522,12 @@ impl Invocation {
             // Without a deadline of its own, a foreground execution that is
             // still running after the foreground wait becomes a task, as a
             // direct bash call does, rather than holding the turn for hours.
-            let yield_after = parsed
-                .get("timeout_ms")
-                .is_none()
+            let yield_after = (!background && parsed.get("timeout_ms").is_none())
                 .then_some(crate::tool::FOREGROUND_WAIT);
+            let started = tokio::time::Instant::now();
             let handoffs = Handoffs::new();
             let host = Arc::new(InvocationHost {
+                foreground_handoff: yield_after.map(|after| started + after),
                 invocation: Invocation {
                     handoffs: Some(handoffs.clone()),
                     background,
@@ -516,7 +544,7 @@ impl Invocation {
                 scope: std::sync::OnceLock::new(),
             });
             // The whole execution, not each host await, owns the detachable task.
-            return ToolOut::coordinate(background, yield_after, async move {
+            return ToolOut::coordinate(started, background, yield_after, async move {
                 // Cancelled unless it finishes: dropping this future is how a
                 // coordinator execution is cancelled.
                 let ending = handoffs::Ending::new(handoffs);
@@ -1123,6 +1151,12 @@ impl Host for InvocationHost {
     }
 
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.call_with_details(name, args)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
         let args = args.to_string();
         let traced = self.begin(name, &args);
         let trace = self.native_trace(traced);
@@ -1172,9 +1206,24 @@ impl Host for InvocationHost {
                         attached.armed = false;
                         done
                     }
-                    WaitMode::Collect { tasks, id } => {
-                        drop(future);
-                        crate::scheduling::apply_maps(tasks.wait_result(id).await, maps).await
+                    WaitMode::Collect { tasks, id, limit } => {
+                        let cutoff =
+                            limit
+                                .zip(self.foreground_handoff)
+                                .and_then(|(limit, handoff)| {
+                                    let now = tokio::time::Instant::now();
+                                    let cutoff = handoff - COLLECT_RETURN_MARGIN;
+                                    (now < handoff && limit > cutoff.saturating_duration_since(now))
+                                        .then_some(cutoff)
+                                });
+                        let done = match cutoff {
+                            Some(cutoff) => {
+                                drop(future);
+                                tasks.collect_before_handoff(id, cutoff).await
+                            }
+                            None => future.await,
+                        };
+                        crate::scheduling::apply_maps(done, maps).await
                     }
                 }
             }
@@ -1183,9 +1232,17 @@ impl Host for InvocationHost {
         let declared = self.invocation.catalog.get(name).is_none()
             || self.invocation.catalog.output_schema(name).is_some();
         let outcome = match done.protocol_error.take() {
-            Some(error) => Err(error),
-            None if done.synthetic.is_some() && !done.is_error => Err(done.text.clone()),
-            None => done.code_value(declared),
+            Some(error) => Err(CallError::from(error)),
+            None if done.synthetic.is_some() && !done.is_error => {
+                Err(CallError::from(done.text.clone()))
+            }
+            None => match done.code_value(declared) {
+                Err(message) if done.is_error && done.synthetic.is_none() => Err(CallError {
+                    message,
+                    shell_exit: done.shell_exit,
+                }),
+                result => result.map_err(CallError::from),
+            },
         };
         let index = match traced {
             Traced::Itemized(index, _) => Some(index),
@@ -1199,7 +1256,7 @@ impl Host for InvocationHost {
         }
         match &outcome {
             Ok(value) => trace.settle(&value.to_string(), false, done.metadata.computer.clone()),
-            Err(error) => trace.settle(error, true, done.metadata.computer.clone()),
+            Err(error) => trace.settle(&error.message, true, done.metadata.computer.clone()),
         }
         let uses_local_changes = matches!(name, "edit" | "write")
             && done

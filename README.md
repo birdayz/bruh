@@ -133,6 +133,7 @@ run `bruh-example-extension --provider example-echo/work --plain 'Hello'`.
 export ANTHROPIC_API_KEY=...
 bruh                                   # terminal UI in the current directory
 bruh "why does the refill test fail?"  # one turn, then exit
+bruh --prompt-stdin < prompt.txt        # one multiline prompt, not in argv
 bruh web                               # browser UI on 127.0.0.1:7777
 bruh daemon --web                      # keep sessions running; attach with bruh --attach
 ```

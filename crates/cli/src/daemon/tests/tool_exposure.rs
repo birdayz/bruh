@@ -98,8 +98,25 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
         }
         {
             let requests = provider.requests.lock().unwrap();
+            assert!(!requests.is_empty(), "{interface}: no provider requests");
             for tools in requests.iter() {
                 assert_eq!(names(tools), MINIMAL, "{interface}");
+                if cfg!(unix) {
+                    let bash = tools.iter().find(|spec| spec.name == "bash").unwrap();
+                    let description = bash.parameters["properties"]["background"]["description"]
+                        .as_str()
+                        .unwrap();
+                    assert_eq!(
+                        description
+                            .matches(
+                                "Stops at one-shot exit; use detach: true on local Unix only if \
+                                 the service must outlive the session."
+                            )
+                            .count(),
+                        1,
+                        "{interface}: {description}"
+                    );
+                }
                 let script = tools.iter().find(|spec| spec.name == "script").unwrap();
                 for instruction in ["tools.search", "tools.describe", "skills", "agents.spawn"] {
                     assert!(script.description.contains(instruction), "{instruction}");
@@ -241,11 +258,20 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
         }
         {
             let requests = provider.requests.lock().unwrap();
+            assert!(!requests.is_empty(), "{interface}: no provider requests");
             for tools in requests.iter() {
                 assert_eq!(names(tools), ["script"], "{interface}");
                 let script = &tools[0];
                 assert!(
                     script.description.contains("Script-only mode"),
+                    "{}",
+                    script.description
+                );
+                assert!(
+                    script.description.contains(
+                        "bash.bg(cmd) (stops at one-shot exit; use bash(cmd, {detach: true}) on \
+                         local Unix only if the service must outlive the session)"
+                    ),
                     "{}",
                     script.description
                 );

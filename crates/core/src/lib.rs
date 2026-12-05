@@ -154,12 +154,8 @@ background mode. Use true only when another model step must do useful independen
 work before this result is needed (such as reading code and deciding on an edit), \
 or to keep a service running.
 
-For background work, set background=true and keep the command itself in the \
-foreground. Do not detach it with &, nohup, disown, or setsid unless the user \
-explicitly requests shell detachment. This applies to dev servers and jobs the \
-user asks you to start without waiting. The runtime tracks the job across model \
-steps through its future_id, and it runs until it ends or is cancelled; set \
-timeout_ms only to stop it at a certain time. For example, to keep a dev server \
-running, call bash with {\"command\":\"npm run dev\",\"background\":true}. \
-Then read its API docs and check readiness in later calls. Do not append & or \
-block on tasks collect while the server is meant to keep running.";
+Set background=true with the command itself in the foreground. One-shot runs \
+stop background work at exit; collect any results you still need before your \
+final answer. If the user wants a service to outlive the run, use local Bash \
+with detach: true and check readiness separately. Do not use &, nohup, disown, \
+or setsid unless the user explicitly asks for shell detachment.";

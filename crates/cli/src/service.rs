@@ -140,6 +140,10 @@ fn parse(args: Vec<String>) -> Result<Option<Args>> {
         };
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
+            // The service's daemon has no prompt, so nothing may follow an end
+            // of options; and an option after it must not still be read here
+            // (`-- --force` replacing an unmanaged unit).
+            "--" => bail!("`bruh service` takes no arguments after `--`"),
             "--user" | "--system" => {
                 let scope = if arg == "--user" {
                     Scope::User
@@ -243,7 +247,7 @@ fn daemon_args(host: &dyn Host, given: &[String]) -> Result<Vec<String>> {
     }
     let mut argv = vec!["daemon".to_string()];
     argv.extend(out.iter().cloned());
-    let opts = crate::parse_args(argv)?;
+    let (opts, _) = crate::parse_args(argv)?;
     if !matches!(opts.command, Some(crate::Command::Daemon)) {
         bail!("not daemon options: {}", given.join(" "));
     }

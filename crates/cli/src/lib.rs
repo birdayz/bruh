@@ -42,6 +42,7 @@ bruh — a coding agent
 
 Usage:
   bruh [options] [prompt...]
+  bruh [options] -- <prompt...>      # everything after -- is the prompt, even `- item` or `web`
   bruh web [options]               # embedded browser UI, and the daemon socket
   bruh daemon [options]            # own conversations for attached terminals
   bruh --attach [options]          # the terminal on a daemon conversation
@@ -57,7 +58,7 @@ Usage:
   bruh review [target] [--post]    # code review: report.md on stdout; exit 0 ACK, 4 NAK,
                                    # 3 the PR moved on (nothing posted), 1 error
 
-With a prompt, runs and drains delegated agent replies before exiting.
+With a positional prompt or --prompt-stdin, runs and drains delegated agent replies.
 Without, reads turns from stdin; EOF also drains accepted agent work.
 
 Options:
@@ -70,6 +71,7 @@ Options:
       --no-session        Do not write a session file
       --think             Show reasoning summaries
       --plain             Stream to stdout instead of the terminal UI
+      --prompt-stdin      Read one UTF-8 prompt from stdin through EOF, not argv
       --goal              With a prompt: once it is answered, check it as the
                           session goal (see :goal) and keep working until
                           every requirement is shown met, or 5 more rounds
@@ -266,10 +268,18 @@ struct Opts {
 }
 
 fn parse() -> Result<Opts> {
-    parse_args(std::env::args().skip(1))
+    let (mut opts, prompt_stdin) = parse_args(std::env::args().skip(1))?;
+    if prompt_stdin {
+        // Do not open a session or start resources while waiting for the input.
+        let prompt = std::io::read_to_string(std::io::stdin().lock())
+            .context("read --prompt-stdin as UTF-8")?;
+        anyhow::ensure!(!prompt.is_empty(), "--prompt-stdin input is empty");
+        opts.prompt = Some(prompt);
+    }
+    Ok(opts)
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Opts> {
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     let mut o = Opts {
         attach: false,
         socket: None,
@@ -308,7 +318,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Opts> {
         command: None,
         prompt: None,
     };
+    let mut prompt_stdin = false;
     let mut rest: Vec<String> = Vec::new();
+    // Set when a `--` reached by this scan comes before any positional: the
+    // remaining arguments are then the prompt, never a command word.
+    let mut literal = false;
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut next = |flag: &str| -> Result<String> {
@@ -380,78 +394,108 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "--think" => o.think = true,
             "--post" => o.post = true,
             "--plain" => o.plain = true,
-            s if s.starts_with('-') && s.len() > 1 => bail!("unknown option `{s}`"),
+            "--prompt-stdin" => prompt_stdin = true,
+            "--" => {
+                // Ends the options. The rest is a literal prompt only when no
+                // positional came before it: after a command word, `--` just
+                // ends options as usual (`bruh review -- validate f`), and in
+                // `bruh acp stdio --` the words were not marked as a prompt.
+                // It escapes command-line dispatch only: a prompt starting
+                // with `:goal` is still that session command. Commands that
+                // own their arguments (`sandbox`, `service`) are dispatched
+                // before this scan from the raw first argument.
+                literal = rest.is_empty();
+                rest.extend(args.by_ref());
+                break;
+            }
+            // No option contains whitespace, so a dash-led argument that does is
+            // a prompt ("- Summarise this list"), not a misspelled flag.
+            s if s.starts_with('-') && s.len() > 1 && !s.contains(char::is_whitespace) => {
+                bail!("unknown option `{s}`")
+            }
             s => rest.push(s.to_string()),
         }
     }
-    // An editor still configured for the removed ACP frontend must not start a
-    // one-shot turn whose prompt is "acp stdio".
-    if rest.first().is_some_and(|arg| arg == "acp") {
-        bail!("ACP support was removed; use `bruh web` or `bruh --attach`");
+    if prompt_stdin && (o.attach || !rest.is_empty()) {
+        bail!(
+            "--prompt-stdin cannot be combined with a positional prompt, a subcommand, or --attach"
+        );
     }
-    if rest.first().is_some_and(|arg| arg == "licenses") {
-        if rest.len() != 1 {
-            bail!("usage: bruh licenses");
+    if literal {
+        // Text after `--` is the prompt: never a command, whatever its first word.
+        if !rest.is_empty() {
+            o.prompt = Some(rest.join(" "));
         }
-        o.command = Some(Command::Licenses);
-    } else if rest.first().is_some_and(|arg| arg == "speech") {
-        if rest.get(1).map(String::as_str) != Some("status") || rest.len() != 2 {
-            bail!("usage: bruh speech status");
+    } else {
+        // An editor still configured for the removed ACP frontend must not start a
+        // one-shot turn whose prompt is "acp stdio".
+        if rest.first().is_some_and(|arg| arg == "acp") {
+            bail!("ACP support was removed; use `bruh web` or `bruh --attach`");
         }
-        o.command = Some(Command::SpeechStatus);
-    } else if rest.first().is_some_and(|arg| arg == "web") {
-        if rest.len() != 1 {
-            bail!("usage: bruh web [options]");
-        }
-        if o.session.is_some() || o.resume.is_some() || o.no_session {
-            bail!("web manages session persistence");
-        }
-        o.command = Some(Command::Web);
-    } else if rest.first().is_some_and(|arg| arg == "daemon") {
-        if rest.len() != 1 {
-            bail!(
-                "usage: bruh daemon [--web|--http] [--listen IP:port] [--cwd path] [--socket path]"
-            );
-        }
-        if o.session.is_some() || o.resume.is_some() || o.no_session || o.attach {
-            bail!("the daemon manages session persistence");
-        }
-        o.command = Some(Command::Daemon);
-    } else if rest.first().is_some_and(|arg| arg == "providers") {
-        if rest.len() != 3 || !matches!(rest[2].as_str(), "login" | "logout") {
-            bail!("usage: bruh providers <type/name> <login|logout>");
-        }
-        o.command = Some(Command::Providers {
-            provider: rest[1]
-                .parse()
-                .context("provider command needs type/name")?,
-            action: match rest[2].as_str() {
-                "logout" => AuthAction::Logout,
-                _ => AuthAction::Login,
-            },
-        });
-    } else if rest.first().is_some_and(|arg| arg == "storage") {
-        if rest.get(1).is_none_or(|arg| arg != "migrate") {
-            bail!("usage: bruh storage migrate [path ...]");
-        }
-        o.command = Some(Command::StorageMigrate {
-            paths: rest[2..].iter().map(PathBuf::from).collect(),
-        });
-    } else if rest.first().is_some_and(|arg| arg == "review") {
-        o.command = Some(if rest.get(1).is_some_and(|arg| arg == "validate") {
-            if rest.len() != 3 || o.post {
-                bail!("usage: bruh review validate <file>");
+        if rest.first().is_some_and(|arg| arg == "licenses") {
+            if rest.len() != 1 {
+                bail!("usage: bruh licenses");
             }
-            Command::ReviewValidate {
-                file: rest[2].clone().into(),
+            o.command = Some(Command::Licenses);
+        } else if rest.first().is_some_and(|arg| arg == "speech") {
+            if rest.get(1).map(String::as_str) != Some("status") || rest.len() != 2 {
+                bail!("usage: bruh speech status");
             }
-        } else {
-            Command::Review(review_cmd::parse(&rest[1..], o.post)?)
-        });
-    } else if rest.first().is_some_and(|arg| arg == "login") {
-        bail!("commands are resource-first; use `bruh providers <provider> login`");
-    } else if !rest.is_empty() {
-        o.prompt = Some(rest.join(" "));
+            o.command = Some(Command::SpeechStatus);
+        } else if rest.first().is_some_and(|arg| arg == "web") {
+            if rest.len() != 1 {
+                bail!("usage: bruh web [options]");
+            }
+            if o.session.is_some() || o.resume.is_some() || o.no_session {
+                bail!("web manages session persistence");
+            }
+            o.command = Some(Command::Web);
+        } else if rest.first().is_some_and(|arg| arg == "daemon") {
+            if rest.len() != 1 {
+                bail!(
+                    "usage: bruh daemon [--web|--http] [--listen IP:port] [--cwd path] [--socket path]"
+                );
+            }
+            if o.session.is_some() || o.resume.is_some() || o.no_session || o.attach {
+                bail!("the daemon manages session persistence");
+            }
+            o.command = Some(Command::Daemon);
+        } else if rest.first().is_some_and(|arg| arg == "providers") {
+            if rest.len() != 3 || !matches!(rest[2].as_str(), "login" | "logout") {
+                bail!("usage: bruh providers <type/name> <login|logout>");
+            }
+            o.command = Some(Command::Providers {
+                provider: rest[1]
+                    .parse()
+                    .context("provider command needs type/name")?,
+                action: match rest[2].as_str() {
+                    "logout" => AuthAction::Logout,
+                    _ => AuthAction::Login,
+                },
+            });
+        } else if rest.first().is_some_and(|arg| arg == "storage") {
+            if rest.get(1).is_none_or(|arg| arg != "migrate") {
+                bail!("usage: bruh storage migrate [path ...]");
+            }
+            o.command = Some(Command::StorageMigrate {
+                paths: rest[2..].iter().map(PathBuf::from).collect(),
+            });
+        } else if rest.first().is_some_and(|arg| arg == "review") {
+            o.command = Some(if rest.get(1).is_some_and(|arg| arg == "validate") {
+                if rest.len() != 3 || o.post {
+                    bail!("usage: bruh review validate <file>");
+                }
+                Command::ReviewValidate {
+                    file: rest[2].clone().into(),
+                }
+            } else {
+                Command::Review(review_cmd::parse(&rest[1..], o.post)?)
+            });
+        } else if rest.first().is_some_and(|arg| arg == "login") {
+            bail!("commands are resource-first; use `bruh providers <provider> login`");
+        } else if !rest.is_empty() {
+            o.prompt = Some(rest.join(" "));
+        }
     }
     if !matches!(o.command, Some(Command::Web | Command::Daemon))
         && (o.http || o.listen.is_some() || o.server_cwd.is_some() || !o.allow_hosts.is_empty())
@@ -464,7 +508,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Opts> {
     if o.post && !matches!(o.command, Some(Command::Review(_))) {
         bail!("--post requires `review`");
     }
-    Ok(o)
+    Ok((o, prompt_stdin))
 }
 
 /// Construct each startup instance from the settings owned by its provider.
@@ -1898,9 +1942,13 @@ async fn app(extensions: Extensions) -> Result<()> {
         match prompt {
             Some(p) => match prompt_turn(&mut agent, &p, opts.goal, opts.think).await {
                 Ok(()) => {
-                    finish_agent_work(&mut agent, &session_agents, opts.think, Background::Await)
-                        .await?;
-                    automatic_names::maintain(&mut agent).await
+                    finish_agent_work(&mut agent, &session_agents, opts.think).await?;
+                    let tasks = agent.tasks().clone();
+                    let (_, named) = tokio::join!(
+                        tasks.interrupt_and_shutdown(bruh_core::process::GRACE),
+                        automatic_names::maintain(&mut agent),
+                    );
+                    named
                 }
                 Err(error) => Err(error),
             },
@@ -2045,9 +2093,10 @@ async fn pending_turn(agent: &mut Agent, think: bool) -> Result<bool> {
 
 async fn render_turn(agent: &mut Agent, prompt: Option<&str>, think: bool) -> Result<bool> {
     let (tx, rx) = event::channel();
+    let (turn_end, ended) = tokio::sync::oneshot::channel();
     let render = tokio::spawn(async move {
         let mut r = render::Renderer::new(think);
-        r.drain(rx).await;
+        r.drain_turn(rx, ended).await;
         r.cost
     });
 
@@ -2056,6 +2105,7 @@ async fn render_turn(agent: &mut Agent, prompt: Option<&str>, think: bool) -> Re
         None => agent.run_pending(&tx).await,
     };
     drop(tx);
+    let _ = turn_end.send(());
     let cost = render.await.unwrap_or_default();
 
     match result {
@@ -2111,24 +2161,12 @@ async fn compact(agent: &mut Agent, think: bool) -> Result<()> {
     }
 }
 
-/// A finite frontend still owns accepted agent work after root's first turn.
-/// Ordinary root background operations do not keep a one-shot invocation alive.
-/// What a finite run does with the root's own background tool work.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Background {
-    /// One-shot: the prompt is the whole task. Its background work notifies the
-    /// inbox when it finishes; exiting first would kill it and lose the result.
-    Await,
-    /// Piped stdin at EOF: closing input means quit, so background commands are
-    /// ended (docs/specs/lifecycle.md).
-    End,
-}
-
+/// A finite frontend still owns accepted agent work after root's first turn,
+/// but unfinished root background operations do not keep it alive.
 async fn finish_agent_work(
     agent: &mut Agent,
     agents: &bruh_agents::Agents,
     think: bool,
-    background: Background,
 ) -> Result<()> {
     let inbox = agent.inbox();
     let mut activity = agents.subscribe();
@@ -2137,8 +2175,7 @@ async fn finish_agent_work(
             pending_turn(agent, think).await?;
             continue;
         }
-        let waiting_for_tasks = background == Background::Await && agent.tasks().running() > 0;
-        if !agents.has_pending_turns() && !waiting_for_tasks {
+        if !agents.has_pending_turns() {
             // Child completion publishes its reply before clearing activity.
             // Recheck after observing idle to close the completion race.
             if inbox.is_empty() {
@@ -2296,7 +2333,7 @@ async fn repl(
             Idle::Line(line) => {
                 naming_due = false;
                 let Some(line) = line? else {
-                    return finish_agent_work(agent, agents, think, Background::End).await;
+                    return finish_agent_work(agent, agents, think).await;
                 };
                 prompt_visible = false;
                 line
@@ -2365,6 +2402,127 @@ async fn repl(
             inbox = agent.inbox();
         }
         naming_due = true;
+    }
+}
+
+#[cfg(test)]
+mod prompt_args_tests {
+    use super::{Opts, parse_args};
+
+    fn parse(args: &[&str]) -> anyhow::Result<Opts> {
+        parse_args(args.iter().map(|a| a.to_string())).map(|(opts, _)| opts)
+    }
+
+    /// The prompt, asserting that nothing was taken as a command.
+    fn prompt(args: &[&str]) -> Option<String> {
+        let opts = parse(args).unwrap();
+        assert!(opts.command.is_none(), "{args:?} became a command");
+        opts.prompt
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_dash_is_a_prompt() {
+        assert_eq!(
+            prompt(&["--plain", "- Summarise this list\n- and that one"]).as_deref(),
+            Some("- Summarise this list\n- and that one")
+        );
+        assert_eq!(prompt(&["-\titem"]).as_deref(), Some("-\titem"));
+        assert_eq!(prompt(&["-"]).as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn everything_after_double_dash_is_the_prompt_never_a_command() {
+        assert_eq!(
+            prompt(&["--think", "--", "--think"]).as_deref(),
+            Some("--think")
+        );
+        assert_eq!(
+            prompt(&["--", "acp", "stdio"]).as_deref(),
+            Some("acp stdio")
+        );
+        assert_eq!(
+            prompt(&["--", "web", "summarize"]).as_deref(),
+            Some("web summarize")
+        );
+        assert_eq!(
+            prompt(&["--", "providers", "google-ai-ultra/default", "logout"]).as_deref(),
+            Some("providers google-ai-ultra/default logout")
+        );
+        assert_eq!(prompt(&["--", "--", "x"]).as_deref(), Some("-- x"));
+        assert_eq!(prompt(&["--", ""]).as_deref(), Some(""));
+        assert_eq!(prompt(&["--"]), None);
+    }
+
+    #[test]
+    fn a_double_dash_after_a_command_word_does_not_make_it_a_prompt() {
+        let error = parse(&["acp", "stdio", "--"]).err().unwrap().to_string();
+        assert!(error.contains("ACP support was removed"), "{error}");
+    }
+
+    #[test]
+    fn after_a_command_word_double_dash_only_ends_options() {
+        // Option scanning stopped: `--post` is the file, not the flag.
+        let opts = parse(&["review", "--", "validate", "--post"]).unwrap();
+        match opts.command {
+            Some(super::Command::ReviewValidate { file }) => {
+                assert_eq!(file, std::path::PathBuf::from("--post"))
+            }
+            other => panic!("{:?}", other.is_some()),
+        }
+        assert!(opts.prompt.is_none() && !opts.post);
+    }
+
+    #[test]
+    fn attach_and_post_still_refuse_a_literal_prompt() {
+        let error = parse(&["--attach", "--", "hello"])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("--attach runs the terminal UI"), "{error}");
+        let error = parse(&["--post", "--", "hello"]).err().unwrap().to_string();
+        assert!(error.contains("--post requires `review`"), "{error}");
+    }
+
+    #[test]
+    fn server_options_still_need_a_server_command() {
+        let error = parse(&["--http", "--", "web"]).err().unwrap().to_string();
+        assert!(error.contains("require `daemon` or `web`"), "{error}");
+    }
+
+    #[test]
+    fn option_values_with_whitespace_are_still_values() {
+        let opts = parse(&["--model", "a model name", "hello"]).unwrap();
+        assert_eq!(opts.model.as_deref(), Some("a model name"));
+        assert_eq!(opts.prompt.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn stdin_is_an_explicit_prompt_source() {
+        let (opts, prompt_stdin) =
+            parse_args(["--prompt-stdin".to_string(), "--goal".to_string()]).unwrap();
+        assert!(prompt_stdin && opts.goal && opts.prompt.is_none() && opts.command.is_none());
+        assert_eq!(
+            prompt(&["--", "--prompt-stdin"]).as_deref(),
+            Some("--prompt-stdin")
+        );
+        for args in [
+            &["--prompt-stdin", "hello"][..],
+            &["--prompt-stdin", "--", "hello"],
+            &["web", "--prompt-stdin"],
+            &["--attach", "--prompt-stdin"],
+        ] {
+            let error = parse(args).err().unwrap().to_string();
+            assert!(
+                error.contains("--prompt-stdin cannot be combined"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_misspelled_flag_is_still_an_error() {
+        let error = parse(&["--plian", "hello"]).err().unwrap().to_string();
+        assert!(error.contains("unknown option `--plian`"), "{error}");
     }
 }
 

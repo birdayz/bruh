@@ -106,6 +106,29 @@ impl Renderer {
         let _ = std::io::stdout().flush();
     }
 
+    /// Flush a completed turn even if a background operation still owns a
+    /// sender. Dropping the turn owner (e.g. on interruption) also ends it.
+    pub async fn drain_turn(
+        &mut self,
+        mut rx: EventRx,
+        mut ended: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut ended => {
+                    rx.close();
+                    break;
+                }
+                event = rx.recv() => match event {
+                    Some(event) => self.on(event),
+                    None => break,
+                }
+            }
+        }
+        self.drain(rx).await;
+    }
+
     pub async fn drain(&mut self, mut rx: EventRx) {
         while let Some(ev) = rx.recv().await {
             self.on(ev);

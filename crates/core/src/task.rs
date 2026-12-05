@@ -679,6 +679,9 @@ impl Tasks {
             {
                 let Some(inner) = inner.upgrade() else { return };
                 let mut g = inner.lock().unwrap();
+                if g.closed {
+                    return;
+                }
                 let Some(t) = g.tasks.get_mut(&id) else {
                     return;
                 };
@@ -833,16 +836,16 @@ impl Tasks {
         done
     }
 
-    /// Atomically consume a ready outcome, including lookup/cancellation errors.
-    /// `None` means the existing operation is still queued or executing.
-    pub(crate) fn try_result(&self, id: u64) -> Option<Done> {
+    /// Atomically consume a ready outcome, including lookup/cancellation errors,
+    /// or report the original operation's observed pending state.
+    fn result_or_state(&self, id: u64) -> Result<Done, State> {
         let done = {
             let mut g = self.inner.lock().unwrap();
             let Some(task) = g.tasks.get_mut(&id) else {
-                return Some(Done::err(format!("no task {}", self.public_id(id))));
+                return Ok(Done::err(format!("no task {}", self.public_id(id))));
             };
             if is_open(task.state) {
-                return None;
+                return Err(task.state);
             }
             let done = match task.result.take() {
                 Some(done) => {
@@ -861,7 +864,49 @@ impl Tasks {
             done
         };
         self.changed();
-        Some(done)
+        Ok(done)
+    }
+
+    pub(crate) fn collect_now(&self, id: u64) -> Done {
+        self.collect_or_pending(id, false)
+    }
+
+    fn collect_or_pending(&self, id: u64, foreground_limited: bool) -> Done {
+        match self.result_or_state(id) {
+            Ok(done) => done,
+            Err(state) => {
+                let mut value = serde_json::json!({
+                    "id": self.public_id(id),
+                    "state": state.to_string(),
+                    "ready": false,
+                });
+                if foreground_limited {
+                    value["reason"] = "foreground_window".into();
+                    value["hint"] = "Work continues under this ID. Wait for its completion notice, then collect this same ID.".into();
+                }
+                Done::json(value)
+            }
+        }
+    }
+
+    /// End only observation when the budget expires, then check atomically: a
+    /// completion that raced the timer should still be returned if ready.
+    pub(crate) async fn collect_for(&self, id: u64, limit: Duration) -> Done {
+        match tokio::time::timeout(limit, self.wait_result(id)).await {
+            Ok(done) => done,
+            Err(_) => self.collect_now(id),
+        }
+    }
+
+    pub(crate) async fn collect_before_handoff(
+        &self,
+        id: u64,
+        cutoff: tokio::time::Instant,
+    ) -> Done {
+        match tokio::time::timeout_at(cutoff, self.wait_result(id)).await {
+            Ok(done) => done,
+            Err(_) => self.collect_or_pending(id, true),
+        }
     }
 
     /// Wait without polling, and consume the final result exactly once. The
@@ -870,7 +915,7 @@ impl Tasks {
     pub(crate) async fn wait_result(&self, id: u64) -> Done {
         let mut changes = self.subscribe_changes();
         loop {
-            if let Some(done) = self.try_result(id) {
+            if let Ok(done) = self.result_or_state(id) {
                 return done;
             }
             if changes.changed().await.is_err() {
@@ -886,7 +931,7 @@ impl Tasks {
                 "status": task.state.to_string(),
                 "reason": "background",
                 "notification": "You will receive a user message when this task finishes.",
-                "hint": format!("No polling is needed. Use `tasks collect {}` only to wait for the result now.", task.public_id),
+                "hint": "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed.",
             })
             .to_string(),
         )
@@ -1067,6 +1112,15 @@ impl Tasks {
         self.scope.terminate(grace).await;
         self.cancel_all();
         let _ = tokio::time::timeout(grace, self.settled()).await;
+    }
+
+    /// At the end of a one-shot interaction, close admission before sending
+    /// Ctrl-C to owned groups. Workers can still reap during the grace period;
+    /// no queued operation can start. Other scopes retain normal shutdown.
+    pub async fn interrupt_and_shutdown(&self, grace: Duration) {
+        self.inner.lock().unwrap().closed = true;
+        self.scope.terminate_with(crate::process::INT, grace).await;
+        self.finish_shutdown(grace).await;
     }
 
     /// Wait until every tracked worker has finished dropping its future.
@@ -1646,7 +1700,7 @@ mod tests {
             Instant::now(),
         );
         state_is(&tasks, ready, State::Failed).await;
-        assert_eq!(tasks.try_result(ready).unwrap().text, "failed");
+        assert_eq!(tasks.result_or_state(ready).unwrap().text, "failed");
         assert!(tasks.list().is_empty());
         assert_eq!(tasks.state(ready), None);
         assert!(tasks.wait_result(ready).await.is_error);
@@ -1661,7 +1715,7 @@ mod tests {
             },
             Instant::now(),
         );
-        assert!(tasks.try_result(pending).is_none());
+        assert!(tasks.result_or_state(pending).is_err());
         assert!(tasks.list().is_empty());
         release.send(()).unwrap();
         assert_eq!(tasks.wait_result(pending).await.text, "built");

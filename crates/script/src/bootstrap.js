@@ -4,6 +4,7 @@
   const parse = JSON.parse, stringify = JSON.stringify;
   const proto = Object.getPrototypeOf, keys = Object.keys, own = Object.prototype.hasOwnProperty;
   const pending = new Map();
+  const reportedExitOne = new WeakSet();
   const handleSnapshots = new WeakMap();
   const handleOps = new WeakMap();
   const define = (object, key, value) => Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
@@ -119,16 +120,23 @@
     throw new TypeError('tasks: expected an owner-qualified future_id string or task handle');
   }
 
+  function taskCollectArgs(id, opts) {
+    const args = { action: 'collect', id };
+    if (opts && typeof opts === 'object') {
+      if (opts.now !== undefined) args.now = opts.now;
+      const limit = opts.waitMs ?? opts.wait_ms;
+      if (limit !== undefined) args.wait_ms = limit;
+    }
+    return args;
+  }
+
   function attachTaskMethods(obj, id) {
     if (!obj || typeof obj !== 'object' || typeof id !== 'string' || !named('tasks')) return obj;
     if (!own.call(obj, 'id')) hide(obj, 'id', id);
     hide(obj, 'status', () => call('tasks', { action: 'status', id }));
-    hide(obj, 'collect', (opts = {}) => call('tasks', {
-      action: 'collect',
-      id,
-      ...(opts && opts.now ? { now: true } : {}),
-    }));
-    hide(obj, 'wait', () => call('tasks', { action: 'collect', id }));
+    const collect = opts => call('tasks', taskCollectArgs(id, opts));
+    hide(obj, 'collect', collect);
+    hide(obj, 'wait', collect);
     hide(obj, 'cancel', () => call('tasks', { action: 'cancel', id }));
     return obj;
   }
@@ -268,6 +276,9 @@
   const home = (() => { try { return globalThis.process.env.HOME; } catch { return undefined; } })();
   const localPath = p => (typeof p === 'string' && p.startsWith('~/') && home ? home + p.slice(1) : p);
   const SPILLED = /(?:^|\n\n)\[truncated: (\d+) of (\d+) bytes shown; full output saved (?:on the controller )?to ([^\]\n]+)\]$/;
+  // bash's note that a pipeline stage died of a signal leads the shown text
+  // but is not in the saved file; it stays with the output read back.
+  const PIPE_NOTE = /^\(a command in a pipeline ended with a signal's status: [^\n]*\)\n/;
   function unspill(value) {
     if (typeof value !== 'string' || !nodeFs) return value;
     const m = SPILLED.exec(value);
@@ -275,6 +286,8 @@
     let text;
     try { text = nodeFs.readFileSync(m[3], 'utf8'); } catch { return value; }
     if (utf8(text) !== Number(m[2])) return value;
+    const note = PIPE_NOTE.exec(value);
+    if (note) return note[0] + text;
     const trimmed = text.trim();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try { return parse(trimmed); } catch { /* text it is */ }
@@ -729,6 +742,7 @@
         const timeout = opts.timeout_ms !== undefined ? opts.timeout_ms : opts.timeoutMs;
         if (timeout !== undefined) payload.timeout_ms = timeout;
         if (opts.background !== undefined) payload.background = opts.background;
+        if (opts.detach !== undefined) payload.detach = opts.detach;
         if (opts.sudo !== undefined) payload.sudo = opts.sudo;
         if (opts.computer !== undefined) payload.computer = opts.computer;
       }
@@ -742,16 +756,25 @@
       return call('bash', payload).then(value => (local ? unspill(value) : value));
     };
     // The call itself; bash() adds what an exit status means, nothrow() does not need it.
-    const bashCall = (cmdOrStrings, ...rest) => {
+    const bashCall = (cmdOrStrings, rest, foregroundOnly = false) => {
+      const invoke = payload => {
+        if (foregroundOnly && payload.background === true) {
+          return Promise.reject(new TypeError('bash.nothrow requires a foreground command; use bash.bg for background work'));
+        }
+        if (foregroundOnly && payload.detach === true) {
+          return Promise.reject(new TypeError('bash.nothrow does not observe detached commands; use bash(command, {detach: true}) for a process group ID'));
+        }
+        return run(payload);
+      };
       if (Array.isArray(cmdOrStrings) && Array.isArray(cmdOrStrings.raw)) {
         let command = cmdOrStrings[0];
         for (let i = 0; i < rest.length; i++) {
           command += shQuote(rest[i]) + cmdOrStrings[i + 1];
         }
-        return run({ command });
+        return invoke({ command });
       }
       if (typeof cmdOrStrings === 'string') {
-        return run(buildBashPayload(cmdOrStrings, rest[0]));
+        return invoke(buildBashPayload(cmdOrStrings, rest[0]));
       }
       if (cmdOrStrings !== null && typeof cmdOrStrings === 'object' && !Array.isArray(cmdOrStrings)) {
         const payload = { ...cmdOrStrings };
@@ -759,9 +782,14 @@
           payload.timeout_ms = payload.timeoutMs;
         }
         delete payload.timeoutMs;
-        return run(payload);
+        return invoke(payload);
       }
       return Promise.reject(new TypeError('bash: expected (command, options?), bash`...`, or { command, ... }'));
+    };
+    const exitCodeOf = error => {
+      if (error == null || !own.call(error, 'details')) return undefined;
+      const details = error.details;
+      if (details != null && own.call(details, 'exitCode')) return details.exitCode;
     };
     const NO_MATCH = /^\(exit 1, no output\)\s*$/;
     // The command a call runs, as bashCall builds it; for reading only.
@@ -791,14 +819,16 @@
       return name === 'git' && (words[1] === 'diff' || words[1] === 'grep');
     };
     const EXIT_1 = /\n?\(exit 1(, no output)?\)\s*$/;
-    const bashFn = (cmdOrStrings, ...rest) => bashCall(cmdOrStrings, ...rest).catch(error => {
+    const bashFn = (cmdOrStrings, ...rest) => bashCall(cmdOrStrings, rest).catch(error => {
       const message = error && typeof error.message === 'string' ? error.message : '';
-      if (EXIT_1.test(message) && answersWithExit1(commandOf(cmdOrStrings, rest))) {
+      const exitOne = exitCodeOf(error) === 1;
+      const reportedOne = exitOne || reportedExitOne.has(error);
+      if (reportedOne && EXIT_1.test(message) && answersWithExit1(commandOf(cmdOrStrings, rest))) {
         // What it printed, without the exit note: '' for no match.
         return message.replace(EXIT_1, '');
       }
-      if (error && typeof error.message === 'string' && NO_MATCH.test(error.message)) {
-        error.message += '\nExit 1 with no output is how rg and grep say "no matches". When that is a fine answer, use bash.nothrow(cmd) (resolves {ok, exitCode, stdout}) or end the command with || true.';
+      if (exitOne && NO_MATCH.test(message)) {
+        error.message += '\nIf this exit status is expected, use bash.nothrow(cmd) and inspect {ok, exitCode, output} without aborting independent steps.';
         const stack = String(error.stack ?? '');
         error.stack = 'Error: ' + error.message + (stack.includes('\n    at ') ? stack.slice(stack.indexOf('\n    at ')) : '');
       }
@@ -818,22 +848,14 @@
     });
     hide(bashFn, 'nothrow', async (cmdOrStrings, ...rest) => {
       try {
-        const value = await bashCall(cmdOrStrings, ...rest);
+        const value = await bashCall(cmdOrStrings, rest, true);
         const stdout = toText(value);
         return { ok: true, exitCode: 0, stdout, stderr: '', output: stdout, value };
       } catch (err) {
-        const msg = err && typeof err.message === 'string' ? err.message : String(err);
-        if (
-          msg.startsWith('tool call blocked:') ||
-          msg.startsWith('invalid arguments:') ||
-          msg.startsWith('session changed') ||
-          msg.startsWith('unknown tool')
-        ) {
-          throw err;
-        }
-        const m = /\(exit (\d+)(?:,[^)]*)?\)\s*$/.exec(msg);
-        const exitCode = m ? Number(m[1]) : 1;
-        return { ok: false, exitCode, stdout: msg, stderr: msg, output: msg, error: msg };
+        const exitCode = exitCodeOf(err);
+        if (!Number.isInteger(exitCode) || exitCode === 0) throw err;
+        const output = err.message;
+        return { ok: false, exitCode, stdout: output, stderr: output, output, error: output };
       }
     });
     handleCache.set('bash', bashFn);
@@ -876,19 +898,15 @@
           typeof target.collect !== 'function' &&
           typeof target.id === 'string'
         ) {
-          const payload = { action: 'collect', id: target.id };
-          if (target.now !== undefined) payload.now = target.now;
-          return call('tasks', payload);
+          return call('tasks', taskCollectArgs(target.id, target));
         }
         const id = extractTaskId(target);
-        const payload = { action: 'collect', id };
-        if (opts && typeof opts === 'object' && opts.now !== undefined) payload.now = opts.now;
-        return call('tasks', payload);
+        return call('tasks', taskCollectArgs(id, opts));
       } catch (err) {
         return Promise.reject(err);
       }
     });
-    hide(tasksFn, 'wait', target => tasksFn.collect(target));
+    hide(tasksFn, 'wait', tasksFn.collect);
     hide(tasksFn, 'cancel', target => {
       try {
         const id = extractTaskId(target);
@@ -1240,11 +1258,13 @@
       Object.defineProperty(globalThis, ns, { value: sdk[ns], enumerable: false, writable: false, configurable: false });
     }
   }
-  return (id, ok, text) => {
+  return (id, ok, text, exitCode, reportedOne) => {
     const entry = pending.get(id); pending.delete(id);
     if (ok) entry.resolve(parse(text));
     else {
       const error = new Error(text);
+      if (exitCode != null) hide(error, 'details', { exitCode });
+      if (reportedOne) reportedExitOne.add(error);
       error.stack = String(error) + entry.stack;
       entry.reject(error);
     }

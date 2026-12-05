@@ -5,8 +5,11 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_compute::Provider;
 use bruh_core::{
-    computer::{Computer, ExecRequest},
-    tool::{Definitions, Done, Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer, ToolSet},
+    computer::{Computer, ExecOutput, ExecRequest},
+    tool::{
+        Definitions, Done, Registry, ShellExit, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer,
+        ToolSet,
+    },
     tools,
 };
 use serde::{Deserialize, Serialize};
@@ -1525,6 +1528,15 @@ impl bruh_core::fs_op::FileSystem for Routed {
     }
 }
 
+fn remote_shell_exit(out: &ExecOutput) -> Option<ShellExit> {
+    let code = std::num::NonZeroU32::new(out.exit_code)?;
+    if out.shell_exited {
+        Some(ShellExit::Known(code))
+    } else {
+        ShellExit::from_launcher(code)
+    }
+}
+
 async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) -> ToolOut {
     #[derive(serde::Deserialize)]
     struct Args {
@@ -1533,12 +1545,17 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
         #[serde(default)]
         background: bool,
         #[serde(default)]
+        detach: bool,
+        #[serde(default)]
         sudo: bool,
     }
     let args: Args = match serde_json::from_value(args) {
         Ok(args) => args,
         Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
     };
+    if args.detach {
+        return ToolOut::err("detached launch is only supported on the local computer");
+    }
     if args.sudo {
         return ToolOut::err("native sudo authentication is not supported on remote computers");
     }
@@ -1566,7 +1583,11 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
                     text.push_str("\n[output truncated at 60000 bytes]");
                 }
                 if out.exit_code != 0 {
-                    Done::err(format!("{text}\n(exit {})", out.exit_code))
+                    let done = Done::err(format!("{text}\n(exit {})", out.exit_code));
+                    match remote_shell_exit(&out) {
+                        Some(status) => done.with_shell_exit(status),
+                        None => done,
+                    }
                 } else {
                     Done::ok(text)
                 }
@@ -1584,7 +1605,7 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bruh_core::computer::{ExecOutput, Local};
+    use bruh_core::computer::Local;
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
@@ -1618,10 +1639,29 @@ mod tests {
             Ok(ExecOutput {
                 output: format!("{}: {}", request.cwd.display(), request.command).into_bytes(),
                 exit_code: 0,
+                shell_exited: true,
                 truncated: false,
             })
         }
     }
+    #[test]
+    fn remote_launcher_status_is_not_a_shell_exit() {
+        let output = ExecOutput {
+            output: b"command timed out".to_vec(),
+            exit_code: 124,
+            shell_exited: false,
+            truncated: false,
+        };
+        assert_eq!(remote_shell_exit(&output), None);
+        assert_eq!(
+            remote_shell_exit(&ExecOutput {
+                shell_exited: true,
+                ..output
+            }),
+            Some(ShellExit::Known(std::num::NonZeroU32::new(124).unwrap()))
+        );
+    }
+
     /// Connects to one in-memory computer, counting connections.
     struct Fixed {
         computer: Arc<Memory>,
@@ -2308,6 +2348,18 @@ mod tests {
             .is_error
         );
     }
+    #[tokio::test]
+    async fn detached_spawn_is_refused_remotely() {
+        let (_dir, registry, catalog) = fixture(true);
+        remote(&catalog).await;
+        let done = run(
+            registry.get("bash").unwrap(),
+            json!({"command":"true","detach":true}),
+        )
+        .await;
+        assert!(done.is_error && done.text.contains("only supported on the local computer"));
+    }
+
     #[tokio::test]
     async fn local_computer_preserves_exit_code_and_caps_output() {
         let out = Local

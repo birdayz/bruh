@@ -349,6 +349,8 @@ pub struct Done {
     /// The value code receives when it is not what the body decodes to; see
     /// [`Done::code_value`]. Ephemeral: never journaled or sent to a model.
     pub(crate) value: Option<Box<serde_json::Value>>,
+    /// Shell outcome provenance for nested code, not the result body.
+    pub(crate) shell_exit: Option<ShellExit>,
     /// A contract failure after execution; unlike NeverRan, this never claims
     /// effects were absent. Nested callers reject it instead of consuming data.
     pub(crate) protocol_error: Option<String>,
@@ -360,6 +362,22 @@ pub struct Done {
     /// Wall-clock time measured by the runtime. A collected background result
     /// keeps the task's duration, not the time spent looking it up.
     pub elapsed: Option<std::time::Duration>,
+}
+
+/// A known shell status, or a launcher's exit-1 hint for legacy Bash lookups.
+/// A launcher can return exit 1 without its shell having started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellExit {
+    Known(std::num::NonZeroU32),
+    ReportedOne,
+}
+
+impl ShellExit {
+    /// A launcher's status cannot be assumed to come from its shell. Only keep
+    /// the conventional exit-1 lookup hint, not an asserted exit code.
+    pub fn from_launcher(code: std::num::NonZeroU32) -> Option<Self> {
+        (code.get() == 1).then_some(Self::ReportedOne)
+    }
 }
 
 pub(crate) type Work = Pin<Box<dyn Future<Output = Done> + Send>>;
@@ -379,6 +397,7 @@ pub(crate) enum WaitMode {
     Collect {
         tasks: crate::task::Tasks,
         id: u64,
+        limit: Option<std::time::Duration>,
     },
 }
 
@@ -466,6 +485,7 @@ impl ToolOut {
     /// A coordinator's execution. In the foreground it may move to the
     /// background after `yield_after`, as a direct call's yielding work does.
     pub(crate) fn coordinate(
+        started: tokio::time::Instant,
         background: bool,
         yield_after: Option<std::time::Duration>,
         f: impl Future<Output = Done> + Send + 'static,
@@ -474,6 +494,7 @@ impl ToolOut {
             unreachable!()
         };
         pending.mode = WaitMode::Coordinate { background };
+        pending.started = started;
         pending.yield_after = yield_after.filter(|_| !background);
         Self::Deferred(pending)
     }
@@ -488,11 +509,20 @@ impl ToolOut {
         })
     }
 
-    pub(crate) fn collect(tasks: crate::task::Tasks, id: u64) -> Self {
+    pub(crate) fn collect(
+        tasks: crate::task::Tasks,
+        id: u64,
+        limit: Option<std::time::Duration>,
+    ) -> Self {
         let observed = tasks.clone();
         Self::Deferred(Pending {
-            future: Box::pin(async move { observed.wait_result(id).await }),
-            mode: WaitMode::Collect { tasks, id },
+            future: Box::pin(async move {
+                match limit {
+                    Some(limit) => observed.collect_for(id, limit).await,
+                    None => observed.wait_result(id).await,
+                }
+            }),
+            mode: WaitMode::Collect { tasks, id, limit },
             started: tokio::time::Instant::now(),
             maps: Default::default(),
             yield_after: None,
@@ -528,6 +558,7 @@ impl Done {
             execution_omitted: OmittedCalls::default(),
             file_changes: None,
             value: None,
+            shell_exit: None,
             protocol_error: None,
             is_error: false,
             images: Vec::new(),
@@ -547,6 +578,7 @@ impl Done {
             execution_omitted: OmittedCalls::default(),
             file_changes: None,
             value: None,
+            shell_exit: None,
             protocol_error: None,
             is_error: true,
             images: Vec::new(),
@@ -580,6 +612,14 @@ impl Done {
     /// stays what the model and history see.
     pub fn with_value(mut self, value: serde_json::Value) -> Self {
         self.value = Some(Box::new(value));
+        self
+    }
+
+    /// Record shell status provenance without changing the model-facing text.
+    pub fn with_shell_exit(mut self, shell_exit: ShellExit) -> Self {
+        if self.is_error {
+            self.shell_exit = Some(shell_exit);
+        }
         self
     }
 
@@ -1444,22 +1484,20 @@ fn advertisement(
 
 const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
     {\"future_id\": \"<id>\"} immediately, never a result. You \
-    will receive a user message when it finishes; use `tasks \
-    collect <id>` only to wait for the outcome now.";
+    will receive a completion notice; collect the result with that future_id. \
+    Unfinished work stops at one-shot exit.";
 
 const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
-    user message notifies you when it finishes; `tasks collect \
-    <id>` is only needed to wait for the outcome now. Without \
-    background mode, it waits for the completed result unless explicitly \
-    interrupted or cancelled. Input arriving meanwhile queues for the next \
-    model request after the current tool batch results.";
+    user message notifies you when it finishes; collect the result with that future_id. \
+    Input arriving during a foreground wait queues for the next model request \
+    after the current tool batch results. Unfinished work stops at one-shot exit.";
 
 /// Turn a definition into what the provider is told.
 ///
 /// The host owns this end to end — the sentence, the injected argument, the
-/// wording — so that every tool of the same declaration reads identically and
-/// no tool author can misname, omit, or require the flag.
+/// wording — so that tools of the same declaration share the guidance and no
+/// tool author can misname, omit, or require the flag.
 ///
 /// Neither provider accepts a tool *output* schema, so the shape of a result
 /// cannot be declared as a schema and has to be said in the description.
@@ -1480,20 +1518,25 @@ fn advertise(def: &ToolDef) -> ToolSpec {
                 .get_mut("properties")
                 .and_then(serde_json::Value::as_object_mut)
             {
+                let mut background_description = String::from(
+                    "Default false. Independent foreground tool calls in the same \
+                     response already run concurrently. Example: to run tests and lint, \
+                     call bash twice with background=false in one response, then read \
+                     both results; do NOT use background=true followed by tasks collect. \
+                     Slow commands alone do not need background mode. Use true only \
+                     when another model step must do useful independent work before \
+                     this result is needed (such as reading code and deciding on an \
+                     edit), or to run a service used during the session.",
+                );
+                if def.name == "bash" && props.contains_key("detach") {
+                    background_description.push_str(
+                        " Stops at one-shot exit; use detach: true on local Unix only if \
+                         the service must outlive the session.",
+                    );
+                }
                 props.insert(
                     BACKGROUND_ARG.to_string(),
-                    serde_json::json!({
-                        "type": "boolean",
-                        "description":
-                            "Default false. Independent foreground tool calls in the same \
-                             response already run concurrently. Example: to run tests and lint, \
-                             call bash twice with background=false in one response, then read \
-                             both results; do NOT use background=true followed by tasks collect. \
-                             Slow commands alone do not need background mode. Use true only \
-                             when another model step must do useful independent work before \
-                             this result is needed (such as reading code and deciding on an \
-                             edit), or to keep a service running.",
-                    }),
+                    serde_json::json!({"type": "boolean", "description": background_description}),
                 );
             }
             if !description.contains(SOMETIMES_ADVERTISED) {
@@ -2250,6 +2293,35 @@ mod tests {
 
         assert!(r.get("kept").is_some());
         assert!(r.get("new").is_none());
+    }
+
+    #[test]
+    fn bash_background_option_points_to_detach_only_when_available() {
+        fn background_description(spec: &ToolSpec) -> &str {
+            spec.parameters["properties"][BACKGROUND_ARG]["description"]
+                .as_str()
+                .unwrap()
+        }
+
+        let mut bash = crate::tools::Bash::default().definition();
+        let spec = advertise(&bash);
+        let description = background_description(&spec);
+        if cfg!(unix) {
+            assert!(description.contains(
+                "Stops at one-shot exit; use detach: true on local Unix only if \
+                 the service must outlive the session."
+            ));
+        } else {
+            assert!(!description.contains("detach"));
+        }
+        bash.parameters["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("detach");
+        assert!(!background_description(&advertise(&bash)).contains("detach"));
+        let mut other = def("other", Async::Sometimes);
+        other.parameters["properties"]["detach"] = json!({"type": "boolean"});
+        assert!(!background_description(&advertise(&other)).contains("detach"));
     }
 
     #[test]

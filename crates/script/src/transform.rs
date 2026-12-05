@@ -101,7 +101,7 @@ fn top_level_return(source: &str) -> Result<Option<(String, u32)>, ScriptError> 
         .with_options(options)
         .parse();
     if !parsed.diagnostics.is_empty() {
-        return Err(parse_error(source, &parsed.diagnostics));
+        return Err(parse_error(source, "script.ts", &parsed.diagnostics));
     }
     let mut finder = TopLevelReturn::default();
     finder.visit_program(&parsed.program);
@@ -235,7 +235,7 @@ fn compile(
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
     if !parsed.diagnostics.is_empty() {
-        return Err(parse_error(source, &parsed.diagnostics));
+        return Err(parse_error(source, name, &parsed.diagnostics));
     }
     let mut program = parsed.program;
     crate::shell_literals::keep_shell_backslashes(&allocator, &mut program);
@@ -291,24 +291,32 @@ fn compile(
     })
 }
 
-fn parse_error(source: &str, diagnostics: &[oxc_diagnostics::OxcDiagnostic]) -> ScriptError {
-    let hint = diagnostics.first().and_then(|d| {
-        syntax_hint(
-            source,
-            &d.message,
-            d.labels.iter().map(|l| l.offset() as usize),
-        )
-    });
-    let mut error = diagnostics_error(
-        diagnostics
-            .iter()
-            .map(|e| e.clone().render_with_source_code(source)),
-    );
-    if let Some(hint) = hint {
-        error.0.push_str("\nHint: ");
-        error.0.push_str(hint);
-    }
-    error
+fn parse_error(
+    source: &str,
+    name: &str,
+    diagnostics: &[oxc_diagnostics::OxcDiagnostic],
+) -> ScriptError {
+    // A precise parser suggestion beats a hint inferred from nearby source.
+    let hint = diagnostics
+        .first()
+        .filter(|d| d.help.is_none())
+        .and_then(|d| {
+            syntax_hint(
+                source,
+                &d.message,
+                d.labels.iter().map(|l| l.offset() as usize),
+            )
+        });
+    let source = oxc_diagnostics::NamedSource::new(name, source);
+    diagnostics_error(diagnostics.iter().enumerate().map(|(index, diagnostic)| {
+        let mut diagnostic = diagnostic.clone();
+        if index == 0
+            && let Some(hint) = hint
+        {
+            diagnostic = diagnostic.with_help(hint);
+        }
+        diagnostic.render_with_source_code(source.clone())
+    }))
 }
 
 /// The usual cause of a parse error in code that embeds text: a backtick or a
@@ -318,24 +326,43 @@ fn syntax_hint(
     message: &str,
     offsets: impl Iterator<Item = usize>,
 ) -> Option<&'static str> {
-    const BACKTICK: &str = "a backtick inside a template literal ends it. Escape each one in the text as \\`, \
-        or keep the text out of the code: write it with a quoted heredoc in bash, or read it from a file.";
+    const BACKTICK: &str = "A backtick inside a template literal ends it. If it belongs to the text, escape it as \\` or read the text from a file.";
     const INTERPOLATION: &str = "${...} inside a template literal is JavaScript interpolation. \
         For a literal ${ (a shell variable, a format string) write \\${.";
-    const NEWLINE: &str = "a quoted string cannot span lines; use \\n or a template literal.";
-    const ESCAPE: &str = "a backslash before a digit (sed's \\1) or an incomplete \\x/\\u is not valid in a template literal. \
-        Write \\\\1, or pass the command as a tagged template, bash`...`, which hands such backslashes to the shell.";
-    if message.contains("Unterminated string") {
-        return Some(NEWLINE);
+    const QUOTE: &str = "Close the string with its opening quote. For multiline text, use a backtick template literal.";
+    const UNCLOSED_TEMPLATE: &str =
+        "This template literal has no closing backtick. Check that the source is complete.";
+    const TRIPLE_QUOTE: &str = "JavaScript has no triple-quoted strings. For multiline text, use a backtick template literal.";
+    const ADJACENT_QUOTES: &str = "If this quote belongs to the string before it, escape it or use the other kind of quote around the string.";
+    const ESCAPE: &str = "Double a literal backslash (for example, \\\\1). Shell backreferences can also use a tagged template, bash`...`.";
+    if message == "Unterminated string" {
+        return offsets
+            .filter_map(|offset| source.get(..offset).zip(source.get(offset..)))
+            .find_map(|(before, after)| match after.chars().next()? {
+                '`' | '}' => Some(UNCLOSED_TEMPLATE),
+                q @ ('\'' | '"') if before.chars().rev().take(2).eq([q, q]) => Some(TRIPLE_QUOTE),
+                '\'' | '"' => Some(QUOTE),
+                _ => None,
+            });
     }
-    if message.contains("escape sequence")
-        || message.contains("Invalid escape")
-        || message.contains("Octal")
-    {
+    // A closing backtick before EOF may be correct; keep the parser's
+    // actual expectation (a parenthesis, brace, expression, etc.).
+    if message.ends_with("found `EOF`") || message == "Unexpected end of file" {
+        return None;
+    }
+    if message == "Bad escape sequence in untagged template literal" {
         return Some(ESCAPE);
     }
     for offset in offsets {
-        let before = &source[..source.floor_char_boundary(offset.min(source.len()))];
+        let (Some(before), Some(after)) = (source.get(..offset), source.get(offset..)) else {
+            continue;
+        };
+        if let Some(q @ ('\'' | '"')) = before.chars().next_back()
+            && ((message.ends_with("found `string`") && after.starts_with(q))
+                || message.ends_with("found `Identifier`"))
+        {
+            return Some(ADJACENT_QUOTES);
+        }
         let trimmed = before.trim_end_matches([' ', '\t']);
         if trimmed.ends_with('`') && !trimmed.ends_with("\\`") {
             return Some(BACKTICK);
@@ -878,6 +905,75 @@ mod source_map_tests {
         );
         assert!(error.0.ends_with("[compiler diagnostics truncated]"));
         assert!(error.0.len() <= 16 * 1024);
+    }
+
+    #[test]
+    fn parse_diagnostics_distinguish_incomplete_and_mismatched_literals() {
+        let cases = [
+            (
+                "return await bash.text`printf '%s' café",
+                "no closing backtick",
+            ),
+            (
+                "const x = 1;\nreturn `x = ${x} units",
+                "no closing backtick",
+            ),
+            ("return 'line one\nline two", "opening quote"),
+            (
+                r#"return """first line
+second line""""#,
+                "no triple-quoted strings",
+            ),
+            (
+                r#"return edit('note', 'owner's name', 'label');"#,
+                "If this quote belongs",
+            ),
+            (
+                r#"return edit('note', 'text''', 'label');"#,
+                "If this quote belongs",
+            ),
+            (
+                "return write('note', `email `name` to confirm`)",
+                "backtick inside",
+            ),
+            (r#"return bash(`echo \1`)"#, "tagged template"),
+        ];
+        for (source, hint) in cases {
+            let error = transpile(source).err().expect("invalid source accepted");
+            assert!(error.0.contains("script.ts:"), "{}", error.0);
+            assert!(error.0.contains(hint), "source: {source}\n{}", error.0);
+        }
+        let error = transpile("console.log(await bash.text`printf '%s' café`")
+            .err()
+            .expect("invalid source accepted");
+        assert!(
+            error.0.contains("Expected `)` but found `EOF`"),
+            "{}",
+            error.0
+        );
+        assert!(!error.0.contains("backtick"), "{}", error.0);
+    }
+
+    #[test]
+    fn parse_diagnostics_keep_the_parsers_own_help() {
+        let error = transpile("return `flag: ${/x/gg}`")
+            .err()
+            .expect("invalid source accepted");
+        assert!(
+            error.0.contains("Remove the duplicated flag here"),
+            "{}",
+            error.0
+        );
+        assert!(!error.0.contains("interpolation"), "{}", error.0);
+    }
+
+    #[test]
+    fn parse_diagnostics_name_the_imported_source() {
+        let error = transpile_module("const greeting = 1;\nexport default `hello", "dep.mjs")
+            .err()
+            .expect("invalid source accepted");
+        assert!(error.0.contains("dep.mjs:2:"), "{}", error.0);
+        assert!(error.0.contains("export default `hello"), "{}", error.0);
     }
 
     #[test]

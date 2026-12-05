@@ -2,6 +2,7 @@
 //! case comes from the script-call survey behind `evals/script-friction`.
 
 use crate::{Host, Limits, Operation, execute};
+use bruh_core::{execution::CallError, tool::ShellExit};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -14,6 +15,13 @@ impl Host for Echo {
         self.0.clone()
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if name == "bash" && matches!(args["command"].as_str(), Some("rg remote" | "false remote"))
+        {
+            return Err("(exit 1, no output)".into());
+        }
+        if name == "bash" && args["command"] == "rg refused" {
+            return Err("tool call blocked: (exit 1, no output)".into());
+        }
         if name == "bash"
             && args["command"]
                 .as_str()
@@ -22,6 +30,19 @@ impl Host for Echo {
             return Err("(exit 1, no output)".into());
         }
         Ok(json!({ "called": name, "args": args }))
+    }
+    async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
+        let remote = matches!(args["command"].as_str(), Some("rg remote" | "false remote"));
+        self.call(name, args).await.map_err(|message| CallError {
+            shell_exit: if remote {
+                Some(ShellExit::ReportedOne)
+            } else if message == "(exit 1, no output)" {
+                Some(ShellExit::Known(std::num::NonZeroU32::new(1).unwrap()))
+            } else {
+                None
+            },
+            message,
+        })
     }
 }
 
@@ -72,6 +93,71 @@ async fn run(source: &str) -> Value {
         .await
         .unwrap()
         .value
+}
+
+#[tokio::test]
+async fn a_type_error_with_a_pending_sdk_call_suggests_await() {
+    let mut operations = host().operations();
+    operations.extend([
+        op("read", json!({"path": {"type": "string"}}), &["path"]),
+        op(
+            "write",
+            json!({"path": {"type": "string"}, "content": {"type": "string"}}),
+            &["path", "content"],
+        ),
+        op("tasks", json!({"action": {"type": "string"}}), &["action"]),
+    ]);
+    let host = Arc::new(Echo(operations));
+    for source in [
+        "return read.text('note').trim();",
+        "const r = bash.nothrow('printf x'); return r.stdout.trim();",
+        "return write('note', 'x').includes('ok');",
+        "return tasks.list().map(String);",
+    ] {
+        let error = execute(source, host.clone(), Limits::default())
+            .await
+            .unwrap_err()
+            .0;
+        assert!(error.starts_with("TypeError:"), "{source}: {error}");
+        assert!(
+            error.contains("await the Promise first"),
+            "{source}: {error}"
+        );
+    }
+    for source in [
+        "return (42).trim();",
+        "await read.text('note'); return (42).trim();",
+        "void read.text('note'); throw new Error('unrelated');",
+        "void require('node:fs/promises').stat('note').catch(() => {}); return (42).trim();",
+    ] {
+        let error = execute(source, host.clone(), Limits::default())
+            .await
+            .unwrap_err()
+            .0;
+        assert!(
+            !error.contains("await the Promise first"),
+            "{source}: {error}"
+        );
+    }
+    let specific = execute(
+        "const p = read.text('note'); process.nextTick(require, 'node:zlib'); return (await p).length;",
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap_err()
+    .0;
+    assert!(specific.contains("node:zlib is unavailable"), "{specific}");
+    assert!(!specific.contains("await the Promise first"), "{specific}");
+    let success = execute(
+        "try { read.text('note').trim(); } catch {} return 'ok';",
+        host,
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(success.value, "ok");
+    assert!(success.logs.is_empty());
 }
 
 #[tokio::test]
@@ -172,7 +258,7 @@ async fn a_wrong_name_says_what_exists() {
     );
     assert_eq!(value["prefixed"]["called"], "sessions.read");
     assert!(
-        text("noMatch").contains("no matches") && text("noMatch").contains("bash.nothrow"),
+        text("noMatch").contains("expected") && text("noMatch").contains("bash.nothrow"),
         "{value}"
     );
     assert!(text("nul").contains("NUL"), "{value}");
@@ -209,6 +295,63 @@ async fn exit_1_from_a_command_that_answers_with_it_is_the_answer() {
 }
 
 #[tokio::test]
+async fn tool_failures_expose_details_without_changing_the_message() {
+    let value = run(r#"
+        try { await tools.call('bash', {command: 'rg nomatch'}); }
+        catch (e) { return { keys: Object.getOwnPropertyNames(e), details: e.details ?? null, message: e.message }; }
+    "#).await;
+    assert_eq!(value["message"], "(exit 1, no output)");
+    assert_eq!(value["details"], json!({"exitCode": 1}), "{value}");
+}
+
+#[tokio::test]
+async fn refusal_is_not_an_exit_even_if_its_message_looks_like_one() {
+    let value = run(r#"
+        Error.prototype.details = {exitCode: 1};
+        const failure = async f => { try { await f(); return null; } catch (e) { return e.message; } };
+        return {
+            ordinary: await failure(() => bash('rg refused')),
+            nothrow: await failure(() => bash.nothrow('rg refused')),
+            remote: await bash('rg remote'),
+            remoteStrict: await failure(() => bash.nothrow('rg remote')),
+            remoteOther: await failure(() => bash('false remote')),
+            misuse: await failure(() => bash.nothrow(42)),
+            background: await failure(() => bash.nothrow('exit 7', {background: true})),
+            detachedOptions: await failure(() => bash.nothrow('exit 7', {detach: true})),
+            detachedObject: await failure(() => bash.nothrow({command: 'exit 7', detach: true})),
+        };
+    "#).await;
+    for key in ["ordinary", "nothrow"] {
+        assert_eq!(
+            value[key], "tool call blocked: (exit 1, no output)",
+            "{value}"
+        );
+    }
+    assert_eq!(value["remote"], "", "{value}");
+    assert_eq!(value["remoteStrict"], "(exit 1, no output)", "{value}");
+    assert_eq!(value["remoteOther"], "(exit 1, no output)", "{value}");
+    assert!(
+        value["misuse"].as_str().unwrap().contains("expected"),
+        "{value}"
+    );
+    assert!(
+        value["background"]
+            .as_str()
+            .unwrap()
+            .contains("use bash.bg"),
+        "{value}"
+    );
+    for key in ["detachedOptions", "detachedObject"] {
+        assert!(
+            value[key]
+                .as_str()
+                .is_some_and(|text| text.contains("does not observe detached commands")),
+            "{value}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn embedded_text_that_breaks_the_parse_says_why() {
     for (source, hint) in [
         ("await edit('a', `Use the `foo` helper`, 'b');", "backtick"),
@@ -220,7 +363,7 @@ async fn embedded_text_that_breaks_the_parse_says_why() {
             .unwrap_err()
             .0;
         assert!(
-            error.contains("Hint: ") && error.contains(hint),
+            error.contains("help:") && error.contains(hint),
             "{source}: {error}"
         );
     }

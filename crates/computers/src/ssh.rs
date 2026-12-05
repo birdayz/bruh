@@ -415,6 +415,9 @@ impl Computer for Connection {
                 exit_code: code.context(
                     "SSH channel closed without an exit status; command outcome unknown",
                 )?,
+                // The Python supervisor and SSH layer can report overlapping
+                // exit codes for timeouts, signals and launch failures.
+                shell_exited: false,
                 truncated,
             })
         };

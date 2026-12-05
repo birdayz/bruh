@@ -139,6 +139,23 @@ fn args(words: &[&str]) -> Args {
         .expect("not help")
 }
 
+#[test]
+fn nothing_after_double_dash_reaches_install() {
+    for words in [
+        &["install", "--cwd", "/tmp", "--", "--force"][..],
+        &["install", "--"][..],
+    ] {
+        let Err(error) = parse(words.iter().map(|w| w.to_string()).collect()) else {
+            panic!("-- was accepted: {words:?}");
+        };
+        let error = error.to_string();
+        assert!(
+            error.contains("no arguments after `--`"),
+            "{words:?}: {error}"
+        );
+    }
+}
+
 fn unit(fake: &Fake, path: &str) -> String {
     fake.files.get(Path::new(path)).cloned().unwrap_or_default()
 }

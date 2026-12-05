@@ -1,5 +1,6 @@
 //! Ephemeral TypeScript execution. This in-process interpreter is not an OS sandbox.
 pub use bruh_core::execution::{Host, Operation};
+use bruh_core::{execution::CallError, tool::ShellExit};
 use serde_json::Value;
 use std::{
     sync::{
@@ -98,7 +99,7 @@ impl Execution {
 }
 /// What a model needs to fix the common runtime errors that are not about its
 /// own logic, appended to the error.
-fn runtime_hint(mut error: ScriptError) -> ScriptError {
+fn runtime_hint(mut error: ScriptError, sdk_call_pending: bool) -> ScriptError {
     let first = error.0.lines().next().unwrap_or("");
     let hint = if first.starts_with("ReferenceError: self is not defined") {
         Some("self is not a global here; import { self } from 'bruh'.")
@@ -109,6 +110,13 @@ fn runtime_hint(mut error: ScriptError) -> ScriptError {
     } else if error.0.contains("at node:zlib:") {
         Some(
             "node:zlib is unavailable in scripts; use gzip, gunzip or tar through bash or execFileSync.",
+        )
+    } else if sdk_call_pending
+        && (first.starts_with("TypeError:") || first.starts_with("TypeError ["))
+    {
+        Some(
+            "An SDK call was still pending. If you used its result, await the Promise first \
+             (for example, `const text = await read.text(path)`).",
         )
     } else {
         None
@@ -383,7 +391,7 @@ impl Request {
 }
 
 enum Response {
-    Value(Result<Value, String>),
+    Value(Result<Value, CallError>),
     /// Stream bytes stay bytes; they are bounded by `maxBuffer`, not by the
     /// JSON host payload limit.
     Process(Result<bruh_core::process_run::Output, String>),
@@ -408,7 +416,8 @@ impl Response {
     fn retained_bytes(&self) -> usize {
         let payload = match self {
             Self::Value(Ok(value)) => json_heap(value),
-            Self::Value(Err(error)) | Self::Process(Err(error)) => error.capacity(),
+            Self::Value(Err(error)) => error.message.capacity(),
+            Self::Process(Err(error)) => error.capacity(),
             Self::Process(Ok(output)) => output
                 .stdout
                 .capacity()
@@ -588,9 +597,9 @@ pub async fn execute_logged_with_guard(
                 let contract=contracts.get(&name).cloned();
                 tasks.spawn(async move {
                     let value=async {
-                        let (input,output)=contract.ok_or("operation absent from snapshot")?;
+                        let (input,output)=contract.ok_or_else(|| "operation absent from snapshot".to_owned())?;
                         bruh_core::execution::validation::validate(&input,&args).map_err(|e|format!("invalid host input: {e}"))?;
-                        let value=host.call(&name,args).await?;
+                        let value=host.call_with_details(&name,args).await?;
                         if let Some(output)=output {bruh_core::execution::validation::validate(&output,&value).map_err(|e|format!("invalid host output: {e}"))?;}
                         Ok(value)
                     }.await;
@@ -1033,6 +1042,8 @@ fn run(
     // the context is left however it was left.
     type Finish = Box<dyn Fn() -> Option<i32>>;
     let finish: RefCell<Option<Finish>> = RefCell::new(None);
+    // SDK calls only, not Node's filesystem, subprocesses or timers.
+    let pending_sdk = Rc::new(Cell::new(0usize));
     let execution = ctx
         .with(|ctx| {
             let accepting = Rc::new(Cell::new(true));
@@ -1056,6 +1067,7 @@ fn run(
             let names: Vec<_> = operations.iter().map(|o| o.name.clone()).collect();
             let max_bytes = limits.output_bytes;
             let submit = submitter.clone();
+            let pending_on_submit = pending_sdk.clone();
             ctx.globals()
                 .set(
                     "__submit",
@@ -1072,12 +1084,14 @@ fn run(
                         }
                         let args = serde_json::from_str(&args)
                             .map_err(|e| thrown(format!("arguments of '{name}' are not JSON: {e}")))?;
-                        submit
+                        let id = submit
                             .submit(|id| Request::Call { id, name, args })
                             .map_err(|error| match error {
                                 rquickjs::Error::FromJs { message: Some(message), .. } => thrown(message),
                                 error => error,
-                            })
+                            })?;
+                        pending_on_submit.set(pending_on_submit.get() + 1);
+                        Ok(id)
                     }),
                 )
                 .map_err(|e| ScriptError(e.to_string()))?;
@@ -1377,15 +1391,21 @@ fn run(
                 match response {
                     Ok((id, Response::Value(result))) => {
                         pending.set(pending.get() - 1);
-                        let (ok, text) = match result {
-                            Ok(value) => (true, value.to_string()),
-                            Err(error) => (false, error),
+                        pending_sdk.set(pending_sdk.get() - 1);
+                        let (ok, text, shell_exit) = match result {
+                            Ok(value) => (true, value.to_string(), None),
+                            Err(error) => (false, error.message, error.shell_exit),
+                        };
+                        let (exit_code, reported_one) = match shell_exit {
+                            Some(ShellExit::Known(code)) => (Some(code.get()), false),
+                            Some(ShellExit::ReportedOne) => (None, true),
+                            None => (None, false),
                         };
                         if text.len() > limits.output_bytes {
                             return Err(ScriptError("host result byte limit exceeded".into()));
                         }
                         complete
-                            .call::<_, ()>((id, ok, text))
+                            .call::<_, ()>((id, ok, text, exit_code, reported_one))
                             .map_err(|e| js_error(&ctx, e))?;
                         node_loop.after_callback().map_err(|e| js_error(&ctx, e))?;
                     }
@@ -1481,10 +1501,10 @@ fn run(
         })
         .map_err(|error| {
             let mapped = transform::remap(error, &transformed.map);
-            runtime_hint(modules.remap(transform::shift_line_one(
-                mapped,
-                transformed.line_one_shift,
-            )))
+            runtime_hint(
+                modules.remap(transform::shift_line_one(mapped, transformed.line_one_shift)),
+                pending_sdk.get() > 0,
+            )
         });
     // The interrupt handler stops the guest wherever it is — in Node's
     // bootstrap, a module, a binding — and QuickJS only says "interrupted".

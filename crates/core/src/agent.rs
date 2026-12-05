@@ -782,6 +782,7 @@ impl Agent {
                         execution_omitted,
                         file_changes: None,
                         value: None,
+                        shell_exit: None,
                         is_error: *is_error,
                         images: images.clone(),
                         presentation: None,
@@ -2315,14 +2316,16 @@ impl Agent {
         }
 
         let mut message = String::from(
-            "Background task notification. The following tasks you started have finished:\n",
+            "Background task notification. The following tasks you started have finished. \
+             Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
+             inside a script.\n",
         );
         for (_, task) in ready.iter() {
             use std::fmt::Write as _;
             let _ = write!(
                 message,
-                "\n- Task {} (`{}`) {}. Use `tasks collect` with id {} to retrieve its result.",
-                task.id, task.tool, task.state, task.id
+                "\n- Task {} (`{}`) {}.",
+                task.id, task.tool, task.state
             );
         }
         let mut next = self.state.clone();
@@ -6047,7 +6050,7 @@ mod tests {
             )),
             "{text}"
         );
-        assert!(text.contains("tasks collect"), "{text}");
+        assert!(text.contains("`return await tasks.collect(id)`"), "{text}");
         assert_eq!(
             p.request(2),
             a.items()[..6],
@@ -6087,8 +6090,9 @@ mod tests {
 
         let notification = Item::user_from(
             format!(
-                "Background task notification. The following tasks you started have finished:\n\
-             \n- Task {id} (`bash`) failed. Use `tasks collect` with id {id} to retrieve its result."
+                "Background task notification. The following tasks you started have finished. \
+                 Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
+                 inside a script.\n\n- Task {id} (`bash`) failed."
             ),
             Some(crate::item::MessageOrigin::Runtime),
         );

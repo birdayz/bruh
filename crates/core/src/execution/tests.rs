@@ -49,6 +49,7 @@ fn invocation(registry: &Registry) -> Invocation {
 fn host(invocation: Invocation) -> InvocationHost {
     InvocationHost {
         invocation,
+        foreground_handoff: None,
         collected: Arc::new(Mutex::new(Collected::default())),
         scope: std::sync::OnceLock::new(),
         files: crate::fs_op::Files::default(),
@@ -370,6 +371,154 @@ async fn script_bridge_rejects_copied_task_handles_even_with_colliding_local_ids
     }
     assert!(source.invocation.tasks.cancel(source_id));
     assert!(fork.invocation.tasks.cancel(fork_id));
+}
+
+struct CollectionProgram;
+#[async_trait]
+impl Coordinator for CollectionProgram {
+    async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            args["prework_secs"].as_u64().unwrap(),
+        ))
+        .await;
+        host.call("tasks", args["collect"].clone()).await
+    }
+}
+#[async_trait]
+impl Tool for CollectionProgram {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+}
+
+fn collection_program() -> Invocation {
+    let registry = Registry::new();
+    let mut def = definition("coordinate");
+    def.asyncness = Async::Sometimes;
+    def.parameters = json!({"type":"object"});
+    registry.register(Arc::new(CollectionProgram), def).unwrap();
+    let mut invocation = invocation(&registry);
+    let tasks = Arc::new(crate::tools::TasksTool(invocation.tasks.clone()));
+    registry
+        .register(tasks.clone(), tasks.definition())
+        .unwrap();
+    invocation.catalog = registry.snapshot();
+    invocation
+}
+
+async fn run_collection_program(invocation: &Invocation, args: Value) -> Value {
+    let args = args.to_string();
+    let out = invocation.admit("coordinate", &args, false).await;
+    let batch =
+        crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
+    let done = batch.resolve("coordinate", &args, out).await;
+    assert!(!done.is_error, "{done:?}");
+    serde_json::from_str(&done.text).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_collect_uses_remaining_foreground_window_and_preserves_original_task() {
+    use std::time::Duration;
+    let invocation = collection_program();
+    let tasks = &invocation.tasks;
+    let id = tasks.spawn("build", "{}", async {
+        tokio::time::sleep(Duration::from_secs(130)).await;
+        Done::json(json!({"built":true}))
+    });
+    let handle = tasks.public_id(id);
+    let started = tokio::time::Instant::now();
+    let reply = run_collection_program(
+        &invocation,
+        json!({
+            "prework_secs": 80,
+            "collect": {"action":"collect", "id": handle, "wait_ms":300000},
+        }),
+    )
+    .await;
+    assert!(started.elapsed() < crate::tool::FOREGROUND_WAIT, "{reply}");
+    assert!(started.elapsed() >= crate::tool::FOREGROUND_WAIT - COLLECT_RETURN_MARGIN);
+    assert!(reply.get("future_id").is_none(), "{reply}");
+    assert_eq!(reply["result"]["id"], handle);
+    assert_eq!(reply["result"]["ready"], false);
+    assert_eq!(reply["result"]["reason"], "foreground_window");
+    assert!(
+        reply["result"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("completion notice")
+    );
+    assert_eq!(tasks.entries().len(), 1, "collector became a task: {reply}");
+
+    let mut changes = tasks.subscribe_changes();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !tasks.notification_eligible(id) {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("original task did not become ready to notify");
+    assert_eq!(tasks.take_notification(id).unwrap().id, handle);
+    assert_eq!(
+        tasks.wait_result(id).await.code_value(true).unwrap(),
+        json!({"built":true})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_long_bounded_collects_inside_the_automatic_window_are_shortened() {
+    use std::time::Duration;
+    for (mode, prework_secs, build_secs, limit, promotes) in [
+        ("short", 80, 130, Some(10000), false),
+        ("ready", 80, 90, Some(300000), false),
+        ("explicit-deadline", 80, 130, Some(300000), false),
+        ("explicit-background", 80, 130, Some(300000), true),
+        ("after-handoff", 125, 130, Some(300000), true),
+        ("unbounded", 80, 130, None, true),
+    ] {
+        let invocation = collection_program();
+        let tasks = &invocation.tasks;
+        let id = tasks.spawn("build", "{}", async move {
+            tokio::time::sleep(Duration::from_secs(build_secs)).await;
+            Done::json(json!({"built":true}))
+        });
+        let handle = tasks.public_id(id);
+        let mut args =
+            json!({"prework_secs":prework_secs, "collect":{"action":"collect", "id":handle}});
+        if let Some(limit) = limit {
+            args["collect"]["wait_ms"] = json!(limit);
+        }
+        if mode == "explicit-deadline" {
+            args["timeout_ms"] = json!(200000);
+        } else if mode == "explicit-background" {
+            args["background"] = json!(true);
+        }
+        let reply = run_collection_program(&invocation, args).await;
+        assert_eq!(
+            reply.get("future_id").is_some(),
+            promotes,
+            "{mode}: {reply}"
+        );
+        let value = if promotes {
+            let observer = tasks
+                .parse_public_id(reply["future_id"].as_str().unwrap())
+                .unwrap();
+            let done = tasks.wait_result(observer).await;
+            assert!(!done.is_error, "{mode}: {done:?}");
+            serde_json::from_str::<Value>(&done.text).unwrap()["result"].clone()
+        } else {
+            reply["result"].clone()
+        };
+        if mode == "short" {
+            assert_eq!(value["id"], handle, "{mode}");
+            assert_eq!(value["ready"], false, "{mode}");
+            assert!(value.get("reason").is_none(), "{mode}: {value}");
+        } else {
+            assert_eq!(value, json!({"built":true}), "{mode}");
+        }
+    }
 }
 
 struct BackgroundProgram;

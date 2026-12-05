@@ -199,12 +199,9 @@ There is no separate task-completed event or notification to collect, and no
 requirement to poll, sleep, or keep a model turn alive until a child finishes.
 The same contract applies to nested agents and to every frontend. One-shot CLI
 runs and piped-stdin EOF drain accepted agent work and resulting root inbox turns
-before exiting. A one-shot run also waits for the root's own background tool work:
-the prompt is the whole task, each finished task's notification is delivered as a
-turn as in a live session, and the task's deadline bounds the wait; exiting first
-would kill that work and lose its result (a review run with `background: true` was
-cut off between its reviewers and its verifier). Piped-stdin EOF does not: closing
-input means quit, and background commands end ([lifecycle](lifecycle.md)).
+before exiting. Neither waits for unfinished root background tool work. The
+root should collect any results it needs before its final answer; remaining
+work stops at exit ([lifecycle](lifecycle.md#what-each-frontend-guarantees)).
 Idle child agents alone do not keep those runs alive; explicit quit/cancellation
 remains an exit, not an instruction to await replies.
 

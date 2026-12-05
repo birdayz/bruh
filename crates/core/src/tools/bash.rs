@@ -10,8 +10,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::tool::{
-    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut, ToolPresentation,
-    ToolRenderer,
+    Async, Command, Concurrency, Done, ShellExit, Tool, ToolCtx, ToolDef, ToolOut,
+    ToolPresentation, ToolRenderer,
 };
 
 const MAX_BYTES: usize = 60_000;
@@ -38,6 +38,8 @@ struct Args {
     /// Injected into the schema by the host, not written here.
     #[serde(default)]
     background: bool,
+    #[serde(default)]
+    detach: bool,
     #[serde(default)]
     sudo: bool,
 }
@@ -169,6 +171,128 @@ fn exported(journal: &crate::process::Journal) -> String {
     .collect()
 }
 
+/// How many of the command's own top-level commands the pipeline watch
+/// inspects before it removes itself. A DEBUG trap costs bash several times a
+/// plain command, so a tight loop in the command's top level would otherwise
+/// run slower; the last pipeline is still checked when the shell exits.
+const PIPE_WATCH_COMMANDS: u32 = 1000;
+
+/// Shell source that records a pipeline stage killed by a signal, which bash
+/// otherwise keeps to itself: without `pipefail` a pipeline's status, and
+/// `$?`, are its last command's, so `./crashes | tail` succeeds and prints
+/// nothing about the crash. Each record is a line
+/// `<stage> <stages> <status> <signal name>`, appended to `log`.
+///
+/// It reads `PIPESTATUS` in a DEBUG trap (before each top-level command, for
+/// the pipeline that just ended) and an EXIT trap (for the last one). The traps
+/// preserve `$?`, `PIPESTATUS` and `$_`, always return 0 (a DEBUG trap that
+/// fails skips the command under `extdebug`), use only `__bruh_` names (a
+/// `local` cannot shadow a readonly variable of the same name, and failing
+/// would stop a `set -e` command), and send their own xtrace to /dev/null.
+/// The DEBUG trap disarms itself if stderr cannot be redirected. Log writes
+/// happen in a subshell so a fatal write signal (for example SIGXFSZ) cannot
+/// kill bash.
+/// They record only in the shell that installed them, so a subshell that
+/// inherits the DEBUG trap (`set -T`) and outlives the call writes nothing.
+/// A trap that login files already set is left alone. SIGPIPE is the normal
+/// end of a producer whose reader stopped (`| head`) and is not recorded;
+/// under `pipefail` the status already shows the failure and nothing is.
+/// Skip the recorder if `FUNCNEST` is set: it would add a function frame.
+/// Bash before 4.0 (macOS's /bin/bash is 3.2) has no `BASHPID`, and before
+/// 4.2 cannot read its traps from a command substitution, so there it
+/// installs nothing.
+fn pipe_watch(log: &Path) -> String {
+    format!(
+        r#"__bruh_u=$_
+if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 402 )) && [[ -n "${{BASHPID:-}}" ]]; then
+__bruh_n=0
+__bruh_pid=$BASHPID
+__bruh_pipes() {{
+  local __bruh_i __bruh_v __bruh_c=${{#__bruh_s[@]}}
+  [[ -n "${{BASHPID:-}}" && "${{BASHPID:-}}" == "$__bruh_pid" && ! -o pipefail ]] || return 0
+  for (( __bruh_i = 1; __bruh_i + 1 < __bruh_c; __bruh_i++ )); do
+    __bruh_v=${{__bruh_s[__bruh_i]}}
+    if (( __bruh_v > 128 && __bruh_v <= 192 && __bruh_v != 141 )); then
+      ( builtin printf '%d %d %d %s\n' "$__bruh_i" "$((__bruh_c - 1))" "$__bruh_v" "$(builtin kill -l "$((__bruh_v - 128))" 2>/dev/null)" >>{log} ) || :
+    fi
+  done
+  return 0
+}}
+[[ -n "$(trap -p DEBUG)" ]] || trap '{{ __bruh_s=("$_" "${{PIPESTATUS[@]}}"); (( ${{#__bruh_s[@]}} == 2 )) || [[ -n "${{FUNCNEST:-}}" ]] || __bruh_pipes; (( ++__bruh_n < {limit} )) || trap - DEBUG; : "${{__bruh_s[0]}}"; }} 2>/dev/null || {{ __bruh_last=$_; builtin trap - DEBUG; : "$__bruh_last"; }}' DEBUG
+[[ -n "$(trap -p EXIT)" ]] || trap '{{ __bruh_s=("$_" "${{PIPESTATUS[@]}}"); (( ${{#__bruh_s[@]}} == 2 )) || [[ -n "${{FUNCNEST:-}}" ]] || __bruh_pipes; }} 2>/dev/null || :' EXIT
+fi
+: "$__bruh_u"
+"#,
+        log = quoted(log),
+        limit = PIPE_WATCH_COMMANDS,
+    )
+}
+
+/// The first words of the note [`pipe_note`] writes, which the script SDK
+/// also recognises (it keeps the note when it reads spilled output back).
+const PIPE_NOTE_START: &str = "(a command in a pipeline ended with a signal's status: ";
+
+/// How many distinct records the note names; the rest are counted.
+const PIPE_NOTE_ITEMS: usize = 3;
+
+/// The note for what [`pipe_watch`] recorded, or `None` when no stage was
+/// killed. A loop can record one stage several times; each is said once.
+fn pipe_note(records: &str) -> Option<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for line in records.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(stage), Some(stages), Some(status)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(stage), Ok(stages), Ok(status)) = (
+            stage.parse::<u32>(),
+            stages.parse::<u32>(),
+            status.parse::<u32>(),
+        ) else {
+            continue;
+        };
+        // A name is what `kill -l` prints; anything else (a shell function
+        // named kill, say) is not trusted to be short.
+        let signal = match parts.next() {
+            Some(name) if name.len() <= 8 && name.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                format!("SIG{name}")
+            }
+            _ => format!("signal {}", status.saturating_sub(128)),
+        };
+        let what = format!("command {stage} of {stages}, status {status} ({signal})");
+        if !seen.contains(&what) {
+            seen.push(what);
+        }
+    }
+    if seen.is_empty() {
+        return None;
+    }
+    // Bounded, so the note adds at most a few hundred bytes to the output cap.
+    if seen.len() > PIPE_NOTE_ITEMS {
+        let more = seen.len() - PIPE_NOTE_ITEMS;
+        seen.truncate(PIPE_NOTE_ITEMS);
+        seen.push(format!("and {more} more"));
+    }
+    Some(format!(
+        "{PIPE_NOTE_START}{}. Status 128+N is how bash reports death by signal N. A \
+         pipeline's exit status, and $?, are its last command's, so this does not show in them)",
+        seen.join("; ")
+    ))
+}
+
+/// What the shell recorded, read through the descriptor bruh created rather
+/// than the path, and bounded: the shell writes a few bytes per record.
+fn read_pipe_log(log: tempfile::NamedTempFile) -> String {
+    use std::io::{Read, Seek};
+    let mut file = log.as_file();
+    let mut records = String::new();
+    if file.rewind().is_ok() {
+        let _ = file.take(64 * 1024).read_to_string(&mut records);
+    }
+    records
+}
+
 impl Bash {
     pub fn with_elevation(elevation: Elevation) -> Self {
         Self {
@@ -202,8 +326,14 @@ impl Bash {
             parameters: {
                 let mut properties = serde_json::json!({
                     "command": { "type": "string", "description": "Shell command to run." },
-                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, nothing stops it: the call waits 2 minutes, and a command still running then keeps running as a background task (the call returns its receipt). Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
+                    "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline: the call waits 2 minutes, and a command still running then keeps running as a background task (the call returns its receipt). Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
                 });
+                if cfg!(unix) {
+                    properties["detach"] = serde_json::json!({
+                        "type": "boolean",
+                        "description": "Only for a service the user wants to outlive bruh. Local Unix only. Start in a separate OS session and return the process group ID, not a task ID. Output goes to the null device unless redirected in the command. Verify readiness separately. Incompatible with background: true, timeout_ms or sudo: true."
+                    });
+                }
                 if self.elevation.is_some() {
                     properties["sudo"] = serde_json::json!({
                         "type": "boolean",
@@ -239,6 +369,16 @@ impl Tool for Bash {
             Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
         };
 
+        if args.detach {
+            if !cfg!(unix) {
+                return ToolOut::err("detached launch is only supported on Unix");
+            }
+            if args.background || args.timeout_ms.is_some() || args.sudo {
+                return ToolOut::err(
+                    "detach cannot be combined with background, timeout_ms or sudo",
+                );
+            }
+        }
         if args.sudo && args.background {
             return ToolOut::err("sudo commands cannot run in the background");
         }
@@ -254,12 +394,14 @@ impl Tool for Bash {
             .sudo
             .then(|| self.elevation_lock.clone().acquire_owned());
         let command = args.command;
+        let detach = args.detach;
         let path = self.path.clone();
         let cwd = ctx.cwd.clone();
         // No deadline unless the model asked for one: a long command is moved
         // to the background, never stopped by a clock it did not set.
         let timeout = args.timeout_ms.map(Duration::from_millis);
 
+        let elevated = args.sudo;
         // Owns everything it touches, so the runtime can hold it after `run`
         // has returned. The process `Group` guard lives in here rather than outside it:
         // dropping this future is what cancellation *is*, and the guard is the
@@ -286,6 +428,23 @@ impl Tool for Bash {
             // The agent whose call this is, read where the command starts, as
             // its process scope is.
             let journal = crate::process::Journal::current();
+            // Where the shell records pipeline stages killed by a signal. Without
+            // a temporary file the command runs unwatched rather than not at all.
+            // Elevated commands are not watched: root may not append to a file
+            // the user owns in a sticky temporary directory (protected_regular).
+            // Detached commands have no result reader and outlive the log file.
+            let pipe_log = if !detach && elevation.is_none() {
+                tempfile::Builder::new()
+                    .prefix("bruh-pipes-")
+                    .tempfile()
+                    .ok()
+            } else {
+                None
+            };
+            let watch = pipe_log
+                .as_ref()
+                .map(|log| pipe_watch(log.path()))
+                .unwrap_or_default();
 
             // bash rather than /bin/sh: the model writes bashisms, and the tool
             // is called bash. For elevation the native broker starts that same
@@ -321,20 +480,22 @@ impl Tool for Bash {
                     // detected value afterwards without interpolating it into
                     // shell source (PATH may contain shell metacharacters).
                     cmd.env(DETECTED_PATH_ENV, path).arg("-lc").arg(format!(
-                        "export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n{}{command}",
+                        "export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n{}{watch}{command}",
                         exported(&journal)
                     ));
                 } else {
                     cmd.arg("-lc")
-                        .arg(format!("{}{command}", exported(&journal)));
+                        .arg(format!("{}{watch}{command}", exported(&journal)));
                 }
                 cmd
             };
             journal.apply(&mut cmd);
-            cmd.current_dir(&cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            cmd.current_dir(&cwd).stdin(Stdio::null());
+            #[cfg(unix)]
+            if detach {
+                return launch_detached(cmd);
+            }
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
             // Its own group, so a timeout, a cancellation or its owner's
             // shutdown can reach whatever it started rather than just the
             // shell. Signalling the shell alone leaves the interesting half
@@ -356,7 +517,7 @@ impl Tool for Bash {
             let stderr = child.stderr.take();
             let scratchpad = journal.scratchpad().map(Path::to_path_buf);
 
-            run_bounded(
+            let mut done = run_bounded(
                 child,
                 group,
                 stdout,
@@ -365,7 +526,25 @@ impl Tool for Bash {
                 scratchpad,
                 super::spill::MAX_SPILL_BYTES,
             )
-            .await
+            .await;
+            // First, so no truncation of the output can hide it.
+            let records = match pipe_log {
+                Some(log) => tokio::task::spawn_blocking(move || read_pipe_log(log))
+                    .await
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            if let Some(note) = pipe_note(&records) {
+                done.text = format!("{note}\n{}", done.text);
+            }
+            if elevated {
+                // The elevation broker can fail before the shell starts.
+                done.shell_exit = match done.shell_exit {
+                    Some(ShellExit::Known(code)) => ShellExit::from_launcher(code),
+                    _ => None,
+                };
+            }
+            done
         };
 
         if args.background {
@@ -373,12 +552,41 @@ impl Tool for Bash {
         } else if args.sudo {
             // Native authentication is deliberately non-detachable.
             ToolOut::Done(work.await)
-        } else if args.timeout_ms.is_none() {
+        } else if !detach && args.timeout_ms.is_none() {
             ToolOut::foreground_yielding(work, FOREGROUND_WAIT)
         } else {
             ToolOut::foreground(work)
         }
     }
+}
+
+/// An explicit detached launch owns no process or output pipes after spawn.
+#[cfg(unix)]
+fn launch_detached(mut cmd: tokio::process::Command) -> Done {
+    if crate::process::Scope::root().is_closed() || crate::process::Scope::current().is_closed() {
+        return Done::err("detached launch refused: the session is shutting down");
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: this runs in the child before exec and only calls setsid and,
+    // on error, reads errno. The new session also gets its own process group
+    // and no controlling terminal.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let pgid = match cmd.spawn() {
+        Ok(child) => child.id().expect("a newly spawned child has a pid"),
+        Err(e) => return Done::err(format!("detached spawn failed: {e}")),
+    };
+    Done::ok(format!(
+        "Started in detached process group {pgid}; bruh does not monitor or stop it. \
+         Verify readiness separately. To stop it, use kill -- -{pgid}."
+    ))
+    .with_value(serde_json::json!({ "pgid": pgid }))
 }
 
 struct SpillStream {
@@ -736,6 +944,21 @@ async fn run_bounded_inner(
         Err(e) => return Done::err(format!("read stderr failed: {e}")),
     };
 
+    // Keep the process status available to code even if the human-facing
+    // output is too long to include its exit trailer.
+    let failure = |text| {
+        let done = Done::err(text);
+        let code = status
+            .as_ref()
+            .and_then(std::process::ExitStatus::code)
+            .and_then(|code| u32::try_from(code).ok())
+            .and_then(std::num::NonZeroU32::new);
+        match code {
+            Some(code) if !timed_out && !hit_cap => done.with_shell_exit(ShellExit::Known(code)),
+            _ => done,
+        }
+    };
+
     if out.spill.is_none()
         && err.spill.is_none()
         && out.spill_error.is_none()
@@ -773,7 +996,7 @@ async fn run_bounded_inner(
             text
         };
         return if failed {
-            Done::err(text)
+            failure(text)
         } else {
             Done::ok(text)
         };
@@ -796,7 +1019,7 @@ async fn run_bounded_inner(
             None => "(no output)".to_string(),
         };
         return if failed {
-            Done::err(text)
+            failure(text)
         } else {
             Done::ok(text)
         };
@@ -883,7 +1106,7 @@ async fn run_bounded_inner(
     };
     let text = format!("{head}\n\n{note}");
     if failed {
-        Done::err(text)
+        failure(text)
     } else {
         Done::ok(text)
     }
@@ -912,6 +1135,10 @@ impl ToolRenderer for Bash {
 /// from the result text this tool wrote: the output, then `(exit N)` on a line
 /// of its own, or `(exit N, no output)` alone, then any truncation note.
 fn output_shape(text: &str, is_error: bool) -> (usize, Option<i32>) {
+    let text = match text.strip_prefix(PIPE_NOTE_START) {
+        Some(rest) => rest.split_once('\n').map_or("", |(_, rest)| rest),
+        None => text,
+    };
     let text = match text.rfind("\n\n[truncated: ") {
         Some(at) if text.ends_with(']') && text[at..].contains(" bytes shown") => &text[..at],
         _ => text,
@@ -1078,6 +1305,50 @@ mod tests {
         assert_eq!(out.text, "/from/user-shell:/bin");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detach_rejects_options_that_imply_bruh_ownership() {
+        let (_d, ctx) = fixture();
+        let bash = Bash::default();
+        for (key, value) in [
+            ("background", json!(true)),
+            ("timeout_ms", json!(1)),
+            ("sudo", json!(true)),
+        ] {
+            let mut args = json!({ "command": "touch ran", "detach": true });
+            args[key] = value;
+            let out = run(&bash, &ctx, args).await;
+            assert!(
+                out.is_error && out.text.contains("detach cannot be combined"),
+                "{}",
+                out.text
+            );
+        }
+        assert!(!ctx.cwd.join("ran").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn detach_refuses_a_launch_during_shutdown() {
+        let (_d, ctx) = fixture();
+        let bash = Bash::default();
+        let scope = crate::process::Scope::new();
+        scope.close();
+        let out = scope
+            .enter(run(
+                &bash,
+                &ctx,
+                json!({ "command": "touch ran", "detach": true }),
+            ))
+            .await;
+        assert!(
+            out.is_error && out.text.contains("shutting down"),
+            "{}",
+            out.text
+        );
+        assert!(!ctx.cwd.join("ran").exists());
+    }
+
     #[tokio::test]
     async fn a_nonzero_exit_is_an_error_carrying_the_code() {
         let (_d, ctx) = fixture();
@@ -1092,6 +1363,299 @@ mod tests {
         assert!(out.is_error);
         assert!(out.text.contains("out"), "{}", out.text);
         assert!(out.text.contains("exit 3"), "{}", out.text);
+    }
+
+    fn pipe_watch_supported() -> bool {
+        std::process::Command::new("bash")
+            .args([
+                "-c",
+                r#"(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 402 )) && [[ -n "${BASHPID:-}" ]]"#,
+            ])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// A pipeline's status is its last command's, so a crash before `| tail`
+    /// would otherwise pass for success.
+    #[tokio::test]
+    async fn a_pipeline_stage_killed_by_a_signal_is_reported() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "sh -c 'echo printed; kill -SEGV $$' | tail -1; echo rc=$?" }),
+        )
+        .await;
+
+        assert!(!out.is_error, "the exit status is unchanged: {}", out.text);
+        assert_eq!(
+            out.text.starts_with(
+                "(a command in a pipeline ended with a signal's status: command 1 of 2, status 139 (SIGSEGV). "
+            ),
+            pipe_watch_supported(),
+            "{}",
+            out.text
+        );
+        assert!(out.text.ends_with("printed\nrc=0\n"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn the_last_pipeline_is_checked_and_the_exit_note_stays_last() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo out; sh -c 'kill -ABRT $$' | cat | cat; exit 3" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert_eq!(
+            out.text
+                .starts_with("(a command in a pipeline ended with a signal's status: command 1 of 3, status 134 (SIGABRT)"),
+            pipe_watch_supported(),
+            "{}",
+            out.text
+        );
+        assert!(out.text.ends_with("out\n(exit 3)"), "{}", out.text);
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo out; sh -c 'kill -TERM $$' | cat" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            out.text.contains("status 143 (SIGTERM)"),
+            pipe_watch_supported(),
+            "{}",
+            out.text
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_stops_early_and_a_plain_failure_are_not_reported() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "yes | head -1; false | cat; sh -c 'exit 7' | cat" }),
+        )
+        .await;
+
+        assert_eq!(out.text, "y\n");
+    }
+
+    #[tokio::test]
+    async fn a_stage_killed_on_every_iteration_is_reported_once() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "for i in 1 2 3; do sh -c 'kill -SEGV $$' | cat; done; echo done" }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            out.text.matches("SIGSEGV").count(),
+            usize::from(pipe_watch_supported()),
+            "{}",
+            out.text
+        );
+        assert!(out.text.ends_with("done\n"), "{}", out.text);
+    }
+
+    /// The watch is a DEBUG and an EXIT trap; what the command sees of its own
+    /// shell must not change.
+    #[tokio::test]
+    async fn the_pipeline_watch_leaves_the_shell_as_it_was() {
+        let (_d, ctx) = fixture();
+
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "set -u; echo foo bar; echo \"$_\"; false | true; echo \"${PIPESTATUS[*]} $?\"; false; echo $?" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text, "foo bar\nbar\n1 0 0\n1\n");
+
+        // Its own commands are not traced into the output.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "set -x; echo a | cat" }),
+        )
+        .await;
+        assert!(!out.text.contains("__bruh"), "{}", out.text);
+        assert_eq!(out.text.matches("+ ").count(), 2, "{}", out.text);
+
+        // A tight loop outlives the watch, which stops after its first commands
+        // but still checks the last pipeline.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "i=0; while (( i < 5000 )); do i=$((i+1)); done; echo $i; sh -c 'kill -SEGV $$' | cat" }),
+        )
+        .await;
+        assert_eq!(
+            out.text.contains("(SIGSEGV)"),
+            pipe_watch_supported(),
+            "{}",
+            out.text
+        );
+        assert!(out.text.ends_with("5000\n"), "{}", out.text);
+    }
+
+    /// Found in review: a `local i` cannot shadow a readonly `i`, and under
+    /// `set -e` the failure stopped the command.
+    #[tokio::test]
+    async fn the_watch_uses_no_name_the_command_may_own() {
+        let (_d, ctx) = fixture();
+        for command in [
+            "readonly i=0 s=0 n=0 v=0 c=0; set -e; : | cat; echo marker",
+            "readonly n=20; set -u; printf foo | cat; echo; echo marker",
+        ] {
+            let out = run(&Bash::default(), &ctx, json!({ "command": command })).await;
+            assert!(!out.is_error, "{command}: {}", out.text);
+            assert!(out.text.ends_with("marker\n"), "{command}: {}", out.text);
+        }
+    }
+
+    /// Bash must finish its command when the watch cannot open or write a file.
+    #[tokio::test]
+    async fn the_pipeline_watch_fails_open_at_shell_resource_limits() {
+        let (_d, ctx) = fixture();
+        for command in [
+            "set -e; ulimit -c 0; ulimit -f 0; sh -c 'exit 139' | cat; echo marker",
+            r#"set -e; ulimit -n 3; test "$_" = 3; : previous; test "$_" = previous; for ((i=0;i<2000;i++)); do :; done; echo marker"#,
+        ] {
+            let out = run(&Bash::default(), &ctx, json!({ "command": command })).await;
+            assert!(!out.is_error, "{command}: {}", out.text);
+            assert!(
+                out.text.lines().any(|line| line == "marker"),
+                "{command}: {}",
+                out.text
+            );
+            assert!(
+                !out.text.contains(PIPE_NOTE_START),
+                "{command}: {}",
+                out.text
+            );
+            // One warning to disarm DEBUG and one more from EXIT.
+            assert!(out.text.matches("/dev/null").count() <= 2, "{}", out.text);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_watch_does_not_use_a_limited_function_frame() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "set -T; FUNCNEST=1; f(){ true | true; echo marker; }; f" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text, "marker\n");
+    }
+
+    #[tokio::test]
+    async fn pipefail_and_a_trap_already_set_are_respected() {
+        let (_d, ctx) = fixture();
+
+        // Under pipefail the status itself shows the death; no note.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "set -o pipefail; sh -c 'kill -SEGV $$' | cat" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(
+            !out.text.contains("a command in a pipeline"),
+            "{}",
+            out.text
+        );
+
+        // A trap set before the watch is kept rather than replaced.
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            "trap 'echo kept' EXIT\n{}echo body",
+            pipe_watch(&dir.path().join("log"))
+        );
+        let shell = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&shell.stdout), "body\nkept\n");
+
+        // Without BASHPID (bash before 4.0) the watch must not stop a
+        // `set -u` command.
+        let script = format!(
+            "unset BASHPID\n{}set -u; : | cat; echo marker",
+            pipe_watch(&dir.path().join("log"))
+        );
+        let shell = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(shell.status.success(), "{shell:?}");
+        assert_eq!(String::from_utf8_lossy(&shell.stdout), "marker\n");
+
+        // The command's own EXIT trap replaces the watch's, and runs.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "trap 'echo cleanup' EXIT; echo body" }),
+        )
+        .await;
+        assert_eq!(out.text, "body\ncleanup\n");
+    }
+
+    #[test]
+    fn output_shape_skips_the_pipe_note() {
+        let note = pipe_note("1 2 139 SEGV").unwrap();
+        assert_eq!(
+            output_shape(&format!("{note}\n(no output)"), false),
+            (0, None)
+        );
+        assert_eq!(
+            output_shape(&format!("{note}\n(exit 3, no output)"), true),
+            (0, Some(3))
+        );
+        assert_eq!(
+            output_shape(&format!("{note}\na\nb\n(exit 2)"), true),
+            (2, Some(2))
+        );
+    }
+
+    #[test]
+    fn the_pipe_note_reads_what_the_shell_recorded() {
+        assert_eq!(pipe_note(""), None);
+        let many =
+            pipe_note("1 2 139 SEGV\n1 3 134 ABRT\n2 3 143 TERM\n1 4 137 KILL\n1 5 135 BUS\n")
+                .unwrap();
+        assert!(many.contains("(SIGTERM); and 2 more."), "{many}");
+        assert!(many.len() < 400, "{many}");
+        assert_eq!(pipe_note("garbage\n"), None);
+        assert_eq!(
+            pipe_note("1 2 139 SEGV\n1 2 139 SEGV\n2 3 200\n").as_deref(),
+            Some(
+                "(a command in a pipeline ended with a signal's status: command 1 of 2, status 139 \
+                 (SIGSEGV); command 2 of 3, status 200 (signal 72). Status 128+N is how bash \
+                 reports death by signal N. A pipeline's exit status, and $?, are its last \
+                 command's, so this does not show in them)"
+            )
+        );
     }
 
     #[tokio::test]
@@ -1461,6 +2025,25 @@ mod tests {
         assert!(saved.starts_with(&"🦀".repeat(100)));
         assert!(saved.ends_with("err-tail\n"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn a_broker_error_is_not_an_attested_shell_exit() {
+        let (_d, ctx) = fixture();
+        let out = run(&Bash::default(), &ctx, json!({"command": "exit 126"})).await;
+        assert_eq!(out.text, "(exit 126, no output)");
+        assert_eq!(
+            out.shell_exit,
+            Some(ShellExit::Known(std::num::NonZeroU32::new(126).unwrap()))
+        );
+        let broker = Bash::with_elevation(Elevation {
+            program: "/bin/bash".into(),
+            args: vec!["-c".into(), "exit 126".into()],
+            shell: "/bin/bash".into(),
+        });
+        let out = run(&broker, &ctx, json!({"command": "true", "sudo": true})).await;
+        assert_eq!(out.text, "(exit 126, no output)");
+        assert_eq!(out.shell_exit, None);
     }
 
     /// An elevated command runs in the working directory, and does not rely on
