@@ -184,7 +184,8 @@ const ERROR_MESSAGE_CHARS: usize = 300;
 /// reads: every non-empty `secrets` value is redacted first, then the message
 /// is taken from `error.message` (the OpenAI, Anthropic, Google and Moonshot
 /// envelopes), `detail.message` or a string `detail`, else the body's text,
-/// and cut to a bounded length. Callers bound how much body they read.
+/// and cut to a bounded length. Callers bound how much body they read. Secrets
+/// are matched as sent, not in a JSON-escaped form a server might echo.
 pub fn error_body_message(body: &[u8], secrets: &[&str]) -> String {
     let mut text = String::from_utf8_lossy(body).into_owned();
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {

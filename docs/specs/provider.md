@@ -768,9 +768,9 @@ bounded, credentials are redacted before the message is cut
 built in, or that has none, while its live catalog only lists models says
 `false`: a failed list is then not why a model offers no effort.
 
-Validation of a startup selection — an explicit `--effort`, a saved choice, an
-agent spawn's `model` and `effort` — tells three answers apart
-(`EffortRefusal`) when the effort is not among the model's options:
+Validation of a startup effort — an explicit `--effort` or a saved choice —
+tells three answers apart (`EffortRefusal`) when the effort is not among the
+model's options:
 
 - **catalog unavailable**: the model offered no effort, its efforts come from
   the catalog, and the provider reports a catalog error. Nothing could be
