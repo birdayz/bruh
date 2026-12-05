@@ -23,6 +23,7 @@
 //! codebase is a dropped future and nothing after the last await ever runs.
 
 mod bidi;
+mod compat;
 mod firefox;
 mod input;
 mod keys;
@@ -644,6 +645,7 @@ impl Browser {
             let session =
                 bidi::Session::start(sink, source, target_vp, ignore_https_errors).await?;
             self.set_observed_viewport(session.viewport);
+            compat::install(&session).await?;
             let cookie_note =
                 session_cookies::restore(&session.client, launched.session_cookies).await?;
             // Subscribing to `contextCreated` replays the contexts that already
@@ -3141,6 +3143,18 @@ async fn eval_value(client: &bidi::Client, context: &str, expression: &str) -> R
     evaluate_in(client, context, expression, 2, Some(TOOL_SANDBOX)).await
 }
 
+/// Evaluate a script in the page's main world (used by `compat::install` to
+/// initialize `Navigator.prototype.webdriver` on the initial blank realm).
+pub(crate) async fn eval_main_world(
+    client: &bidi::Client,
+    context: &str,
+    expression: &str,
+) -> Result<String> {
+    Ok(render(
+        &evaluate_in(client, context, expression, 2, None).await?,
+    ))
+}
+
 /// A caller's own `eval`: runs in the page's main world and returns data
 /// nested as deep as data nests.
 async fn eval_deep(client: &bidi::Client, context: &str, expression: &str) -> Result<Value> {
@@ -3347,7 +3361,7 @@ impl Spot {
 /// its coordinates.
 ///
 /// Hit-testing from the page stops at a closed shadow root's host, so a frame
-/// inside one is invisible to
+/// inside one (Cloudflare Turnstile's checkbox) is invisible to
 /// [`refs::cross_frame_at`]. Firefox does not route input sent to a parent
 /// into an out-of-process child, so a click there silently went nowhere. The
 /// protocol still lists the child, and the child knows where it is on screen.

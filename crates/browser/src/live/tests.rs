@@ -886,7 +886,7 @@ async fn a_browser_nobody_started_reports_itself_without_starting() {
 #[test]
 fn the_address_a_viewer_reached_comes_first_and_nothing_else_changes() {
     let offer = "v=0\r\n\
-a=candidate:0 1 UDP 2121859327 192.0.2.22 56065 typ host\r\n\
+a=candidate:0 1 UDP 2121859327 192.168.1.22 56065 typ host\r\n\
 a=candidate:3 1 UDP 2121007359 100.64.0.10 47005 typ host\r\n\
 a=candidate:23 1 TCP 2104262911 100.64.0.10 63257 typ host tcptype passive\r\n\
 a=candidate:3 2 UDP 2121007358 100.64.0.10 43278 typ host\r\n\
@@ -897,7 +897,7 @@ a=rtpmap:120 VP8/90000\r\n";
     assert_eq!(lines.len(), offer.split("\r\n").count());
     assert_eq!(
         lines[1],
-        "a=candidate:0 1 UDP 2121859327 192.0.2.22 56065 typ host"
+        "a=candidate:0 1 UDP 2121859327 192.168.1.22 56065 typ host"
     );
     assert_eq!(
         lines[2],
@@ -1286,7 +1286,7 @@ fn a_viewer_is_offered_the_codecs_that_look_best_and_nothing_it_cannot_use() {
     assert_eq!(offer_codecs("v=0\r\n"), "v=0\r\n");
 }
 
-/// A payment form's expiry date: a page a bar shrank from 800 to 743 pixels,
+/// The Lufthansa expiry date: a page a bar shrank from 800 to 743 pixels,
 /// shown to the human as it is. The field's middle at y=503 in what they
 /// see is y=542 in the viewport they were told, the help text's place; moved
 /// back onto the page it is the field again.

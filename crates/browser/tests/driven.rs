@@ -1131,7 +1131,7 @@ async fn a_session_starts_by_handshaking_subscribing_and_pinning_the_viewport() 
 
     ok(&b, json!({ "action": "screenshot" })).await;
 
-    let opening: Vec<String> = fake.methods().into_iter().take(6).collect();
+    let opening: Vec<String> = fake.methods().into_iter().take(8).collect();
     assert_eq!(
         opening,
         [
@@ -1140,6 +1140,8 @@ async fn a_session_starts_by_handshaking_subscribing_and_pinning_the_viewport() 
             "browsingContext.getTree",
             "browsingContext.create",
             "browsingContext.setViewport",
+            "script.evaluate",
+            "script.addPreloadScript",
             "script.evaluate",
         ]
     );
@@ -1165,6 +1167,46 @@ async fn a_session_starts_by_handshaking_subscribing_and_pinning_the_viewport() 
     // The one that makes a screenshot's pixels and a click's coordinates the
     // same space.
     assert_eq!(viewport["devicePixelRatio"], 1.0);
+    let preload = fake.last_params("script.addPreloadScript");
+    assert_eq!(preload.as_object().unwrap().len(), 1);
+    let script = preload["functionDeclaration"].as_str().unwrap();
+    assert!(script.contains("Navigator.prototype"));
+    assert!(script.contains("webdriver"));
+    let initial = fake
+        .params_of("script.evaluate")
+        .into_iter()
+        .find(|p| p["target"]["sandbox"].is_null())
+        .expect("main-world compatibility init");
+    assert_eq!(initial["expression"], format!("({script})()"));
+    assert_eq!(initial["target"], json!({ "context": "tab-1" }));
+    ok(
+        &b,
+        json!({ "action": "navigate", "url": "https://example.test" }),
+    )
+    .await;
+    assert_eq!(fake.count_of("script.addPreloadScript"), 1);
+}
+
+#[tokio::test]
+async fn a_rejected_compatibility_preload_fails_before_navigation_and_can_retry() {
+    let fake = Fake::start().await;
+    fake.tweak(|b| b.error_on = Some("script.addPreloadScript".into()));
+    let b = fake.browser();
+    let args = json!({ "action": "navigate", "url": "https://example.test" });
+    let failed = err(&b, args.clone()).await;
+    assert!(
+        failed
+            .text
+            .contains("installing Firefox compatibility preload"),
+        "{}",
+        failed.text
+    );
+    assert_eq!(fake.count_of("browsingContext.navigate"), 0);
+    fake.tweak(|b| b.error_on = None);
+    ok(&b, args).await;
+    assert_eq!(fake.count_of("session.new"), 2);
+    assert_eq!(fake.count_of("script.addPreloadScript"), 2);
+    assert_eq!(fake.count_of("browsingContext.navigate"), 1);
 }
 
 #[tokio::test]
@@ -5240,8 +5282,10 @@ async fn google_signin_rejection_is_diagnostic_not_a_retry_or_session_failure() 
         out.text
     );
     assert!(out.text.contains("exact cause is not exposed"));
-    assert!(out.text.contains("Do not attempt to work around it"));
-    assert!(out.text.contains("supported OAuth/API integration"));
+    assert!(out.text.contains("ordinary Firefox"));
+    assert!(out.text.contains("select its profile once"));
+    assert!(out.text.contains(":browser-profile"));
+    assert!(out.text.contains("across sites on every launch"));
     assert!(out.text.contains("elements:"), "page refs remain usable");
     assert_eq!(fake.count_of("browsingContext.navigate"), 1);
     assert_eq!(fake.count_of("input.performActions"), 0);

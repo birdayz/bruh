@@ -1,11 +1,16 @@
-//! Explain a known site-side sign-in refusal.
+//! Explain a known site-side sign-in refusal without trying to evade it.
 
 pub(crate) const GOOGLE_NOTE: &str = concat!(
     "sign-in blocked by Google: this page says the browser or app may not be secure. ",
     "Google lists software-controlled browsers among the possible causes; the exact cause is not exposed here. ",
-    "This is the site's decision, not a failed browser command or a wrong password, and retrying credentials will not change it. ",
-    "Do not attempt to work around it: ask the user to complete this step themselves, ",
-    "or use the service's supported OAuth/API integration. See https://support.google.com/accounts/answer/7675428"
+    "Headful mode still uses WebDriver BiDi; making this window visible does not make it an ordinary browser. ",
+    "For a local Firefox browser: sign in in ordinary Firefox, select its profile once with ",
+    "`:browser-profile`, then close/reopen the browser tool for a fresh snapshot. Selection authorizes ",
+    "copies of that source's current cookies, saved logins and localStorage across sites on every launch, ",
+    "not just Google; already-open browsers are unchanged. ",
+    "The local command does not transfer credentials to a remote computer. ",
+    "The site may still require reauthentication or refuse automation; use its supported OAuth/API integration instead. ",
+    "Retrying credentials here is not a fix. See https://support.google.com/accounts/answer/7675428"
 );
 
 /// Match the actual origin and rejection path, not a query, title or lookalike.

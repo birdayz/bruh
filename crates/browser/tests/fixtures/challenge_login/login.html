@@ -1,0 +1,105 @@
+<!doctype html>
+<!--
+  Contract fixture: an unbranded replica of a real two-step airline login
+  ("Travel ID" email, then password) protected by a checkbox challenge widget.
+  The structure mirrors what broke a coordinate click in production:
+  - the email field sits under a floating label that covers the input;
+  - the widget mounts into a CLOSED shadow root on a host div, and inside it
+    a CROSS-ORIGIN iframe (served from the other loopback name);
+  - the widget appears only once the email has been typed, and again on the
+    password step;
+  - submitting without a widget token fails the way the real site does.
+  {{WIDGET_ORIGIN}} is replaced by the test server.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Login</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #f7f7f9; color: #05164d; }
+  header { height: 90px; background: #05164d; color: #fff; display: flex; align-items: center; padding-left: 80px; font-size: 28px; font-weight: bold; }
+  .card { position: absolute; left: 370px; top: 164px; width: 500px; background: #fff; padding: 20px; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  h1 { font-weight: 400; font-size: 36px; margin: 10px 0 20px; }
+  .field { position: relative; height: 56px; margin: 40px 0 30px; width: 456px; }
+  .field input { position: absolute; left: 0; right: 0; bottom: 0; height: 36px; border: 0; border-bottom: 2px solid #999; font-size: 18px; background: transparent; padding: 0 10px; }
+  .field label { position: absolute; left: 0; bottom: 8px; font-size: 17px; transition: all .1s; cursor: text; background: #fff; }
+  .field.filled label, .field:focus-within label { bottom: 40px; font-size: 13px; background: transparent; pointer-events: none; }
+  .widget { height: 66px; display: flex; justify-content: center; margin: 10px 0; }
+  .widget[hidden] { display: none; }
+  button.primary { width: 100%; height: 50px; background: #ffad00; border: 0; font-size: 18px; font-weight: bold; color: #05164d; cursor: pointer; }
+  .error { border: 1px solid #ddd; padding: 16px; margin-bottom: 16px; color: #c00; }
+  .error[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>Example Air</header>
+<main class="card">
+  <h1 id="title">Login</h1>
+  <div class="error" id="error" role="alert" hidden>A technical error has occurred.</div>
+  <p id="prompt"><b>Please enter your servicecard number or Travel ID (email address).</b></p>
+  <form id="form" novalidate>
+    <div class="field" id="id-field">
+      <input id="id-loginStepOne-textfield" name="travelid" type="text" autocomplete="username">
+      <label for="id-loginStepOne-textfield">Travel ID (email address) / Servicecard number</label>
+    </div>
+    <div class="field" id="pw-field" hidden>
+      <input id="password" name="password" type="password" autocomplete="current-password">
+      <label for="password">Password</label>
+    </div>
+    <div class="widget" id="widget-host" hidden></div>
+    <input type="hidden" name="challenge-response" id="challenge-response" value="">
+    <button class="primary" id="submit" type="submit">Next</button>
+  </form>
+</main>
+<script>
+(() => {
+  const widgetOrigin = '{{WIDGET_ORIGIN}}';
+  const host = document.getElementById('widget-host');
+  // Closed: page scripts (and any tool hit-testing from the page) stop here.
+  const root = host.attachShadow({ mode: 'closed' });
+  const response = document.getElementById('challenge-response');
+  const mount = () => {
+    response.value = '';
+    root.innerHTML = '';
+    const frame = document.createElement('iframe');
+    frame.src = widgetOrigin + '/widget.html';
+    frame.title = 'Widget containing a checkbox challenge';
+    frame.style.cssText = 'width:300px;height:65px;border:0';
+    root.appendChild(frame);
+    host.hidden = false;
+  };
+  addEventListener('message', (e) => {
+    if (e.origin !== widgetOrigin || typeof e.data !== 'object' || !e.data.token) return;
+    response.value = e.data.token;
+  });
+  for (const f of document.querySelectorAll('.field')) {
+    const input = f.querySelector('input');
+    input.addEventListener('input', () => {
+      f.classList.toggle('filled', input.value !== '');
+      if (f.id === 'id-field' && input.value && host.hidden) mount();
+    });
+  }
+  let step = 1;
+  document.getElementById('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = new URLSearchParams(new FormData(e.target));
+    body.set('step', String(step));
+    const r = await fetch('/api/login', { method: 'POST', body });
+    const answer = await r.json();
+    const error = document.getElementById('error');
+    if (!answer.ok) { error.hidden = false; return; }
+    error.hidden = true;
+    if (step === 1) {
+      step = 2;
+      document.getElementById('prompt').innerHTML = '<b>Please enter your password.</b>';
+      document.getElementById('pw-field').hidden = false;
+      document.getElementById('submit').textContent = 'Log in';
+      mount();
+    } else {
+      document.querySelector('main').innerHTML = '<h1 id="welcome">Welcome back, ' + answer.name + '</h1>';
+    }
+  });
+})();
+</script>
+</body>
+</html>

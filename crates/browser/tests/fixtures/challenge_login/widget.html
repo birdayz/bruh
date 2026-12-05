@@ -1,0 +1,47 @@
+<!doctype html>
+<!--
+  Contract fixture: a checkbox challenge widget in the shape of the real one.
+  It lives in a cross-origin frame, renders its checkbox inside a CLOSED shadow
+  root, and only issues a token for a trusted click preceded by real pointer
+  movement over the frame — a scripted `.click()` or an event that never
+  reached this frame produces nothing. {{PARENT_ORIGIN}} is replaced by the
+  test server.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: sans-serif; font-size: 14px; }
+  #box { box-sizing: border-box; width: 300px; height: 65px; border: 1px solid #ddd; background: #fafafa; }
+</style>
+</head>
+<body>
+<div id="box"></div>
+<script>
+(() => {
+  const parentOrigin = '{{PARENT_ORIGIN}}';
+  const root = document.getElementById('box').attachShadow({ mode: 'closed' });
+  root.innerHTML = `
+    <style>
+      label { display: flex; align-items: center; height: 63px; padding-left: 8px; gap: 10px; cursor: pointer; }
+      input { width: 24px; height: 24px; margin: 0; }
+      .brand { margin-left: auto; margin-right: 10px; font-size: 10px; font-weight: bold; }
+    </style>
+    <label><input type="checkbox" id="check"><span id="state">Verify you are human</span><span class="brand">CHALLENGE</span></label>`;
+  let moves = 0;
+  addEventListener('pointermove', (e) => { if (e.isTrusted) moves++; }, true);
+  const check = root.getElementById('check');
+  const state = root.getElementById('state');
+  check.addEventListener('click', (e) => {
+    if (!e.isTrusted || moves === 0) { e.preventDefault(); return; }
+    check.disabled = true;
+    state.textContent = 'Verifying…';
+    setTimeout(() => {
+      state.textContent = 'Success!';
+      parent.postMessage({ token: 'tok_' + Math.random().toString(36).slice(2) + '_' + moves }, parentOrigin);
+    }, 300);
+  });
+})();
+</script>
+</body>
+</html>

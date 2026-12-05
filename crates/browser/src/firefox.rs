@@ -231,8 +231,8 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
     }
     if cfg.headless {
         let (vw, vh) = cfg.viewport;
-        // The headless screen must be larger than any window the tool sizes,
-        // including runtime set_viewport sizes up to 1920x1080 + chrome.
+        // Give headless a realistic desktop monitor larger than the window
+        // (including runtime set_viewport sizes up to 1920x1080 + chrome).
         cmd.env("MOZ_HEADLESS_WIDTH", (vw + 256).max(2560).to_string());
         cmd.env("MOZ_HEADLESS_HEIGHT", (vh + 256).max(1440).to_string());
         cmd.arg("--headless");

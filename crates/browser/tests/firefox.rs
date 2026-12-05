@@ -1525,8 +1525,8 @@ async fn form_input_sets_files_and_pickers_which_no_keystroke_can() {
     run(json!({ "action": "close" })).await;
 }
 
-/// A file input in a same-origin frame — an identity-verification widget
-/// served from the page's own origin — is listed "(in frame)", and its
+/// A file input in a same-origin frame — Google Payments' identity check, a
+/// widget frame from the page's own origin — is listed "(in frame)", and its
 /// ref takes files. The protocol resolves an element only in the browsing
 /// context that owns it, so files handed over in the tab were refused: "no
 /// such element", for an element plainly there.
@@ -2152,6 +2152,163 @@ async fn imported_session_cookie_authenticates_before_first_navigation_without_r
     assert_eq!(probe(&browser, "document.title").await, "signed out");
     call(&browser, json!({"action":"close"})).await;
     server.abort();
+}
+
+#[tokio::test]
+#[ignore = "needs a real Firefox"]
+async fn compatibility_precedes_site_scripts_headless() {
+    check_compatibility_preload(true).await;
+}
+
+#[tokio::test]
+#[ignore = "needs a real Firefox and a display"]
+async fn compatibility_precedes_site_scripts_headful() {
+    check_compatibility_preload(false).await;
+}
+
+async fn check_compatibility_preload(headless: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Record in the first inline script: a late override after load is too late
+    // for a site's bootstrap. A different host on loopback gives a cross-origin
+    // frame without depending on the Internet or a third-party bot detector.
+    const FIRST_SCRIPT: &str = r#"<script>
+        const d = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver');
+        window.first = {
+            value: navigator.webdriver,
+            own: Object.hasOwn(navigator, 'webdriver'),
+            enumerable: d.enumerable, configurable: d.configurable,
+            getter: typeof d.get, setter: typeof d.set,
+            ua: navigator.userAgent,
+        };
+        window.frameValues = [];
+        addEventListener('message', e => {
+            if (e.data.kind === 'compatibility-probe')
+                frameValues.push({ origin: e.origin, first: e.data.first });
+        });
+        if (parent !== window)
+            parent.postMessage({ kind: 'compatibility-probe', first }, '*');
+    </script>"#;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let cross_origin = format!("http://localhost:{port}");
+    let page = format!(
+        "<!doctype html><title>Compatibility fixture</title>{FIRST_SCRIPT}\
+         <iframe src='/frame'></iframe><iframe src='{cross_origin}/frame'></iframe>\
+         <a href='/next' target='_blank'>another tab</a>"
+    );
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let page = page.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buf = [0; 2048];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                    assert!(request.len() < 65536);
+                }
+                let body = if request.starts_with(b"GET /frame ") {
+                    FIRST_SCRIPT
+                } else {
+                    &page
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base");
+    std::fs::create_dir(&base).unwrap();
+    let custom = "// original base must not be modified\n";
+    std::fs::write(base.join("user.js"), custom).unwrap();
+    let browser = Browser::detect()
+        .unwrap()
+        .with_profile(base.clone())
+        .with_headless(headless)
+        .with_shots_in(dir.path().join("shots"));
+    // Even an eval as the first action sees the initial about:blank realm prepared.
+    assert_eq!(probe(&browser, "navigator.webdriver").await, "false");
+    let ua = probe(&browser, "navigator.userAgent").await;
+    let navigate = json!({"action":"navigate", "url":format!("{origin}/"), "screenshot":false});
+    call(&browser, navigate.clone()).await;
+    for action in [
+        json!({"action":"reload", "screenshot":false}),
+        json!({"action":"navigate", "url":format!("{origin}/next"), "screenshot":false}),
+    ] {
+        assert_compatibility_fixture(&browser, &ua, &origin, &cross_origin, 0).await;
+        call(&browser, action).await;
+    }
+    assert_compatibility_fixture(&browser, &ua, &origin, &cross_origin, 0).await;
+    let read = call(&browser, json!({"action":"read_page"})).await;
+    call(
+        &browser,
+        json!({"action":"click", "ref":ref_for(&read.text, "another tab"), "screenshot":false}),
+    )
+    .await;
+    call(
+        &browser,
+        json!({"action":"tab", "index":1, "screenshot":false}),
+    )
+    .await;
+    assert_compatibility_fixture(&browser, &ua, &origin, &cross_origin, 1).await;
+    call(&browser, json!({"action":"close"})).await;
+    // Closing discards the preload with the session; reopening must reinstall it.
+    call(&browser, navigate).await;
+    assert_compatibility_fixture(&browser, &ua, &origin, &cross_origin, 0).await;
+    call(&browser, json!({"action":"close"})).await;
+    assert_eq!(
+        std::fs::read_to_string(base.join("user.js")).unwrap(),
+        custom
+    );
+    server.abort();
+}
+
+async fn assert_compatibility_fixture(
+    browser: &Browser,
+    ua: &str,
+    origin: &str,
+    cross_origin: &str,
+    tab: usize,
+) {
+    for _ in 0..50 {
+        if probe_tab(browser, "window.frameValues?.length", tab).await == "2" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let snapshot = probe_tab(
+        browser,
+        "JSON.stringify({ first, frames: frameValues })",
+        tab,
+    )
+    .await;
+    let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
+    let expected = json!({
+        "value":false, "own":false, "enumerable":true, "configurable":true,
+        "getter":"function", "setter":"undefined", "ua":ua,
+    });
+    assert_eq!(snapshot["first"], expected, "top-level first script");
+    let frames = snapshot["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 2, "{snapshot}");
+    for expected_origin in [origin, cross_origin] {
+        let frame = frames
+            .iter()
+            .find(|f| f["origin"] == expected_origin)
+            .expect("missing frame origin");
+        assert_eq!(
+            frame["first"], expected,
+            "frame's first script at {expected_origin}"
+        );
+    }
 }
 
 /// The page that started this: the whole viewport is one cross-origin

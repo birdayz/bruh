@@ -196,9 +196,10 @@ profile is still best-effort: Firefox's recovery snapshot can lag behind login
 or logout. Reimport replaces the sidecar, including removing cookies no longer
 present in the latest snapshot.
 
-Verified end to end: a copy taken while a live browser had the source open
-holds the same cookies as the original, and a site the source was signed in to
-loads signed in.
+Verified end to end: after a copy, bruh's browser loaded `https://github.com` and
+the page's own `meta[name=user-login]` named the operator. The copy's
+`cookies.sqlite` held the same 3227 cookies across the same 864 hosts as the
+original, taken while a live browser had it open.
 
 ---
 
@@ -341,11 +342,10 @@ tab, the session creates a fresh tab (`browsingContext.create`) and closes the
 startup tab (`browsingContext.close`). Firefox's startup tab leaves chrome focus
 in the address bar (making `document.hasFocus()` false on initial and
 subsequent navigations) and commits `about:blank` as history entry 1 (making
-`history.length` 2 after the first navigation, so a page's own "back" leads to
-the blank startup tab). Replacing it with a fresh tab moves chrome focus to the
-content browser and starts with an uncommitted blank entry, so focus-dependent
-page behavior (keyboard handlers, autofocus, forms that commit on blur) works
-from the first script across navigations (without stealing OS focus in visible mode, since
+`history.length` 2 after the first navigation). Replacing it with a fresh tab
+moves chrome focus to the content browser and starts with an uncommitted blank
+entry, so pages see `document.hasFocus() === true` from their first script
+across navigations (without stealing OS focus in visible mode, since
 `focusmanager.testmode` keeps Firefox's internal focus active) and
 `history.length === 1` after the first navigation.
 
@@ -479,7 +479,7 @@ injected-secrets `WeakSet`) evaluate inside Firefox's BiDi `"bruh"` sandbox
 Firefox's Xray access to the DOM and storing state on the sandbox's
 `globalThis` rather than on the page's `window`. `Object.getOwnPropertyNames(window)`
 in the page's main world sees zero tool globals. Only the user-facing `eval`
-action runs in the main world. Refs still live
+action and the compatibility preload run in the main world. Refs still live
 across reads in that document's sandbox realm and keep their numbers:
 issued refs include a random per-document namespace before the element's
 number (`ref_<namespace>_<number>`); resolution refuses a ref from another
@@ -835,10 +835,11 @@ happened.
   consumed. It refuses to claim success when no editable control has focus.
   Coordinate clicks target the innermost cross-origin browsing context at the
   translated point, rather than silently dispatching only to the top tab.
-  That includes a frame inside a closed shadow root, which hit-testing from
-  the page cannot see: when the page finds no frame under the point, any child
-  browsing context the page cannot name is placed by its own
-  `mozInnerScreenX/Y`, and a point inside it is sent there.
+  That includes a frame inside a closed shadow root (challenge widgets such as
+  Cloudflare Turnstile mount there), which hit-testing from the page cannot
+  see: when the page finds no frame under the point, any child browsing
+  context the page cannot name is placed by its own `mozInnerScreenX/Y`, and a
+  point inside it is sent there. Contract test: `tests/challenge_widget.rs`.
   With `ref`, it checks that the element
   is reachable, focuses it directly, types, then reads the control back. It does
   not click to focus: custom editors commonly rebuild themselves in a click
@@ -1167,15 +1168,13 @@ default for calls that omit the parameter.
   The tool must not switch desktop workspaces to make a page render. Keeping
   frame work alive in the hidden automation browser is intentional; headless
   launches and the user's base profile are unchanged.
-- **Headless screen size and pointer media.** Headless launches set
+- **Headless screen and pointer parity.** Headless launches set
   `MOZ_HEADLESS_WIDTH` and `MOZ_HEADLESS_HEIGHT` larger than the window (at
-  least `2560x1440`, expanding to `viewport + 256` when a larger viewport is
-  configured) so a runtime `set_viewport` can grow the window without it
-  exceeding the screen, and set `ui.primaryPointerCapabilities = 6` and
-  `ui.allPointerCapabilities = 6` (`Fine | Hover`) in the clone's `user.js`.
-  The tool drives a mouse, so `(hover:hover)` and `(pointer:fine)` must match:
-  without them, headless pages lay out their touch variants and hide
-  hover-revealed controls that the tool's clicks and screenshots then miss.
+  least `1920x1080`, expanding to `2560x1440` or `viewport + chrome` when a
+  larger viewport is configured) so `screen` is always larger than `outer`, and
+  set `ui.primaryPointerCapabilities = 6` and `ui.allPointerCapabilities = 6`
+  (`Fine | Hover`) in the clone's `user.js` so `matchMedia('(hover:hover)')`
+  and `'(pointer:fine)'` match desktop Firefox rather than reporting false.
 - **Startup defaults preserve customization.** Welcome tabs, update prompts,
   session restore and external-protocol defaults are supplied only when the
   base has no `user.js`. Only the required page-focus, headless pointer,
@@ -1191,6 +1190,54 @@ default for calls that omit the parameter.
 
 ---
 
+## Browser compatibility
+
+The Firefox remote-debugging flag sets `navigator.webdriver` to `true`, even
+when bruh drives a visible browser on the owner's behalf. Some public sites
+reject that signal before displaying a registration form. Changing only the
+user-agent does not address it: in a fresh-profile A/B/A check against JR-EAST,
+the native Firefox signal gave HTTP 403, reporting `false` gave HTTP 200, and
+the native signal gave 403 again.
+
+**implemented.** The BiDi handshake installs a main-world preload script before
+any navigation. It changes only the existing `Navigator.prototype.webdriver`
+getter to return `false`, retaining its property flags and leaving the navigator
+instance without an own `webdriver` property. The preload is not scoped to a
+context or sandbox: it runs before page scripts in subsequent documents,
+frames (including cross-origin ones), and new tabs. It is also applied to the
+initial about:blank realm, which exists before a preload can run. A rejected
+preload registration fails startup with a diagnostic rather than silently
+leaving different pages with different behavior.
+
+No user-agent, engine version, platform, language, TLS settings or other browser
+capabilities are fabricated. The base and personal profiles are unchanged.
+Firefox 159 has no preference that reports `navigator.webdriver = false` while
+the remote agent runs from `--remote-debugging-port` (`dom.webdriver.enabled`
+is absent and `RemoteAgent:IsBrowserAutomationRunning` is unconditional for CLI
+sessions). Because a bare `Proxy` causes SpiderMonkey's native
+`Function.prototype.toString` to return `"function () {\n    [native code]\n}"`
+instead of `"function webdriver() {\n    [native code]\n}"` and adds a `Proxy`
+`apply` stack frame on illegal-receiver `TypeError`s, the earlier "do not
+replace `Function.prototype.toString`" rule was updated: the preload proxies
+`Navigator.prototype.webdriver`'s getter (retaining its name, length, property
+flags, `Reflect.ownKeys`, prototype chain, and receiver `TypeError` message),
+strips its own `apply` wrapper frame from `Error.stack` on thrown receiver
+errors, and installs a `WeakMap`-backed `Function.prototype.toString` proxy
+that returns the native string for the masked `webdriver` getter and for
+`toString` itself (preserving `.name`, `.length`, descriptor flags, `Reflect.ownKeys`,
+and absent `toSource`, and checking reachable same-origin windows when a masked
+getter or `toString` is inspected cross-realm). Worker navigators
+are left native: `webdriver` is a Window/Navigator API, not a WorkerNavigator API;
+no synthetic worker property or Worker-constructor wrapper is installed.
+This removes one measured compatibility obstacle, not all ways of recognizing
+a driven browser. It does not solve CAPTCHAs or override site permissions, and a
+payment-risk error alone does not identify which browser signal caused it.
+Tests use local pages only and record the value in the first page script, not
+merely in an evaluation after the document has loaded. Worker and cross-origin
+frame probes also check that unrelated native APIs and identities are unchanged.
+
+---
+
 ## Sign-in rejection diagnostics
 
 **implemented.** When Google redirects the current tab to its HTTPS
@@ -1199,14 +1246,21 @@ or app may not be secure", the result includes a sign-in diagnostic. This is a
 site-side refusal, not a failed browser command or proof of a bad password.
 Google documents software-controlled browsers among several possible causes;
 the diagnostic must not claim to know which signal triggered the refusal.
+Headful mode still uses WebDriver BiDi and does not guarantee sign-in support.
 
-The diagnostic explains the refusal and stops there. It tells the model not to
-work around it and to hand the step to the user or to the service's supported
-OAuth/API integration. The page, screenshot and refs stay usable. The tool does
-not retry credentials, change browser identity, close tabs or start another
-browser. A similar message on another origin, another Google page, or a
-different rejection message does not trigger this specific diagnostic. Tests use
-local fixtures, never live accounts.
+The result keeps the page, screenshot and refs usable and suggests signing in
+in ordinary Firefox, selecting that profile once with `:browser-profile`, then
+closing/reopening the tool for a fresh snapshot. Selection authorizes future
+copies of the source's current cookies, saved logins, localStorage and IndexedDB across
+sites, not just Google. Already-open browsers are unchanged. This is a local
+terminal workflow, not a transfer of credentials to a remote computer or a
+command available in every frontend. An authenticated snapshot is not a
+guarantee of site acceptance; supported OAuth/API integrations are the alternative.
+
+The diagnostic itself does not retry credentials, change browser identity,
+import credentials, close tabs or start another browser. A similar message on
+another origin, another Google page, or a different rejection message does not
+trigger this specific diagnostic. Tests use local fixtures, never live accounts.
 
 ---
 
@@ -1222,7 +1276,7 @@ and dropped; only its first kilobyte is kept, enough to tell what it was. A
 skipped reply fails the command that asked for it, naming its size, rather than
 leaving it to time out as if the browser had hung. A skipped event becomes a
 console line. Nothing the tool asks for comes near the limit, but a page can:
-one seat map logged 360 MB in one console call, and refusing that
+an airline's seat map logged 360 MB in one console call, and refusing that
 frame used to end the session — and with it, through `Proc::drop`, the
 browser. A header claiming more than 4 GiB is still refused: that is a
 desynced stream, not a large message.

@@ -284,9 +284,9 @@ mod tests {
     fn objects_arrays_maps_and_sets_nest_as_json() {
         let remote = json!({"type": "object", "value": [
             ["price", n(2459)],
-            ["carrier", s("XY")],
+            ["airline", s("LH")],
             ["missing", {"type": "undefined"}],
-            ["stops", {"type": "array", "value": [s("AAA"), {"type": "undefined"}]}],
+            ["stops", {"type": "array", "value": [s("FRA"), {"type": "undefined"}]}],
             ["seen", {"type": "set", "value": [n(1), n(2)]}],
             ["by", {"type": "map", "value": [
                 [s("a"), n(1)],
@@ -298,8 +298,8 @@ mod tests {
             convert(remote),
             json!({
                 "price": 2459,
-                "carrier": "XY",
-                "stops": ["AAA", null],
+                "airline": "LH",
+                "stops": ["FRA", null],
                 "seen": [1, 2],
                 "by": {"a": 1, "2": "two", "true": "yes"},
             })

@@ -691,7 +691,8 @@ pub fn cross_frames() -> String {
 
 /// Every child frame the page itself can name: `contentWindow` of each
 /// `iframe`/`frame` in this document and its open shadow roots. A child
-/// browsing context missing from this list sits in a closed shadow root.
+/// browsing context missing from this list sits in a closed shadow root —
+/// as challenge widgets (Cloudflare Turnstile) deliberately do.
 pub const REACHABLE_FRAMES: &str = r#"(() => {
   const out = [];
   const visit = (root) => {

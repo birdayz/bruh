@@ -1,0 +1,155 @@
+<!doctype html><html><head><meta charset=utf-8><title>probe</title></head><body><canvas id=c width=220 height=60></canvas><script>
+(async()=>{
+const rawWindowProps = Object.getOwnPropertyNames(window);
+const r={};
+const tryv=(k,f)=>{try{r[k]=f()}catch(e){r[k]='ERR '+e.message}};
+const wdIntrospect = (win = window) => {
+  const Nav = win.Navigator;
+  const nav = win.navigator;
+  const FnToStr = win.Function.prototype.toString;
+  const d = win.Object.getOwnPropertyDescriptor(Nav.prototype, 'webdriver');
+  const g = d && d.get;
+  const invokeWd = rcv => {
+    try {
+      g.call(rcv);
+      return { status: 'accepted' };
+    } catch (e) {
+      return {
+        status: 'threw',
+        name: e.name,
+        message: e.message,
+        stackLines: typeof e.stack === 'string' ? e.stack.split('\n').length : -1,
+        firstFramePrefix: typeof e.stack === 'string' ? e.stack.split('\n')[0].split('@')[0] : '',
+        hasApplyFrame: typeof e.stack === 'string' && /(^|\n)apply@/.test(e.stack),
+      };
+    }
+  };
+  return {
+    value: nav.webdriver,
+    own: win.Object.hasOwn(nav, 'webdriver'),
+    descriptorKeys: d ? win.Object.keys(d) : null,
+    enumerable: d?.enumerable,
+    configurable: d?.configurable,
+    hasSet: d ? ('set' in d) : false,
+    setterType: d ? typeof d.set : null,
+    getterType: typeof g,
+    getterString: String(g),
+    getterToString: g?.toString(),
+    getterFnToStringCall: g ? FnToStr.call(g) : null,
+    getterName: g?.name,
+    getterNameDesc: g ? win.Object.getOwnPropertyDescriptor(g, 'name') : null,
+    getterLength: g?.length,
+    getterLengthDesc: g ? win.Object.getOwnPropertyDescriptor(g, 'length') : null,
+    getterOwnKeys: g ? win.Reflect.ownKeys(g) : null,
+    getterProtoIsFnProto: g ? win.Object.getPrototypeOf(g) === win.Function.prototype : null,
+    hasToSource: 'toSource' in win.Function.prototype,
+    getterToSourceType: typeof g?.toSource,
+    fnToStringToString: FnToStr.toString(),
+    fnToStringCallSelf: FnToStr.call(FnToStr),
+    fnToStringName: FnToStr.name,
+    fnToStringLength: FnToStr.length,
+    fnToStringOwnKeys: win.Reflect.ownKeys(FnToStr),
+    fnToStringProtoIsFnProto: win.Object.getPrototypeOf(FnToStr) === win.Function.prototype,
+    fnToStringDesc: (() => {
+      const desc = win.Object.getOwnPropertyDescriptor(win.Function.prototype, 'toString');
+      return desc ? { hasValue: typeof desc.value === 'function', writable: desc.writable, enumerable: desc.enumerable, configurable: desc.configurable } : null;
+    })(),
+    illegalReceivers: [undefined, null, {}, Nav.prototype, win.Object.create(Nav.prototype), new win.Proxy(nav, {})].map(invokeWd),
+  };
+};
+
+tryv('ua',()=>navigator.userAgent);
+tryv('webdriver',()=>navigator.webdriver);
+tryv('webdriverGetter',()=>String(Object.getOwnPropertyDescriptor(Navigator.prototype,'webdriver')?.get));
+tryv('webdriverGetterName',()=>Object.getOwnPropertyDescriptor(Navigator.prototype,'webdriver')?.get?.name);
+tryv('wd', () => wdIntrospect(window));
+// Synchronous about:blank iframe + cross-realm getter/toString inspection (before any awaits so async stacks match)
+tryv('syncBlankFrame', () => {
+  const f = document.createElement('iframe');
+  document.body.appendChild(f);
+  const fw = f.contentWindow;
+  const topGetter = Object.getOwnPropertyDescriptor(Navigator.prototype, 'webdriver').get;
+  const frameGetter = Object.getOwnPropertyDescriptor(fw.Navigator.prototype, 'webdriver').get;
+  const res = {
+    wd: wdIntrospect(fw),
+    topGetterViaFrameToString: fw.Function.prototype.toString.call(topGetter),
+    frameGetterViaTopToString: Function.prototype.toString.call(frameGetter),
+    topToStringViaFrame: fw.Function.prototype.toString.call(Function.prototype.toString),
+    frameToStringViaTop: Function.prototype.toString.call(fw.Function.prototype.toString),
+  };
+  f.remove();
+  return res;
+});
+tryv('languages',()=>navigator.languages.join(','));
+tryv('platform',()=>navigator.platform);
+tryv('hwc',()=>navigator.hardwareConcurrency);
+tryv('plugins',()=>navigator.plugins.length);
+tryv('mimeTypes',()=>navigator.mimeTypes.length);
+tryv('pdfViewer',()=>navigator.pdfViewerEnabled);
+tryv('cookieEnabled',()=>navigator.cookieEnabled);
+tryv('doNotTrack',()=>navigator.doNotTrack);
+tryv('gpc',()=>navigator.globalPrivacyControl);
+tryv('inner',()=>[innerWidth,innerHeight]);
+tryv('outer',()=>[outerWidth,outerHeight]);
+tryv('screen',()=>[screen.width,screen.height,screen.availWidth,screen.availHeight,screen.availLeft,screen.availTop,screen.colorDepth]);
+tryv('screenXY',()=>[screenX,screenY,mozInnerScreenX,mozInnerScreenY]);
+tryv('dpr',()=>devicePixelRatio);
+tryv('mq',()=>['(hover:hover)','(pointer:fine)','(prefers-color-scheme:dark)','(prefers-reduced-motion:reduce)','(display-mode:browser)'].map(q=>matchMedia(q).matches?1:0).join(''));
+tryv('hoverFine',()=>[matchMedia('(hover:hover)').matches, matchMedia('(pointer:fine)').matches]);
+tryv('hasFocus',()=>document.hasFocus());
+tryv('visibility',()=>document.visibilityState);
+tryv('tz',()=>Intl.DateTimeFormat().resolvedOptions().timeZone);
+tryv('notification',()=>typeof Notification==='undefined'?'none':Notification.permission);
+tryv('webgl',()=>{const g=document.createElement('canvas').getContext('webgl');if(!g)return 'none';const e=g.getExtension('WEBGL_debug_renderer_info');return [g.getParameter(g.VENDOR),g.getParameter(g.RENDERER),e&&g.getParameter(e.UNMASKED_VENDOR_WEBGL),e&&g.getParameter(e.UNMASKED_RENDERER_WEBGL),g.getParameter(g.MAX_TEXTURE_SIZE)].join(' | ')});
+tryv('webgl2',()=>!!document.createElement('canvas').getContext('webgl2'));
+tryv('canvas',()=>{const c=document.getElementById('c'),x=c.getContext('2d');x.textBaseline='top';x.font='16px Arial';x.fillStyle='#f60';x.fillRect(10,10,100,30);x.fillStyle='#069';x.fillText('Cwm fjordbank 😃',4,17);let h=0;for(const ch of c.toDataURL())h=(h*31+ch.charCodeAt(0))|0;return h});
+tryv('fonts',()=>['Arial','Liberation Sans','DejaVu Sans','Noto Sans','Cantarell','Ubuntu','Helvetica'].filter(f=>document.fonts.check('12px "'+f+'"')).join(','));
+try{r.voices=speechSynthesis.getVoices().length;await new Promise(s=>setTimeout(s,50));r.voices2=speechSynthesis.getVoices().length}catch(e){r.voices='ERR'}
+try{const d=await navigator.mediaDevices.enumerateDevices();r.media=d.map(x=>x.kind).join(',')}catch(e){r.media='ERR '+e.message}
+try{const a=new AudioContext();r.audio=[a.sampleRate,a.baseLatency,a.destination.maxChannelCount,a.state];a.close()}catch(e){r.audio='ERR'}
+try{const p=await navigator.permissions.query({name:'notifications'});r.permNotif=p.state}catch(e){r.permNotif='ERR'}
+tryv('perfNow',()=>{const a=performance.now();let b=a;while(b===a)b=performance.now();return +(b-a).toFixed(4)});
+tryv('historyLen',()=>history.length);
+tryv('windowOwnProps',()=>rawWindowProps);
+tryv('windowKeys',()=>rawWindowProps.filter(k=>/bruh|webdriver|marionette|__|selenium|driver/i.test(k)).join(','));
+tryv('docKeys',()=>Object.getOwnPropertyNames(document).join(','));
+tryv('errStack',()=>{try{null.x}catch(e){return e.stack.split('\n').length}});
+
+// Async iframes: same-origin, cross-origin (if configured), srcdoc, and sandboxed allow-scripts
+const frameMsgs = new Map();
+addEventListener('message', e => {
+  if (e.data && e.data.__probeFrame) frameMsgs.get(e.data.label)?.(e.data.data);
+});
+const runFrame = (label, setup) => new Promise(resolve => {
+  const t = setTimeout(() => resolve({ timeout: label }), 10000);
+  frameMsgs.set(label, data => { clearTimeout(t); resolve(data); });
+  const f = document.createElement('iframe');
+  f.name = label;
+  setup(f);
+  document.body.appendChild(f);
+});
+const frameTasks = [
+  runFrame('same', f => { f.src = '/frame'; }),
+  runFrame('srcdoc', f => { f.srcdoc = '<!doctype html><script>const fn=' + wdIntrospect.toString() + ';parent.postMessage({__probeFrame:true,label:"srcdoc",data:fn(window)},"*");<\/script>'; }),
+  runFrame('sandboxed', f => { f.sandbox = 'allow-scripts'; f.srcdoc = '<!doctype html><script>const fn=' + wdIntrospect.toString() + ';parent.postMessage({__probeFrame:true,label:"sandboxed",data:fn(window)},"*");<\/script>'; }),
+];
+if (location.hostname === '127.0.0.1') {
+  frameTasks.push(runFrame('cross', f => { f.src = 'http://localhost:' + location.port + '/frame'; }));
+}
+
+const runWorker = () => new Promise(resolve => {
+  const t = setTimeout(() => resolve({ timeout: true }), 10000);
+  const w = new Worker('/worker.js');
+  w.onmessage = e => { clearTimeout(t); w.terminate(); resolve(e.data); };
+  w.onerror = () => { clearTimeout(t); resolve({ error: true }); };
+});
+
+const [frames, worker] = await Promise.all([Promise.all(frameTasks), runWorker()]);
+r.frames = frames;
+r.worker = worker;
+
+window.__probe=r;
+await fetch('/report?mode='+encodeURIComponent(location.hash.slice(1)||'unknown'),{method:'POST',body:JSON.stringify(r)});
+document.title='done';
+})();
+</script></body></html>
