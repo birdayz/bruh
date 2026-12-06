@@ -1209,6 +1209,17 @@ default for calls that omit the parameter.
 
 ## Browser compatibility
 
+**A persistent profile.** Challenge sites build trust over sessions: the
+person's own browser passes Cloudflare because it is the same browser as
+yesterday. Every launch otherwise clones the configured profile into a
+throwaway copy removed on close, so a fresh clone starts cold every time.
+`persistent: true` on the first browser action switches the browser to one
+dedicated profile instead: seeded once from the configured base, then never
+copied or removed. Cookies, site data and history accumulate across
+sessions, like the browser a person uses. The profile sits beside the base
+as `persistent-session`, is locked exclusively while in use, is never
+swept, and `close` leaves it in place.
+
 **A natively clean Firefox.** Firefox can start its remote agent at runtime as
 "not browser automation" (`RemoteAgent.startAtRuntime({ isBrowserAutomation: false })`,
 the API its own remote-control feature uses): `navigator.webdriver` is then
