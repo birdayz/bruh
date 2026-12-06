@@ -1209,6 +1209,18 @@ default for calls that omit the parameter.
 
 ## Browser compatibility
 
+**A natively clean Firefox.** Firefox can start its remote agent at runtime as
+"not browser automation" (`RemoteAgent.startAtRuntime({ isBrowserAutomation: false })`,
+the API its own remote-control feature uses): `navigator.webdriver` is then
+false with no injected script, masked getter or replaced function. bruh uses
+this whenever the launch binary carries its autoconfig
+(`defaults/pref/autoconfig.js` and `firefox.cfg` beside the binary; see
+`crates/browser/stealth/`): the launch drops `--remote-debugging-port`,
+marks the launch with `BRUH_DYNAMIC_AGENT`, lets Firefox allocate the port
+(`BRUH_AGENT_PORT=0`, via a one-hook omni.ja patch), reads the listening
+URL from stderr as usual, and skips the compatibility preload. The masking
+below remains the fallback for a Firefox without the autoconfig.
+
 The Firefox remote-debugging flag sets `navigator.webdriver` to `true`, even
 when bruh drives a visible browser on the owner's behalf. Some public sites
 reject that signal before displaying a registration form. Changing only the

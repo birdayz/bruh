@@ -650,7 +650,12 @@ impl Browser {
             let session =
                 bidi::Session::start(sink, source, target_vp, ignore_https_errors).await?;
             self.set_observed_viewport(session.viewport);
-            compat::install(&session).await?;
+            // A natively clean Firefox needs nothing injected: its remote
+            // agent was started as "not browser automation", so
+            // navigator.webdriver is already what a real browser reports.
+            if !launched.native_agent {
+                compat::install(&session).await?;
+            }
             let cookie_note =
                 session_cookies::restore(&session.client, launched.session_cookies).await?;
             // Subscribing to `contextCreated` replays the contexts that already

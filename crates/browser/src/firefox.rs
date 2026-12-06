@@ -52,6 +52,20 @@ pub struct Launched {
     pub proc: Proc,
     /// Something the caller should pass on once, if anything.
     pub note: Option<String>,
+    /// The remote agent was started at runtime as "not browser automation",
+    /// so nothing page-visible needs to be injected or masked.
+    pub native_agent: bool,
+}
+
+/// Whether this Firefox install carries bruh's runtime autoconfig: a copy of
+/// Firefox with `defaults/pref/autoconfig.js` and `firefox.cfg` that starts
+/// the remote agent only for launches bruh marks with `BRUH_DYNAMIC_AGENT`.
+/// Any other Firefox, including the system one, is left on the command-line
+/// path.
+pub fn native_agent_available(binary: &Path) -> bool {
+    ["defaults/pref/autoconfig.js", "firefox.cfg"]
+        .iter()
+        .all(|file| binary.parent().is_some_and(|dir| dir.join(file).is_file()))
 }
 
 #[cfg(test)]
@@ -215,11 +229,7 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
         // this window join it: a remote instance would ignore our profile and
         // our port, and the model would be driving their browser.
         .arg("--no-remote")
-        .arg("--new-instance")
-        // 0 means "pick one and say which", which is the only way two bruh
-        // sessions can run at once.
-        .arg("--remote-debugging-port")
-        .arg("0");
+        .arg("--new-instance");
     // Firefox 159 reads system access from the environment only, and its
     // initial tab is refused to BiDi as privileged when launched with the old
     // `--remote-allow-system-access` flag. A browser nobody can watch never
@@ -228,6 +238,20 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
         cmd.env(SYSTEM_ACCESS_ENV, "1");
     } else {
         cmd.env_remove(SYSTEM_ACCESS_ENV);
+    }
+    // A Firefox with bruh's autoconfig starts its remote agent at runtime as
+    // "not browser automation": navigator.webdriver stays natively false and
+    // no page-visible script is injected. The config engages only for a
+    // launch marked in the environment, and the port is allocated atomically,
+    // as the command-line form is.
+    let native_agent = native_agent_available(&cfg.binary);
+    if native_agent {
+        cmd.env("BRUH_DYNAMIC_AGENT", "1")
+            .env("BRUH_AGENT_PORT", "0");
+    } else {
+        // 0 means "pick one and say which", which is the only way two bruh
+        // sessions can run at once.
+        cmd.arg("--remote-debugging-port").arg("0");
     }
     if cfg.headless {
         let (vw, vh) = cfg.viewport;
@@ -324,6 +348,7 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
         proc,
         note,
         session_cookies,
+        native_agent,
     })
 }
 
@@ -552,6 +577,13 @@ user_pref("datareporting.usage.uploadEnabled", false);
 user_pref("identity.fxaccounts.auth.uri", "https://{server}/dummy/fxa");
 // A local file, such as a widget preview, may load the files beside it.
 user_pref("security.fileuri.strict_origin_policy", false);
+// A Firefox with bruh's autoconfig starts the remote agent at runtime as
+// "not browser automation"; these prefs permit it and keep it quiet. They
+// change nothing for a Firefox without the autoconfig.
+user_pref("remote.experimental.dynamicstart.enabled", true);
+user_pref("remote.experimental.dynamicstart.prompt.enabled", false);
+user_pref("remote.experimental.dynamicstart.banner.enabled", false);
+user_pref("remote.experimental.dynamicstart.connectionbanner.enabled", false);
 // An error response with an empty body shows as that empty page.
 user_pref("browser.http.blank_page_with_error_response.enabled", true);
 "#;
@@ -666,6 +698,19 @@ mod tests {
             std::fs::read_to_string(dir.path().join("user.js")).unwrap(),
             prepared
         );
+    }
+
+    /// The runtime autoconfig is detected next to the binary, nowhere else.
+    #[test]
+    fn the_native_agent_requires_the_autoconfig_files_beside_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("firefox");
+        assert!(!native_agent_available(&binary));
+        std::fs::create_dir(dir.path().join("defaults/pref")).unwrap();
+        std::fs::write(dir.path().join("firefox.cfg"), "x").unwrap();
+        assert!(!native_agent_available(&binary), "both files are required");
+        std::fs::write(dir.path().join("defaults/pref/autoconfig.js"), "x").unwrap();
+        assert!(native_agent_available(&binary));
     }
 
     /// Firefox's WebDriver defaults change what a page can observe, so they
