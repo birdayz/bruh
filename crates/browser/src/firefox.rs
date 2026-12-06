@@ -706,7 +706,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("firefox");
         assert!(!native_agent_available(&binary));
-        std::fs::create_dir(dir.path().join("defaults/pref")).unwrap();
+        std::fs::create_dir_all(dir.path().join("defaults/pref")).unwrap();
         std::fs::write(dir.path().join("firefox.cfg"), "x").unwrap();
         assert!(!native_agent_available(&binary), "both files are required");
         std::fs::write(dir.path().join("defaults/pref/autoconfig.js"), "x").unwrap();
