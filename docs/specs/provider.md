@@ -733,10 +733,11 @@ show them yet.
 **implemented.** Effort is request state, beside the model. `Request.effort` is
 provider-native and optional: `None` means the provider/model default, not a
 core-defined level. Providers obtain each model's choices, ordered from least
-to most effort, and default from their provider-supplied catalog. Core and frontends may select and cycle
-those opaque names, but must not invent a shared vocabulary or an offline
-catalog. A provider may seed its catalog from a local copy, which must only ever
-be what its endpoint last said, never a synthesized catalog.
+to most effort, and default from their provider-supplied catalog. Core and
+frontends may select and cycle those opaque names, but must not invent a shared
+vocabulary or an offline catalog. A provider may seed its catalog from a local
+copy, which must only ever be what its endpoint last said, never a synthesized
+catalog.
 
 An effort change is legal only while idle and applies to the whole next tool
 loop. Switching model or provider clears the selection because support is

@@ -1072,8 +1072,9 @@ impl Agent {
     /// Ask the current model for a session name and save it as the manual name.
     ///
     /// The request is bounded whatever the session's length: current model at
-    /// its least advertised effort, the naming system prompt, no tools, and one user message with the
-    /// instruction and the naming excerpt of the logical journal. Not every
+    /// its least advertised effort, the naming system prompt, no tools, and one
+    /// user message with the instruction and the naming excerpt of the logical
+    /// journal. Not every
     /// provider takes a response schema, so the JSON shape is requested in the
     /// instruction and validated strictly here instead. Nothing enters history.
     pub async fn generate_name(&mut self, tx: &EventTx) -> Result<String> {
