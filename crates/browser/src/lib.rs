@@ -267,6 +267,7 @@ struct Live {
     headless: bool,
     ignore_https_errors: bool,
     fresh_profile: bool,
+    persistent: bool,
     _proc: firefox::Proc,
     /// Said once, on the first result, and then forgotten. A session that had
     /// to do something surprising to start should say so where the model and
@@ -280,6 +281,7 @@ struct Died {
     headless: bool,
     ignore_https_errors: bool,
     fresh_profile: bool,
+    persistent: bool,
     why: Option<String>,
 }
 
@@ -452,7 +454,7 @@ impl Browser {
     /// Start Firefox for a viewer, leaving the launch's note for the model's
     /// first result rather than spending it here.
     async fn ensure_started(&self) -> Result<()> {
-        let (_, _, note) = self.session(None, None, None).await?;
+        let (_, _, note) = self.session(None, None, None, None).await?;
         if note.is_some()
             && let Some(live) = self.live.lock().await.as_mut()
         {
@@ -523,7 +525,7 @@ impl Browser {
     #[cfg(feature = "test-support")]
     pub async fn eval_sandbox_for_test(&self, tab: usize, script: &str) -> Result<Value> {
         let _operation = self.operation.lock().await;
-        let (client, _, _) = self.session(None, None, None).await?;
+        let (client, _, _) = self.session(None, None, None, None).await?;
         let context = self.tab_context(&client, tab).await?;
         let remote =
             evaluate_in(&client, &context, script, remote::DEPTH, Some(TOOL_SANDBOX)).await?;
@@ -565,6 +567,7 @@ impl Browser {
         requested_headless: Option<bool>,
         requested_ignore_https_errors: Option<bool>,
         requested_fresh_profile: Option<bool>,
+        requested_persistent: Option<bool>,
     ) -> Result<(bidi::Client, String, Option<String>)> {
         let mut live = self.live.lock().await;
         let mut pending_died = self.pending_died.lock().await;
@@ -580,6 +583,7 @@ impl Browser {
                 headless: l.headless,
                 ignore_https_errors: l.ignore_https_errors,
                 fresh_profile: l.fresh_profile,
+                persistent: l.persistent,
                 why: l.client.ended(),
             });
         }
@@ -612,6 +616,15 @@ impl Browser {
             );
         }
 
+        if let (Some(live), Some(requested)) = (live.as_ref(), requested_persistent)
+            && live.persistent != requested
+        {
+            bail!(
+                "browser is already running with persistent={}; call `close` before requesting persistent={requested}",
+                live.persistent
+            );
+        }
+
         let fresh = live.is_none();
         if fresh {
             self.last_shot.lock().await.clear();
@@ -625,6 +638,9 @@ impl Browser {
             let fresh_profile = requested_fresh_profile
                 .or(pending_died.as_ref().map(|d| d.fresh_profile))
                 .unwrap_or(false);
+            let persistent = requested_persistent
+                .or(pending_died.as_ref().map(|d| d.persistent))
+                .unwrap_or(false);
             // An explicit empty launch must not inspect or maintain either the
             // configured base or the personal source it may be linked to.
             let (profile, maintenance_note) = if fresh_profile {
@@ -637,6 +653,7 @@ impl Browser {
                 binary: self.config.binary.clone(),
                 profile,
                 fresh_profile,
+                persistent,
                 headless,
                 viewport: target_vp,
                 // Only a watchable browser needs its chrome context scriptable,
@@ -674,6 +691,7 @@ impl Browser {
                 headless,
                 ignore_https_errors,
                 fresh_profile,
+                persistent,
                 _proc: launched.proc,
                 note: restarted(
                     died.as_ref(),
@@ -1707,7 +1725,7 @@ impl Browser {
             }
 
             let (client, previous, note) = self
-                .session(args.headless, args.ignore_https_errors, args.fresh_profile)
+                .session(args.headless, args.ignore_https_errors, args.fresh_profile, args.persistent)
                 .await?;
             let context = if matches!(plan, Plan::Tabs) {
                 previous
@@ -1738,7 +1756,7 @@ impl Browser {
                 bail!("{refusal}");
             }
             let (client, _previous, note) = self
-                .session(args.headless, args.ignore_https_errors, args.fresh_profile)
+                .session(args.headless, args.ignore_https_errors, args.fresh_profile, args.persistent)
                 .await?;
             let ignore_https_errors = self
                 .live
@@ -1778,7 +1796,7 @@ impl Browser {
             bail!("{refusal}");
         }
         let (client, _previous, note2) = self
-            .session(args.headless, args.ignore_https_errors, args.fresh_profile)
+            .session(args.headless, args.ignore_https_errors, args.fresh_profile, args.persistent)
             .await?;
         let ignore_https_errors = self
             .live
@@ -2404,6 +2422,11 @@ impl Browser {
                  `ignore_https_errors`: true is opt-in and only for a site whose certificate\n\
                  is known to be broken; it also must be set on the first action and lasts until close.\n\
                  `fresh_profile`: true on the first action uses an empty temporary profile with no imported\n\
+cookies or logins, useful for local widget previews. It never reads or changes the configured\n\
+profile or its personal source. persistent: true on the first action keeps one profile across\n\
+launches instead of a throwaway clone — cookies, site data and history accumulate, as in a\n\
+browser a person uses; seeded from the configured profile once, then left alone. Omit it for\n\
+the normal configured profile; call close before changing this choice.\n\
                  cookies or logins, useful for local widget previews. It never reads or changes the configured\n\
                  profile or its personal source. Omit it for the normal configured profile; call close before\n\
                  changing this choice. A crash relaunch retains it; deliberate close resets it.\n\n\
@@ -2950,6 +2973,11 @@ struct Args {
     ignore_https_errors: Option<bool>,
     #[serde(default)]
     fresh_profile: Option<bool>,
+    /// Keep one profile across launches: cookies, site data and history
+    /// accumulate, as in a browser a person uses. First action only, like
+    /// fresh_profile and headless.
+    #[serde(default)]
+    persistent: Option<bool>,
     #[serde(default)]
     viewport: Option<String>,
     #[serde(default)]
@@ -4645,6 +4673,7 @@ mod tests {
             headless: false,
             ignore_https_errors: false,
             fresh_profile: false,
+        persistent: false,
             why: Some("the browser connection failed: boom".into()),
         };
         let note = restarted(Some(&died), false, Some("private copy".into())).unwrap();

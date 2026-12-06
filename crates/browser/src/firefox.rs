@@ -35,6 +35,11 @@ pub struct Config {
     /// An explicit empty per-launch profile: do not inspect the configured base
     /// or any linked source, and do not import saved/session cookies.
     pub fresh_profile: bool,
+    /// Keep one profile across launches instead of a throwaway clone. Cookies,
+    /// site data and history accumulate, as they do in a browser a person
+    /// uses: Cloudflare and friends trust a visitor with a history. Seeded
+    /// from the configured base on first use, then never copied or removed.
+    pub persistent: bool,
     pub headless: bool,
     pub viewport: (u32, u32),
     /// A browser a frontend can show (RFC 0026). BiDi may script Firefox's
@@ -83,7 +88,7 @@ struct RemoveTrace {
 pub struct Proc {
     pid: u32,
     child: Option<tokio::process::Child>,
-    profile: Option<tempfile::TempDir>,
+    profile: Option<HeldProfile>,
     #[cfg(test)]
     on_remove: Option<Box<dyn FnOnce(RemoveTrace) + Send>>,
 }
@@ -185,8 +190,66 @@ fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 fn kill_group(_pid: u32) {}
 
+/// The profile a launch runs with: a throwaway clone that is removed on
+/// close, or the persistent profile that stays for the next session. Both are
+/// behind a lock so one browser at a time uses either.
+pub(crate) enum HeldProfile {
+    Temp(tempfile::TempDir),
+    Persistent {
+        path: PathBuf,
+        _lock: std::fs::File,
+    },
+}
+
+impl HeldProfile {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            HeldProfile::Temp(temp) => temp.path(),
+            HeldProfile::Persistent { path, .. } => path,
+        }
+    }
+}
+
+/// Where the persistent profile lives, beside the configured base.
+pub(crate) fn persistent_dir(base: &Path) -> PathBuf {
+    base.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("persistent-session")
+}
+
+/// The persistent profile, seeded once from the configured base and then left
+/// alone. The first caller to create it wins; later calls just lock it.
+async fn persistent_profile(base: &Path) -> Result<(HeldProfile, Option<String>)> {
+    let dir = persistent_dir(base);
+    if !dir.exists() {
+        let base = base.to_path_buf();
+        let (clone, _source) =
+            tokio::task::spawn_blocking(move || crate::snapshot::clone_with_source(&base))
+                .await??;
+        // Adopt the clone as the persistent profile. Forget the TempDir so its
+        // drop never removes the directory it handed over.
+        std::fs::rename(clone.path(), &dir)
+            .with_context(|| format!("adopting {} as the persistent profile", dir.display()))?;
+        std::mem::forget(clone);
+    }
+    let lock = crate::snapshot::lock(&dir, true)?;
+    Ok((
+        HeldProfile::Persistent {
+            path: dir.clone(),
+            _lock: lock,
+        },
+        Some(format!(
+            "browser uses the persistent profile {} — cookies, site data and history are kept between sessions",
+            dir.display()
+        )),
+    ))
+}
+
 pub async fn launch(cfg: &Config) -> Result<Launched> {
-    let (profile, session_cookies, note) = if cfg.fresh_profile {
+    let (profile, session_cookies, note) = if cfg.persistent {
+        let (profile, note) = persistent_profile(&cfg.profile).await?;
+        (profile, Vec::new(), note)
+    } else if cfg.fresh_profile {
         let mut builder = tempfile::Builder::new();
         builder.prefix("bruh-firefox-fresh-");
         #[cfg(unix)]
@@ -198,7 +261,7 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
             .tempdir()
             .context("creating an empty browser profile")?;
         (
-            profile,
+            HeldProfile::Temp(profile),
             Vec::new(),
             Some("browser uses an empty temporary profile — no saved cookies or logins imported; removed on close".into()),
         )
@@ -218,7 +281,7 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
                 cfg.profile.display()
             ),
         });
-        (profile, session_cookies, note)
+        (HeldProfile::Temp(profile), session_cookies, note)
     };
     write_prefs(profile.path(), cfg.headless, cfg.watchable)?;
 
@@ -700,6 +763,18 @@ mod tests {
         );
     }
 
+    /// The persistent profile lives beside the configured base, never inside
+    /// the throwaway session directory namespace.
+    #[test]
+    fn the_persistent_profile_sits_beside_the_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("default");
+        assert_eq!(
+            persistent_dir(&base),
+            dir.path().join("persistent-session")
+        );
+    }
+
     /// The runtime autoconfig is detected next to the binary, nowhere else.
     #[test]
     fn the_native_agent_requires_the_autoconfig_files_beside_the_binary() {
@@ -881,7 +956,7 @@ mod tests {
         let proc = Proc {
             pid,
             child: Some(child),
-            profile: Some(dir),
+            profile: Some(HeldProfile::Temp(dir)),
             on_remove: Some(Box::new(move |trace| {
                 let _ = tx.send(trace);
             })),
@@ -924,7 +999,7 @@ mod tests {
         let proc2 = Proc {
             pid: pid2,
             child: Some(child2),
-            profile: Some(dir2),
+            profile: Some(HeldProfile::Temp(dir2)),
             on_remove: None,
         };
         std::thread::spawn(move || drop(proc2)).join().unwrap();

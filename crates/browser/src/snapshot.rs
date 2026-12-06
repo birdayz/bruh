@@ -351,6 +351,7 @@ mod tests {
                 binary: "must-not-be-launched".into(),
                 profile: base,
                 fresh_profile: false,
+                persistent: false,
                 headless: true,
                 viewport: (1280, 800),
                 watchable: false,
