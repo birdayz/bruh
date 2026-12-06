@@ -294,7 +294,8 @@ Persistent root sessions on a name-capable backend are named automatically.
 Application root wiring enables this policy; child agents do not opt in.
 Naming is preemptible idle maintenance after conversational work, not an inbox
 action, assistant turn, or reason to delay new human input. It uses the current
-provider/model/effort in a small auxiliary request: a short naming system prompt,
+provider and model at the model's least advertised effort (the session's own
+effort when the model advertises none) in a small auxiliary request: a short naming system prompt,
 no tools, and one user message holding the instruction, the current automatic
 title and a bounded [naming excerpt](#naming-excerpt). It never resends the
 conversation's context. The model may return `{"name":null}` when the task is
@@ -347,15 +348,19 @@ conversation: hundreds of thousands of input tokens in a long session, all of it
 uncached when a reopened session is named before its first main turn, and a
 latency that grows toward naming's timeout. The excerpt is built from the logical
 journal's original human inputs (so compaction cannot hide them, and background
-or task messages never count as the task), each paired with the turn's last
-nonblank assistant message as its reply. It keeps the first human message, which
+or task messages never count as the task), each paired with the last nonblank
+assistant message before the next human input as its reply. It keeps the first human message, which
 usually states the task, and the three latest, which carry the current direction,
 in journal order, noting how many were left out between them. Each human message
 is clipped to 1,500 characters and each reply to 500, keeping the head and a
 shorter tail around a `[…]` marker. Tool calls, tool output, reasoning, system
 prompt, project instructions and tool definitions are never included. The input
 is therefore bounded (under about 10,000 characters plus the instruction)
-whatever the session's length.
+whatever the session's length. The excerpt is enclosed in `<conversation>`
+markers and introduced as material to title, so instructions the human gave the
+agent are not read as instructions to the namer. A fork's excerpt includes the
+human inputs it inherited, since they state the task it continues, although only
+its own inputs count toward when to try.
 
 ### Explicit names
 
@@ -386,8 +391,8 @@ name changes. Both terminal and plain frontends support the command.
 **implemented.** Bare `:name` asks the current provider/model to name the
 session (core `Action::GenerateName`). It is an idle-only queued action like
 `:compact`, cancellable with Escape, and requires at least one human input. The
-request has the same bounded shape as automatic naming — current model and
-effort, a short naming system prompt, no tools, one user message with the
+request has the same bounded shape as automatic naming — current model at its
+least advertised effort, a short naming system prompt, no tools, one user message with the
 instruction and the [naming excerpt](#naming-excerpt) — so its cost does not grow
 with the conversation. It sends no response schema, because not every provider
 supports one. Instead the

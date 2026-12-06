@@ -98,7 +98,7 @@ impl Drop for RunningAction {
 }
 
 const NAME_PROMPT: &str = "Name this conversation for a list of saved sessions. Do not \
-    continue the task and do not call tools. Reply with only a JSON object of the form \
+    continue the task. Reply with only a JSON object of the form \
     {\"name\": \"...\"}, where name is a short, specific title of at most six words, \
     without quotes or trailing punctuation.";
 
@@ -1071,8 +1071,8 @@ impl Agent {
 
     /// Ask the current model for a session name and save it as the manual name.
     ///
-    /// The request is bounded whatever the session's length: current model and
-    /// effort, the naming system prompt, no tools, and one user message with the
+    /// The request is bounded whatever the session's length: current model at
+    /// its least advertised effort, the naming system prompt, no tools, and one user message with the
     /// instruction and the naming excerpt of the logical journal. Not every
     /// provider takes a response schema, so the JSON shape is requested in the
     /// instruction and validated strictly here instead. Nothing enters history.
@@ -1096,15 +1096,17 @@ impl Agent {
         let metadata = tokio::task::spawn_blocking(move || read_store.metadata(&read_path));
         let revision = self.during_controls(metadata, tx).await???.revision;
         self.validate_startup_effort(tx).await?;
+        let effort = self.naming_effort();
+        let effort = self.during_controls(effort, tx).await?;
         let request = AuxiliaryRequest {
             purpose: "session_name".into(),
             model: Some(self.state.model().to_string()),
             system: automatic_name::NAMING_SYSTEM.into(),
             items: vec![Item::user(format!(
-                "{NAME_PROMPT}\n\nThe conversation excerpt (first and latest human messages, \
-                 each with the assistant's last reply in that turn, long text clipped):\n\n{excerpt}"
+                "{NAME_PROMPT}\n\n{}\n\n{excerpt}",
+                automatic_name::EXCERPT_INTRO
             ))],
-            effort: self.state.effort().map(String::from),
+            effort,
             tools: Vec::new(),
             output: Default::default(),
         };
@@ -6710,10 +6712,10 @@ mod tests {
         assert_eq!(
             p.request(1),
             vec![Item::user(format!(
-                "{NAME_PROMPT}\n\nThe conversation excerpt (first and latest human messages, \
-                 each with the assistant's last reply in that turn, long text clipped):\n\n\
+                "{NAME_PROMPT}\n\n{}\n\n<conversation>\n\
                  Human (message 1 of 1):\nfind the cache bug\n\n\
-                 Assistant:\nIt is the eviction path."
+                 Assistant:\nIt is the eviction path.\n</conversation>",
+                automatic_name::EXCERPT_INTRO
             ))]
         );
         assert_eq!(p.system(1), automatic_name::NAMING_SYSTEM);

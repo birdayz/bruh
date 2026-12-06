@@ -281,6 +281,8 @@ struct Script {
     steps: Mutex<VecDeque<Step>>,
     seen: Mutex<Vec<Seen>>,
     main_requests: AtomicUsize,
+    /// Advertised effort levels; none unless a test sets them.
+    efforts: Mutex<Vec<String>>,
 }
 
 impl Script {
@@ -289,6 +291,7 @@ impl Script {
             steps: Mutex::new(steps.into()),
             seen: Mutex::new(Vec::new()),
             main_requests: AtomicUsize::new(0),
+            efforts: Mutex::new(Vec::new()),
         })
     }
 
@@ -305,6 +308,13 @@ impl Provider for Script {
 
     fn default_model(&self) -> &str {
         "name-model"
+    }
+
+    async fn effort_options(&self, _model: &str) -> crate::provider::EffortOptions {
+        crate::provider::EffortOptions {
+            levels: self.efforts.lock().unwrap().clone(),
+            default: None,
+        }
     }
 
     async fn stream(&self, request: Request<'_>, tx: &EventTx) -> Result<Response> {
@@ -476,14 +486,25 @@ async fn first_completed_human_turn_gets_a_name_from_a_bounded_excerpt() {
     assert_eq!(fixture.tool_runs.load(Ordering::SeqCst), 0);
     let seen = fixture.provider.seen.lock().unwrap();
     // One user message; not the conversation's system prompt or tools.
-    let [Item::Message { role: Role::User, text, .. }] = &seen[0].items[..] else {
+    let [
+        Item::Message {
+            role: Role::User,
+            text,
+            ..
+        },
+    ] = &seen[0].items[..]
+    else {
         panic!("naming sent more than one message: {:?}", seen[0].items);
     };
-    assert!(text.starts_with(super::AUTOMATIC_NAME_PROMPT_PREFIX), "{text}");
+    assert!(
+        text.starts_with(super::AUTOMATIC_NAME_PROMPT_PREFIX),
+        "{text}"
+    );
     assert!(text.contains("Current automatic title: null."), "{text}");
     assert!(
         text.ends_with(
-            "Human (message 1 of 1):\nRepair the cache eviction race\n\nAssistant:\nCompleted."
+            "<conversation>\nHuman (message 1 of 1):\nRepair the cache eviction race\n\n\
+             Assistant:\nCompleted.\n</conversation>"
         ),
         "{text}"
     );
@@ -823,6 +844,37 @@ async fn inherited_fork_human_inputs_are_excluded_from_the_attempt_cursor() {
     fixture.agent.auto_name_if_due(&tx).await.unwrap();
     assert_eq!(fixture.provider.requests(), 1);
     assert_eq!(fixture.store.stored.lock().unwrap().attempted, 1);
+    // The excerpt still states the inherited task the fork continues.
+    let seen = fixture.provider.seen.lock().unwrap();
+    let Item::Message { text, .. } = &seen[0].items[0] else {
+        panic!("naming request was not a message");
+    };
+    assert!(
+        text.contains("Human (message 1 of 4):\nSource request"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Human (message 4 of 4):\nInvestigate the fork's new task"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn naming_uses_the_least_advertised_effort() {
+    let mut fixture = fixture(
+        turn("Repair the cache eviction race"),
+        vec![Step::text("{\"name\":\"Cache eviction race\"}")],
+    );
+    *fixture.provider.efforts.lock().unwrap() = vec!["low".into(), "high".into(), "max".into()];
+    fixture.agent.set_effort(Some("max".into())).unwrap();
+    let (tx, _rx) = crate::event::channel();
+    fixture.agent.auto_name_if_due(&tx).await.unwrap();
+    assert_eq!(
+        fixture.provider.seen.lock().unwrap()[0].effort.as_deref(),
+        Some("low")
+    );
+    // The session's own effort is untouched.
+    assert_eq!(fixture.agent.effort(), Some("max"));
 }
 
 #[tokio::test]
@@ -1136,22 +1188,28 @@ async fn naming_input_is_bounded_whatever_the_session_length() {
             "COMPACTION-SUMMARY".into(),
             "preamble-".into(),
         ] {
-            assert!(!text.contains(&absent), "{absent} reached the naming request");
+            assert!(
+                !text.contains(&absent),
+                "{absent} reached the naming request"
+            );
         }
         sizes.push(text.chars().count());
     }
     // Only the message numbers gain digits.
-    assert!(sizes[1] - sizes[0] < 20, "naming input grew with the session: {sizes:?}");
-    assert!(sizes[1] < 10_000 + 1_500, "naming input is not bounded: {sizes:?}");
+    assert!(
+        sizes[1] - sizes[0] < 20,
+        "naming input grew with the session: {sizes:?}"
+    );
+    assert!(
+        sizes[1] < 10_000 + 1_500,
+        "naming input is not bounded: {sizes:?}"
+    );
 }
 
 #[test]
 fn excerpt_keeps_short_sessions_whole_and_has_nothing_without_human_input() {
     let records = |texts: &[&str]| -> Vec<SessionRecord> {
-        texts
-            .iter()
-            .flat_map(|text| turn(text))
-            .collect()
+        texts.iter().flat_map(|text| turn(text)).collect()
     };
     assert_eq!(super::naming_excerpt(&[]), None);
     assert_eq!(
@@ -1168,12 +1226,37 @@ fn excerpt_keeps_short_sessions_whole_and_has_nothing_without_human_input() {
     assert!(!five.contains("\ntwo\n"), "{five}");
     // A human message without a reply yet has no assistant line.
     let open = super::naming_excerpt(&[SessionRecord::Item(Item::user("pending"))]).unwrap();
-    assert_eq!(open, "Human (message 1 of 1):\npending");
+    assert_eq!(
+        open,
+        "<conversation>\nHuman (message 1 of 1):\npending\n</conversation>"
+    );
+}
+
+#[test]
+fn excerpt_pairs_each_human_input_with_the_last_reply_before_the_next() {
+    let excerpt = super::naming_excerpt(&[
+        SessionRecord::Item(Item::user("first task")),
+        SessionRecord::Item(Item::assistant("preamble")),
+        SessionRecord::Item(Item::assistant("   ")),
+        SessionRecord::Item(Item::assistant("first final")),
+        SessionRecord::Item(Item::user_from("agent note", Some(MessageOrigin::Agent))),
+        SessionRecord::Item(Item::assistant("after the note")),
+        SessionRecord::Item(Item::user("second task")),
+    ])
+    .unwrap();
+    assert_eq!(
+        excerpt,
+        "<conversation>\nHuman (message 1 of 2):\nfirst task\n\nAssistant:\nafter the note\n\n\
+         Human (message 2 of 2):\nsecond task\n</conversation>"
+    );
 }
 
 #[test]
 fn clipping_keeps_head_and_tail_by_characters() {
     assert_eq!(super::clip("  short  ", 10), "short");
+    assert_eq!(super::clip("abcdefghi", 9), "abcdefghi");
+    assert_eq!(super::clip("abcdefghij", 9), "abcdef […] hij");
+    assert_eq!(super::clip("abcde fghij", 9), "abcde […] hij");
     let clipped = super::clip(&"調".repeat(3_000), 1_500);
     assert_eq!(clipped.chars().filter(|c| *c == '調').count(), 1_500);
     assert!(clipped.contains(" […] "));
