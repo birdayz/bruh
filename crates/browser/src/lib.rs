@@ -2554,7 +2554,8 @@ the normal configured profile; call close before changing this choice.\n\
                     "screenshot": { "type": "boolean", "description": "Override whether a tab-scoped result carries a screenshot. tabs rejects true; request action screenshot with a tab index instead." },
                     "headless": { "type": "boolean", "description": "When starting Firefox: true for no window, false for a visible one. Omit to use the configured default. Call close before changing a running browser's mode." },
                     "ignore_https_errors": { "type": "boolean", "description": "Opt in to ignore invalid HTTPS certificates for this browser session. Must be set on the first action; call close before changing it." },
-                    "fresh_profile": { "type": "boolean", "description": "On the first action, true starts an empty owner-only temporary profile with no imported cookies/logins, without reading or maintaining the configured profile or its personal source. Default false. Call close before changing it; crash relaunch retains the choice and deliberate close resets it." }
+                    "fresh_profile": { "type": "boolean", "description": "On the first action, true starts an empty owner-only temporary profile with no imported cookies/logins, without reading or maintaining the configured profile or its personal source. Default false. Call close before changing it; crash relaunch retains the choice and deliberate close resets it." },
+                    "persistent": { "type": "boolean", "description": "On the first action, true keeps one dedicated profile across launches (seeded once from the configured profile): cookies, site data and history accumulate, as in a browser a person uses. Default false. Call close before changing it." }
                 },
                 "required": ["action"],
                 "additionalProperties": false
