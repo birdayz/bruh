@@ -72,14 +72,16 @@ async fn one_shot_names_its_persistent_session_without_polluting_the_answer() {
     let state = store.automatic_name_state(&saved.path).unwrap().unwrap();
     assert_eq!(state.attempted_through_human_turn, 1);
     let loaded = store.load(&saved.path).unwrap();
-    assert_eq!(
-        loaded
-            .auxiliary
-            .iter()
-            .filter(|call| call.purpose == "session_name")
-            .count(),
-        1
-    );
+    let naming: Vec<_> = loaded
+        .auxiliary
+        .iter()
+        .filter(|call| call.purpose == "session_name")
+        .collect();
+    assert_eq!(naming.len(), 1);
+    // The bounded request: one message under the naming system prompt, not
+    // the conversation's prefix.
+    assert_eq!(naming[0].request.items, 1);
+    assert!(naming[0].system_bytes < 512, "{}", naming[0].system_bytes);
     assert!(loaded.items.iter().all(|item| {
         !matches!(item, bruh_core::Item::Message { text, .. } if text.contains("One-shot session title"))
     }));

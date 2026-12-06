@@ -7,6 +7,97 @@ use super::*;
 pub const AUTOMATIC_NAME_PROMPT_PREFIX: &str = "[automatic session title]";
 const MAX_NAME_CHARS: usize = 80;
 
+/// The system prompt of every naming request, automatic or explicit. Naming
+/// never resends the conversation's own system prompt, tools or context.
+pub(super) const NAMING_SYSTEM: &str = "You title saved conversations for a list of sessions. \
+    You are shown a bounded excerpt of one conversation. Never continue its task; answer only \
+    with the JSON the user asks for.";
+
+/// Human messages kept from the start of the conversation: the one that
+/// usually states the task.
+const EXCERPT_FIRST: usize = 1;
+/// Human messages kept from the end: the current direction.
+const EXCERPT_LATEST: usize = 3;
+const EXCERPT_HUMAN_CHARS: usize = 1_500;
+const EXCERPT_REPLY_CHARS: usize = 500;
+
+/// `text` trimmed and, past `max` characters, cut to its head and a shorter
+/// tail around a marker, so a question after a long paste survives.
+fn clip(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let tail = max / 3;
+    let head: String = text.chars().take(max - tail).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{} […] {}", head.trim_end(), end.trim_start())
+}
+
+/// The bounded naming input: the first and the latest original human inputs
+/// of the logical journal, each with its turn's last assistant text, clipped.
+/// `None` without any human input. Tool traffic, reasoning, compaction
+/// summaries and runtime messages are never part of it, so its size does not
+/// depend on the session's length.
+pub(super) fn naming_excerpt(records: &[SessionRecord]) -> Option<String> {
+    struct Exchange<'a> {
+        human: &'a str,
+        reply: Option<&'a str>,
+    }
+    let mut exchanges: Vec<Exchange<'_>> = Vec::new();
+    for record in records {
+        let SessionRecord::Item(item) = record else {
+            continue;
+        };
+        match item {
+            Item::Message { text, .. } if item.is_human_input() => {
+                exchanges.push(Exchange {
+                    human: text,
+                    reply: None,
+                });
+            }
+            Item::Message {
+                role: crate::item::Role::Assistant,
+                text,
+                ..
+            } if !text.trim().is_empty() => {
+                if let Some(last) = exchanges.last_mut() {
+                    last.reply = Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    let total = exchanges.len();
+    if total == 0 {
+        return None;
+    }
+    let latest = total.saturating_sub(EXCERPT_LATEST).max(EXCERPT_FIRST);
+    let mut out = String::new();
+    for (index, exchange) in exchanges.iter().enumerate() {
+        if index == EXCERPT_FIRST && latest > EXCERPT_FIRST {
+            let omitted = latest - EXCERPT_FIRST;
+            out.push_str(&format!("[{omitted} human message(s) omitted]\n\n"));
+        }
+        if index >= EXCERPT_FIRST && index < latest {
+            continue;
+        }
+        out.push_str(&format!(
+            "Human (message {} of {total}):\n{}\n\n",
+            index + 1,
+            clip(exchange.human, EXCERPT_HUMAN_CHARS)
+        ));
+        if let Some(reply) = exchange.reply {
+            out.push_str(&format!(
+                "Assistant:\n{}\n\n",
+                clip(reply, EXCERPT_REPLY_CHARS)
+            ));
+        }
+    }
+    Some(out.trim_end().to_owned())
+}
+
 fn parse_name(items: &[Item]) -> Result<Option<String>> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -152,25 +243,28 @@ impl Agent {
         let generation = self.inbox.generation();
         self.flush_main_usage(tx)?;
         self.flush_auxiliary(tx)?;
-        let mut items = self.plugins.materialize()?;
+        let excerpt = naming_excerpt(self.records())
+            .context("automatic title has no human input to name")?;
         let current = serde_json::to_string(&claim.name)?;
-        items.push(Item::user(format!(
+        let items = vec![Item::user(format!(
             "{AUTOMATIC_NAME_PROMPT_PREFIX}\nName this conversation for a list of saved sessions. \
-             Do not continue the task or call tools. Return only {{\"name\":\"...\"}} or \
+             Do not continue the task. Return only {{\"name\":\"...\"}} or \
              {{\"name\":null}}. Use a concise, specific title of at most {MAX_NAME_CHARS} characters \
              in the conversation's language. Focus on the current/latest substantive human task, \
-             not greetings, incidental tool output, or earlier unrelated work. Prefer the latest \
-             human direction even when older context is longer. Current automatic title: {current}. \
+             not greetings or earlier unrelated work. Prefer the latest human direction even when \
+             older messages are longer. Current automatic title: {current}. \
              Return null if the task is still too vague to name, or the current title is already \
-             appropriate. Change an existing title only when the new title is materially better."
-        )));
+             appropriate. Change an existing title only when the new title is materially better.\n\n\
+             The conversation excerpt (first and latest human messages, each with the assistant's \
+             last reply in that turn, long text clipped):\n\n{excerpt}"
+        ))];
         let request = AuxiliaryRequest {
             purpose: "session_name".into(),
             model: Some(self.state.model().to_owned()),
             effort: self.state.effort().map(str::to_owned),
-            system: self.system.clone(),
+            system: NAMING_SYSTEM.into(),
             items,
-            tools: self.tools.snapshot().specs(),
+            tools: Vec::new(),
             output: Default::default(),
         };
         let mut cx = NativeInterceptorCx {

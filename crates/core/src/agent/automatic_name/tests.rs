@@ -312,7 +312,7 @@ impl Provider for Script {
             request.items.last(),
             Some(Item::Message { role: Role::User, text, .. })
                 if text.starts_with(super::AUTOMATIC_NAME_PROMPT_PREFIX)
-                    || text == super::NAME_PROMPT
+                    || text.starts_with(super::NAME_PROMPT)
         );
         if !is_name {
             self.main_requests.fetch_add(1, Ordering::SeqCst);
@@ -456,23 +456,13 @@ fn assert_no_conversation_events(events: &[Event]) {
 }
 
 #[tokio::test]
-async fn first_completed_human_turn_gets_a_name_without_changing_the_cached_prefix() {
+async fn first_completed_human_turn_gets_a_name_from_a_bounded_excerpt() {
     let mut fixture = fixture(
         turn("Repair the cache eviction race"),
         vec![Step::text("{\"name\":\"Cache eviction race\"}")],
     );
     fixture.agent.set_effort(Some("high".into())).unwrap();
     let history = fixture.agent.items().to_vec();
-    let prefix = fixture.agent.context_items().unwrap();
-    let expected_tools: Vec<_> = fixture
-        .agent
-        .tools
-        .snapshot()
-        .specs()
-        .into_iter()
-        .map(|tool| (tool.name, tool.description, tool.parameters))
-        .collect();
-    let system = fixture.agent.system.clone();
     let (tx, rx) = crate::event::channel();
 
     fixture.agent.auto_name_if_due(&tx).await.unwrap();
@@ -485,12 +475,22 @@ async fn first_completed_human_turn_gets_a_name_without_changing_the_cached_pref
     assert_eq!(fixture.agent.items(), history);
     assert_eq!(fixture.tool_runs.load(Ordering::SeqCst), 0);
     let seen = fixture.provider.seen.lock().unwrap();
-    assert_eq!(seen[0].items.len(), prefix.len() + 1);
-    assert_eq!(&seen[0].items[..prefix.len()], prefix);
+    // One user message; not the conversation's system prompt or tools.
+    let [Item::Message { role: Role::User, text, .. }] = &seen[0].items[..] else {
+        panic!("naming sent more than one message: {:?}", seen[0].items);
+    };
+    assert!(text.starts_with(super::AUTOMATIC_NAME_PROMPT_PREFIX), "{text}");
+    assert!(text.contains("Current automatic title: null."), "{text}");
+    assert!(
+        text.ends_with(
+            "Human (message 1 of 1):\nRepair the cache eviction race\n\nAssistant:\nCompleted."
+        ),
+        "{text}"
+    );
     assert_eq!(seen[0].model, "name-model");
     assert_eq!(seen[0].effort.as_deref(), Some("high"));
-    assert_eq!(seen[0].system, system);
-    assert_eq!(seen[0].tools, expected_tools);
+    assert_eq!(seen[0].system, super::NAMING_SYSTEM);
+    assert!(seen[0].tools.is_empty());
     assert_eq!(seen[0].output, OutputOptions::default());
     assert!(seen[0].conversation_id.is_some());
     drop(seen);
@@ -997,7 +997,8 @@ async fn successful_and_measurably_failed_naming_keep_auxiliary_usage_and_diagno
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].purpose, "session_name");
         assert_eq!(calls[0].model, "name-model");
-        assert!(calls[0].request.items > history.len());
+        // The diagnostic records the one-message naming request, not the history.
+        assert_eq!(calls[0].request.items, 1);
         assert_eq!(
             matches!(calls[0].outcome, AuxiliaryOutcome::Completed { .. }),
             succeeds
@@ -1040,4 +1041,140 @@ async fn cancellation_preserves_the_claim_and_auxiliary_diagnostic_without_a_new
     fixture.agent.auto_name_if_due(&tx).await.unwrap();
     assert_eq!(fixture.provider.requests(), 1);
     assert_no_conversation_events(&drain(rx));
+}
+
+/// The naming input does not grow with the session: a long conversation full of
+/// tool traffic, long pastes and a compaction costs what a short one does, and
+/// only the human's first and latest words reach the model.
+#[tokio::test]
+async fn naming_input_is_bounded_whatever_the_session_length() {
+    fn session(turns: usize) -> Vec<SessionRecord> {
+        let mut records = Vec::new();
+        for n in 0..turns {
+            if n == turns / 2 {
+                // Compaction replaces the model's context, not the journal's
+                // original human inputs.
+                records.push(SessionRecord::Compacted(vec![Item::user_from(
+                    "COMPACTION-SUMMARY".repeat(1_000),
+                    Some(MessageOrigin::Compaction),
+                )]));
+            }
+            records.push(SessionRecord::Item(Item::user(format!(
+                "task-{n}-head {} task-{n}-tail",
+                "pasted log line\n".repeat(2_000)
+            ))));
+            records.push(SessionRecord::Item(Item::assistant(format!(
+                "preamble-{n} {}",
+                "x".repeat(5_000)
+            ))));
+            records.push(SessionRecord::Item(Item::ToolCall {
+                id: format!("call-{n}"),
+                name: "bash".into(),
+                args: "{}".into(),
+                opaque: None,
+            }));
+            records.push(SessionRecord::Item(Item::ToolResult {
+                id: format!("call-{n}"),
+                output: format!("TOOL-OUTPUT {}", "y".repeat(50_000)),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                images: Vec::new(),
+            }));
+            records.push(SessionRecord::Item(Item::Message {
+                role: Role::User,
+                text: format!("RUNTIME-NOTICE-{n}"),
+                origin: Some(MessageOrigin::Runtime),
+                opaque: None,
+            }));
+            records.push(SessionRecord::Item(Item::assistant(format!(
+                "final-{n} {} final-{n}-end",
+                "z".repeat(5_000)
+            ))));
+        }
+        records
+    }
+    let mut sizes = Vec::new();
+    for turns in [12, 120] {
+        let mut fixture = fixture(session(turns), vec![Step::text("{\"name\":null}")]);
+        let (tx, _rx) = crate::event::channel();
+        fixture.agent.auto_name_if_due(&tx).await.unwrap();
+        assert_eq!(fixture.provider.requests(), 1);
+        let seen = fixture.provider.seen.lock().unwrap();
+        let [Item::Message { text, .. }] = &seen[0].items[..] else {
+            panic!("naming sent more than one item");
+        };
+        assert!(seen[0].tools.is_empty());
+        assert_eq!(seen[0].system, super::NAMING_SYSTEM);
+        // First and the three latest human messages, head and tail, in order.
+        let last = turns - 1;
+        let mut at = 0;
+        for needle in [
+            "Human (message 1 of".to_owned(),
+            "task-0-head".into(),
+            "task-0-tail".into(),
+            "final-0-end".into(),
+            format!("[{} human message(s) omitted]", turns - 4),
+            format!("task-{}-head", last - 2),
+            format!("task-{last}-head"),
+            format!("task-{last}-tail"),
+            format!("final-{last}-end"),
+        ] {
+            let found = text[at..]
+                .find(&needle)
+                .unwrap_or_else(|| panic!("{needle} missing or out of order"));
+            at += found + needle.len();
+        }
+        for absent in [
+            "task-1-head".to_owned(),
+            format!("task-{}-head", last - 3),
+            "TOOL-OUTPUT".into(),
+            "RUNTIME-NOTICE".into(),
+            "COMPACTION-SUMMARY".into(),
+            "preamble-".into(),
+        ] {
+            assert!(!text.contains(&absent), "{absent} reached the naming request");
+        }
+        sizes.push(text.chars().count());
+    }
+    // Only the message numbers gain digits.
+    assert!(sizes[1] - sizes[0] < 20, "naming input grew with the session: {sizes:?}");
+    assert!(sizes[1] < 10_000 + 1_500, "naming input is not bounded: {sizes:?}");
+}
+
+#[test]
+fn excerpt_keeps_short_sessions_whole_and_has_nothing_without_human_input() {
+    let records = |texts: &[&str]| -> Vec<SessionRecord> {
+        texts
+            .iter()
+            .flat_map(|text| turn(text))
+            .collect()
+    };
+    assert_eq!(super::naming_excerpt(&[]), None);
+    assert_eq!(
+        super::naming_excerpt(&[SessionRecord::Item(Item::assistant("unprompted"))]),
+        None
+    );
+    let four = super::naming_excerpt(&records(&["one", "two", "three", "four"])).unwrap();
+    assert!(!four.contains("omitted"), "{four}");
+    for n in ["one", "two", "three", "four"] {
+        assert!(four.contains(&format!("\n{n}\n")), "{four}");
+    }
+    let five = super::naming_excerpt(&records(&["one", "two", "three", "four", "five"])).unwrap();
+    assert!(five.contains("[1 human message(s) omitted]"), "{five}");
+    assert!(!five.contains("\ntwo\n"), "{five}");
+    // A human message without a reply yet has no assistant line.
+    let open = super::naming_excerpt(&[SessionRecord::Item(Item::user("pending"))]).unwrap();
+    assert_eq!(open, "Human (message 1 of 1):\npending");
+}
+
+#[test]
+fn clipping_keeps_head_and_tail_by_characters() {
+    assert_eq!(super::clip("  short  ", 10), "short");
+    let clipped = super::clip(&"調".repeat(3_000), 1_500);
+    assert_eq!(clipped.chars().filter(|c| *c == '調').count(), 1_500);
+    assert!(clipped.contains(" […] "));
 }

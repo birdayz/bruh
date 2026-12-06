@@ -294,8 +294,10 @@ Persistent root sessions on a name-capable backend are named automatically.
 Application root wiring enables this policy; child agents do not opt in.
 Naming is preemptible idle maintenance after conversational work, not an inbox
 action, assistant turn, or reason to delay new human input. It uses the current
-provider/model/effort in an auxiliary request with the ordinary cached prefix and
-one appended instruction. The model may return `{"name":null}` when the task is
+provider/model/effort in a small auxiliary request: a short naming system prompt,
+no tools, and one user message holding the instruction, the current automatic
+title and a bounded [naming excerpt](#naming-excerpt). It never resends the
+conversation's context. The model may return `{"name":null}` when the task is
 still vague or the current title is already appropriate. A non-null name should
 be concise, specific, in the conversation's language, and materially better than
 the current automatic title. No proposed tool call is executed.
@@ -322,6 +324,10 @@ late result cannot replace a newer manual name or a newer automatic attempt.
 Unsupported backends, JSONL-only, sessionless, and empty sessions issue no naming
 model requests and
 automatic maintenance never creates an otherwise empty deferred journal.
+One-shot runs name their persistent session like any other root, after the
+prompt's work and concurrently with task shutdown: the session list, resume
+picker and web sidebar show the name later, and a bounded request costs the same
+at any context size.
 
 New input/actions, Stop, and shutdown cancel a naming request immediately. Its
 private deltas never become assistant output; auxiliary diagnostics and measurable
@@ -332,6 +338,24 @@ session identity/revision and preserve pending optimistic manual edits. Names
 update the TUI status/window title and web conversation title without polling or
 rewriting the conversation. A truncated first-message preview is only a display
 fallback, never a persisted manual name.
+
+### Naming excerpt
+
+A name describes the human's task, so naming reads the human's words, not the
+model's context. Resending the context would make every attempt cost the whole
+conversation: hundreds of thousands of input tokens in a long session, all of it
+uncached when a reopened session is named before its first main turn, and a
+latency that grows toward naming's timeout. The excerpt is built from the logical
+journal's original human inputs (so compaction cannot hide them, and background
+or task messages never count as the task), each paired with the turn's last
+nonblank assistant message as its reply. It keeps the first human message, which
+usually states the task, and the three latest, which carry the current direction,
+in journal order, noting how many were left out between them. Each human message
+is clipped to 1,500 characters and each reply to 500, keeping the head and a
+shorter tail around a `[…]` marker. Tool calls, tool output, reasoning, system
+prompt, project instructions and tool definitions are never included. The input
+is therefore bounded (under about 10,000 characters plus the instruction)
+whatever the session's length.
 
 ### Explicit names
 
@@ -362,12 +386,11 @@ name changes. Both terminal and plain frontends support the command.
 **implemented.** Bare `:name` asks the current provider/model to name the
 session (core `Action::GenerateName`). It is an idle-only queued action like
 `:compact`, cancellable with Escape, and requires at least one human input. The
-request is the main request's prefix unchanged — model, effort, system prompt,
-tool definitions, tool choice and generated context — with one user instruction
-appended, so it reuses the provider's prompt cache. It deliberately sends no
-response schema: a schema changes the cached prefix on OpenAI (`text.format`)
-and invalidates the conversation's cache on Anthropic (`output_config.format`),
-and `tool_choice: none` invalidates Anthropic's cached messages. Instead the
+request has the same bounded shape as automatic naming — current model and
+effort, a short naming system prompt, no tools, one user message with the
+instruction and the [naming excerpt](#naming-excerpt) — so its cost does not grow
+with the conversation. It sends no response schema, because not every provider
+supports one. Instead the
 instruction asks for exactly `{"name": "..."}`, which core parses strictly (one
 optional Markdown code fence; unknown fields, tool calls or other items are
 rejected) and passes through the ordinary name validation. The reply never enters

@@ -1071,11 +1071,10 @@ impl Agent {
 
     /// Ask the current model for a session name and save it as the manual name.
     ///
-    /// The request is the main request's prefix unchanged — model, effort,
-    /// system, tools, tool choice and generated context — plus one appended user
-    /// instruction. A response schema would change the cached prefix on both
-    /// OpenAI (`text.format`) and Anthropic (`output_config.format`), as would
-    /// `tool_choice: none` on Anthropic, so the JSON shape is requested in the
+    /// The request is bounded whatever the session's length: current model and
+    /// effort, the naming system prompt, no tools, and one user message with the
+    /// instruction and the naming excerpt of the logical journal. Not every
+    /// provider takes a response schema, so the JSON shape is requested in the
     /// instruction and validated strictly here instead. Nothing enters history.
     pub async fn generate_name(&mut self, tx: &EventTx) -> Result<String> {
         self.state.require_idle("name the session")?;
@@ -1087,10 +1086,8 @@ impl Agent {
             .session_store
             .clone()
             .ok_or_else(|| anyhow::anyhow!("session storage is disabled"))?;
-        anyhow::ensure!(
-            self.state.items().iter().any(Item::is_human_input),
-            "nothing to name yet; say something first or use :name <text>"
-        );
+        let excerpt = automatic_name::naming_excerpt(self.records())
+            .context("nothing to name yet; say something first or use :name <text>")?;
         self.plugins.ensure_ready()?;
         self.flush_main_usage(tx)?;
         self.flush_auxiliary(tx)?;
@@ -1099,15 +1096,16 @@ impl Agent {
         let metadata = tokio::task::spawn_blocking(move || read_store.metadata(&read_path));
         let revision = self.during_controls(metadata, tx).await???.revision;
         self.validate_startup_effort(tx).await?;
-        let mut items = self.plugins.materialize()?;
-        items.push(Item::user(NAME_PROMPT));
         let request = AuxiliaryRequest {
             purpose: "session_name".into(),
             model: Some(self.state.model().to_string()),
-            system: self.system.clone(),
-            items,
+            system: automatic_name::NAMING_SYSTEM.into(),
+            items: vec![Item::user(format!(
+                "{NAME_PROMPT}\n\nThe conversation excerpt (first and latest human messages, \
+                 each with the assistant's last reply in that turn, long text clipped):\n\n{excerpt}"
+            ))],
             effort: self.state.effort().map(String::from),
-            tools: self.tools.snapshot().specs(),
+            tools: Vec::new(),
             output: Default::default(),
         };
         let mut cx = NativeInterceptorCx {
@@ -6675,7 +6673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generated_names_reuse_the_main_request_prefix_and_leave_history_alone() {
+    async fn generated_names_send_a_bounded_excerpt_and_leave_history_alone() {
         let (mut a, p, store, recorded) = named_agent(vec![
             vec![Item::assistant("It is the eviction path.")],
             vec![Item::assistant(
@@ -6706,32 +6704,26 @@ mod tests {
             Some("Cache eviction bug")
         );
 
-        // Byte-for-byte the main prefix, with one user instruction appended:
-        // same model, effort, system, tools and output options.
+        // Not the main prefix: same model and effort, but the naming system
+        // prompt, no tools, and one user message with the bounded excerpt.
         assert_eq!(p.requests(), 2);
-        let mut expected = p.request(0);
-        expected.extend(history[history.len() - 1..].iter().cloned());
-        expected.push(Item::user(NAME_PROMPT));
-        assert_eq!(p.request(1), expected);
-        assert_eq!(p.system(0), p.system(1));
+        assert_eq!(
+            p.request(1),
+            vec![Item::user(format!(
+                "{NAME_PROMPT}\n\nThe conversation excerpt (first and latest human messages, \
+                 each with the assistant's last reply in that turn, long text clipped):\n\n\
+                 Human (message 1 of 1):\nfind the cache bug\n\n\
+                 Assistant:\nIt is the eviction path."
+            ))]
+        );
+        assert_eq!(p.system(1), automatic_name::NAMING_SYSTEM);
         let models = p.models.lock().unwrap().clone();
         assert_eq!(models[0], models[1]);
         let efforts = p.efforts.lock().unwrap().clone();
         assert_eq!(efforts, vec![Some("high".into()), Some("high".into())]);
-        let tools: Vec<Vec<_>> = p
-            .tools
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|specs| {
-                specs
-                    .iter()
-                    .map(|t| (t.name.clone(), t.description.clone(), t.parameters.clone()))
-                    .collect()
-            })
-            .collect();
+        let tools = p.tools.lock().unwrap().clone();
         assert!(!tools[0].is_empty());
-        assert_eq!(tools[0], tools[1]);
+        assert!(tools[1].is_empty(), "naming offered tools");
         let outputs = p.outputs.lock().unwrap().clone();
         assert_eq!(outputs[0], outputs[1]);
         assert_eq!(outputs[1], crate::provider::OutputOptions::default());
