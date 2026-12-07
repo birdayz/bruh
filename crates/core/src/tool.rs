@@ -894,6 +894,14 @@ impl ToolBinding {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSummary {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+    pub output_schema: Option<serde_json::Value>,
+}
+
 /// The complete current value published by one tool source.
 ///
 /// Replacing the set is atomic. A missing binding is a removal, not an event
@@ -912,11 +920,16 @@ impl ToolSet {
         self.bindings.is_empty()
     }
 
-    /// Each tool's name and description, in publication order.
-    pub fn described(&self) -> Vec<(String, String)> {
+    /// Each tool's contract, in publication order.
+    pub fn described(&self) -> Vec<ToolSummary> {
         self.bindings
             .iter()
-            .map(|binding| (binding.def.name.clone(), binding.def.description.clone()))
+            .map(|binding| ToolSummary {
+                name: binding.def.name.clone(),
+                description: binding.def.description.clone(),
+                input_schema: binding.def.parameters.clone(),
+                output_schema: binding.tool.output_schema(),
+            })
             .collect()
     }
 

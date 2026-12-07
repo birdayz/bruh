@@ -255,7 +255,7 @@ pub enum ApplyState {
     Ready {
         tools: usize,
         authenticated: bool,
-        catalog: Arc<[(String, String)]>,
+        catalog: Arc<[bruh_core::ToolSummary]>,
     },
     Degraded { summary: String },
     Closed,
@@ -1253,7 +1253,7 @@ fn finish(
             ttl,
         }) => {
             let tool_count = tools.len();
-            let catalog: Arc<[(String, String)]> = tools.described().into();
+            let catalog: Arc<[bruh_core::ToolSummary]> = tools.described().into();
             let publication = connection
                 .publication_fence()
                 .map(|fence| fence.closed.lock().unwrap());
@@ -1419,7 +1419,7 @@ fn publish_catalog(
 ) -> Result<bool, bruh_core::tool::Rejected> {
     let publish = || {
         let count = tools.len();
-        let catalog: Arc<[(String, String)]> = tools.described().into();
+        let catalog: Arc<[bruh_core::ToolSummary]> = tools.described().into();
         entry.source.set(tools)?;
         entry.fetched = Some(Instant::now());
         entry.refresh_failed = None;

@@ -858,6 +858,10 @@ fn browser(opts: &Opts) -> Result<Option<bruh_browser::Browser>> {
     Ok(None)
 }
 
+fn pretty_json(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
 fn mcp_runtime_view(
     snapshot: &bruh_mcp::RuntimeSnapshot,
     config: &bruh_config::Config,
@@ -878,9 +882,15 @@ fn mcp_runtime_view(
                     let prefix = format!("{}.", server.id);
                     catalog
                         .iter()
-                        .map(|(name, description)| bruh_tui::McpToolInfo {
-                            name: name.strip_prefix(&prefix).unwrap_or(name).to_string(),
-                            description: description.clone(),
+                        .map(|tool| bruh_tui::McpToolInfo {
+                            name: tool
+                                .name
+                                .strip_prefix(&prefix)
+                                .unwrap_or(&tool.name)
+                                .to_string(),
+                            description: tool.description.clone(),
+                            input_schema: pretty_json(&tool.input_schema),
+                            output_schema: tool.output_schema.as_ref().map(pretty_json),
                         })
                         .collect()
                 }

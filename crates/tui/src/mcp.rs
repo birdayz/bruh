@@ -8,12 +8,17 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
+use std::cell::Cell;
 
 #[derive(Default)]
 pub(crate) struct Panel {
     selected: Option<String>,
     detail: bool,
     cursor: usize,
+    tool: Option<usize>,
+    tools_offset: Cell<usize>,
+    scroll: Cell<usize>,
+    max_scroll: Cell<usize>,
     pub notice: Option<String>,
 }
 pub(crate) enum Outcome {
@@ -68,9 +73,17 @@ impl Panel {
             self.selected = entries.first().map(|e| e.id.clone());
             self.detail = false;
             self.cursor = 0;
+            self.tool = None;
+            self.tools_offset.set(0);
         }
         if let Some(entry) = self.entry(entries) {
+            if entry.catalog.is_empty() {
+                self.tools_offset.set(0);
+            }
             self.cursor = self.cursor.min(rows_len(entry).saturating_sub(1));
+            if self.tool.is_some_and(|tool| tool >= entry.catalog.len()) {
+                self.tool = None;
+            }
         }
     }
     fn entry<'a>(&self, entries: &'a [McpRuntimeEntry]) -> Option<&'a McpRuntimeEntry> {
@@ -80,9 +93,13 @@ impl Panel {
     }
     pub fn draw(&self, frame: &mut Frame, entries: &[McpRuntimeEntry]) {
         let detail = self.detail.then(|| self.entry(entries)).flatten();
+        let tool = detail.and_then(|e| self.tool.and_then(|i| e.catalog.get(i)));
         let heading = detail.map_or_else(
             || "Manage MCP servers".into(),
-            |e| format!("{} MCP Server", e.id),
+            |e| match tool {
+                Some(tool) => format!("{} · {}", e.id, tool.name),
+                None => format!("{} MCP Server", e.id),
+            },
         );
         let subtitle = detail.map_or_else(
             || {
@@ -93,7 +110,14 @@ impl Panel {
             },
             |e| format!("MCP / {} · {}", e.id, e.transport),
         );
-        let hint = if detail.is_some() {
+        let hint = if tool.is_some() {
+            panel::hints(&[
+                ("↑↓/jk", "scroll"),
+                ("PgUp/Dn", "page"),
+                ("←/h/Esc", "back"),
+                ("q", "close"),
+            ])
+        } else if detail.is_some() {
             panel::hints(&[
                 ("↑↓/jk", "move/scroll"),
                 ("→/l/Enter", "select"),
@@ -123,7 +147,9 @@ impl Panel {
             );
             area.height = area.height.saturating_sub(2);
         }
-        if let Some(entry) = detail {
+        if let Some(tool) = tool {
+            self.draw_tool(frame, area, tool);
+        } else if let Some(entry) = detail {
             let auth = match &entry.state {
                 McpRuntimeState::AuthorizationRequired(_) => "Not authenticated",
                 McpRuntimeState::Authorizing(_) => "Waiting for browser consent",
@@ -157,10 +183,11 @@ impl Panel {
             }
             rows.push(Line::styled("Actions", panel::title()));
             let action_start = rows.len();
-            for (i, (label, _)) in actions(entry).iter().enumerate() {
+            let actions = actions(entry);
+            for (i, (label, _)) in actions.iter().enumerate() {
                 rows.push(Line::raw(format!("{}. {label}", i + 1)));
             }
-            let action_count = actions(entry).len();
+            let action_count = actions.len();
             let show_tools = matches!(entry.state, McpRuntimeState::Ready);
             // Metadata is a quiet, aligned key/value list. The cursor walks the
             // actions, then the tools table below them.
@@ -224,7 +251,13 @@ impl Panel {
                             table,
                         );
                     } else {
-                        tools_table(frame, table, entry, self.cursor.checked_sub(action_count));
+                        tools_table(
+                            frame,
+                            table,
+                            entry,
+                            self.cursor.checked_sub(action_count),
+                            &self.tools_offset,
+                        );
                     }
                 }
             }
@@ -270,6 +303,44 @@ impl Panel {
             panel::table(frame, area, &columns, rows, selected);
         }
     }
+    fn draw_tool(&self, frame: &mut Frame, area: Rect, tool: &crate::McpToolInfo) {
+        let mut lines = vec![
+            field("Name", &tool.name, Style::default()),
+            Line::raw(""),
+            Line::styled("Description", panel::title()),
+        ];
+        if tool.description.is_empty() {
+            lines.push(Line::styled("none", panel::muted()));
+        }
+        lines.extend(tool.description.lines().map(|l| Line::raw(l.to_string())));
+        lines.push(Line::raw(""));
+        lines.push(Line::styled("Input schema", panel::title()));
+        lines.extend(tool.input_schema.lines().map(|l| Line::raw(l.to_string())));
+        lines.push(Line::raw(""));
+        match &tool.output_schema {
+            Some(schema) => {
+                lines.push(Line::styled("Output schema", panel::title()));
+                lines.extend(schema.lines().map(|l| Line::raw(l.to_string())));
+            }
+            None => lines.push(Line::from(vec![
+                Span::styled("Output schema  ", panel::title()),
+                Span::styled("none declared", panel::muted()),
+            ])),
+        }
+        let wrapped: Vec<Line<'static>> = lines
+            .into_iter()
+            .flat_map(|line| crate::view::wrap_line(line, area.width.max(1) as usize))
+            .collect();
+        let height = area.height as usize;
+        let max = wrapped.len().saturating_sub(height);
+        self.max_scroll.set(max);
+        let start = self.scroll.get().min(max);
+        self.scroll.set(start);
+        for (i, line) in wrapped.into_iter().skip(start).take(height).enumerate() {
+            let row = Rect::new(area.x, area.y + i as u16, area.width, 1);
+            frame.render_widget(Paragraph::new(line), row);
+        }
+    }
     pub fn key(&mut self, key: KeyEvent, entries: &[McpRuntimeEntry]) -> Outcome {
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(key.code, KeyCode::Char('c' | 'm'))
@@ -278,10 +349,41 @@ impl Panel {
         }
         match key.code {
             KeyCode::Char('q') => return Outcome::Close,
+            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') if self.tool.is_some() => {
+                self.tool = None;
+                self.scroll.set(0);
+            }
+            KeyCode::Up
+            | KeyCode::Char('k')
+            | KeyCode::Down
+            | KeyCode::Char('j')
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+                if self.tool.is_some() =>
+            {
+                let step = if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                    10
+                } else {
+                    1
+                };
+                let at = self.scroll.get();
+                self.scroll.set(
+                    if matches!(
+                        key.code,
+                        KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown
+                    ) {
+                        (at + step).min(self.max_scroll.get())
+                    } else {
+                        at.saturating_sub(step)
+                    },
+                );
+            }
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') if self.tool.is_some() => {}
             KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                 if !self.detail {
                     return Outcome::Close;
                 }
+                self.tools_offset.set(0);
                 self.detail = false;
                 self.cursor = 0;
                 self.notice = None;
@@ -328,16 +430,23 @@ impl Panel {
             }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
                 if self.detail {
-                    if let Some(entry) = self.entry(entries)
-                        && let Some((_, action)) = actions(entry).get(self.cursor)
-                    {
-                        let outcome = Outcome::Action(Box::new(entry.clone()), action.clone());
-                        self.notice = None;
-                        return outcome;
+                    if let Some(entry) = self.entry(entries) {
+                        let actions = actions(entry);
+                        if let Some((_, action)) = actions.get(self.cursor) {
+                            let outcome = Outcome::Action(Box::new(entry.clone()), action.clone());
+                            self.notice = None;
+                            return outcome;
+                        }
+                        let tool = self.cursor - actions.len();
+                        if tool < entry.catalog.len() {
+                            self.tool = Some(tool);
+                            self.scroll.set(0);
+                        }
                     }
                 } else if self.entry(entries).is_some() {
                     self.detail = true;
                     self.cursor = 0;
+                    self.tools_offset.set(0);
                 }
             }
             _ => {}
@@ -356,7 +465,13 @@ fn state_style(state: &McpRuntimeState) -> Style {
     })
 }
 
-fn tools_table(frame: &mut Frame, area: Rect, entry: &McpRuntimeEntry, selected: Option<usize>) {
+fn tools_table(
+    frame: &mut Frame,
+    area: Rect,
+    entry: &McpRuntimeEntry,
+    selected: Option<usize>,
+    offset: &Cell<usize>,
+) {
     let inner = area.width.saturating_sub(4);
     let longest = entry
         .catalog
@@ -385,7 +500,7 @@ fn tools_table(frame: &mut Frame, area: Rect, entry: &McpRuntimeEntry, selected:
             ]
         })
         .collect();
-    panel::table_at(frame, area, &columns, rows, selected);
+    panel::table_at(frame, area, &columns, rows, selected, offset);
 }
 
 fn field(label: &str, value: &str, style: Style) -> Line<'static> {
@@ -514,6 +629,8 @@ mod tests {
             .map(|i| crate::McpToolInfo {
                 name: format!("tool-{i}"),
                 description: format!("does thing {i}\nsecond line"),
+                input_schema: "{}".into(),
+                output_schema: None,
             })
             .collect();
         entry
@@ -566,6 +683,9 @@ mod tests {
             key(&mut panel, KeyCode::Enter, &entries),
             Outcome::Stay
         ));
+        assert_eq!(panel.tool, Some(59));
+        key(&mut panel, KeyCode::Esc, &entries);
+        assert_eq!(panel.tool, None);
         for _ in 0..100 {
             key(&mut panel, KeyCode::Up, &entries);
         }
@@ -573,6 +693,114 @@ mod tests {
             key(&mut panel, KeyCode::Enter, &entries),
             Outcome::Action(_, McpAction::Reconnect)
         ));
+    }
+    fn table_rows(screen: &str) -> (Vec<usize>, Option<usize>) {
+        let mut shown = Vec::new();
+        let mut selected = None;
+        for line in screen.lines() {
+            if let Some(at) = line.find("tool-") {
+                let n: usize = line[at + 5..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap();
+                shown.push(n);
+                if line.contains('❯') {
+                    selected = Some(n);
+                }
+            }
+        }
+        (shown, selected)
+    }
+    #[test]
+    fn the_tools_window_scrolls_only_when_the_selection_leaves_it() {
+        let entries = [with_tools(64)];
+        let mut panel = Panel::default();
+        panel.sync(&entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        let (first_window, selected) = table_rows(&text(&panel, &entries));
+        assert_eq!(selected, None);
+        let visible = first_window.len();
+        assert!(visible > 3 && visible < 64);
+        let mut previous = first_window;
+        let down = 2 + 63_usize;
+        let steps = (1..=down)
+            .map(|cursor| (KeyCode::Down, cursor))
+            .chain((0..down).rev().map(|cursor| (KeyCode::Up, cursor)));
+        for (code, cursor) in steps {
+            key(&mut panel, code, &entries);
+            let (shown, selected) = table_rows(&text(&panel, &entries));
+            assert_eq!(selected, cursor.checked_sub(2));
+            assert_eq!(shown.len(), visible);
+            let Some(selected) = selected else {
+                assert_eq!(shown, previous);
+                continue;
+            };
+            assert!(shown.contains(&selected));
+            if previous.contains(&selected) {
+                assert_eq!(shown[0], previous[0], "scrolled with {selected} in view");
+            } else {
+                assert_eq!(shown[0].abs_diff(previous[0]), 1);
+            }
+            previous = shown;
+        }
+    }
+    #[test]
+    fn enter_on_a_tool_opens_its_schemas_and_escape_returns_to_the_table() {
+        let mut entry = with_tools(3);
+        entry.catalog[1].input_schema = "{\n  \"type\": \"object\"\n}".into();
+        entry.catalog[1].output_schema = Some("{\n  \"type\": \"string\"\n}".into());
+        let entries = [entry];
+        let mut panel = Panel::default();
+        panel.sync(&entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        for _ in 0..3 {
+            key(&mut panel, KeyCode::Down, &entries);
+        }
+        key(&mut panel, KeyCode::Enter, &entries);
+        let screen = text(&panel, &entries);
+        assert!(screen.contains("docs · tool-1"));
+        assert!(screen.contains("does thing 1"));
+        assert!(screen.contains("second line"));
+        assert!(screen.contains("Input schema"));
+        assert!(screen.contains("  \"type\": \"object\""));
+        assert!(screen.contains("Output schema"));
+        assert!(screen.contains("  \"type\": \"string\""));
+        assert!(matches!(
+            key(&mut panel, KeyCode::Esc, &entries),
+            Outcome::Stay
+        ));
+        assert!(text(&panel, &entries).contains("❯ tool-1"));
+        key(&mut panel, KeyCode::Up, &entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        let screen = text(&panel, &entries);
+        assert!(screen.contains("docs · tool-0"));
+        assert!(screen.contains("Output schema  none declared"));
+    }
+    #[test]
+    fn a_long_schema_scrolls_inside_the_tool_view() {
+        let mut entry = with_tools(1);
+        entry.catalog[0].input_schema = (0..80)
+            .map(|i| format!("  \"field{i}\": 1,"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let entries = [entry];
+        let mut panel = Panel::default();
+        panel.sync(&entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        key(&mut panel, KeyCode::Down, &entries);
+        key(&mut panel, KeyCode::Down, &entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        assert!(text(&panel, &entries).contains("field0"));
+        for _ in 0..200 {
+            key(&mut panel, KeyCode::Char('j'), &entries);
+        }
+        let screen = text(&panel, &entries);
+        assert!(!screen.contains("field0\""));
+        assert!(screen.contains("field79"));
+        key(&mut panel, KeyCode::PageUp, &entries);
+        assert!(panel.scroll.get() < panel.max_scroll.get());
     }
     #[test]
     fn server_actions_follow_state_and_disabled_entries_can_be_enabled() {

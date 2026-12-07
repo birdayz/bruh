@@ -42605,6 +42605,21 @@ pub struct McpTool {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub description: ::buffa::alloc::string::String,
+    /// Field 3: `input_schema`
+    #[serde(
+        rename = "inputSchema",
+        alias = "input_schema",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub input_schema: ::buffa::alloc::string::String,
+    /// Field 4: `output_schema`
+    #[serde(
+        rename = "outputSchema",
+        alias = "output_schema",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub output_schema: ::core::option::Option<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -42614,6 +42629,8 @@ impl ::core::fmt::Debug for McpTool {
         f.debug_struct("McpTool")
             .field("name", &self.name)
             .field("description", &self.description)
+            .field("input_schema", &self.input_schema)
+            .field("output_schema", &self.output_schema)
             .finish()
     }
 }
@@ -42623,6 +42640,18 @@ impl McpTool {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.McpTool";
+}
+impl McpTool {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::output_schema`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_output_schema(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.output_schema = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(McpTool);
 impl ::buffa::MessageName for McpTool {
@@ -42650,6 +42679,12 @@ impl ::buffa::Message for McpTool {
         if !self.description.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.description) as u64;
         }
+        if !self.input_schema.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.input_schema) as u64;
+        }
+        if let Some(ref v) = self.output_schema {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -42665,6 +42700,12 @@ impl ::buffa::Message for McpTool {
         }
         if !self.description.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.description, buf);
+        }
+        if !self.input_schema.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.input_schema, buf);
+        }
+        if let Some(ref v) = self.output_schema {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -42693,6 +42734,25 @@ impl ::buffa::Message for McpTool {
                 )?;
                 ::buffa::types::merge_string(&mut self.description, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.input_schema, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .output_schema
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -42703,6 +42763,8 @@ impl ::buffa::Message for McpTool {
     fn clear(&mut self) {
         self.name.clear();
         self.description.clear();
+        self.input_schema.clear();
+        self.output_schema = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }

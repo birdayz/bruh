@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Constraint, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Cell, Paragraph, Row, Table, TableState},
+    widgets::{Cell, HighlightSpacing, Paragraph, Row, Table, TableState},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -142,23 +142,31 @@ pub fn table(
     rows: Vec<Vec<Line<'static>>>,
     cursor: usize,
 ) {
-    table_at(frame, area, columns, rows, Some(cursor));
+    table_at(
+        frame,
+        area,
+        columns,
+        rows,
+        Some(cursor),
+        &std::cell::Cell::new(0),
+    );
 }
 
-/// [`table`] with an optional selection, for a table beside other focus targets.
 pub fn table_at(
     frame: &mut Frame,
     area: Rect,
     columns: &[(&str, u16)],
     rows: Vec<Vec<Line<'static>>>,
     selection: Option<usize>,
+    offset: &std::cell::Cell<usize>,
 ) {
     let cursor = selection.unwrap_or(usize::MAX);
     let header_height = u16::from(area.height >= 3);
     let visible = area.height.saturating_sub(header_height) as usize;
+    let first = offset.get().min(rows.len().saturating_sub(visible));
     let mut state = TableState::new()
         .with_selected(selection)
-        .with_offset(selection.map_or(0, |c| c.saturating_sub(visible.saturating_sub(1))));
+        .with_offset(first);
     let rows = rows.into_iter().enumerate().map(|(index, cells)| {
         Row::new(
             cells
@@ -199,12 +207,14 @@ pub fn table_at(
             .add_modifier(Modifier::BOLD)
             .remove_modifier(Modifier::DIM),
     )
-    .highlight_symbol(Line::styled("❯ ", title()));
+    .highlight_symbol(Line::styled("❯ ", title()))
+    .highlight_spacing(HighlightSpacing::Always);
     if header_height > 0 {
         table = table
             .header(Row::new(columns.iter().map(|(label, _)| Cell::from(*label))).style(title()));
     }
     frame.render_stateful_widget(table, area, &mut state);
+    offset.set(state.offset());
 }
 
 /// The same scrolling selection treatment for model lists and action menus.

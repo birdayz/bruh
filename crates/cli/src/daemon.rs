@@ -1013,6 +1013,8 @@ fn mcp_server_to_proto(entry: &bruh_tui::McpRuntimeEntry) -> pb::McpServer {
             .map(|tool| pb::McpTool {
                 name: tool.name.clone(),
                 description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
+                output_schema: tool.output_schema.clone(),
                 ..Default::default()
             })
             .collect(),

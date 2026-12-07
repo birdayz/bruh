@@ -58425,6 +58425,10 @@ pub struct McpToolView<'a> {
     pub name: &'a str,
     /// Field 2: `description`
     pub description: &'a str,
+    /// Field 3: `input_schema`
+    pub input_schema: &'a str,
+    /// Field 4: `output_schema`
+    pub output_schema: ::core::option::Option<&'a str>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for McpToolView<'a> {
@@ -58471,6 +58475,20 @@ impl<'a> ::buffa::MessageView<'a> for McpToolView<'a> {
                 )?;
                 view.description = ::buffa::types::borrow_str(&mut cur)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.input_schema = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.output_schema = Some(::buffa::types::borrow_str(&mut cur)?);
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -58495,6 +58513,8 @@ impl<'a> ::buffa::MessageView<'a> for McpToolView<'a> {
         ::core::result::Result::Ok(super::super::McpTool {
             name: self.name.to_string(),
             description: self.description.to_string(),
+            input_schema: self.input_schema.to_string(),
+            output_schema: self.output_schema.map(|s| s.to_string()),
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -58512,6 +58532,12 @@ impl<'a> ::buffa::ViewEncode<'a> for McpToolView<'a> {
         if !self.description.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.description) as u64;
         }
+        if !self.input_schema.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.input_schema) as u64;
+        }
+        if let Some(ref v) = self.output_schema {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -58528,6 +58554,12 @@ impl<'a> ::buffa::ViewEncode<'a> for McpToolView<'a> {
         }
         if !self.description.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.description, buf);
+        }
+        if !self.input_schema.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.input_schema, buf);
+        }
+        if let Some(ref v) = self.output_schema {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -58555,6 +58587,12 @@ impl<'__a> ::serde::Serialize for McpToolView<'__a> {
         }
         if !::buffa::json_helpers::skip_if::is_empty_str(self.description) {
             __map.serialize_entry("description", self.description)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.input_schema) {
+            __map.serialize_entry("inputSchema", self.input_schema)?;
+        }
+        if let ::core::option::Option::Some(__v) = self.output_schema {
+            __map.serialize_entry("outputSchema", __v)?;
         }
         __map.end()
     }
@@ -58656,6 +58694,16 @@ impl McpToolOwnedView {
     #[must_use]
     pub fn description(&self) -> &'_ str {
         self.0.reborrow().description
+    }
+    /// Field 3: `input_schema`
+    #[must_use]
+    pub fn input_schema(&self) -> &'_ str {
+        self.0.reborrow().input_schema
+    }
+    /// Field 4: `output_schema`
+    #[must_use]
+    pub fn output_schema(&self) -> ::core::option::Option<&'_ str> {
+        self.0.reborrow().output_schema
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<McpToolView<'static>>>

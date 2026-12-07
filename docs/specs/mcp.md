@@ -402,8 +402,12 @@ action: Authenticate when required, Reconnect when disconnected/ready, Cancel
 while authorizing, and Disable/Enable. A ready server's current tools (name and
 the first line of the description, cut to the width) are listed on the same
 screen below the actions; Up/Down and PgUp/PgDn walk the actions and then the
-tools, scrolling the screen, and Enter on a tool does nothing. The list is
-the published catalog, so it follows reconnects and `list_changed` refreshes. Enable/Disable persist the server-wide
+tools. The tool table scrolls only enough to keep the selected tool visible.
+Enter on a tool opens a scrollable view with its name, full description, and
+input and output schemas as two-space-indented JSON. If the tool declares no
+output schema, the view says so. Escape returns to the same table selection.
+The list follows the published catalog on reconnect and `list_changed` refreshes.
+Enable/Disable persist the server-wide
 flag through the frontend's config writer. Escape goes back, then closes the
 list; it does not accidentally submit the chat prompt. A pending login can
 continue while the panel is closed. The browser opens only for a requested

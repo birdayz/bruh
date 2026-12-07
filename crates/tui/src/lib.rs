@@ -981,6 +981,8 @@ pub struct McpRuntimeEntry {
 pub struct McpToolInfo {
     pub name: String,
     pub description: String,
+    pub input_schema: String,
+    pub output_schema: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

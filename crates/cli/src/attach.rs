@@ -2983,6 +2983,8 @@ fn mcp_from_proto(servers: &[pb::McpServer]) -> Arc<[bruh_tui::McpRuntimeEntry]>
                     .map(|tool| bruh_tui::McpToolInfo {
                         name: tool.name.clone(),
                         description: tool.description.clone(),
+                        input_schema: tool.input_schema.clone(),
+                        output_schema: tool.output_schema.clone(),
                     })
                     .collect(),
                 authenticated: server.authenticated,

@@ -1695,6 +1695,8 @@ message McpTool {
   // The server's own name for the tool, without the "<server>." prefix.
   string name = 1;
   string description = 2;
+  string input_schema = 3;
+  optional string output_schema = 4;
 }
 
 enum McpServerState {

@@ -75,7 +75,7 @@ pub use session::SessionRecord;
 pub use snapshot::{SessionSnapshot, SnapshotHandle};
 pub use tool::{
     CatalogRefresher, Definition, Definitions, Exposure, Registry, Tool, ToolCtx, ToolDef, ToolOut,
-    ToolSet,
+    ToolSet, ToolSummary,
 };
 
 /// Create `path` and any missing parent directories with owner-only mode
