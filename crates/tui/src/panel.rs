@@ -142,11 +142,23 @@ pub fn table(
     rows: Vec<Vec<Line<'static>>>,
     cursor: usize,
 ) {
+    table_at(frame, area, columns, rows, Some(cursor));
+}
+
+/// [`table`] with an optional selection, for a table beside other focus targets.
+pub fn table_at(
+    frame: &mut Frame,
+    area: Rect,
+    columns: &[(&str, u16)],
+    rows: Vec<Vec<Line<'static>>>,
+    selection: Option<usize>,
+) {
+    let cursor = selection.unwrap_or(usize::MAX);
     let header_height = u16::from(area.height >= 3);
     let visible = area.height.saturating_sub(header_height) as usize;
     let mut state = TableState::new()
-        .with_selected(Some(cursor))
-        .with_offset(cursor.saturating_sub(visible.saturating_sub(1)));
+        .with_selected(selection)
+        .with_offset(selection.map_or(0, |c| c.saturating_sub(visible.saturating_sub(1))));
     let rows = rows.into_iter().enumerate().map(|(index, cells)| {
         Row::new(
             cells

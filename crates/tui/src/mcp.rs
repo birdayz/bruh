@@ -160,32 +160,17 @@ impl Panel {
             for (i, (label, _)) in actions(entry).iter().enumerate() {
                 rows.push(Line::raw(format!("{}. {label}", i + 1)));
             }
-            if matches!(entry.state, McpRuntimeState::Ready) {
-                rows.push(Line::raw(""));
-                rows.push(Line::styled(
-                    format!("Tools ({})", entry.catalog.len()),
-                    panel::title(),
-                ));
-                if entry.catalog.is_empty() {
-                    rows.push(Line::styled("none", panel::muted()));
-                }
-                let width = area.width.saturating_sub(2) as usize;
-                for tool in &entry.catalog {
-                    rows.push(tool_line(tool, width));
-                }
-            }
+            let action_count = actions(entry).len();
+            let show_tools = matches!(entry.state, McpRuntimeState::Ready);
             // Metadata is a quiet, aligned key/value list. The cursor walks the
-            // actions, then the tools; the view scrolls to keep it visible.
-            let tools_start = action_start + actions(entry).len();
+            // actions, then the tools table below them.
+            let in_actions = self.cursor < action_count;
             let mut focus = 0;
             let mut wrapped = Vec::new();
             for (i, line) in rows.into_iter().enumerate() {
-                let index = match i {
-                    i if i < tools_start => i,
-                    i if i < tools_start + 2 => usize::MAX,
-                    i => i - 2,
-                };
-                if index == action_start + self.cursor {
+                if i >= action_start
+                    && i - action_start == self.cursor.min(action_count.saturating_sub(1))
+                {
                     focus = wrapped.len();
                 }
                 wrapped.extend(crate::view::wrap_line(
@@ -193,15 +178,15 @@ impl Panel {
                     area.width.saturating_sub(2).max(1) as usize,
                 ));
             }
-            let start = focus.saturating_sub((area.height as usize).saturating_sub(1));
-            for (i, line) in wrapped
-                .into_iter()
-                .enumerate()
-                .skip(start)
-                .take(area.height as usize)
-            {
+            let top_height = if show_tools {
+                wrapped.len().min((area.height as usize).saturating_sub(6))
+            } else {
+                area.height as usize
+            };
+            let start = focus.saturating_sub(top_height.saturating_sub(1));
+            for (i, line) in wrapped.into_iter().enumerate().skip(start).take(top_height) {
                 let row_area = Rect::new(area.x, area.y + (i - start) as u16, area.width, 1);
-                let selected = i == focus;
+                let selected = in_actions && i == focus;
                 let mut spans = vec![Span::raw(if selected { "❯ " } else { "  " })];
                 spans.extend(line.spans);
                 let style = if selected {
@@ -210,6 +195,38 @@ impl Panel {
                     line.style
                 };
                 frame.render_widget(Paragraph::new(Line::from(spans)).style(style), row_area);
+            }
+            if show_tools {
+                let used = top_height as u16;
+                let below = Rect::new(
+                    area.x,
+                    area.y + used + 1,
+                    area.width,
+                    area.height.saturating_sub(used + 1),
+                );
+                if below.height >= 2 {
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(
+                            format!("Tools ({})", entry.catalog.len()),
+                            panel::title(),
+                        )),
+                        Rect::new(below.x, below.y, below.width, 1),
+                    );
+                    let table = Rect::new(
+                        below.x,
+                        below.y + 1,
+                        below.width,
+                        below.height.saturating_sub(1),
+                    );
+                    if entry.catalog.is_empty() {
+                        frame.render_widget(
+                            Paragraph::new(Line::styled("none", panel::muted())),
+                            table,
+                        );
+                    } else {
+                        tools_table(frame, table, entry, self.cursor.checked_sub(action_count));
+                    }
+                }
             }
         } else if entries.is_empty() {
             frame.render_widget(
@@ -339,17 +356,36 @@ fn state_style(state: &McpRuntimeState) -> Style {
     })
 }
 
-fn tool_line(tool: &crate::McpToolInfo, width: usize) -> Line<'static> {
-    let description = tool.description.lines().next().unwrap_or("").trim();
-    let room = width.saturating_sub(tool.name.chars().count() + 2);
-    let mut spans = vec![Span::raw(tool.name.clone())];
-    if !description.is_empty() && room >= 4 {
-        spans.push(Span::styled(
-            format!("  {}", panel::fit(description, room as u16)),
-            panel::muted(),
-        ));
-    }
-    Line::from(spans)
+fn tools_table(frame: &mut Frame, area: Rect, entry: &McpRuntimeEntry, selected: Option<usize>) {
+    let inner = area.width.saturating_sub(4);
+    let longest = entry
+        .catalog
+        .iter()
+        .map(|tool| tool.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(4);
+    let name = (longest as u16).min(inner / 2);
+    let columns = [("NAME", name), ("DESCRIPTION", inner.saturating_sub(name))];
+    let rows = entry
+        .catalog
+        .iter()
+        .map(|tool| {
+            vec![
+                Line::raw(tool.name.clone()),
+                Line::styled(
+                    tool.description
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    panel::muted(),
+                ),
+            ]
+        })
+        .collect();
+    panel::table_at(frame, area, &columns, rows, selected);
 }
 
 fn field(label: &str, value: &str, style: Style) -> Line<'static> {
@@ -492,8 +528,21 @@ mod tests {
         let action = screen.find("2. Disable").unwrap();
         let heading = screen.find("Tools (2)").unwrap();
         assert!(action < heading);
-        assert!(heading < screen.find("tool-0  does thing 0").unwrap());
-        assert!(screen.contains("tool-1  does thing 1"));
+        let header = screen.find("NAME").unwrap();
+        assert!(heading < header);
+        assert!(screen.contains("DESCRIPTION"));
+        let row = screen.lines().find(|l| l.contains("tool-0")).unwrap();
+        assert!(row.contains("does thing 0"));
+        assert!(
+            row.find("does").unwrap()
+                == screen
+                    .lines()
+                    .find(|l| l.contains("tool-1"))
+                    .unwrap()
+                    .find("does")
+                    .unwrap()
+        );
+        assert!(header < screen.find("tool-0").unwrap());
         assert!(!screen.contains("second line"));
         let mut idle = entries.clone();
         idle[0].state = McpRuntimeState::Disabled;
