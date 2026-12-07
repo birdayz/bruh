@@ -670,7 +670,10 @@ changed file (`files`), numbered like `edit`'s, with paths relative to the
 working directory. A removed file is all removals; a binary or
 large file (over 512 KiB) is shown as created, changed or removed without its
 lines; at most 64 files and 200 lines per file are shown. Non-local `edit` and `write` calls whose tool renderer produces a `Diff` append
-their per-call diff to `files` as well (up to the 64-file cap). The terminal
+their per-call diff to `files` as well (up to the 64-file cap). Whatever the
+source, a diff line is clipped at 1 KiB and the whole of `files` carries at most
+256 KiB of line text, later lines becoming an omitted count, the same bound every
+diff presentation has ([core tools](core-tools.md#presentation)). The terminal
 summarizes changed files on the settled script heading, bounds inline source
 more tightly when file diffs are present without an uncaught error, and draws
 each file diff after the calls with `✎` and the same syntax-highlighted,

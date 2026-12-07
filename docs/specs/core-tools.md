@@ -79,6 +79,14 @@ commands](#shell-commands)). Neither carries terminal colours or escape codes.
 Frontends choose how they look and fall back to the literal, bounded tool output
 when no presentation exists.
 
+A presentation is bounded however much its tool wrote: a diff line is clipped at
+1 KiB with `…`, and one presentation carries at most 256 KiB of diff text over
+all its files; the lines past that become a `… N more lines` summary, and the
+added/removed counts stay whole. Core applies this wherever a presentation is
+made or restored, so a journal written before the bound opens within it too. A
+transcript page has to carry at least one whole result; an unbounded one could
+outgrow what a client accepts and leave it unable to load the conversation.
+
 The renderer sees failed results too, and decides for itself whether it has
 anything to add: a diff of an edit that did not happen would be a lie, while a
 search that found nothing is still a search. A renderer behind a computer route sees the exact body its tool wrote. Resolved

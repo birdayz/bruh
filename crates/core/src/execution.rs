@@ -604,7 +604,9 @@ impl Invocation {
                 }
                 done.file_changes = (!diffs.is_empty()).then(|| diffs.into_boxed_slice());
                 if let Some(renderer) = tool.renderer() {
-                    done.presentation = renderer.render(&parsed, &done);
+                    done.presentation = renderer
+                        .render(&parsed, &done)
+                        .map(crate::tool::ToolPresentation::bounded);
                 }
                 if let Some((text, value)) = model_text
                     // A result that broke its contract keeps that error.
@@ -662,7 +664,9 @@ impl Invocation {
                         ToolOut::Done(done) => {
                             let mut done = validate_done(done, &catalog, &name);
                             if let Some(renderer) = tool.renderer() {
-                                done.presentation = renderer.render(&parsed, &done);
+                                done.presentation = renderer
+                                    .render(&parsed, &done)
+                                    .map(crate::tool::ToolPresentation::bounded);
                             }
                             if nested && !done.records.is_empty() {
                                 done = match &native_trace {
@@ -686,7 +690,9 @@ impl Invocation {
                             ToolOut::Deferred(work.map(move |done| async move {
                                 let mut done = validate_done(done, &catalog, &name);
                                 if let Some(renderer) = tool.renderer() {
-                                    done.presentation = renderer.render(&parsed, &done);
+                                    done.presentation = renderer
+                                        .render(&parsed, &done)
+                                        .map(crate::tool::ToolPresentation::bounded);
                                 }
                                 done
                             }))

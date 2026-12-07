@@ -746,7 +746,7 @@ impl Agent {
 
     fn restore_tool_presentations(&self, items: &mut [Item], records: &[SessionRecord]) {
         let mut pending: Vec<(String, String, String)> = Vec::new();
-        for item in items {
+        for item in items.iter_mut() {
             match item {
                 Item::ToolCall { id, name, args, .. } => {
                     pending.push((id.clone(), name.clone(), args.clone()));
@@ -822,6 +822,14 @@ impl Agent {
                     *presentation = renderer.render(&parsed, &done);
                 }
                 _ => {}
+            }
+        }
+        // Journals from before presentations were bounded can hold any size.
+        for item in items {
+            if let Item::ToolResult { presentation, .. } = item {
+                *presentation = presentation
+                    .take()
+                    .map(crate::tool::ToolPresentation::bounded);
             }
         }
     }
@@ -5756,6 +5764,42 @@ mod tests {
         let presentation = presentation.as_ref().expect("presentation was not rebuilt");
         let diff = presentation.diff().expect("an edit is a diff");
         assert_eq!((diff.added, diff.removed), (1, 1));
+    }
+
+    #[test]
+    fn resume_bounds_a_presentation_saved_before_presentations_were_bounded() {
+        let mut a = agent(Script::new(Vec::new()));
+        let huge = crate::tool::ToolPresentation::Diff(crate::tool::Diff {
+            added: 1,
+            removed: 0,
+            lines: vec![crate::tool::PresentationLine {
+                kind: crate::tool::PresentationKind::Added,
+                text: "x".repeat(700_000),
+                line: Some(1),
+            }],
+            path: Some("part-000".into()),
+        });
+        a.seed_history(vec![
+            call("c", "write", r#"{"path":"part-000","content":"x"}"#),
+            Item::ToolResult {
+                id: "c".into(),
+                output: "wrote part-000".into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                is_error: false,
+                presentation: Some(huge),
+                synthetic: None,
+                elapsed: None,
+                images: Vec::new(),
+            },
+        ]);
+
+        let Item::ToolResult { presentation, .. } = &a.items()[1] else {
+            panic!("result disappeared");
+        };
+        let diff = presentation.as_ref().and_then(|p| p.diff()).unwrap();
+        assert_eq!(diff.added, 1);
+        assert!(diff.lines[0].text.len() <= crate::tool::PRESENTATION_LINE_BYTES);
     }
 
     #[test]

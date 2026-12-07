@@ -50,12 +50,35 @@ pub enum ToolPresentation {
     CodeExecution(Box<CodeExecution>),
 }
 
+/// A diff line longer than this is clipped where it is shown.
+pub const PRESENTATION_LINE_BYTES: usize = 1024;
+/// Diff text one presentation carries at most, over all its files. Every
+/// transcript page and snapshot has to carry a whole result, so this bounds
+/// what a frontend is sent, whatever a tool wrote.
+pub const PRESENTATION_DIFF_BYTES: usize = 256 * 1024;
+
 impl ToolPresentation {
     pub fn diff(&self) -> Option<&Diff> {
         match self {
             ToolPresentation::Diff(diff) => Some(diff),
             ToolPresentation::Command(_) | ToolPresentation::CodeExecution(_) => None,
         }
+    }
+
+    /// Within [`PRESENTATION_LINE_BYTES`] per line and
+    /// [`PRESENTATION_DIFF_BYTES`] of diff text; counts stay whole.
+    pub fn bounded(mut self) -> Self {
+        let mut budget = PRESENTATION_DIFF_BYTES;
+        match &mut self {
+            ToolPresentation::Diff(diff) => diff.bound(&mut budget),
+            ToolPresentation::CodeExecution(execution) => {
+                for diff in &mut execution.files {
+                    diff.bound(&mut budget);
+                }
+            }
+            ToolPresentation::Command(_) => {}
+        }
+        self
     }
 }
 
@@ -129,6 +152,35 @@ pub struct Diff {
     /// highlighter from its extension; core names no language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+}
+
+impl Diff {
+    fn bound(&mut self, budget: &mut usize) {
+        let mut kept = 0;
+        for line in &mut self.lines {
+            if line.text.len() > PRESENTATION_LINE_BYTES {
+                let cut = line
+                    .text
+                    .floor_char_boundary(PRESENTATION_LINE_BYTES - '…'.len_utf8());
+                line.text.truncate(cut);
+                line.text.push('…');
+            }
+            if line.text.len() > *budget {
+                break;
+            }
+            *budget -= line.text.len();
+            kept += 1;
+        }
+        if kept < self.lines.len() {
+            let omitted = self.lines.len() - kept;
+            self.lines.truncate(kept);
+            self.lines.push(PresentationLine {
+                kind: PresentationKind::Summary,
+                text: format!("… {omitted} more lines"),
+                line: None,
+            });
+        }
+    }
 }
 
 /// A shell command: the directory it changed into first, the rest of it, and
@@ -1563,6 +1615,65 @@ fn advertise(def: &ToolDef) -> ToolSpec {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn added(text: String, lines: usize) -> Diff {
+        Diff {
+            added: lines,
+            removed: 0,
+            lines: (1..=lines)
+                .map(|line| PresentationLine {
+                    kind: PresentationKind::Added,
+                    text: text.clone(),
+                    line: Some(line),
+                })
+                .collect(),
+            path: Some("part".into()),
+        }
+    }
+
+    #[test]
+    fn a_presentation_is_bounded_however_much_a_script_wrote() {
+        let execution = CodeExecution {
+            language: "typescript".into(),
+            source: String::new(),
+            value: None,
+            logs: Vec::new(),
+            error: None,
+            calls: Vec::new(),
+            omitted: OmittedCalls::default(),
+            files: std::iter::once(added("é".repeat(350_000), 1))
+                .chain((1..56).map(|_| added("é".repeat(600), 10)))
+                .collect(),
+        };
+        let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
+        let ToolPresentation::CodeExecution(execution) = &bounded else {
+            panic!("not an execution");
+        };
+
+        assert_eq!(execution.files.len(), 56);
+        let first = &execution.files[0].lines[0].text;
+        assert!(first.len() <= PRESENTATION_LINE_BYTES && first.ends_with('…'));
+        let shown: usize = execution
+            .files
+            .iter()
+            .flat_map(|diff| &diff.lines)
+            .filter(|line| line.kind == PresentationKind::Added)
+            .map(|line| line.text.len())
+            .sum();
+        assert!(shown <= PRESENTATION_DIFF_BYTES);
+        let last = execution.files.last().unwrap();
+        assert_eq!(last.added, 10);
+        assert_eq!(last.lines.len(), 1);
+        assert_eq!(last.lines[0].kind, PresentationKind::Summary);
+        assert_eq!(last.lines[0].text, "… 10 more lines");
+        assert!(serde_json::to_string(&bounded).unwrap().len() < 2 * PRESENTATION_DIFF_BYTES);
+    }
+
+    #[test]
+    fn a_short_diff_is_left_as_it_is() {
+        let diff = ToolPresentation::Diff(added("fn main() {}".into(), 3));
+        assert_eq!(diff.clone().bounded(), diff);
+    }
 
     struct Stub;
 
