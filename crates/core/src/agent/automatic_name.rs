@@ -302,6 +302,7 @@ impl Agent {
             conversation: None,
             retry: *self.retry.pin()?,
             records: self.auxiliary.clone(),
+            turn: None,
             tx: tx.clone(),
         };
         let response = cx.complete(request).await;

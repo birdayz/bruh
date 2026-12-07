@@ -1053,6 +1053,7 @@ impl Agent {
             })),
             retry: *self.retry.pin()?,
             records: Arc::clone(&self.auxiliary),
+            turn: None,
             tx: tx.clone(),
         };
         let compactor = self
@@ -1137,6 +1138,7 @@ impl Agent {
             conversation: None,
             retry: *self.retry.pin()?,
             records: Arc::clone(&self.auxiliary),
+            turn: None,
             tx: tx.clone(),
         };
         let response = self.during_controls(cx.complete(request), tx).await?;
@@ -1212,6 +1214,7 @@ impl Agent {
 
     async fn drive_inner(&mut self, tx: &EventTx) -> Result<bool> {
         let _delivery = self.inbox.report_delivery(tx.clone());
+        let turn = crate::provider::Turn::default();
         self.plugins.ensure_ready()?;
         self.flush_main_usage(tx)?;
         self.flush_auxiliary(tx)?;
@@ -1347,6 +1350,7 @@ impl Agent {
                 conversation: None,
                 retry,
                 records: Arc::clone(&self.auxiliary),
+                turn: Some(turn.clone()),
                 tx: tx.clone(),
             };
             self.invoked.clear();
@@ -1740,6 +1744,7 @@ impl Agent {
             conversation: Some(Arc::new(stop.conversation.clone())),
             retry: *self.retry.pin()?,
             records: self.auxiliary.clone(),
+            turn: None,
             tx: tx.clone(),
         };
         self.state.begin_stop_check()?;
@@ -2794,6 +2799,8 @@ struct NativeInterceptorCx {
     conversation: Option<Arc<AuxiliaryRequest>>,
     retry: crate::retry::RetryPolicy,
     records: Arc<Mutex<Vec<AuxiliaryRecord>>>,
+    /// Set only for the main drive; auxiliary requests never see a turn.
+    turn: Option<crate::provider::Turn>,
     tx: EventTx,
 }
 
@@ -3022,10 +3029,7 @@ impl ModelNext for ModelChain<'_, '_> {
         // Fitted to this provider, from the originals history keeps.
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
         let started = std::time::Instant::now();
-        let response = self
-            .cx
-            .retry
-            .stream_observed(
+        let stream = self.cx.retry.stream_observed(
                 self.provider.as_ref(),
                 Request {
                     conversation_id: Some(&self.cx.conversation_id),
@@ -3039,8 +3043,11 @@ impl ModelNext for ModelChain<'_, '_> {
                 self.tx,
                 self.tx,
                 || self.waiting.submit(&call.model),
-            )
-            .await;
+        );
+        let response = match self.cx.turn.clone() {
+            Some(turn) => turn.scope(stream).await,
+            None => stream.await,
+        };
         self.waiting.preparing();
         let elapsed = started.elapsed();
         let mut host = self.host.lock().unwrap();
@@ -3119,6 +3126,7 @@ mod tests {
     mod scratchpad;
     mod silence;
     mod snapshots;
+    mod turn_state;
 
     // Fixtures seed logical records through the same replay path as storage.
     impl Agent {
@@ -4650,6 +4658,7 @@ mod tests {
             conversation: None,
             retry: crate::retry::RetryPolicy::default(),
             records: records.clone(),
+            turn: None,
             tx: crate::event::channel().0,
         };
         let result = tokio::time::timeout(

@@ -20,10 +20,12 @@ pub mod quota;
 #[cfg(any(test, feature = "test-support"))]
 pub mod quota_test_support;
 pub mod sse;
+mod turn;
 
 pub use id::ProviderId;
 pub use instance::Instance;
 pub use login::ProviderLogin;
+pub use turn::Turn;
 
 /// A tool as advertised to the model. Deliberately not the `Tool` trait: a
 /// provider must not be able to run anything.

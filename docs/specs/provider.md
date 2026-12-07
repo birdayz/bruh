@@ -60,6 +60,24 @@ duplicating items or confusing absent deltas with absent output. Refusal content
 is an assistant reply, not an empty success. Partial deltas alone cannot make a
 response successful or executable.
 
+## Per-turn provider state
+
+**implemented.** `bruh_core::provider::Turn` is scratch state for one agent
+drive (one `run`/`run_pending`), so a provider can carry facts across the model
+requests, retries and fallback attempts of that drive without a process-wide
+cache or a field on the provider. Core creates a fresh `Turn` once per drive and
+attaches it (`Turn::scope`, a task-local) around the actual model leaf
+`stream_observed` call, covering every retry and the fallback path. It is not
+attached for auxiliary requests (compaction, naming, stop checks, interceptor
+`complete`), nor outside a leaf; there `Turn::with_current` returns `None`.
+
+`Turn::with_current(|turn| ..) -> Option<R>` reads the current turn;
+`turn.state::<T>() -> Arc<T>` returns the turn's value of type `T` (`Default +
+Send + Sync + 'static`), created on first use and shared by every call within
+the turn. State is per-turn only: a later drive gets a fresh `Turn`, nothing is
+journaled or replayed, and a provider must stay correct when it is absent.
+`Turn::default().scope(future)` attaches one manually, for tests.
+
 ## Provider identity and named instances
 
 **implemented.** Selection identifies a provider with a structured
