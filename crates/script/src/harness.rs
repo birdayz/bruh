@@ -636,7 +636,7 @@ impl Host for HarnessHost {
             ),
             operation(
                 "models.select",
-                "Queue a validated selection for the next idle turn. Receipt is acceptance, not application.",
+                "Switch the calling agent’s own model on its next idle turn. To switch a child, ask it to call models.select itself. Receipt is acceptance, not application.",
                 object(
                     json!({"provider":provider_schema(),"model":string(),"effort":nullable_string()}),
                     &["provider", "model"],
