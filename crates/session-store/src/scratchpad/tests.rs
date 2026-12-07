@@ -205,6 +205,38 @@ fn journal_replacement_is_refused_by_live_and_resumed_writers() {
 }
 
 #[test]
+fn a_remount_that_renumbers_the_device_keeps_the_root() {
+    each_backend(|store, home| {
+        let path = home.join("one.jsonl");
+        let writer = store.create(&path, &meta()).unwrap();
+        let scratch = writer.scratchpad().unwrap().unwrap();
+        drop(writer);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(owner(&scratch)).unwrap()).unwrap();
+        let rewrite = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = saved.clone();
+            change(&mut value);
+            fs::write(owner(&scratch), serde_json::to_vec(&value).unwrap()).unwrap();
+            store.open(&path).unwrap().scratchpad()
+        };
+        // A btrfs subvolume gets a new anonymous device number at every mount.
+        let renumbered = rewrite(&|v| v["device"] = (v["device"].as_u64().unwrap() + 1).into());
+        if saved["created"].is_null() {
+            assert!(
+                renumbered.is_err(),
+                "no birth time: the device must still match"
+            );
+        } else {
+            assert_eq!(renumbered.unwrap(), Some(scratch.clone()));
+            let created = saved["created"].as_u64().unwrap();
+            assert!(rewrite(&|v| v["created"] = (created + 1).into()).is_err());
+        }
+        assert!(rewrite(&|v| v["inode"] = (v["inode"].as_u64().unwrap() + 1).into()).is_err());
+        assert_eq!(rewrite(&|_| {}).unwrap(), Some(scratch.clone()));
+    });
+}
+
+#[test]
 fn symlink_entries_and_orphan_roots_are_never_adopted() {
     each_backend(|store, home| {
         for kind in ["parent", "lock", "root", "owner", "orphan"] {

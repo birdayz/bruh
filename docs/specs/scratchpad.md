@@ -13,7 +13,12 @@ the canonical absolute journal path. The content root is `<hash>/`, ownership
 metadata is the sibling `<hash>.owner`, and `.lock` serializes allocation. Metadata
 is outside the model's working directory. Backend-owned metadata associates a root
 with the journal's filesystem identity; a replacement journal must not silently
-adopt the previous journal's files. Both supported local storage backends and
+adopt the previous journal's files. The persisted identity is the journal's inode
+and birth time. The device number is not: btrfs subvolumes, NFS and overlay mounts
+get theirs at mount time, so it changes across reboots while the journal stays the
+same file. Only where the filesystem reports no birth time is the device number
+compared as well, failing closed. A live writer still pins the full identity,
+device included. Both supported local storage backends and
 unlisted child journals use the same allocation rules. Custom journals do not
 put scratch files beside the journal, which may be inside a repository.
 

@@ -77,6 +77,20 @@ mod unix {
                     .and_then(|time| time.duration_since(UNIX_EPOCH).ok().map(|d| d.as_nanos())),
             })
         }
+
+        /// Whether persisted metadata from an earlier process names this
+        /// journal. Device numbers of btrfs subvolumes, NFS and overlay mounts
+        /// are assigned at mount time and change across reboots, so with a birth
+        /// time the inode and birth time identify the file. Without one, the
+        /// device number is all that tells inode reuse apart: compare it and fail
+        /// closed after a remount rather than adopt another journal's files.
+        fn persisted_as(&self, saved: &Owner) -> bool {
+            self.version == saved.version
+                && self.journal == saved.journal
+                && self.inode == saved.inode
+                && self.created == saved.created
+                && (self.created.is_some() || self.device == saved.device)
+        }
     }
 
     struct Writer {
@@ -165,7 +179,7 @@ mod unix {
                     let saved: Owner =
                         serde_json::from_slice(&bytes).context("invalid scratch owner metadata")?;
                     ensure!(
-                        saved == self.owner,
+                        self.owner.persisted_as(&saved),
                         "scratch owner identity does not match journal"
                     );
                     same_entry(&scratch, &owner_name, &file, false)?;
