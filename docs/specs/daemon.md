@@ -425,7 +425,10 @@ and among diagnostics, and a refused message goes back into the editor.
 
 Rendering is the same as in process: the same keys on the same conversation
 draw the same scrollback, live region, styles, cursor and title, apart from
-the journal's name and what is listed under *what differs* below. Two things
+the journal's name and what is listed under *what differs* below. The startup
+banner's `daemon` row names the socket it is attached through
+(`unix:/run/user/1000/bruh/daemon.sock`); in process it reads
+`none (in process)`. Two things
 keep it so. A call that queues something returns only once its own updates
 have been applied from `Watch`, as an in-process queue holds them the moment it
 returns; until the terminal next draws or waits on the terminal, later updates

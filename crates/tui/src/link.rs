@@ -396,6 +396,8 @@ pub struct Start {
     pub recoveries: Option<mpsc::UnboundedReceiver<Recovery>>,
     /// The connection to the conversation's host; `None` in process.
     pub connection: Option<Arc<dyn Connection>>,
+    /// The daemon's socket the connection goes through; `None` in process.
+    pub daemon: Option<std::path::PathBuf>,
     /// History before `items`, still being loaded.
     pub earlier: Option<Earlier>,
 }
@@ -432,6 +434,7 @@ impl Start {
             snapshots: Some(agent.snapshots()),
             recoveries: None,
             connection: None,
+            daemon: None,
             earlier: None,
         }
     }

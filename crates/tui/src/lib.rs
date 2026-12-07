@@ -1336,6 +1336,7 @@ impl Ui {
         let startup = view::startup(
             &start.model,
             &cwd,
+            start.daemon.as_deref(),
             start.session_path.as_deref(),
             &start.context_files,
             home.as_deref(),
@@ -1401,6 +1402,7 @@ impl Ui {
                 .as_ref()
                 .map_or(link::ConnectionState::Connected, |c| c.state()),
             connection: start.connection,
+            daemon: start.daemon.clone(),
             earlier: None,
             live_id: 0,
             live: None,
@@ -2083,6 +2085,7 @@ impl Ui {
         self.emit(view::startup(
             &recovery.settings.model,
             &recovery.cwd,
+            self.daemon.as_deref(),
             self.inbox.snapshot().session_path.as_deref(),
             &recovery.context_files,
             self.places.home.as_deref(),
@@ -2740,6 +2743,8 @@ struct Ui {
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
     /// The attached conversation's connection; `None` in process.
     connection: Option<Arc<dyn link::Connection>>,
+    /// The daemon's socket, for the startup banner; `None` in process.
+    daemon: Option<std::path::PathBuf>,
     /// The connection's state as last shown, for saying what changed.
     connection_seen: link::ConnectionState,
     /// History before the restored projection, still being loaded.
@@ -6074,6 +6079,7 @@ mod tests {
             recoveries: None,
             connection: None,
             connection_seen: link::ConnectionState::Connected,
+            daemon: None,
             earlier: None,
             live_id: 0,
             live: None,

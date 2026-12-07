@@ -2027,9 +2027,12 @@ pub fn error(msg: &str) -> Line<'static> {
     Line::styled(format!("error: {msg}"), Style::default().fg(ERROR))
 }
 
+/// `daemon` is the socket of the daemon the terminal is attached through;
+/// `None` when the conversation runs in this process.
 pub fn startup(
     model: &str,
     cwd: &Path,
+    daemon: Option<&Path>,
     session: Option<&Path>,
     paths: &[std::path::PathBuf],
     home: Option<&Path>,
@@ -2051,6 +2054,13 @@ pub fn startup(
         ]),
         row("model", model.to_string()),
         row("directory", pwd(cwd, home)),
+        row(
+            "daemon",
+            daemon.map_or_else(
+                || "none (in process)".to_string(),
+                |socket| format!("unix:{}", socket.display()),
+            ),
+        ),
     ];
     if let Some(path) = session {
         rows.push(row("session", pwd(path, home)));
@@ -4475,6 +4485,7 @@ mod tests {
         let rows = startup(
             "test-model",
             Path::new("/home/alice/work"),
+            Some(Path::new("/run/user/1000/bruh/daemon.sock")),
             Some(Path::new("/home/alice/.bruh/sessions/123.jsonl")),
             &paths,
             Some(Path::new("/home/alice")),
@@ -4485,6 +4496,7 @@ mod tests {
                 "\n╭─ bruh v",
                 env!("CARGO_PKG_VERSION"),
                 "\n│ model         test-model\n│ directory     ~/work",
+                "\n│ daemon        unix:/run/user/1000/bruh/daemon.sock",
                 "\n│ session       ~/.bruh/sessions/123.jsonl",
                 "\n│ instructions  ~/.bruh/AGENTS.md\n│               /work/AGENTS.md",
                 "\n╰─ :help for commands · Ctrl-D to quit\n"
@@ -4497,9 +4509,17 @@ mod tests {
 
     #[test]
     fn startup_without_session_or_instructions_omits_their_labels() {
-        let text = text_of(&startup("test-model", Path::new("/work"), None, &[], None));
+        let text = text_of(&startup(
+            "test-model",
+            Path::new("/work"),
+            None,
+            None,
+            &[],
+            None,
+        ));
         assert!(text.contains("│ model         test-model"));
         assert!(text.contains("│ directory     /work"));
+        assert!(text.contains("│ daemon        none (in process)"));
         assert!(!text.contains("session"));
         assert!(!text.contains("instructions"));
     }

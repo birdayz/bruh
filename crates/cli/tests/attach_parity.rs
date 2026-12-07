@@ -258,6 +258,7 @@ impl Seen {
                 }
             })
             .collect();
+        mask_daemon(&mut rows);
         while rows.last().is_some_and(String::is_empty) {
             rows.pop();
         }
@@ -289,6 +290,24 @@ fn nested_call(row: &str) -> bool {
         .strip_prefix("    ")
         .and_then(|rest| rest.chars().next())
         .is_some_and(|glyph| "✎•❯✘".contains(glyph))
+}
+
+/// The banner's `daemon` row, which names the socket attached and says
+/// `none` in process: the one row that differs by design. A socket path
+/// wider than a narrow terminal wraps, so its continuation rows go with it.
+fn mask_daemon(rows: &mut Vec<String>) {
+    const LABEL: &str = "⟦dim⟧daemon";
+    let Some(at) = rows.iter().position(|row| row.contains(LABEL)) else {
+        return;
+    };
+    let start = rows[at].find(LABEL).unwrap() + LABEL.len();
+    rows[at] = format!("{} <daemon>", &rows[at][..start]);
+    while rows
+        .get(at + 1)
+        .is_some_and(|row| !row.contains('│') && !row.contains('╰'))
+    {
+        rows.remove(at + 1);
+    }
 }
 
 /// A journal's file name in the sessions directory, which only names it.

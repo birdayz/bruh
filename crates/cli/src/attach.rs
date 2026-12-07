@@ -294,6 +294,7 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
         snapshots: None,
         recoveries: Some(recovery_rx),
         connection: Some(link.clone()),
+        daemon: Some(std::path::absolute(socket)?),
         earlier,
     };
     let options = bruh_tui::Options {
