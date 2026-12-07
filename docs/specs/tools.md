@@ -153,20 +153,20 @@ A definition change does not itself wake an idle model and does not become a
 conversation item. A producer that also needs model attention uses the ordinary
 input inbox separately.
 
-## Turn-start refresh
+## Step refresh
 
 A producer whose definitions can go stale without it noticing (an MCP server
 that cannot send `list_changed`) may register a `CatalogRefresher` on the
 registry. Registration is weak: dropping the refresher, as its owner does at
 shutdown, unregisters it.
 
-A turn begins when the agent leaves `Idle`: accepted input, human or not, or a
-plugin control's requested step. At that boundary, after the input is accepted
-and before the turn's first snapshot, core awaits every live refresher
-concurrently. A refresher publishes through its ordinary `Definitions`, so the
-first snapshot holds whatever it published; there is no separate path into the
-catalog. Later model steps of the same turn do not call refreshers, so a turn's
-catalog changes only through ordinary publications, exactly as before.
+Before every model step, after its input is accepted and before the step's
+snapshot, core awaits every live refresher concurrently. That includes the
+later steps of a turn: a tool call can change what a source should offer (an MCP
+server's tools appear once its account is connected), and the next step must
+see it. A refresher publishes through its ordinary `Definitions`, so the
+snapshot holds whatever it published; there is no separate path into the
+catalog. A refresher with nothing due returns at once.
 
 A refresher must bound its own wait and must not fail the turn: it returns
 human-only diagnostics, which core emits as `Notice` events under the

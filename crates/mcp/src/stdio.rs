@@ -257,7 +257,8 @@ async fn connect(
         }
     });
     *connection.monitor.lock().unwrap() = Some(monitor);
-    let tools = connection.tools(definitions);
+    let ttl = definitions.ttl;
+    let tools = connection.tools(definitions.tools);
     let weak = Arc::downgrade(&connection);
     let failed = weak.clone();
     let catalogs = connection.refresh.start(
@@ -277,6 +278,7 @@ async fn connect(
         },
     );
     Ok(Connected::new(tools, connection)
+        .with_ttl(ttl)
         .with_health(health)
         .with_catalogs(catalogs))
 }

@@ -916,13 +916,15 @@ pub const DEFAULT_MCP_MAX_OUTPUT_BYTES: usize = 30_000;
 /// Default for [`Mcp::catalog_ttl_seconds`].
 pub const DEFAULT_MCP_CATALOG_TTL: CatalogTtl = CatalogTtl::Seconds(300);
 
-/// How long a discovered MCP tool catalog is trusted before a turn start
+/// How long a discovered MCP tool catalog is trusted before a model step
 /// rediscovers it. Written as a non-negative integer of seconds or `never`.
+/// A shorter `ttlMs` from the server wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogTtl {
-    /// `0` rediscovers at every turn start.
+    /// `0` rediscovers before every model step.
     Seconds(u64),
-    /// Only `list_changed` notifications and reconnects refresh the catalog.
+    /// No TTL of bruh's own: the server's `ttlMs`, `list_changed`
+    /// notifications and reconnects refresh the catalog.
     Never,
 }
 

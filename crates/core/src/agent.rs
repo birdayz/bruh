@@ -1280,7 +1280,6 @@ impl Agent {
             // after that response and before newer input: a wakeup with no new
             // input must not end in an assistant message (an invalid prefill).
             self.plugins.reanchor(&self.inbox.control_owners());
-            let starting = self.state.phase() == Phase::Idle;
             let accepted = self.accept_inbox(tx)?;
             self.refresh_scratchpad(Some(tx));
             if self.state.phase() == Phase::Idle && accepted == 0 && self.inbox.action_is_next() {
@@ -1295,17 +1294,14 @@ impl Agent {
                 // manufacture a request or skip a remaining inbox tail.
                 continue;
             }
-            if starting {
-                // A turn begins. Sources whose definitions may have gone stale
-                // republish now, so its first snapshot below holds them; later
-                // steps of this turn keep ordinary publication only.
-                let tools = self.tools.clone();
-                let notices = self
-                    .during_controls(async move { tools.refresh().await }, tx)
-                    .await?;
-                for (source, message) in notices {
-                    let _ = tx.send(Event::Notice { source, message });
-                }
+            // Sources whose definitions may have gone stale republish before
+            // every model step, so the snapshot below holds them.
+            let tools = self.tools.clone();
+            let notices = self
+                .during_controls(async move { tools.refresh().await }, tx)
+                .await?;
+            for (source, message) in notices {
+                let _ = tx.send(Event::Notice { source, message });
             }
 
             candidate = None;
@@ -3660,7 +3656,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refreshers_run_once_per_turn_start_before_its_first_snapshot() {
+    async fn refreshers_run_before_every_model_step() {
         let p = Script::new(vec![
             vec![call("c1", "ping", "{}")],
             vec![Item::assistant("first done")],
@@ -3685,10 +3681,10 @@ mod tests {
         let (tx, rx) = crate::event::channel();
 
         a.run("first", &tx).await.unwrap();
-        // The tool loop's second step belongs to the same turn.
-        assert_eq!(refresher.refreshes.load(Ordering::SeqCst), 1);
+        // The tool loop's second step refreshes too.
+        assert_eq!(refresher.refreshes.load(Ordering::SeqCst), 2);
         assert_eq!(names(0), ["fresh1"], "the first request already holds it");
-        assert_eq!(names(1), ["fresh1"]);
+        assert_eq!(names(1), ["fresh1", "fresh2"]);
         let notices: Vec<_> = drain(rx)
             .into_iter()
             .filter_map(|event| match event {
@@ -3698,19 +3694,22 @@ mod tests {
             .collect();
         assert_eq!(
             notices,
-            [("catalog".to_string(), "refreshed 1".to_string())]
+            [
+                ("catalog".to_string(), "refreshed 1".to_string()),
+                ("catalog".to_string(), "refreshed 2".to_string())
+            ]
         );
 
         a.run("second", &tx).await.unwrap();
-        assert_eq!(refresher.refreshes.load(Ordering::SeqCst), 2);
-        assert_eq!(names(2), ["fresh1", "fresh2"]);
+        assert_eq!(refresher.refreshes.load(Ordering::SeqCst), 3);
+        assert_eq!(names(2), ["fresh1", "fresh2", "fresh3"]);
 
         // Registration is weak: a dropped refresher is simply gone.
         drop(refresher);
         let (tx, rx) = crate::event::channel();
         a.run("third", &tx).await.unwrap();
         assert_eq!(p.requests(), 4);
-        assert_eq!(names(3), ["fresh1", "fresh2"]);
+        assert_eq!(names(3), ["fresh1", "fresh2", "fresh3"]);
         assert!(
             !drain(rx)
                 .iter()

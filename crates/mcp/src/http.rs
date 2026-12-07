@@ -622,7 +622,8 @@ where
         }
     });
     *connection.monitor.lock().unwrap() = Some(monitor);
-    let tools = connection.tools(definitions);
+    let ttl = definitions.ttl;
+    let tools = connection.tools(definitions.tools);
     let weak = Arc::downgrade(&connection);
     let failed = weak.clone();
     let catalogs = connection.refresh.start(
@@ -642,22 +643,28 @@ where
         },
     );
     Ok(Connected::new(tools, connection)
+        .with_ttl(ttl)
         .with_health(health)
         .with_catalogs(catalogs))
 }
-pub(crate) async fn list(
-    id: &str,
-    peer: &Peer<RoleClient>,
-) -> Result<Vec<crate::stdio::ListedTool>, ConnectError> {
+pub(crate) async fn list(id: &str, peer: &Peer<RoleClient>) -> Result<Listing, ConnectError> {
     list_with_diagnostics(id, peer, None).await
+}
+
+/// One complete `tools/list`: every page's tools, and the shortest `ttlMs`
+/// any page sent. `None` when no page sent one.
+pub(crate) struct Listing {
+    pub(crate) tools: Vec<crate::stdio::ListedTool>,
+    pub(crate) ttl: Option<Duration>,
 }
 
 pub(crate) async fn list_with_diagnostics(
     id: &str,
     peer: &Peer<RoleClient>,
     diagnostics: Option<&Diagnostics>,
-) -> Result<Vec<crate::stdio::ListedTool>, ConnectError> {
+) -> Result<Listing, ConnectError> {
     let mut out = Vec::new();
+    let mut ttl: Option<u64> = None;
     let mut cursor = None;
     let mut names = BTreeSet::new();
     let mut cursors = BTreeSet::new();
@@ -674,6 +681,9 @@ pub(crate) async fn list_with_diagnostics(
                 return Err(ConnectError::new("MCP tools/list failed"));
             }
         };
+        if let Some(page_ttl) = page.ttl_ms {
+            ttl = Some(ttl.map_or(page_ttl, |ttl| ttl.min(page_ttl)));
+        }
         let id = id.to_string();
         let (tools, next) = tokio::task::spawn_blocking(move || {
             let value = serde_json::to_value(page)
@@ -691,7 +701,10 @@ pub(crate) async fn list_with_diagnostics(
             out.push(tool);
         }
         let Some(next) = next else {
-            return Ok(out);
+            return Ok(Listing {
+                tools: out,
+                ttl: ttl.map(Duration::from_millis),
+            });
         };
         if !cursors.insert(next.clone()) {
             return Err(ConnectError::new("MCP tools/list repeated a cursor"));
@@ -888,6 +901,8 @@ mod tests {
         sse: bool,
         fail_method: Option<&'static str>,
         fail_detail: String,
+        /// `ttlMs` of the first and second `tools/list` page.
+        ttls: Option<(u64, u64)>,
     }
     impl Wire for Recorded {}
     impl StreamableHttpClient for Recorded {
@@ -931,7 +946,7 @@ mod tests {
                     );
                 }
             }
-            let result = match method {
+            let mut result = match method {
                 "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"recorded","version":"1"}}),
                 "notifications/initialized" => return Ok(Post::Accepted),
                 "tools/list" if message["params"]["cursor"] == "next" => json!({"tools":[{"name":"second","inputSchema":{"type":"object"}}]}),
@@ -942,6 +957,10 @@ mod tests {
                 "notifications/cancelled" => return Ok(Post::Accepted),
                 _ => panic!("unexpected fixture method: {method}"),
             };
+            if let (Some((first, second)), "tools/list") = (self.ttls, method) {
+                let ttl = if message["params"]["cursor"] == "next" { second } else { first };
+                result["ttlMs"] = json!(ttl);
+            }
             let response = json!({"jsonrpc":"2.0","id":message["id"],"result":result});
             let session = if method == "initialize" {
                 Some("recorded-session".into())
@@ -1018,6 +1037,7 @@ mod tests {
                 .connect("weather", &config(), 1, Cancellation::pending())
                 .await
                 .unwrap();
+            assert_eq!(connected.ttl, None, "no page sent ttlMs");
             let registry = bruh_core::Registry::new();
             let source = registry.register_set(connected.tools).unwrap();
             assert_eq!(registry.names(), ["weather.first", "weather.second"]);
@@ -1062,6 +1082,27 @@ mod tests {
             assert_eq!(recorded.deleted.load(Ordering::SeqCst), 1);
             assert!(!temp.path().join("auth").exists());
         }
+    }
+    #[tokio::test]
+    async fn the_catalog_ttl_is_the_shortest_page_ttl() {
+        let temp = tempfile::tempdir().unwrap();
+        let connector = HttpConnector {
+            client: Recorded {
+                ttls: Some((30_000, 5_000)),
+                ..Default::default()
+            },
+            oauth: Arc::new(oauth::tests::Recorded::default()),
+            auth_directory: temp.path().into(),
+            diagnostics: None,
+            elicitation: None,
+        };
+        let connected = connector
+            .connect("weather", &config(), 1, Cancellation::pending())
+            .await
+            .unwrap();
+        assert_eq!(connected.ttl, Some(Duration::from_secs(5)));
+        connected.connection.revoke();
+        connected.connection.close().await;
     }
     #[tokio::test]
     async fn transport_body_is_human_diagnostics_only_and_saved_in_full() {

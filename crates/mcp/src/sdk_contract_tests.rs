@@ -332,7 +332,7 @@ async fn modern(http: bool) {
         .unwrap();
     changes.check().unwrap();
     let registry = Registry::new();
-    let source = registry.register_set(tool_set(&peer, definitions)).unwrap();
+    let source = registry.register_set(tool_set(&peer, definitions.tools)).unwrap();
     let build_peer = peer.clone();
     let mut updates = refresh.start(
         "sdk".into(),

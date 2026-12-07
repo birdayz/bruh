@@ -275,15 +275,19 @@ impl Refresh {
                         continue;
                     };
                     match result {
-                        Ok(definitions) => {
-                            let Some(tools) = build(definitions) else {
+                        Ok(listing) => {
+                            let Some(tools) = build(listing.tools) else {
                                 return;
                             };
                             waiters.retain(|waiter| !waiter.is_closed());
                             if !notified && waiters.is_empty() {
                                 continue;
                             }
-                            let catalog = crate::Catalog { tools, waiters };
+                            let catalog = crate::Catalog {
+                                tools,
+                                waiters,
+                                ttl: listing.ttl,
+                            };
                             if updates.send(catalog).await.is_err() {
                                 return;
                             }

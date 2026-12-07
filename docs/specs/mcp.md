@@ -75,7 +75,7 @@ An unspecified stdio `cwd` is the host's working directory (`--cwd`), not a
 conversation's. Management actions (authenticate, reconnect, cancel, enable,
 disable) act on the shared generation, and every conversation sees the result.
 Status changes are logged once by the host, not once per conversation. TTL
-rediscovery is shared: a turn start in any conversation refreshes an expired
+rediscovery is shared: a model step in any conversation refreshes an expired
 catalog for all of them.
 
 ## Calls and names
@@ -199,7 +199,7 @@ discovery or waits for a tool call on the SDK reader. Each connection has at mos
 20-second deadline for the complete refresh. Notifications received during a
 refresh cause another pass, including notifications received during initial
 discovery. There is no background polling; a server that cannot notify is
-rediscovered at turn starts once its [catalog TTL](#catalog-ttl) has expired.
+rediscovered before a model step once its [catalog TTL](#catalog-ttl) has expired.
 
 Every pass fetches all pages using the same translation and schema policy as
 initial discovery (at most 100 pages and 2,000 tools, with duplicate names and
@@ -226,22 +226,31 @@ catalog therefore has a time to live.
 
 Each connection records when its catalog was last fetched. Every successful
 discovery updates it: initial setup, a reconnect, a `list_changed` refresh, and
-a TTL rediscovery. The TTL is `mcp.catalog_ttl_seconds` (default 300), overridden
-per server by `mcp.servers.<name>.catalog_ttl_seconds`. `0` rediscovers at every
-turn start; `never` disables TTL rediscovery for that server (notifications and
-reconnects still refresh it). Both values are read live at each turn start:
-changing them reconnects nothing.
+a TTL rediscovery. The configured TTL is `mcp.catalog_ttl_seconds` (default
+300), overridden per server by `mcp.servers.<name>.catalog_ttl_seconds`. `0`
+rediscovers before every model step; `never` sets no configured TTL for that
+server. Both values are read live before each step: changing them reconnects
+nothing.
 
-The reconciler registers one [turn-start refresher](tools.md#turn-start-refresh)
-on the registry its sources publish into. When a turn begins, before core takes
-the turn's first catalog snapshot, it rediscovers every server whose catalog is
-due: the server is READY with a live connection (servers that are connecting,
-degraded, awaiting authorization or disabled are left alone), its TTL is not
-`never`, and at least the TTL has elapsed since the later of its last successful
-discovery and its last failed TTL attempt. Due servers are rediscovered in
-parallel, each bounded by 5 seconds, so one slow server cannot stall the turn by
-more than that. Later model steps of the same turn keep their catalog; only a
-`list_changed` refresh can still change it mid-turn, as before.
+The server's own freshness hint counts too. A `tools/list` result may carry
+`ttlMs` (SEP-2549); the catalog keeps the shortest `ttlMs` of its pages, and
+each discovery replaces it. A server's TTL is the shorter of the configured TTL
+and that hint, so `ttlMs: 0` rediscovers before every step even under
+`never`. A gateway uses this for a catalog that changes with the caller's
+state, such as a `connect_account` placeholder that real tools replace once the
+account is connected. A catalog with no `ttlMs` keeps the configured TTL alone:
+older servers never send it, and treating its absence as `0` would rediscover
+every one of them at every step. Without either, only notifications and
+reconnects refresh the catalog.
+
+The reconciler registers one [step refresher](tools.md#step-refresh) on the
+registry its sources publish into. Before core takes each model step's catalog
+snapshot, it rediscovers every server whose catalog is due: the server is READY
+with a live connection (servers that are connecting, degraded, awaiting
+authorization or disabled are left alone), it has a TTL, and at least that TTL
+has elapsed since the later of its last successful discovery and its last
+failed TTL attempt. Due servers are rediscovered in parallel, each bounded by 5
+seconds, so one slow server cannot stall a step by more than that.
 
 A TTL rediscovery is a request to the connection's existing refresh worker, not
 a second discovery path. It shares that worker's single in-flight discovery and
@@ -250,16 +259,16 @@ served by one pass. A successful pass publishes through the same bounded,
 acknowledged catalog channel as a notification, so generation and publication
 fences, exposure, output caps and READY counts apply unchanged and publications
 keep discovery order. The refresher returns only after that publication has
-been acknowledged, so the turn's first snapshot already contains the new tools
-and output schemas. Stdio and HTTP share this mechanism.
+been acknowledged, so the step's snapshot already contains the new tools and
+output schemas. Stdio and HTTP share this mechanism.
 
 A failed or timed-out TTL rediscovery keeps the connection and its previously
-published catalog: no tools are dropped and the turn is not failed. It produces
+published catalog: no tools are dropped and the step is not failed. It produces
 one human-only diagnostic (a frontend notice naming the server, never model
 context; HTTP details also reach the transport's diagnostic sink) and the next
 attempt waits another TTL. When the 5-second bound elapses, a pass that only TTL
-requests asked for is cancelled rather than published later, which would change
-the catalog in the middle of the turn. A broken transport is still detected by
+requests asked for is cancelled rather than published later, while the step it
+was meant for is already running. A broken transport is still detected by
 the connection's monitors and failing calls, which take the existing
 revoke-and-reconnect path; its fresh setup discovers the current catalog. A pass
 that a notification also triggered keeps the notification's failure semantics.

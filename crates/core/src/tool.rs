@@ -1061,8 +1061,8 @@ impl CatalogSnapshot {
 
 /// Brings a producer's published definitions up to date when a turn begins.
 ///
-/// Core awaits every live refresher concurrently at the start of a turn, before
-/// that turn's first [`CatalogSnapshot`]. A refresher publishes through its
+/// Core awaits every live refresher concurrently before every model step's
+/// [`CatalogSnapshot`]. A refresher publishes through its
 /// ordinary [`Definitions`]; there is no other path into the catalog. It must
 /// bound its own wait and never fail the turn: it returns human-only
 /// diagnostics, which core reports as notices rather than conversation items.
@@ -1253,7 +1253,7 @@ impl Registry {
         inner.refreshers.push((source.into(), refresher));
     }
 
-    /// Run every live refresher concurrently, at a turn start. Returns their
+    /// Run every live refresher concurrently, before a model step. Returns their
     /// diagnostics as `(source, message)`.
     pub async fn refresh(&self) -> Vec<(String, String)> {
         let live: Vec<(String, Arc<dyn CatalogRefresher>)> = {

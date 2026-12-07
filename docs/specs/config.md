@@ -243,14 +243,14 @@ omitted; it must be positive. See [mcp.md](mcp.md) for what happens to a longer
 result. Changing it applies to the next call without reconnecting any server.
 
 `catalog_ttl_seconds` is how long a server's discovered tool catalog is trusted
-before a turn start rediscovers it, 300 if omitted. A server entry's own
+before a model step rediscovers it, 300 if omitted. A server entry's own
 `catalog_ttl_seconds` overrides it for that server; omitted, the server inherits
 the section's value. Both accept a non-negative integer number of seconds or
-`never`: `0` rediscovers at every turn start, and `never` relies on the server's
-`list_changed` notifications and reconnects alone. Anything else (a negative
-number, a fraction, another string) rejects the file. Changing either value
-applies at the next turn start without reconnecting the server. See
-[mcp.md](mcp.md#catalog-ttl).
+`never`: `0` rediscovers before every model step, and `never` sets no TTL of
+bruh's own. A shorter `ttlMs` the server sends with its catalog wins either way.
+Anything else (a negative number, a fraction, another string) rejects the file.
+Changing either value applies at the next model step without reconnecting the
+server. See [mcp.md](mcp.md#catalog-ttl).
 
 An older file in which `mcp` is the server map itself, with no `servers` key,
 still loads with default settings. The next config write, such as an MCP enable

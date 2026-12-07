@@ -23,7 +23,7 @@ pub(crate) struct Hub {
 struct Inner {
     /// `mcp.max_output_bytes`, live, shared by every capped tool.
     limit: Arc<AtomicUsize>,
-    /// The reconciler's turn-start refresher; every mount forwards to it.
+    /// The reconciler's step refresher; every mount forwards to it.
     refresher: Option<Weak<dyn CatalogRefresher>>,
     next_source: u64,
     next_mount: u64,
@@ -246,7 +246,7 @@ impl Drop for Mount {
     }
 }
 
-/// Forwards a mounted registry's turn start to the reconciler, while both live.
+/// Forwards a mounted registry's model step to the reconciler, while both live.
 struct MountRefresher(Option<Weak<dyn CatalogRefresher>>);
 
 #[async_trait]

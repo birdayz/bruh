@@ -21,7 +21,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-/// How long a turn start waits for one server's TTL rediscovery.
+/// How long a model step waits for one server's TTL rediscovery.
 const TTL_REFRESH_BOUND: Duration = Duration::from_secs(5);
 
 mod catalog;
@@ -105,6 +105,8 @@ pub struct Catalog {
     tools: ToolSet,
     /// Rediscovery requests this catalog answers, resolved after publication.
     waiters: Vec<oneshot::Sender<Result<(), ConnectError>>>,
+    /// The server's `ttlMs` for this catalog; see [`Connected::with_ttl`].
+    ttl: Option<Duration>,
 }
 
 impl From<ToolSet> for Catalog {
@@ -112,7 +114,16 @@ impl From<ToolSet> for Catalog {
         Self {
             tools,
             waiters: Vec::new(),
+            ttl: None,
         }
+    }
+}
+
+impl Catalog {
+    /// The server's `ttlMs` for this catalog; see [`Connected::with_ttl`].
+    pub fn with_ttl(mut self, ttl: Option<Duration>) -> Self {
+        self.ttl = ttl;
+        self
     }
 }
 
@@ -139,6 +150,7 @@ pub struct Connected {
     connection: Arc<dyn Connection>,
     health: Option<watch::Receiver<Option<String>>>,
     catalogs: Option<mpsc::Receiver<Catalog>>,
+    ttl: Option<Duration>,
 }
 
 impl Connected {
@@ -148,7 +160,15 @@ impl Connected {
             connection,
             health: None,
             catalogs: None,
+            ttl: None,
         }
+    }
+
+    /// How long the server said this catalog stays fresh (`ttlMs`). It
+    /// shortens the configured catalog TTL; `None` leaves the configured one.
+    pub fn with_ttl(mut self, ttl: Option<Duration>) -> Self {
+        self.ttl = ttl;
+        self
     }
 
     /// Complete replacement catalogs from this connection. The bounded sender
@@ -277,6 +297,7 @@ enum Command {
         id: String,
         generation: u64,
         tools: ToolSet,
+        ttl: Option<Duration>,
         connection: Arc<dyn Connection>,
         published: oneshot::Sender<()>,
     },
@@ -290,7 +311,7 @@ enum Command {
         generation: u64,
         url: String,
     },
-    /// A turn starts: rediscover expired catalogs, then answer diagnostics.
+    /// A model step starts: rediscover expired catalogs, then answer diagnostics.
     Refresh { done: oneshot::Sender<Vec<String>> },
 }
 
@@ -391,10 +412,21 @@ struct Running {
     fetched: Option<Instant>,
     /// Last failed TTL rediscovery; the next attempt waits another TTL.
     refresh_failed: Option<Instant>,
+    /// The server's `ttlMs` for the published catalog.
+    server_ttl: Option<Duration>,
 }
 
 impl Running {
-    /// Whether a turn start should rediscover this catalog.
+    /// The shorter of the configured catalog TTL and the server's `ttlMs`.
+    /// `None` when neither applies.
+    fn ttl(&self, configured: Option<Duration>) -> Option<Duration> {
+        match (configured, self.server_ttl) {
+            (Some(configured), Some(server)) => Some(configured.min(server)),
+            (configured, server) => configured.or(server),
+        }
+    }
+
+    /// Whether a model step should rediscover this catalog.
     fn expired(&self, ttl: Duration, now: Instant) -> bool {
         self.fetched
             .max(self.refresh_failed)
@@ -402,7 +434,7 @@ impl Running {
     }
 }
 
-/// Bounded TTL rediscoveries for one turn start.
+/// Bounded TTL rediscoveries for one model step.
 struct Refreshed {
     started: Instant,
     done: oneshot::Sender<Vec<String>>,
@@ -410,7 +442,7 @@ struct Refreshed {
 }
 
 /// Whether two entries describe the same connection. The catalog TTL is read
-/// live at each turn start and never reconnects a server.
+/// live before each model step and never reconnects a server.
 fn same_connection(a: &McpServer, b: &McpServer) -> bool {
     let plain = |server: &McpServer| McpServer {
         catalog_ttl_seconds: None,
@@ -722,10 +754,10 @@ async fn drive(
             }
             Some(command) = command_rx.recv() => {
                 match command {
-                    Command::Catalog { id, generation, tools, connection, published } => {
+                    Command::Catalog { id, generation, tools, ttl, connection, published } => {
                         if let Some(entry) = running.get_mut(&id).filter(|entry| entry.generation == generation && entry.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection))) {
                             let revision = entry.revision;
-                            if let Err(error) = publish_catalog(entry, &id, connection.as_ref(), tools, &statuses, &mut runtime) {
+                            if let Err(error) = publish_catalog(entry, &id, connection.as_ref(), tools, ttl, &statuses, &mut runtime) {
                                 // Revoke only after releasing the publication
                                 // fence: revocation takes the same lock.
                                 unhealthy_generation(
@@ -764,7 +796,7 @@ async fn drive(
                             revision: desired.revision, generation, config: server.clone(),
                             source: hub.register(&id),
                             setup: None, health: None, retry: None, failed_attempts: 0, connection: None,
-                            fetched: None, refresh_failed: None,
+                            fetched: None, refresh_failed: None, server_ttl: None,
                         };
                         if action == Action::Authenticate {
                             let (cancel, cancellation) = oneshot::channel();
@@ -1004,6 +1036,7 @@ fn reconcile(
                 connection: None,
                 fetched: None,
                 refresh_failed: None,
+                server_ttl: None,
             },
         );
         send_status(
@@ -1124,7 +1157,7 @@ fn refresh_expired(
         else {
             continue;
         };
-        let Some(ttl) = desired.catalog_ttl(id).and_then(|ttl| ttl.duration()) else {
+        let Some(ttl) = entry.ttl(desired.catalog_ttl(id).and_then(|ttl| ttl.duration())) else {
             continue;
         };
         if !entry.expired(ttl, started) {
@@ -1213,6 +1246,7 @@ fn finish(
             connection,
             health,
             mut catalogs,
+            ttl,
         }) => {
             let tool_count = tools.len();
             let publication = connection
@@ -1242,6 +1276,7 @@ fn finish(
                     entry.failed_attempts = 0;
                     entry.fetched = Some(Instant::now());
                     entry.refresh_failed = None;
+                    entry.server_ttl = ttl;
                     if health.is_some() || catalogs.is_some() {
                         let mut health = health;
                         let commands = commands.clone();
@@ -1276,7 +1311,7 @@ fn finish(
                                             None => std::future::pending().await,
                                         }
                                     } => {
-                                        let Some(Catalog { tools, waiters }) = tools else {
+                                        let Some(Catalog { tools, waiters, ttl }) = tools else {
                                             let summary = health.as_ref().and_then(|health| health.borrow().clone())
                                                 .unwrap_or_else(|| "MCP catalog monitor stopped".into());
                                             return Unhealthy { revision, id, generation, summary };
@@ -1284,7 +1319,7 @@ fn finish(
                                         // One acknowledged publication per connection bounds
                                         // queued work, even if the server floods notifications.
                                         let (published, ack) = oneshot::channel();
-                                        if commands.send(Command::Catalog { id: id.clone(), generation, tools, connection: publisher.clone(), published }).is_err() {
+                                        if commands.send(Command::Catalog { id: id.clone(), generation, tools, ttl, connection: publisher.clone(), published }).is_err() {
                                             return Unhealthy { revision, id, generation, summary: "MCP reconciler stopped".into() };
                                         }
                                         let _ = ack.await;
@@ -1372,6 +1407,7 @@ fn publish_catalog(
     id: &str,
     connection: &dyn Connection,
     tools: ToolSet,
+    ttl: Option<Duration>,
     statuses: &broadcast::Sender<Status>,
     runtime: &mut Runtime,
 ) -> Result<bool, bruh_core::tool::Rejected> {
@@ -1380,6 +1416,7 @@ fn publish_catalog(
         entry.source.set(tools)?;
         entry.fetched = Some(Instant::now());
         entry.refresh_failed = None;
+        entry.server_ttl = ttl;
         send_status(
             statuses,
             runtime,
@@ -1830,7 +1867,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turn_start_refresh_rediscovers_ready_servers_in_parallel_and_skips_the_rest() {
+    async fn step_refresh_rediscovers_ready_servers_in_parallel_and_skips_the_rest() {
         let (loader, hub, registry, reconciler, mut requests) = fixture().await;
         let mut desired = configured(&[
             ("auth", "auth"),
@@ -1895,6 +1932,70 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(registry.names(), ["one.x", "two.x"]);
         assert!(pending.is_some());
+
+        wait_for_catalog_test_event("shutdown", reconciler.close()).await;
+        hub.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_server_ttl_shortens_the_configured_one_and_a_missing_one_keeps_it() {
+        let (loader, hub, registry, reconciler, mut requests) = fixture().await;
+        let mut desired = configured(&[("fresh", "fresh"), ("pinned", "pinned"), ("plain", "plain")]);
+        desired
+            .mcp
+            .servers
+            .get_mut("pinned")
+            .unwrap()
+            .catalog_ttl_seconds = Some(bruh_config::CatalogTtl::Never);
+        loader.publish(desired);
+        hub.handle().settle().await.unwrap();
+        let calls: BTreeMap<&str, Arc<AtomicUsize>> = ["fresh", "pinned", "plain"]
+            .into_iter()
+            .map(|id| (id, Arc::default()))
+            .collect();
+        for _ in 0..3 {
+            let request = wait_for_catalog_test_event("setup", requests.recv())
+                .await
+                .unwrap();
+            let id = request.id.clone();
+            let connection = Rediscovering {
+                barrier: Arc::new(tokio::sync::Barrier::new(1)),
+                calls: calls[id.as_str()].clone(),
+            };
+            let ttl = (id != "plain").then_some(Duration::ZERO);
+            let _ = request.answer.send(Ok(Connected::new(
+                tools(&format!("{id}.x")),
+                Arc::new(connection),
+            )
+            .with_ttl(ttl)));
+        }
+        let mut runtime = reconciler.runtime().subscribe();
+        wait_for_catalog_test_event("ready", async {
+            loop {
+                if runtime
+                    .borrow_and_update()
+                    .servers
+                    .iter()
+                    .filter(|server| matches!(server.state, ApplyState::Ready { .. }))
+                    .count()
+                    == 3
+                {
+                    return;
+                }
+                runtime.changed().await.unwrap();
+            }
+        })
+        .await;
+
+        for step in 1..=2 {
+            let notices = wait_for_catalog_test_event("refresh", registry.refresh()).await;
+            assert!(notices.is_empty(), "{notices:?}");
+            // ttlMs 0 is stale at once, even under `never`; the configured
+            // 300 seconds still hold the server that sent no ttlMs.
+            assert_eq!(calls["fresh"].load(Ordering::SeqCst), step);
+            assert_eq!(calls["pinned"].load(Ordering::SeqCst), step);
+            assert_eq!(calls["plain"].load(Ordering::SeqCst), 0);
+        }
 
         wait_for_catalog_test_event("shutdown", reconciler.close()).await;
         hub.close().await;
@@ -2020,6 +2121,7 @@ mod tests {
                 connection: None,
                 fetched: None,
                 refresh_failed: None,
+                server_ttl: None,
             },
         )]);
         let (commands, mut publications) = mpsc::unbounded_channel();
@@ -2394,6 +2496,7 @@ mod tests {
             connection: Some(connection.clone()),
             fetched: None,
             refresh_failed: None,
+            server_ttl: None,
         };
         let (statuses, mut observed) = broadcast::channel(16);
         let (updates, _) = watch::channel(Arc::new(RuntimeSnapshot::default()));
@@ -2409,6 +2512,7 @@ mod tests {
                 id: "docs".into(),
                 generation: 1,
                 tools: tools("docs.never_live"),
+                ttl: None,
                 connection: connection.clone(),
                 published,
             })
@@ -2422,6 +2526,7 @@ mod tests {
             id,
             generation,
             tools,
+            ttl,
             connection,
             published,
         } = pending
@@ -2438,6 +2543,7 @@ mod tests {
                 &id,
                 connection.as_ref(),
                 tools,
+                ttl,
                 &statuses,
                 &mut runtime
             )
@@ -2560,6 +2666,7 @@ mod tests {
                 id: "docs".into(),
                 generation,
                 tools: tools("docs.stale"),
+                ttl: None,
                 connection: old,
                 published,
             })
