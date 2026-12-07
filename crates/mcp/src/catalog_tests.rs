@@ -649,13 +649,11 @@ while read -r request; do :; done
         assert!(registry.get("live.query").is_none());
         let runtime = reconciler.runtime().current();
         assert_eq!(runtime.servers[0].generation, 1);
-        assert_eq!(
-            runtime.servers[0].state,
-            ApplyState::Ready {
-                tools: 1,
-                authenticated: false
-            }
-        );
+        assert!(matches!(
+            &runtime.servers[0].state,
+            ApplyState::Ready { tools: 1, authenticated: false, catalog }
+                if catalog.len() == 1
+        ));
         assert_eq!(
             std::fs::read_to_string(temp.path().join("starts")).unwrap(),
             "started\n"

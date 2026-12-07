@@ -1007,6 +1007,15 @@ fn mcp_server_to_proto(entry: &bruh_tui::McpRuntimeEntry) -> pb::McpServer {
         id: entry.id.clone(),
         generation: entry.generation,
         tools: u32::try_from(entry.tools).unwrap_or(u32::MAX),
+        catalog: entry
+            .catalog
+            .iter()
+            .map(|tool| pb::McpTool {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                ..Default::default()
+            })
+            .collect(),
         authenticated: entry.authenticated,
         state: state.into(),
         detail,

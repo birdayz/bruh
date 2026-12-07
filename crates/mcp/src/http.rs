@@ -1296,7 +1296,8 @@ mod tests {
                         runtime.borrow().servers[0].state,
                         ApplyState::Ready {
                             authenticated: true,
-                            tools: 2
+                            tools: 2,
+                            ..
                         }
                     ) {
                         break;

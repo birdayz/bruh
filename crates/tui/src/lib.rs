@@ -968,11 +968,19 @@ pub struct McpRuntimeEntry {
     pub id: String,
     pub generation: u64,
     pub tools: usize,
+    pub catalog: Vec<McpToolInfo>,
     pub authenticated: bool,
     pub state: McpRuntimeState,
     pub transport: String,
     pub endpoint: Option<String>,
     pub config_location: String,
+}
+
+/// One tool a server currently offers, named as the server does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolInfo {
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

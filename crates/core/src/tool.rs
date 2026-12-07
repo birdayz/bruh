@@ -912,6 +912,14 @@ impl ToolSet {
         self.bindings.is_empty()
     }
 
+    /// Each tool's name and description, in publication order.
+    pub fn described(&self) -> Vec<(String, String)> {
+        self.bindings
+            .iter()
+            .map(|binding| (binding.def.name.clone(), binding.def.description.clone()))
+            .collect()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

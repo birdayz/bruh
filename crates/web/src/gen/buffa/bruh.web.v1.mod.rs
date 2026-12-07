@@ -193,6 +193,7 @@ pub mod __buffa {
         reg.register_json_any(super::__REVOKE_SECRET_LEASE_REQUEST_JSON_ANY);
         reg.register_json_any(super::__REVOKE_SECRET_LEASE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__MCP_SERVER_JSON_ANY);
+        reg.register_json_any(super::__MCP_TOOL_JSON_ANY);
         reg.register_json_any(super::__MCP_SERVER_LIST_JSON_ANY);
         reg.register_json_any(super::__RUN_MCP_ACTION_REQUEST_JSON_ANY);
         reg.register_json_any(super::__RUN_MCP_ACTION_RESPONSE_JSON_ANY);
@@ -860,6 +861,10 @@ pub use self::__buffa::view::RevokeSecretLeaseResponseOwnedView;
 pub use self::__buffa::view::McpServerView;
 #[doc(inline)]
 pub use self::__buffa::view::McpServerOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::McpToolView;
+#[doc(inline)]
+pub use self::__buffa::view::McpToolOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::McpServerListView;
 #[doc(inline)]

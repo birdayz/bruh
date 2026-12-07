@@ -2977,6 +2977,14 @@ fn mcp_from_proto(servers: &[pb::McpServer]) -> Arc<[bruh_tui::McpRuntimeEntry]>
                 id: server.id.clone(),
                 generation: server.generation,
                 tools: server.tools as usize,
+                catalog: server
+                    .catalog
+                    .iter()
+                    .map(|tool| bruh_tui::McpToolInfo {
+                        name: tool.name.clone(),
+                        description: tool.description.clone(),
+                    })
+                    .collect(),
                 authenticated: server.authenticated,
                 state: match server.state.as_known() {
                     Some(pb::McpServerState::MCP_SERVER_STATE_READY) => S::Ready,

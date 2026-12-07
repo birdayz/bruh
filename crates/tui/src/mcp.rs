@@ -31,6 +31,9 @@ pub(crate) fn state(state: &McpRuntimeState) -> &'static str {
         McpRuntimeState::Disabled => "DISABLED",
     }
 }
+fn rows_len(entry: &McpRuntimeEntry) -> usize {
+    actions(entry).len() + entry.catalog.len()
+}
 fn actions(entry: &McpRuntimeEntry) -> Vec<(&'static str, McpAction)> {
     match &entry.state {
         McpRuntimeState::Disabled => vec![("Enable", McpAction::Enable)],
@@ -67,7 +70,7 @@ impl Panel {
             self.cursor = 0;
         }
         if let Some(entry) = self.entry(entries) {
-            self.cursor = self.cursor.min(actions(entry).len().saturating_sub(1));
+            self.cursor = self.cursor.min(rows_len(entry).saturating_sub(1));
         }
     }
     fn entry<'a>(&self, entries: &'a [McpRuntimeEntry]) -> Option<&'a McpRuntimeEntry> {
@@ -92,7 +95,7 @@ impl Panel {
         );
         let hint = if detail.is_some() {
             panel::hints(&[
-                ("↑↓/jk", "move"),
+                ("↑↓/jk", "move/scroll"),
                 ("→/l/Enter", "select"),
                 ("←/h/Esc", "back"),
                 ("q", "close"),
@@ -157,12 +160,32 @@ impl Panel {
             for (i, (label, _)) in actions(entry).iter().enumerate() {
                 rows.push(Line::raw(format!("{}. {label}", i + 1)));
             }
-            // Metadata is a quiet, aligned key/value list. When height is tight,
-            // scroll to the selected action instead of clipping every action.
+            if matches!(entry.state, McpRuntimeState::Ready) {
+                rows.push(Line::raw(""));
+                rows.push(Line::styled(
+                    format!("Tools ({})", entry.catalog.len()),
+                    panel::title(),
+                ));
+                if entry.catalog.is_empty() {
+                    rows.push(Line::styled("none", panel::muted()));
+                }
+                let width = area.width.saturating_sub(2) as usize;
+                for tool in &entry.catalog {
+                    rows.push(tool_line(tool, width));
+                }
+            }
+            // Metadata is a quiet, aligned key/value list. The cursor walks the
+            // actions, then the tools; the view scrolls to keep it visible.
+            let tools_start = action_start + actions(entry).len();
             let mut focus = 0;
             let mut wrapped = Vec::new();
             for (i, line) in rows.into_iter().enumerate() {
-                if i == action_start + self.cursor {
+                let index = match i {
+                    i if i < tools_start => i,
+                    i if i < tools_start + 2 => usize::MAX,
+                    i => i - 2,
+                };
+                if index == action_start + self.cursor {
                     focus = wrapped.len();
                 }
                 wrapped.extend(crate::view::wrap_line(
@@ -257,11 +280,16 @@ impl Panel {
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown
                 );
                 if self.detail {
-                    let count = self.entry(entries).map(|e| actions(e).len()).unwrap_or(1);
-                    self.cursor = if forward {
-                        (self.cursor + 1).min(count - 1)
+                    let count = self.entry(entries).map(rows_len).unwrap_or(1);
+                    let step = if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                        10
                     } else {
-                        self.cursor.saturating_sub(1)
+                        1
+                    };
+                    self.cursor = if forward {
+                        (self.cursor + step).min(count.saturating_sub(1))
+                    } else {
+                        self.cursor.saturating_sub(step)
                     };
                 } else if !entries.is_empty() {
                     let current = entries
@@ -311,6 +339,19 @@ fn state_style(state: &McpRuntimeState) -> Style {
     })
 }
 
+fn tool_line(tool: &crate::McpToolInfo, width: usize) -> Line<'static> {
+    let description = tool.description.lines().next().unwrap_or("").trim();
+    let room = width.saturating_sub(tool.name.chars().count() + 2);
+    let mut spans = vec![Span::raw(tool.name.clone())];
+    if !description.is_empty() && room >= 4 {
+        spans.push(Span::styled(
+            format!("  {}", panel::fit(description, room as u16)),
+            panel::muted(),
+        ));
+    }
+    Line::from(spans)
+}
+
 fn field(label: &str, value: &str, style: Style) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{label:<12}"), panel::muted()),
@@ -330,6 +371,7 @@ mod tests {
             endpoint: Some("https://example.com/mcp".into()),
             config_location: "/home/test/.bruh/config.yaml".into(),
             tools: 0,
+            catalog: Vec::new(),
             authenticated: false,
         }
     }
@@ -427,6 +469,60 @@ mod tests {
         assert!(matches!(
             key(&mut panel, KeyCode::Esc, &entries),
             Outcome::Close
+        ));
+    }
+    fn with_tools(count: usize) -> McpRuntimeEntry {
+        let mut entry = entry("docs", McpRuntimeState::Ready);
+        entry.tools = count;
+        entry.catalog = (0..count)
+            .map(|i| crate::McpToolInfo {
+                name: format!("tool-{i}"),
+                description: format!("does thing {i}\nsecond line"),
+            })
+            .collect();
+        entry
+    }
+    #[test]
+    fn details_list_the_tools_below_the_actions() {
+        let entries = [with_tools(2)];
+        let mut panel = Panel::default();
+        panel.sync(&entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        let screen = text(&panel, &entries);
+        let action = screen.find("2. Disable").unwrap();
+        let heading = screen.find("Tools (2)").unwrap();
+        assert!(action < heading);
+        assert!(heading < screen.find("tool-0  does thing 0").unwrap());
+        assert!(screen.contains("tool-1  does thing 1"));
+        assert!(!screen.contains("second line"));
+        let mut idle = entries.clone();
+        idle[0].state = McpRuntimeState::Disabled;
+        panel.sync(&idle);
+        assert!(!text(&panel, &idle).contains("Tools ("));
+    }
+    #[test]
+    fn long_tool_lists_scroll_with_the_cursor_and_actions_stay_selectable() {
+        let entries = [with_tools(60)];
+        let mut panel = Panel::default();
+        panel.sync(&entries);
+        key(&mut panel, KeyCode::Enter, &entries);
+        for _ in 0..100 {
+            key(&mut panel, KeyCode::Down, &entries);
+        }
+        assert_eq!(panel.cursor, 61);
+        let screen = text(&panel, &entries);
+        assert!(screen.contains("❯ tool-59"));
+        assert!(!screen.contains("tool-0 "));
+        assert!(matches!(
+            key(&mut panel, KeyCode::Enter, &entries),
+            Outcome::Stay
+        ));
+        for _ in 0..100 {
+            key(&mut panel, KeyCode::Up, &entries);
+        }
+        assert!(matches!(
+            key(&mut panel, KeyCode::Enter, &entries),
+            Outcome::Action(_, McpAction::Reconnect)
         ));
     }
     #[test]

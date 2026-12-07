@@ -1687,6 +1687,14 @@ message McpServer {
   optional string endpoint = 8;
   // Where it is configured, on the daemon host.
   string config_location = 9;
+  // The tools it offers now, when ready; `tools` is their count.
+  repeated McpTool catalog = 10;
+}
+
+message McpTool {
+  // The server's own name for the tool, without the "<server>." prefix.
+  string name = 1;
+  string description = 2;
 }
 
 enum McpServerState {

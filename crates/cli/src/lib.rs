@@ -873,6 +873,19 @@ fn mcp_runtime_view(
                 bruh_mcp::ApplyState::Ready { tools, .. } => tools,
                 _ => 0,
             },
+            catalog: match &server.state {
+                bruh_mcp::ApplyState::Ready { catalog, .. } => {
+                    let prefix = format!("{}.", server.id);
+                    catalog
+                        .iter()
+                        .map(|(name, description)| bruh_tui::McpToolInfo {
+                            name: name.strip_prefix(&prefix).unwrap_or(name).to_string(),
+                            description: description.clone(),
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            },
             authenticated: matches!(
                 server.state,
                 bruh_mcp::ApplyState::Ready {

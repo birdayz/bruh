@@ -470,12 +470,10 @@ async fn ready(reconciler: &Reconciler, count: usize) {
     let mut runtime = reconciler.runtime().subscribe();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if runtime.borrow().servers[0].state
-                == (ApplyState::Ready {
-                    tools: count,
-                    authenticated: false,
-                })
-            {
+            if matches!(
+                runtime.borrow().servers[0].state,
+                ApplyState::Ready { tools, authenticated: false, .. } if tools == count
+            ) {
                 return;
             }
             runtime.changed().await.unwrap();
@@ -846,13 +844,14 @@ async fn modern_peers_without_list_change_capability_discover_without_subscribin
         client.list_changed = capability;
         let (_loader, hub, registry, reconciler) = fixture(client.clone(), temp.path()).await;
         assert_eq!(registry.names(), ["live.authenticate"]);
-        assert_eq!(
+        assert!(matches!(
             reconciler.runtime().current().servers[0].state,
             ApplyState::Ready {
                 tools: 1,
-                authenticated: false
+                authenticated: false,
+                ..
             }
-        );
+        ));
         assert_eq!(
             client.count("subscriptions/listen"),
             0,
@@ -1621,13 +1620,14 @@ async fn expired_catalogs_are_rediscovered_at_turn_start_without_notifications()
         serde_json::from_str::<Value>(&done.text).unwrap(),
         json!({"revision":7})
     );
-    assert_eq!(
+    assert!(matches!(
         reconciler.runtime().current().servers[0].state,
         ApplyState::Ready {
             tools: 2,
-            authenticated: false
+            authenticated: false,
+            ..
         }
-    );
+    ));
 
     // A per-server `never` wins over a section-wide 0, and `never` disables.
     set_ttl(
@@ -1691,13 +1691,14 @@ async fn ttl_follows_the_clock_and_a_failed_refresh_keeps_the_catalog() {
         &registry.get("live.authenticate").unwrap(),
         &pinned
     ));
-    assert_eq!(
+    assert!(matches!(
         reconciler.runtime().current().servers[0].state,
         ApplyState::Ready {
             tools: 1,
-            authenticated: false
+            authenticated: false,
+            ..
         }
-    );
+    ));
     assert_eq!(client.count("initialize"), 1);
 
     // The next attempt waits another TTL rather than stalling every turn.
@@ -1757,13 +1758,14 @@ async fn a_slow_ttl_refresh_is_bounded_and_never_published_after_the_turn_starte
         "the abandoned pass continued"
     );
     assert_eq!(registry.names(), ["live.authenticate"]);
-    assert_eq!(
+    assert!(matches!(
         reconciler.runtime().current().servers[0].state,
         ApplyState::Ready {
             tools: 1,
-            authenticated: false
+            authenticated: false,
+            ..
         }
-    );
+    ));
 
     // The same connection serves the next turn's refresh.
     client.first_page_blocked.store(false, Ordering::SeqCst);
