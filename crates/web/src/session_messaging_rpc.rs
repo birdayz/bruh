@@ -325,6 +325,7 @@ impl crate::connect::bruh::web::v1::BruhService for Endpoint {
         stop_browser_stream(StopBrowserStreamRequest) -> StopBrowserStreamResponse,
         control_browser(ControlBrowserRequest) -> ControlBrowserResponse,
         browser_input(BrowserInputRequest) -> BrowserInputResponse,
+        get_browser_frame(GetBrowserFrameRequest) -> GetBrowserFrameResponse,
         resolve_secret_request(ResolveSecretRequestRequest) -> ResolveSecretRequestResponse,
         unlock_vault(UnlockVaultRequest) -> UnlockVaultResponse,
         lock_vault(LockVaultRequest) -> LockVaultResponse,

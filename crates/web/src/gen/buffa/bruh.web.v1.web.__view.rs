@@ -51152,6 +51152,748 @@ impl ::serde::Serialize for BrowserNewTabOwnedView {
     }
 }
 #[derive(Clone, Debug, Default)]
+pub struct GetBrowserFrameRequestView<'a> {
+    /// Field 1: `conversation_id`
+    pub conversation_id: &'a str,
+    /// The root when empty.
+    ///
+    /// Field 2: `agent`
+    pub agent: &'a str,
+    /// The agent's active tab when empty.
+    ///
+    /// Field 3: `tab`
+    pub tab: &'a str,
+    /// JPEG quality, 1 to 100 (anything else is INVALID_ARGUMENT); 75 when unset.
+    ///
+    /// Field 4: `quality`
+    pub quality: ::core::option::Option<u32>,
+    /// The `etag` of the frame the viewer shows: the same pixels again come
+    /// back `unchanged`, without a picture.
+    ///
+    /// Field 5: `since`
+    pub since: &'a str,
+    pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+}
+impl<'a> ::buffa::MessageView<'a> for GetBrowserFrameRequestView<'a> {
+    type Owned = super::super::GetBrowserFrameRequest;
+    fn decode_view(buf: &'a [u8]) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        let __limit = ::core::cell::Cell::new(::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT);
+        let __elem = ::core::cell::Cell::new(::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT);
+        <Self as ::buffa::MessageView>::decode_view_ctx(
+            buf,
+            ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                .with_element_memory(&__elem),
+        )
+    }
+    fn decode_view_with_ctx(
+        buf: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+    }
+    #[inline]
+    fn merge_view_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        cur: &'a [u8],
+        before_tag: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+        let _ = ctx;
+        #[allow(unused_variables)]
+        let view = self;
+        let mut cur = cur;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.conversation_id = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.agent = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.tab = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.quality = Some(::buffa::types::decode_uint32(&mut cur)?);
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.since = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            _ => {
+                ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                let span_len = before_tag.len() - cur.len();
+                view.__buffa_unknown_fields.push_record(before_tag, span_len, ctx)?;
+            }
+        }
+        ::core::result::Result::Ok(cur)
+    }
+    fn to_owned_message(
+        &self,
+    ) -> ::core::result::Result<
+        super::super::GetBrowserFrameRequest,
+        ::buffa::DecodeError,
+    > {
+        self.to_owned_from_source(None)
+    }
+    #[allow(clippy::useless_conversion, clippy::needless_update)]
+    fn to_owned_from_source(
+        &self,
+        __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+    ) -> ::core::result::Result<
+        super::super::GetBrowserFrameRequest,
+        ::buffa::DecodeError,
+    > {
+        #[allow(unused_imports)]
+        use ::buffa::alloc::string::ToString as _;
+        let _ = __buffa_src;
+        ::core::result::Result::Ok(super::super::GetBrowserFrameRequest {
+            conversation_id: self.conversation_id.to_string(),
+            agent: self.agent.to_string(),
+            tab: self.tab.to_string(),
+            quality: self.quality,
+            since: self.since.to_string(),
+            __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
+            ..::core::default::Default::default()
+        })
+    }
+}
+impl<'a> ::buffa::ViewEncode<'a> for GetBrowserFrameRequestView<'a> {
+    #[allow(clippy::needless_borrow, clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.conversation_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.conversation_id) as u64;
+        }
+        if !self.agent.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.agent) as u64;
+        }
+        if !self.tab.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.tab) as u64;
+        }
+        if let Some(v) = self.quality {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
+        }
+        if !self.since.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.since) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    #[allow(clippy::needless_borrow)]
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.conversation_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.conversation_id, buf);
+        }
+        if !self.agent.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.agent, buf);
+        }
+        if !self.tab.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.tab, buf);
+        }
+        if let Some(v) = self.quality {
+            ::buffa::types::put_uint32_field(4u32, v, buf);
+        }
+        if !self.since.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.since, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+}
+/// Serializes this view as protobuf JSON.
+///
+/// Implicit-presence fields with default values are omitted, `required`
+/// fields are always emitted, explicit-presence (`optional`) fields are
+/// emitted only when set, bytes fields are base64-encoded, and enum
+/// values are their proto name strings.
+///
+/// This impl uses `serialize_map(None)` because the number of emitted
+/// fields depends on default-omission rules; serializers that require
+/// known map lengths (e.g. `bincode`) will return a runtime error.
+/// Use the owned message type for those formats.
+impl<'__a> ::serde::Serialize for GetBrowserFrameRequestView<'__a> {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        use ::serde::ser::SerializeMap as _;
+        let mut __map = __s.serialize_map(::core::option::Option::None)?;
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.conversation_id) {
+            __map.serialize_entry("conversationId", self.conversation_id)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.agent) {
+            __map.serialize_entry("agent", self.agent)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.tab) {
+            __map.serialize_entry("tab", self.tab)?;
+        }
+        if let ::core::option::Option::Some(__v) = self.quality {
+            __map.serialize_entry("quality", &::buffa::json_helpers::ProtoJson(&__v))?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.since) {
+            __map.serialize_entry("since", self.since)?;
+        }
+        __map.end()
+    }
+}
+impl<'a> ::buffa::MessageName for GetBrowserFrameRequestView<'a> {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "GetBrowserFrameRequest";
+    const FULL_NAME: &'static str = "bruh.web.v1.GetBrowserFrameRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.GetBrowserFrameRequest";
+}
+::buffa::impl_default_view_instance!(GetBrowserFrameRequestView);
+::buffa::impl_view_reborrow!(GetBrowserFrameRequestView);
+/** Self-contained, `'static` owned view of a `GetBrowserFrameRequest` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`GetBrowserFrameRequestView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`GetBrowserFrameRequestView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+#[derive(Clone, Debug)]
+pub struct GetBrowserFrameRequestOwnedView(
+    ::buffa::OwnedView<GetBrowserFrameRequestView<'static>>,
+);
+impl GetBrowserFrameRequestOwnedView {
+    /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+    ///
+    /// The view borrows directly from the buffer's data; the buffer is
+    /// retained inside the returned handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+    /// protobuf data.
+    pub fn decode(
+        bytes: ::buffa::bytes::Bytes,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            GetBrowserFrameRequestOwnedView(::buffa::OwnedView::decode(bytes)?),
+        )
+    }
+    /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+    /// max message size).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+    /// exceeds the configured limits.
+    pub fn decode_with_options(
+        bytes: ::buffa::bytes::Bytes,
+        opts: &::buffa::DecodeOptions,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            GetBrowserFrameRequestOwnedView(
+                ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+            ),
+        )
+    }
+    /// Build from an owned message via an encode → decode round-trip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+    /// message's encoded size exceeds the 2 GiB protobuf limit, or
+    /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+    /// somehow invalid (should not happen for well-formed messages).
+    pub fn from_owned(
+        msg: &super::super::GetBrowserFrameRequest,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            GetBrowserFrameRequestOwnedView(::buffa::OwnedView::from_owned(msg)?),
+        )
+    }
+    /// Borrow the full [`GetBrowserFrameRequestView`] with its lifetime tied to `&self`.
+    #[must_use]
+    pub fn view(&self) -> &GetBrowserFrameRequestView<'_> {
+        self.0.reborrow()
+    }
+    /// Convert to the owned message type.
+    ///
+    /// Infallible: this type's constructors wire-decode their
+    /// buffer, and a view produced by wire decoding always
+    /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+    /// whose contract also governs handles converted from a raw
+    /// [`::buffa::OwnedView`].
+    #[must_use]
+    pub fn to_owned_message(&self) -> super::super::GetBrowserFrameRequest {
+        self.0.to_owned_message()
+    }
+    /// The underlying bytes buffer.
+    #[must_use]
+    pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+        self.0.bytes()
+    }
+    /// Consume the handle, returning the underlying bytes buffer.
+    #[must_use]
+    pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+        self.0.into_bytes()
+    }
+    /// Field 1: `conversation_id`
+    #[must_use]
+    pub fn conversation_id(&self) -> &'_ str {
+        self.0.reborrow().conversation_id
+    }
+    /// The root when empty.
+    ///
+    /// Field 2: `agent`
+    #[must_use]
+    pub fn agent(&self) -> &'_ str {
+        self.0.reborrow().agent
+    }
+    /// The agent's active tab when empty.
+    ///
+    /// Field 3: `tab`
+    #[must_use]
+    pub fn tab(&self) -> &'_ str {
+        self.0.reborrow().tab
+    }
+    /// JPEG quality, 1 to 100 (anything else is INVALID_ARGUMENT); 75 when unset.
+    ///
+    /// Field 4: `quality`
+    #[must_use]
+    pub fn quality(&self) -> ::core::option::Option<u32> {
+        self.0.reborrow().quality
+    }
+    /// The `etag` of the frame the viewer shows: the same pixels again come
+    /// back `unchanged`, without a picture.
+    ///
+    /// Field 5: `since`
+    #[must_use]
+    pub fn since(&self) -> &'_ str {
+        self.0.reborrow().since
+    }
+}
+impl ::core::convert::From<::buffa::OwnedView<GetBrowserFrameRequestView<'static>>>
+for GetBrowserFrameRequestOwnedView {
+    fn from(inner: ::buffa::OwnedView<GetBrowserFrameRequestView<'static>>) -> Self {
+        GetBrowserFrameRequestOwnedView(inner)
+    }
+}
+impl ::core::convert::From<GetBrowserFrameRequestOwnedView>
+for ::buffa::OwnedView<GetBrowserFrameRequestView<'static>> {
+    fn from(wrapper: GetBrowserFrameRequestOwnedView) -> Self {
+        wrapper.0
+    }
+}
+impl ::core::convert::AsRef<::buffa::OwnedView<GetBrowserFrameRequestView<'static>>>
+for GetBrowserFrameRequestOwnedView {
+    fn as_ref(&self) -> &::buffa::OwnedView<GetBrowserFrameRequestView<'static>> {
+        &self.0
+    }
+}
+impl ::buffa::HasMessageView for super::super::GetBrowserFrameRequest {
+    type View<'a> = GetBrowserFrameRequestView<'a>;
+    type ViewHandle = GetBrowserFrameRequestOwnedView;
+}
+impl ::serde::Serialize for GetBrowserFrameRequestOwnedView {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        ::serde::Serialize::serialize(&self.0, __s)
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct GetBrowserFrameResponseView<'a> {
+    /// The pixels are those of `since`; nothing else is set.
+    ///
+    /// Field 1: `unchanged`
+    pub unchanged: bool,
+    /// Field 2: `jpeg`
+    pub jpeg: &'a [u8],
+    /// The frame's size in pixels.
+    ///
+    /// Field 3: `width`
+    pub width: u32,
+    /// Field 4: `height`
+    pub height: u32,
+    /// Changes when the pixels do.
+    ///
+    /// Field 5: `etag`
+    pub etag: &'a str,
+    pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+}
+impl<'a> ::buffa::MessageView<'a> for GetBrowserFrameResponseView<'a> {
+    type Owned = super::super::GetBrowserFrameResponse;
+    fn decode_view(buf: &'a [u8]) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        let __limit = ::core::cell::Cell::new(::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT);
+        let __elem = ::core::cell::Cell::new(::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT);
+        <Self as ::buffa::MessageView>::decode_view_ctx(
+            buf,
+            ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                .with_element_memory(&__elem),
+        )
+    }
+    fn decode_view_with_ctx(
+        buf: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+    }
+    #[inline]
+    fn merge_view_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        cur: &'a [u8],
+        before_tag: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+        let _ = ctx;
+        #[allow(unused_variables)]
+        let view = self;
+        let mut cur = cur;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.unchanged = ::buffa::types::decode_bool(&mut cur)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.jpeg = ::buffa::types::borrow_bytes(&mut cur)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.width = ::buffa::types::decode_uint32(&mut cur)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.height = ::buffa::types::decode_uint32(&mut cur)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.etag = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            _ => {
+                ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                let span_len = before_tag.len() - cur.len();
+                view.__buffa_unknown_fields.push_record(before_tag, span_len, ctx)?;
+            }
+        }
+        ::core::result::Result::Ok(cur)
+    }
+    fn to_owned_message(
+        &self,
+    ) -> ::core::result::Result<
+        super::super::GetBrowserFrameResponse,
+        ::buffa::DecodeError,
+    > {
+        self.to_owned_from_source(None)
+    }
+    #[allow(clippy::useless_conversion, clippy::needless_update)]
+    fn to_owned_from_source(
+        &self,
+        __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+    ) -> ::core::result::Result<
+        super::super::GetBrowserFrameResponse,
+        ::buffa::DecodeError,
+    > {
+        #[allow(unused_imports)]
+        use ::buffa::alloc::string::ToString as _;
+        let _ = __buffa_src;
+        ::core::result::Result::Ok(super::super::GetBrowserFrameResponse {
+            unchanged: self.unchanged,
+            jpeg: (self.jpeg).to_vec(),
+            width: self.width,
+            height: self.height,
+            etag: self.etag.to_string(),
+            __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
+            ..::core::default::Default::default()
+        })
+    }
+}
+impl<'a> ::buffa::ViewEncode<'a> for GetBrowserFrameResponseView<'a> {
+    #[allow(clippy::needless_borrow, clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.unchanged {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if !self.jpeg.is_empty() {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(&self.jpeg) as u64;
+        }
+        if self.width != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.width) as u64;
+        }
+        if self.height != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.height) as u64;
+        }
+        if !self.etag.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.etag) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    #[allow(clippy::needless_borrow)]
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.unchanged {
+            ::buffa::types::put_bool_field(1u32, self.unchanged, buf);
+        }
+        if !self.jpeg.is_empty() {
+            ::buffa::types::put_shared_bytes_field(2u32, &self.jpeg, buf);
+        }
+        if self.width != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.width, buf);
+        }
+        if self.height != 0u32 {
+            ::buffa::types::put_uint32_field(4u32, self.height, buf);
+        }
+        if !self.etag.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.etag, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+}
+/// Serializes this view as protobuf JSON.
+///
+/// Implicit-presence fields with default values are omitted, `required`
+/// fields are always emitted, explicit-presence (`optional`) fields are
+/// emitted only when set, bytes fields are base64-encoded, and enum
+/// values are their proto name strings.
+///
+/// This impl uses `serialize_map(None)` because the number of emitted
+/// fields depends on default-omission rules; serializers that require
+/// known map lengths (e.g. `bincode`) will return a runtime error.
+/// Use the owned message type for those formats.
+impl<'__a> ::serde::Serialize for GetBrowserFrameResponseView<'__a> {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        use ::serde::ser::SerializeMap as _;
+        let mut __map = __s.serialize_map(::core::option::Option::None)?;
+        if self.unchanged {
+            __map.serialize_entry("unchanged", &self.unchanged)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_bytes(self.jpeg) {
+            __map.serialize_entry("jpeg", &::buffa::json_helpers::BytesJson(self.jpeg))?;
+        }
+        if !::buffa::json_helpers::skip_if::is_zero_u32(&self.width) {
+            __map
+                .serialize_entry(
+                    "width",
+                    &::buffa::json_helpers::ProtoJson(&self.width),
+                )?;
+        }
+        if !::buffa::json_helpers::skip_if::is_zero_u32(&self.height) {
+            __map
+                .serialize_entry(
+                    "height",
+                    &::buffa::json_helpers::ProtoJson(&self.height),
+                )?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.etag) {
+            __map.serialize_entry("etag", self.etag)?;
+        }
+        __map.end()
+    }
+}
+impl<'a> ::buffa::MessageName for GetBrowserFrameResponseView<'a> {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "GetBrowserFrameResponse";
+    const FULL_NAME: &'static str = "bruh.web.v1.GetBrowserFrameResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.GetBrowserFrameResponse";
+}
+::buffa::impl_default_view_instance!(GetBrowserFrameResponseView);
+::buffa::impl_view_reborrow!(GetBrowserFrameResponseView);
+/** Self-contained, `'static` owned view of a `GetBrowserFrameResponse` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`GetBrowserFrameResponseView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`GetBrowserFrameResponseView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+#[derive(Clone, Debug)]
+pub struct GetBrowserFrameResponseOwnedView(
+    ::buffa::OwnedView<GetBrowserFrameResponseView<'static>>,
+);
+impl GetBrowserFrameResponseOwnedView {
+    /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+    ///
+    /// The view borrows directly from the buffer's data; the buffer is
+    /// retained inside the returned handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+    /// protobuf data.
+    pub fn decode(
+        bytes: ::buffa::bytes::Bytes,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            GetBrowserFrameResponseOwnedView(::buffa::OwnedView::decode(bytes)?),
+        )
+    }
+    /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+    /// max message size).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+    /// exceeds the configured limits.
+    pub fn decode_with_options(
+        bytes: ::buffa::bytes::Bytes,
+        opts: &::buffa::DecodeOptions,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            GetBrowserFrameResponseOwnedView(
+                ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+            ),
+        )
+    }
+    /// Build from an owned message via an encode → decode round-trip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+    /// message's encoded size exceeds the 2 GiB protobuf limit, or
+    /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+    /// somehow invalid (should not happen for well-formed messages).
+    pub fn from_owned(
+        msg: &super::super::GetBrowserFrameResponse,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            GetBrowserFrameResponseOwnedView(::buffa::OwnedView::from_owned(msg)?),
+        )
+    }
+    /// Borrow the full [`GetBrowserFrameResponseView`] with its lifetime tied to `&self`.
+    #[must_use]
+    pub fn view(&self) -> &GetBrowserFrameResponseView<'_> {
+        self.0.reborrow()
+    }
+    /// Convert to the owned message type.
+    ///
+    /// Infallible: this type's constructors wire-decode their
+    /// buffer, and a view produced by wire decoding always
+    /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+    /// whose contract also governs handles converted from a raw
+    /// [`::buffa::OwnedView`].
+    #[must_use]
+    pub fn to_owned_message(&self) -> super::super::GetBrowserFrameResponse {
+        self.0.to_owned_message()
+    }
+    /// The underlying bytes buffer.
+    #[must_use]
+    pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+        self.0.bytes()
+    }
+    /// Consume the handle, returning the underlying bytes buffer.
+    #[must_use]
+    pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+        self.0.into_bytes()
+    }
+    /// The pixels are those of `since`; nothing else is set.
+    ///
+    /// Field 1: `unchanged`
+    #[must_use]
+    pub fn unchanged(&self) -> bool {
+        self.0.reborrow().unchanged
+    }
+    /// Field 2: `jpeg`
+    #[must_use]
+    pub fn jpeg(&self) -> &'_ [u8] {
+        self.0.reborrow().jpeg
+    }
+    /// The frame's size in pixels.
+    ///
+    /// Field 3: `width`
+    #[must_use]
+    pub fn width(&self) -> u32 {
+        self.0.reborrow().width
+    }
+    /// Field 4: `height`
+    #[must_use]
+    pub fn height(&self) -> u32 {
+        self.0.reborrow().height
+    }
+    /// Changes when the pixels do.
+    ///
+    /// Field 5: `etag`
+    #[must_use]
+    pub fn etag(&self) -> &'_ str {
+        self.0.reborrow().etag
+    }
+}
+impl ::core::convert::From<::buffa::OwnedView<GetBrowserFrameResponseView<'static>>>
+for GetBrowserFrameResponseOwnedView {
+    fn from(inner: ::buffa::OwnedView<GetBrowserFrameResponseView<'static>>) -> Self {
+        GetBrowserFrameResponseOwnedView(inner)
+    }
+}
+impl ::core::convert::From<GetBrowserFrameResponseOwnedView>
+for ::buffa::OwnedView<GetBrowserFrameResponseView<'static>> {
+    fn from(wrapper: GetBrowserFrameResponseOwnedView) -> Self {
+        wrapper.0
+    }
+}
+impl ::core::convert::AsRef<::buffa::OwnedView<GetBrowserFrameResponseView<'static>>>
+for GetBrowserFrameResponseOwnedView {
+    fn as_ref(&self) -> &::buffa::OwnedView<GetBrowserFrameResponseView<'static>> {
+        &self.0
+    }
+}
+impl ::buffa::HasMessageView for super::super::GetBrowserFrameResponse {
+    type View<'a> = GetBrowserFrameResponseView<'a>;
+    type ViewHandle = GetBrowserFrameResponseOwnedView;
+}
+impl ::serde::Serialize for GetBrowserFrameResponseOwnedView {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        ::serde::Serialize::serialize(&self.0, __s)
+    }
+}
+#[derive(Clone, Debug, Default)]
 pub struct VaultStatusInfoView<'a> {
     /// Field 1: `id`
     pub id: &'a str,

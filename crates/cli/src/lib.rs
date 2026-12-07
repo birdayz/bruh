@@ -1460,11 +1460,22 @@ async fn app(extensions: Extensions) -> Result<()> {
     if bruh_core::mock::active() {
         bruh_core::mock::register_tools(&toolbox)?;
     }
+    // The terminal shows its browsers (Ctrl-N) from frames: watchable and
+    // recorded, but never with the chrome access native streaming needs.
+    let mut browsers = None;
     if let Some(mut browser) = browser(&opts)? {
         if let Some(broker) = &secrets_broker {
             browser = browser.with_secrets(broker.clone());
         }
+        if interactive {
+            let catalog = bruh_browser::BrowserCatalog::frames_only();
+            browser = browser.with_catalog(catalog.clone());
+            browsers = Some(catalog);
+        }
         let browser = Arc::new(browser);
+        if let Some(catalog) = &browsers {
+            catalog.register(bruh_agents::ROOT, &browser);
+        }
         toolbox.register(browser.clone(), browser.definition())?;
     }
     // Only on a session it can actually see. Detection runs the compositor's
@@ -1838,6 +1849,7 @@ async fn app(extensions: Extensions) -> Result<()> {
             scrollback: components.scrollback.clone(),
             speech: speech.clone(),
             provider_login: provider_login.clone(),
+            interactive,
         },
         vault_hub,
         vault_settings,
@@ -1939,6 +1951,9 @@ async fn app(extensions: Extensions) -> Result<()> {
                 sessions: session_store.clone(),
                 provider_login,
                 browser_profile: Some(Arc::new(browser_profile)),
+                browser: browsers
+                    .clone()
+                    .map(|catalog| Arc::new(catalog) as Arc<dyn bruh_tui::BrowserView>),
                 save_selection: Some(Arc::new(move |provider, model, effort| {
                     bruh_config::save_selection(
                         &selection_path,

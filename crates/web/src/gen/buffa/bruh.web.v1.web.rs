@@ -38155,6 +38155,463 @@ pub const __BROWSER_NEW_TAB_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::b
 #[derive(Clone, PartialEq, Default)]
 #[derive(::serde::Serialize, ::serde::Deserialize)]
 #[serde(default)]
+pub struct GetBrowserFrameRequest {
+    /// Field 1: `conversation_id`
+    #[serde(
+        rename = "conversationId",
+        alias = "conversation_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub conversation_id: ::buffa::alloc::string::String,
+    /// The root when empty.
+    ///
+    /// Field 2: `agent`
+    #[serde(
+        rename = "agent",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub agent: ::buffa::alloc::string::String,
+    /// The agent's active tab when empty.
+    ///
+    /// Field 3: `tab`
+    #[serde(
+        rename = "tab",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub tab: ::buffa::alloc::string::String,
+    /// JPEG quality, 1 to 100 (anything else is INVALID_ARGUMENT); 75 when unset.
+    ///
+    /// Field 4: `quality`
+    #[serde(
+        rename = "quality",
+        with = "::buffa::json_helpers::opt_uint32",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub quality: ::core::option::Option<u32>,
+    /// The `etag` of the frame the viewer shows: the same pixels again come
+    /// back `unchanged`, without a picture.
+    ///
+    /// Field 5: `since`
+    #[serde(
+        rename = "since",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub since: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for GetBrowserFrameRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("GetBrowserFrameRequest")
+            .field("conversation_id", &self.conversation_id)
+            .field("agent", &self.agent)
+            .field("tab", &self.tab)
+            .field("quality", &self.quality)
+            .field("since", &self.since)
+            .finish()
+    }
+}
+impl GetBrowserFrameRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.GetBrowserFrameRequest";
+}
+impl GetBrowserFrameRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::quality`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_quality(mut self, value: u32) -> Self {
+        self.quality = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(GetBrowserFrameRequest);
+impl ::buffa::MessageName for GetBrowserFrameRequest {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "GetBrowserFrameRequest";
+    const FULL_NAME: &'static str = "bruh.web.v1.GetBrowserFrameRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.GetBrowserFrameRequest";
+}
+impl ::buffa::Message for GetBrowserFrameRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.conversation_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.conversation_id) as u64;
+        }
+        if !self.agent.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.agent) as u64;
+        }
+        if !self.tab.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.tab) as u64;
+        }
+        if let Some(v) = self.quality {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
+        }
+        if !self.since.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.since) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.conversation_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.conversation_id, buf);
+        }
+        if !self.agent.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.agent, buf);
+        }
+        if !self.tab.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.tab, buf);
+        }
+        if let Some(v) = self.quality {
+            ::buffa::types::put_uint32_field(4u32, v, buf);
+        }
+        if !self.since.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.since, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.conversation_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.agent, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.tab, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.quality = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint32(buf)?,
+                );
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.since, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.conversation_id.clear();
+        self.agent.clear();
+        self.tab.clear();
+        self.quality = ::core::option::Option::None;
+        self.since.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for GetBrowserFrameRequest {
+    const PROTO_FQN: &'static str = "bruh.web.v1.GetBrowserFrameRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for GetBrowserFrameRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __GET_BROWSER_FRAME_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.GetBrowserFrameRequest",
+    to_json: ::buffa::type_registry::any_to_json::<GetBrowserFrameRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<GetBrowserFrameRequest>,
+    is_wkt: false,
+};
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct GetBrowserFrameResponse {
+    /// The pixels are those of `since`; nothing else is set.
+    ///
+    /// Field 1: `unchanged`
+    #[serde(
+        rename = "unchanged",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub unchanged: bool,
+    /// Field 2: `jpeg`
+    #[serde(
+        rename = "jpeg",
+        with = "::buffa::json_helpers::bytes",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_bytes"
+    )]
+    pub jpeg: ::buffa::alloc::vec::Vec<u8>,
+    /// The frame's size in pixels.
+    ///
+    /// Field 3: `width`
+    #[serde(
+        rename = "width",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub width: u32,
+    /// Field 4: `height`
+    #[serde(
+        rename = "height",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub height: u32,
+    /// Changes when the pixels do.
+    ///
+    /// Field 5: `etag`
+    #[serde(
+        rename = "etag",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub etag: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for GetBrowserFrameResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("GetBrowserFrameResponse")
+            .field("unchanged", &self.unchanged)
+            .field("jpeg", &self.jpeg)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("etag", &self.etag)
+            .finish()
+    }
+}
+impl GetBrowserFrameResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.GetBrowserFrameResponse";
+}
+::buffa::impl_default_instance!(GetBrowserFrameResponse);
+impl ::buffa::MessageName for GetBrowserFrameResponse {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "GetBrowserFrameResponse";
+    const FULL_NAME: &'static str = "bruh.web.v1.GetBrowserFrameResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.GetBrowserFrameResponse";
+}
+impl ::buffa::Message for GetBrowserFrameResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.unchanged {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if !self.jpeg.is_empty() {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(&self.jpeg) as u64;
+        }
+        if self.width != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.width) as u64;
+        }
+        if self.height != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.height) as u64;
+        }
+        if !self.etag.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.etag) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.unchanged {
+            ::buffa::types::put_bool_field(1u32, self.unchanged, buf);
+        }
+        if !self.jpeg.is_empty() {
+            ::buffa::types::put_shared_bytes_field(2u32, &self.jpeg, buf);
+        }
+        if self.width != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.width, buf);
+        }
+        if self.height != 0u32 {
+            ::buffa::types::put_uint32_field(4u32, self.height, buf);
+        }
+        if !self.etag.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.etag, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.unchanged = ::buffa::types::decode_bool(buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(&mut self.jpeg, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.width = ::buffa::types::decode_uint32(buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.height = ::buffa::types::decode_uint32(buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.etag, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.unchanged = false;
+        self.jpeg.clear();
+        self.width = 0u32;
+        self.height = 0u32;
+        self.etag.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for GetBrowserFrameResponse {
+    const PROTO_FQN: &'static str = "bruh.web.v1.GetBrowserFrameResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for GetBrowserFrameResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __GET_BROWSER_FRAME_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.GetBrowserFrameResponse",
+    to_json: ::buffa::type_registry::any_to_json::<GetBrowserFrameResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<GetBrowserFrameResponse>,
+    is_wkt: false,
+};
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
 pub struct VaultStatusInfo {
     /// Field 1: `id`
     #[serde(

@@ -42,12 +42,14 @@ pub struct Config {
     pub persistent: bool,
     pub headless: bool,
     pub viewport: (u32, u32),
-    /// A browser a frontend can show (RFC 0026). BiDi may script Firefox's
-    /// chrome context, which native live-view streaming needs, and pages keep
-    /// no back-forward cache, whose restored pages the recorder cannot hear.
-    /// Off for a browser no frontend can show: the BiDi socket is on loopback,
-    /// and chrome scripting is everything the user can do.
+    /// A browser a frontend can show (RFC 0026): pages keep no back-forward
+    /// cache, whose restored pages the recorder cannot hear.
     pub watchable: bool,
+    /// BiDi may script Firefox's chrome context, which native live-view
+    /// streaming needs. Only for a watchable browser whose frontend streams
+    /// (`bruh web`): the BiDi socket is on loopback, and chrome scripting is
+    /// everything the user can do. The terminal watches frames and keeps it off.
+    pub system_access: bool,
 }
 
 pub struct Launched {
@@ -319,7 +321,7 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
     // initial tab is refused to BiDi as privileged when launched with the old
     // `--remote-allow-system-access` flag. A browser nobody can watch never
     // inherits the variable from ours.
-    if cfg.watchable {
+    if cfg.system_access {
         cmd.env(SYSTEM_ACCESS_ENV, "1");
     } else {
         cmd.env_remove(SYSTEM_ACCESS_ENV);

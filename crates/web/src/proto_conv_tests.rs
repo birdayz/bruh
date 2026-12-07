@@ -853,3 +853,118 @@ fn secret_state_round_trips_losslessly_through_protobuf() {
     let restored = secret_state_from_proto(&proto);
     assert_eq!(restored, original);
 }
+
+#[test]
+fn browser_statuses_round_trip_and_control_is_the_humans_only_when_said() {
+    use bruh_browser::live::{Status, Tab};
+    let status = Status {
+        agent: "lead".into(),
+        running: true,
+        headless: false,
+        viewport: (1280, 800),
+        tabs: vec![Tab {
+            id: "tab-1".into(),
+            url: "https://shop.test/".into(),
+            title: "Shop".into(),
+        }],
+        active_tab: Some("tab-1".into()),
+        human: true,
+        private_mode: true,
+        recorded_steps: 3,
+        webrtc: false,
+    };
+    let back = browser_status_from_proto(&wire(&browser_status_to_proto(status.clone())));
+    assert_eq!(
+        (
+            back.agent,
+            back.running,
+            back.headless,
+            back.viewport,
+            back.tabs,
+            back.active_tab,
+            back.human,
+            back.private_mode,
+            back.recorded_steps,
+            back.webrtc,
+        ),
+        (
+            status.agent,
+            status.running,
+            status.headless,
+            status.viewport,
+            status.tabs,
+            status.active_tab,
+            status.human,
+            status.private_mode,
+            status.recorded_steps,
+            status.webrtc,
+        )
+    );
+    // Nothing running: no active tab, and the agent drives.
+    let idle = browser_status_from_proto(&pb::BrowserStatus {
+        agent: "root".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        (idle.active_tab, idle.human, idle.running),
+        (None, false, false)
+    );
+}
+
+#[test]
+fn every_browser_input_survives_the_wire_as_the_server_reads_it() {
+    use bruh_browser::live::{Input, Pointer};
+    let inputs = [
+        Input::Pointer {
+            kind: Pointer::Move,
+            x: 1.5,
+            y: 2.0,
+            button: 0,
+        },
+        Input::Pointer {
+            kind: Pointer::Down,
+            x: 10.0,
+            y: 20.0,
+            button: 2,
+        },
+        Input::Pointer {
+            kind: Pointer::Up,
+            x: 10.0,
+            y: 20.0,
+            button: 1,
+        },
+        Input::Wheel {
+            x: 3.0,
+            y: 4.0,
+            delta_x: -5.0,
+            delta_y: 100.0,
+        },
+        Input::Key {
+            down: true,
+            key: "Enter".into(),
+        },
+        Input::Key {
+            down: false,
+            key: "a".into(),
+        },
+        Input::Text("héllo".into()),
+        Input::Navigate("shop.test".into()),
+        Input::Back,
+        Input::Forward,
+        Input::Reload,
+        Input::SelectTab("tab-2".into()),
+        Input::NewTab(Some("https://example.test/".into())),
+        Input::CloseTab("tab-2".into()),
+    ];
+    for input in inputs {
+        let event = wire(&browser_input_to_proto(&input));
+        let read = crate::rpc::browser_input(event.kind.unwrap()).unwrap();
+        assert_eq!(read, Some(input));
+    }
+    // A blank tab has no URL to go to, which the browser reads as blank.
+    let event = wire(&browser_input_to_proto(&Input::NewTab(None)));
+    assert_eq!(
+        crate::rpc::browser_input(event.kind.unwrap()).unwrap(),
+        Some(Input::NewTab(Some(String::new())))
+    );
+}

@@ -1379,3 +1379,119 @@ pub fn secret_state_from_proto(proto: &pb::SecretState) -> bruh_secrets::SecretS
         default_ttl_secs: proto.default_ttl_secs,
     }
 }
+
+/// A browser as the live pane is told about it.
+pub fn browser_status_to_proto(status: bruh_browser::live::Status) -> pb::BrowserStatus {
+    pb::BrowserStatus {
+        agent: status.agent,
+        running: status.running,
+        headless: status.headless,
+        viewport_width: status.viewport.0,
+        viewport_height: status.viewport.1,
+        tabs: status
+            .tabs
+            .into_iter()
+            .map(|tab| pb::BrowserTab {
+                id: tab.id,
+                url: tab.url,
+                title: tab.title,
+                ..Default::default()
+            })
+            .collect(),
+        active_tab: status.active_tab.unwrap_or_default(),
+        control: if status.human {
+            pb::BrowserControl::BROWSER_CONTROL_HUMAN
+        } else {
+            pb::BrowserControl::BROWSER_CONTROL_AGENT
+        }
+        .into(),
+        private_mode: status.private_mode,
+        recorded_steps: u32::try_from(status.recorded_steps).unwrap_or(u32::MAX),
+        webrtc: status.webrtc,
+        ..Default::default()
+    }
+}
+
+/// A browser as an attached terminal is told about it. Only the human
+/// holds control when the list says so; an unknown control is the agent's.
+pub fn browser_status_from_proto(status: &pb::BrowserStatus) -> bruh_browser::live::Status {
+    bruh_browser::live::Status {
+        agent: status.agent.clone(),
+        running: status.running,
+        headless: status.headless,
+        viewport: (status.viewport_width, status.viewport_height),
+        tabs: status
+            .tabs
+            .iter()
+            .map(|tab| bruh_browser::live::Tab {
+                id: tab.id.clone(),
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+            })
+            .collect(),
+        active_tab: (!status.active_tab.is_empty()).then(|| status.active_tab.clone()),
+        human: status.control.as_known() == Some(pb::BrowserControl::BROWSER_CONTROL_HUMAN),
+        private_mode: status.private_mode,
+        recorded_steps: status.recorded_steps as usize,
+        webrtc: status.webrtc,
+    }
+}
+
+/// A viewer's input as it goes over the wire: the inverse of the server's
+/// checked reading (`rpc::browser_input`).
+pub fn browser_input_to_proto(input: &bruh_browser::live::Input) -> pb::BrowserInputEvent {
+    use bruh_browser::live::{Input, Pointer};
+    use pb::__buffa::oneof::browser_input_event::Kind;
+    let kind = match input {
+        Input::Pointer { kind, x, y, button } => Kind::Pointer(Box::new(pb::BrowserPointer {
+            r#type: match kind {
+                Pointer::Move => pb::browser_pointer::Type::TYPE_MOVE,
+                Pointer::Down => pb::browser_pointer::Type::TYPE_DOWN,
+                Pointer::Up => pb::browser_pointer::Type::TYPE_UP,
+            }
+            .into(),
+            x: *x,
+            y: *y,
+            button: u32::from(*button),
+            ..Default::default()
+        })),
+        Input::Wheel {
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => Kind::Wheel(Box::new(pb::BrowserWheel {
+            x: *x,
+            y: *y,
+            delta_x: *delta_x,
+            delta_y: *delta_y,
+            ..Default::default()
+        })),
+        Input::Key { down, key } => Kind::Key(Box::new(pb::BrowserKey {
+            r#type: if *down {
+                pb::browser_key::Type::TYPE_DOWN
+            } else {
+                pb::browser_key::Type::TYPE_UP
+            }
+            .into(),
+            key: key.clone(),
+            ..Default::default()
+        })),
+        Input::Text(text) => Kind::Text(text.clone()),
+        Input::Navigate(url) => Kind::Navigate(url.clone()),
+        Input::Back => Kind::History(pb::BrowserHistory::BROWSER_HISTORY_BACK.into()),
+        Input::Forward => Kind::History(pb::BrowserHistory::BROWSER_HISTORY_FORWARD.into()),
+        Input::Reload => Kind::History(pb::BrowserHistory::BROWSER_HISTORY_RELOAD.into()),
+        Input::SelectTab(tab) => Kind::SelectTab(tab.clone()),
+        // A blank new tab is one with no URL; the server reads it so.
+        Input::NewTab(url) => Kind::NewTab(Box::new(pb::BrowserNewTab {
+            url: url.clone().unwrap_or_default(),
+            ..Default::default()
+        })),
+        Input::CloseTab(tab) => Kind::CloseTab(tab.clone()),
+    };
+    pb::BrowserInputEvent {
+        kind: Some(kind),
+        ..Default::default()
+    }
+}

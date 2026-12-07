@@ -314,12 +314,21 @@ pub fn item_lines_with_palette(
         Item::Message {
             role: Role::User,
             text,
+            origin,
             ..
         } => {
             let mut out = vec![Line::default()];
+            // What the human did in a browser rides along as data for the
+            // model; they see a summary of it, not the JSON. Only on the
+            // human's own messages, as the web UI does.
+            let (text, activity) = if origin.is_none() {
+                bruh_browser::live::split_activity(text)
+            } else {
+                (text.clone(), None)
+            };
             // A submitted paste keeps the same wrapping and continuation
             // indent as its editor, but has no live caret or row limit.
-            let (rows, _) = prompt_rows(text, 0, width, usize::MAX);
+            let (rows, _) = prompt_rows(&text, 0, width, usize::MAX);
             for row in rows {
                 let text = row.to_string();
                 let (prefix, body) = text.split_at(MARK.len());
@@ -327,6 +336,39 @@ pub fn item_lines_with_palette(
                     Span::styled(prefix.to_string(), Style::default().fg(USER)),
                     Span::raw(body.to_string()),
                 ]));
+            }
+            if let Some(activity) = activity {
+                let steps = activity.total;
+                out.push(Line::from(vec![
+                    Span::styled(" ".repeat(MARK.len()), Style::default()),
+                    Span::styled(
+                        clip_columns(
+                            &format!(
+                                "⌁ {steps} browser step{} in {}'s browser",
+                                if steps == 1 { "" } else { "s" },
+                                activity.agent
+                            ),
+                            width.saturating_sub(MARK.len()),
+                        ),
+                        dim(),
+                    ),
+                ]));
+                for step in &activity.steps {
+                    out.push(Line::from(vec![
+                        Span::raw(" ".repeat(MARK.len())),
+                        Span::styled(
+                            clip_columns(&format!("  · {step}"), width.saturating_sub(MARK.len())),
+                            dim(),
+                        ),
+                    ]));
+                }
+                let more = steps.saturating_sub(activity.steps.len());
+                if more > 0 {
+                    out.push(Line::from(vec![
+                        Span::raw(" ".repeat(MARK.len())),
+                        Span::styled(format!("  · … and {more} more"), dim()),
+                    ]));
+                }
             }
             out
         }
@@ -5371,7 +5413,9 @@ pub fn queued_from(
 }
 
 pub fn queued(text: &str, width: usize) -> Line<'static> {
-    let text = display_input(text);
+    // A browser activity block is data for the model, not lines of the message.
+    let (text, _) = bruh_browser::live::split_activity(text);
+    let text = display_input(&text);
     let mut lines = text.split('\n');
     let head = lines.next().unwrap_or("");
     let more = lines.count();

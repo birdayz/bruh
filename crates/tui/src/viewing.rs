@@ -346,20 +346,24 @@ impl Ui {
 
     /// What the human typed in the view, to the viewed agent's queue. It
     /// shows in the view once the agent's turn takes it.
-    pub(crate) fn tell_viewed(&mut self, line: &str) {
+    /// `block` is what the human did in that agent's browser. Whether the
+    /// message was sent.
+    pub(crate) fn tell_viewed(&mut self, line: &str, block: &str) -> bool {
         let Some(name) = self.viewing.as_ref().map(|v| v.name.clone()) else {
-            return;
+            return false;
         };
         let Some(agents) = &self.opts.agents else {
-            return;
+            return false;
         };
-        self.message = Some(match agents.tell(&name, line) {
-            Ok(()) => format!("sent to {name}"),
+        let (message, sent) = match agents.tell(&name, &format!("{line}{block}")) {
+            Ok(()) => (format!("sent to {name}"), true),
             Err(error) => {
                 self.keep_draft(line);
-                format!("not sent, kept here: {error:#}")
+                (format!("not sent, kept here: {error:#}"), false)
             }
-        });
+        };
+        self.message = Some(message);
+        sent
     }
 
     /// The row above the prompt while another agent is shown.

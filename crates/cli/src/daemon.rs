@@ -293,16 +293,18 @@ fn register_web_browser(
     opts: &Opts,
     toolbox: &bruh_core::Registry,
 ) -> Result<Option<bruh_browser::BrowserCatalog>> {
-    register_web_browser_with_secrets(opts, toolbox, None)
+    register_web_browser_with_secrets(opts, toolbox, None, bruh_browser::BrowserCatalog::new())
 }
 
+/// The browser, registered in `catalog`: the web's, which may stream, or a
+/// terminal's frames-only one.
 fn register_web_browser_with_secrets(
     opts: &Opts,
     toolbox: &bruh_core::Registry,
     secrets: Option<&Arc<bruh_secrets::SecretBroker>>,
+    catalog: bruh_browser::BrowserCatalog,
 ) -> Result<Option<bruh_browser::BrowserCatalog>> {
     if let Some(mut browser) = crate::browser(opts)? {
-        let catalog = bruh_browser::BrowserCatalog::new();
         browser = browser.with_catalog(catalog.clone());
         if let Some(broker) = secrets {
             browser = browser.with_secrets(broker.clone());
@@ -346,8 +348,9 @@ pub(crate) type Notice = Arc<dyn Fn(String) + Send + Sync>;
 pub(crate) struct TerminalSession {
     pub session: SessionAgent,
     pub agents: Option<bruh_agents::Agents>,
-    /// The browsers a daemon conversation's viewers can watch; `None` in an
-    /// in-process terminal, which nobody else can see.
+    /// The browsers a conversation's viewers can watch: a daemon
+    /// conversation's, or an interactive in-process terminal's (frames only);
+    /// `None` when nobody can show them.
     pub browsers: Option<bruh_browser::BrowserCatalog>,
     pub secrets: Option<Arc<bruh_secrets::SecretBroker>>,
     pub mcp: bruh_mcp::RuntimeHandle,
@@ -432,12 +435,15 @@ impl CliFactory {
         self
     }
 
+    /// An in-process terminal's fork or switched session. `browsers`: the
+    /// frames-only catalog its browser view (Ctrl-N) reads, when it has one.
     pub(crate) async fn terminal_fork(
         &self,
         cwd: PathBuf,
         notice: Notice,
+        browsers: Option<bruh_browser::BrowserCatalog>,
     ) -> Result<TerminalSession> {
-        self.build_scoped(cwd, Some(notice), true).await
+        self.build_session(cwd, Some(notice), true, browsers).await
     }
 
     /// A web conversation: its root, the agents it can create, and the
@@ -524,7 +530,14 @@ impl CliFactory {
         });
         // The daemon hosts it, so the web UI can watch it like any other of
         // its conversations: its browser goes in the live pane's catalog.
-        let built = self.build_session(cwd, Some(notice), false, true).await?;
+        let built = self
+            .build_session(
+                cwd,
+                Some(notice),
+                false,
+                Some(bruh_browser::BrowserCatalog::new()),
+            )
+            .await?;
         let mcp = self.mcp_servers(built.mcp.clone());
         Ok(bruh_web::SessionAgent {
             mcp: Some(mcp),
@@ -582,21 +595,24 @@ impl CliFactory {
         terminal_notice: Option<Notice>,
         fork: bool,
     ) -> Result<TerminalSession> {
-        let watchable = terminal_notice.is_none();
-        self.build_session(cwd, terminal_notice, fork, watchable)
+        let browsers = terminal_notice
+            .is_none()
+            .then(bruh_browser::BrowserCatalog::new);
+        self.build_session(cwd, terminal_notice, fork, browsers)
             .await
     }
 
-    /// `watchable`: a frontend other than the one building it can show its
-    /// browser, so the browser is registered in a catalog the live pane reads
-    /// (RFC 0026). That holds for every conversation the daemon hosts,
-    /// whichever profile built it, and for no in-process terminal's.
+    /// `browsers`: the catalog a viewer finds the browser in (RFC 0026). A
+    /// streaming one for every conversation the daemon hosts, whichever
+    /// profile built it, since the web UI may watch it; a frames-only one for
+    /// an interactive in-process terminal's, whose own view only takes
+    /// frames; none for a browser nobody can show.
     async fn build_session(
         &self,
         cwd: PathBuf,
         terminal_notice: Option<Notice>,
         fork: bool,
-        watchable: bool,
+        browsers: Option<bruh_browser::BrowserCatalog>,
     ) -> Result<TerminalSession> {
         // A frontend can open an unauthenticated account solely to sign in.
         // Other unready providers still fail before constructing resources.
@@ -654,16 +670,21 @@ impl CliFactory {
             bruh_core::mock::register_tools(&toolbox)?;
         }
         let mut terminal_computers = None;
-        let mut browsers = None;
-        if watchable {
-            browsers = register_web_browser_with_secrets(opts, &toolbox, secrets.as_ref())?;
-        } else if let Some(mut browser) = crate::browser(opts)? {
-            if let Some(broker) = &secrets {
-                browser = browser.with_secrets(broker.clone());
+        let browsers = match browsers {
+            Some(catalog) => {
+                register_web_browser_with_secrets(opts, &toolbox, secrets.as_ref(), catalog)?
             }
-            let browser = Arc::new(browser);
-            toolbox.register(browser.clone(), browser.definition())?;
-        }
+            None => {
+                if let Some(mut browser) = crate::browser(opts)? {
+                    if let Some(broker) = &secrets {
+                        browser = browser.with_secrets(broker.clone());
+                    }
+                    let browser = Arc::new(browser);
+                    toolbox.register(browser.clone(), browser.definition())?;
+                }
+                None
+            }
+        };
         if terminal {
             if !opts.no_desktop
                 && let Some(desktop) = self.desktop().await

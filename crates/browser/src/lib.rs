@@ -656,9 +656,11 @@ impl Browser {
                 persistent,
                 headless,
                 viewport: target_vp,
-                // Only a watchable browser needs its chrome context scriptable,
-                // and keeps no back-forward cache its recorder cannot hear.
+                // Only a watchable browser keeps no back-forward cache its
+                // recorder cannot hear, and only a streaming one needs its
+                // chrome context scriptable.
                 watchable: self.shared.watchable(),
+                system_access: self.shared.streams(),
             })
             .await?;
             let (sink, source) = ws::connect(&launched.ws)

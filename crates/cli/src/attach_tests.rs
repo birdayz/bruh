@@ -400,6 +400,99 @@ async fn snapshot_replaces_child_history_and_exposes_a_recovery_barrier() {
     applied.await.unwrap();
 }
 
+#[tokio::test]
+async fn the_browser_view_shows_the_browsers_watch_lists() {
+    use bruh_tui::BrowserView as _;
+    let (link, _news, mut recoveries) = link();
+    let mut changes = link.changes();
+    assert!(link.agents().is_empty());
+    let (tasks, _task_rx) = bruh_core::event::channel();
+    let list = |browsers: Vec<pb::BrowserStatus>| pb::BrowserList {
+        browsers,
+        ..Default::default()
+    };
+    let root = pb::BrowserStatus {
+        agent: bruh_agents::ROOT.into(),
+        running: true,
+        viewport_width: 1280,
+        viewport_height: 800,
+        tabs: vec![pb::BrowserTab {
+            id: "tab-1".into(),
+            url: "https://shop.test/".into(),
+            title: "Shop".into(),
+            ..Default::default()
+        }],
+        active_tab: "tab-1".into(),
+        control: pb::BrowserControl::BROWSER_CONTROL_HUMAN.into(),
+        recorded_steps: 2,
+        ..Default::default()
+    };
+    let worker = pb::BrowserStatus {
+        agent: "worker".into(),
+        control: pb::BrowserControl::BROWSER_CONTROL_AGENT.into(),
+        ..Default::default()
+    };
+    link.apply(
+        pb::WatchResponse {
+            update: Some(Update::Browsers(Box::new(list(vec![
+                root.clone(),
+                worker.clone(),
+            ])))),
+            ..Default::default()
+        },
+        &tasks,
+    );
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    assert_eq!(link.agents(), [bruh_agents::ROOT, "worker"]);
+    let status = link.status(bruh_agents::ROOT).await.unwrap();
+    assert!(status.running && status.human);
+    assert_eq!(status.viewport, (1280, 800));
+    assert_eq!(status.active_tab.as_deref(), Some("tab-1"));
+    assert_eq!(status.tabs[0].title, "Shop");
+    assert_eq!(status.recorded_steps, 2);
+    let status = link.status("worker").await.unwrap();
+    assert!(!status.running && !status.human && status.active_tab.is_none());
+    assert!(link.status("nobody").await.is_none());
+    // The daemon attaches the human's steps to messages; none are held here.
+    assert!(link.take_activity(bruh_agents::ROOT).await.is_none());
+
+    // A replacement snapshot replaces the list with its own.
+    let snapshot = pb::Snapshot {
+        agents: vec![pb::Agent {
+            status: pb::AgentStatus {
+                name: bruh_agents::ROOT.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        browsers: list(vec![worker]).into(),
+        ..Default::default()
+    };
+    let applied = link
+        .apply(
+            pb::WatchResponse {
+                update: Some(Update::Snapshot(Box::new(snapshot))),
+                ..Default::default()
+            },
+            &tasks,
+        )
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(link.agents(), ["worker"]);
+    assert!(link.status(bruh_agents::ROOT).await.is_none());
+    recoveries
+        .try_recv()
+        .unwrap()
+        .applied
+        .take()
+        .unwrap()
+        .send(())
+        .unwrap();
+    applied.await.unwrap();
+}
+
 #[test]
 fn remote_catalog_pages_with_stable_order_and_matching_filters() {
     let summaries = vec![("a", 1, "p"), ("b", 2, "p"), ("c", 2, "p"), ("d", 3, "q")]

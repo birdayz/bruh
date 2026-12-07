@@ -12,6 +12,7 @@
 mod agents;
 mod backend;
 mod browser_profiles;
+mod browser_view;
 mod command;
 mod connection;
 mod delivery;
@@ -19,6 +20,7 @@ mod diagnostics;
 mod dictation;
 mod execution;
 mod frame;
+mod graphics;
 mod help;
 mod highlight;
 mod syntax;
@@ -961,6 +963,7 @@ pub type SaveSelection = dyn Fn(&ProviderId, &str, Option<&str>) -> Result<()> +
 pub use bruh_core::provider::ProviderLogin;
 
 pub use browser_profiles::{BrowserProfile, BrowserProfileEntry};
+pub use browser_view::BrowserView;
 
 /// Frontend-neutral projection of one configured MCP server's current runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,6 +1062,8 @@ pub struct Options {
     /// Frontend-owned, for `:browser-profile`. `None` in a build with no
     /// browser, where the command says so rather than doing nothing.
     pub browser_profile: Option<std::sync::Arc<dyn BrowserProfile>>,
+    /// The conversation's browsers, to watch and drive (Ctrl-N, `:browser`).
+    pub browser: Option<Arc<dyn BrowserView>>,
     /// The session's other agents, when this build runs any.
     pub agents: Option<link::Agents>,
     /// Secret manager control for approval/unlock prompts and `:secrets`.
@@ -1402,6 +1407,7 @@ impl Ui {
             quit_requested: false,
             viewing: None,
             journal_loads: viewing::JournalLoader::default(),
+            graphics: None,
             root: None,
             running_turn: None,
             sign_in_due: false,
@@ -1823,7 +1829,11 @@ impl Ui {
                     if let Some(agents) = &self.opts.agents {
                         agents.human_input();
                     }
-                    self.submit(line, screen.width().max(1))?;
+                    let (block, activity) = self.browser_activity(bruh_agents::ROOT, &line).await;
+                    let sent = self.submit_with(line, &block, screen.width().max(1))?;
+                    if !sent && let (Some(activity), Some(view)) = (activity, &self.opts.browser) {
+                        view.restore_activity(activity);
+                    }
                 }
                 Action::Effort(_)
                 | Action::CycleEffort
@@ -1845,8 +1855,21 @@ impl Ui {
                 | Action::Outputs
                 | Action::Tasks
                 | Action::Help
+                | Action::Browser
                 | Action::Agents => {
                     self.open_panel(action, screen, keys).await?;
+                }
+                Action::Tell(line) => {
+                    let name = self.viewing.as_ref().map(|v| v.name.clone());
+                    let (block, activity) = match name {
+                        Some(name) => self.browser_activity(&name, &line).await,
+                        None => (String::new(), None),
+                    };
+                    if !self.tell_viewed(&line, &block)
+                        && let (Some(activity), Some(view)) = (activity, &self.opts.browser)
+                    {
+                        view.restore_activity(activity);
+                    }
                 }
                 Action::BrowserProfile(_) if self.running_turn.is_some() => {
                     self.message = Some("finish or cancel the current activity first".into());
@@ -1890,7 +1913,19 @@ impl Ui {
     /// Typed input for the root, as `Agent::run` would take it: a plugin
     /// command if one claims it, otherwise the human's message. Queued either
     /// way; the root's loop takes it now or at its turn's next boundary.
+    /// `block` (what the human did in the browser) is appended to a
+    /// message. Whether a message was queued: a refused one stays in the
+    /// editor without the block, and a command never takes it.
+    fn submit_with(&mut self, line: String, block: &str, width: usize) -> Result<bool> {
+        self.submit_line(line, block, width)
+    }
+
+    #[cfg(test)]
     fn submit(&mut self, line: String, width: usize) -> Result<()> {
+        self.submit_line(line, "", width).map(|_| ())
+    }
+
+    fn submit_line(&mut self, line: String, block: &str, width: usize) -> Result<bool> {
         match self.commands.prepare(&line) {
             Ok(Some(output)) => {
                 if !output.message.is_empty() {
@@ -1910,17 +1945,19 @@ impl Ui {
                 }
             }
             Ok(None) => {
-                if let Err(error) = self.inbox.push_user(line.clone()) {
+                if let Err(error) = self.inbox.push_user(format!("{line}{block}")) {
                     self.keep_draft(&line);
                     self.message = Some(format!("not sent, kept here: {error:#}"));
+                    return Ok(false);
                 }
+                return Ok(true);
             }
             Err(error) => {
                 self.keep_draft(&line);
                 self.message = Some(format!("{error:#}"));
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Stop the selected root's turn, or cancel its idle maintenance.
@@ -2536,6 +2573,7 @@ const COLON_COMMANDS: &[&str] = &[
     "agents",
     "agent",
     "root",
+    "browser",
     "browser-profile",
     "cd",
     "compact",
@@ -2600,6 +2638,10 @@ enum Action {
     Help,
     /// Open the agents panel.
     Agents,
+    /// Watch and drive the shown agent's browser.
+    Browser,
+    /// The human's message to the agent being viewed.
+    Tell(String),
     /// Show another agent's conversation in the main view.
     View(String),
     /// Back to the root's conversation.
@@ -2749,6 +2791,8 @@ struct Ui {
     /// Another agent's conversation, when that is what the main view shows.
     viewing: Option<viewing::Viewing>,
     journal_loads: viewing::JournalLoader,
+    /// What the terminal can draw, once the browser view has asked it.
+    graphics: Option<graphics::Caps>,
     snapshots: Option<bruh_core::snapshot::SnapshotHandle>,
     recoveries: Option<tokio::sync::mpsc::UnboundedReceiver<link::Recovery>>,
     /// The attached conversation's connection; `None` in process.
@@ -4115,6 +4159,7 @@ impl Ui {
             Action::Tasks => self.show_tasks(screen, keys).await,
             Action::Help => self.show_help(screen, keys).await,
             Action::Skills => self.show_skills(screen, keys).await,
+            Action::Browser => self.show_browser(screen, keys).await,
             _ => unreachable!("only panel actions are dispatched here"),
         }
     }
@@ -4150,6 +4195,7 @@ impl Ui {
             ("agents", None | Some("")) => Action::Agents,
             ("agent", Some(name)) if !name.is_empty() => Action::View(name.to_string()),
             ("root", None | Some("")) => Action::Root,
+            ("browser", None | Some("")) => Action::Browser,
             ("browser-profile", None | Some("")) => Action::BrowserProfile(None),
             ("browser-profile", Some(name)) => Action::BrowserProfile(Some(name.to_string())),
             ("q" | "quit" | "exit", _) => Action::Quit,
@@ -4262,6 +4308,7 @@ impl Ui {
             KeyCode::Char('w') if ctrl => return Action::Diagnostics,
             KeyCode::Char('r') if ctrl => return Action::Outputs,
             KeyCode::Char('b') if ctrl => return Action::Tasks,
+            KeyCode::Char('n') if ctrl => return Action::Browser,
             KeyCode::BackTab => return Action::CycleEffort,
             KeyCode::Tab if command => self.complete_command(),
             KeyCode::Char('u') if ctrl => self.input.kill_to_start(),
@@ -4294,7 +4341,7 @@ impl Ui {
             // prompt is the root's.
             KeyCode::Enter if !command && self.viewing.is_some() => {
                 if let Some(line) = self.input.submit() {
-                    self.tell_viewed(&line);
+                    return Action::Tell(line);
                 }
             }
             KeyCode::Enter => {
@@ -6082,6 +6129,7 @@ mod tests {
             quit_requested: false,
             viewing: None,
             journal_loads: viewing::JournalLoader::default(),
+            graphics: None,
             root: None,
             running_turn: None,
             sign_in_due: false,
@@ -6095,6 +6143,7 @@ mod tests {
             live: None,
             opts: Options {
                 browser_profile: None,
+                browser: None,
                 providers: Providers::new(),
                 provider_login: None,
                 sessions: None,

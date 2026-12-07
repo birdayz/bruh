@@ -10,6 +10,8 @@ bruh-md.workspace = true
 bruh-agents.workspace = true
 bruh-secrets.workspace = true
 bruh-speech.workspace = true
+# The browser view (Ctrl-N): live types, frames and the catalog it watches.
+bruh-browser.workspace = true
 
 anyhow.workspace = true
 serde_json.workspace = true
@@ -26,6 +28,11 @@ crossterm = { version = "0.29", features = ["use-dev-tty", "osc52"] }
 # to be placed in terminal columns, and a char count is not one.
 unicode-width = "0.2"
 unicode-segmentation = "1"
+# The browser view's pictures: JPEG frames decoded and scaled, then sent as
+# kitty graphics (zlib, base64) or sixel.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+flate2 = "1"
+base64.workspace = true
 # Syntax colours for edit and write presentations. One grammar per language
 # bruh sessions actually edit; an unknown extension renders uncoloured.
 tree-sitter = "0.27"

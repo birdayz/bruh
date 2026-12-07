@@ -355,6 +355,7 @@ mod tests {
                 headless: true,
                 viewport: (1280, 800),
                 watchable: false,
+                system_access: false,
             })
             .await
         });

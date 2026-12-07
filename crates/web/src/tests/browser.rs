@@ -139,6 +139,48 @@ async fn browser_commands_fail_cleanly_while_nothing_runs() {
         frame(&server, "conversation=../x").await.status(),
         StatusCode::BAD_REQUEST
     );
+    // The same answers over `GetBrowserFrame`, the attached terminal's.
+    let ask = |agent: &str, tab: usize, quality: Option<u32>| pb::GetBrowserFrameRequest {
+        conversation_id: id.clone(),
+        agent: agent.into(),
+        tab: "t".repeat(tab),
+        quality,
+        ..Default::default()
+    };
+    assert_eq!(
+        rpc_frame(&server, ask("", 0, Some(60))).await.unwrap_err(),
+        "failed_precondition"
+    );
+    assert_eq!(
+        rpc_frame(&server, ask("nobody", 0, None))
+            .await
+            .unwrap_err(),
+        "not_found"
+    );
+    assert_eq!(
+        rpc_frame(&server, ask("", 129, None)).await.unwrap_err(),
+        "invalid_argument"
+    );
+    for quality in [0, 101] {
+        assert_eq!(
+            rpc_frame(&server, ask("", 0, Some(quality)))
+                .await
+                .unwrap_err(),
+            "invalid_argument"
+        );
+    }
+    assert_eq!(
+        rpc_frame(
+            &server,
+            pb::GetBrowserFrameRequest {
+                conversation_id: "never-opened".into(),
+                ..Default::default()
+            }
+        )
+        .await
+        .unwrap_err(),
+        "not_found"
+    );
     server.close().await;
 
     let (_dir, plain, _) = fixture(json!([]));
@@ -834,7 +876,7 @@ fn a_browser_status_reaches_the_pane_whole() {
         recorded_steps: 7,
         webrtc: true,
     };
-    let wire = conversation::browser_status(status);
+    let wire = crate::proto_conv::browser_status_to_proto(status);
     assert_eq!(wire.agent, "helper");
     assert!(wire.running && wire.headless && wire.private_mode && wire.webrtc);
     assert_eq!((wire.viewport_width, wire.viewport_height), (1024, 700));
@@ -849,7 +891,7 @@ fn a_browser_status_reaches_the_pane_whole() {
         Some(pb::BrowserControl::BROWSER_CONTROL_HUMAN)
     );
     assert_eq!(wire.recorded_steps, 7);
-    let idle = conversation::browser_status(bruh_browser::live::Status {
+    let idle = crate::proto_conv::browser_status_to_proto(bruh_browser::live::Status {
         human: false,
         active_tab: None,
         ..Default::default()

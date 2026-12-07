@@ -538,7 +538,12 @@ fails to load offers to try again rather than taking the page down.
   plain bytes rather than a base64 RPC, `204` when the pixels are those of
   `since`, `409` when Firefox is not running (the pane offers to start it),
   `502` with the reason when a capture failed (shown, retried with backoff),
-  cookie-authenticated like every `/api/` call. Frames are the fallback for
+  cookie-authenticated like every `/api/` call. `GetBrowserFrame` is the same
+  frame as an RPC for a client with only the service, the attached terminal:
+  `unchanged` for `since`'s pixels, `FAILED_PRECONDITION` when nothing runs,
+  `UNAVAILABLE` when a capture failed, the same bounds but a quality of 1 to
+  100 (the route clamps one up to 255); binary protocol
+  only, as `BrowserInput` (its `quality` is a JSON number). Frames are the fallback for
   links WebRTC cannot use, often a phone's, so they keep within a budget:
   new frames spend at most ~400 KB/s (an unchanged `204` costs nothing), JPEG
   quality steps down 80 → 65 → 50 while the frames' size is what sets their

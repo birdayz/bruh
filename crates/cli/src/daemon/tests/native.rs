@@ -279,25 +279,32 @@ async fn native_profiles_preserve_real_browser_and_terminal_prompts_and_registra
             close(session).await;
         }
     }
-    // An in-process terminal's browser is nobody else's to watch: it has a
-    // browser tool, and no catalog that would launch it ready for viewers.
-    let mut built = factory
-        .terminal_fork(directory.path().into(), Arc::new(|_| {}))
-        .await
-        .unwrap();
-    assert!(built.browsers.is_none());
-    assert!(built.tools.get("browser").is_some());
-    built
-        .session
-        .agent
-        .tasks()
-        .shutdown(bruh_core::process::GRACE)
-        .await;
-    if let Some(agents) = built.agents.take() {
-        agents.shutdown(bruh_core::process::GRACE).await;
-    }
-    if let Some(resources) = built.session.resources.take() {
-        resources.close().await;
+    // An in-process terminal's browser is nobody else's to watch: without a
+    // terminal UI it has a browser tool and no catalog; with one, its own
+    // view's frames-only catalog lists it, still unlaunched.
+    for browsers in [None, Some(bruh_browser::BrowserCatalog::frames_only())] {
+        let watched = browsers.is_some();
+        let mut built = factory
+            .terminal_fork(directory.path().into(), Arc::new(|_| {}), browsers)
+            .await
+            .unwrap();
+        assert_eq!(built.browsers.is_some(), watched);
+        if let Some(catalog) = &built.browsers {
+            assert!(catalog.get(bruh_agents::ROOT).is_some());
+        }
+        assert!(built.tools.get("browser").is_some());
+        built
+            .session
+            .agent
+            .tasks()
+            .shutdown(bruh_core::process::GRACE)
+            .await;
+        if let Some(agents) = built.agents.take() {
+            agents.shutdown(bruh_core::process::GRACE).await;
+        }
+        if let Some(resources) = built.session.resources.take() {
+            resources.close().await;
+        }
     }
     assert!(!directory.path().join("never-launched-profile").exists());
     hub.close().await;

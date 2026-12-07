@@ -270,6 +270,14 @@ pub type OwnedBrowserInputRequestView = ::buffa::view::OwnedView<
 pub type OwnedBrowserInputResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::BrowserInputResponseView<'static>,
 >;
+///Shorthand for `OwnedView<GetBrowserFrameRequestView<'static>>`.
+pub type OwnedGetBrowserFrameRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameRequestView<'static>,
+>;
+///Shorthand for `OwnedView<GetBrowserFrameResponseView<'static>>`.
+pub type OwnedGetBrowserFrameResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<SendSessionMessageRequestView<'static>>`.
 pub type OwnedSendSessionMessageRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::SendSessionMessageRequestView<'static>,
@@ -1474,6 +1482,40 @@ for ::buffa::view::OwnedView<
         )
     }
 }
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::GetBrowserFrameResponse>
+for crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::GetBrowserFrameResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SendSessionMessageResponse>
 for crate::proto::bruh::web::v1::__buffa::view::SendSessionMessageResponseView<'_> {
     fn encode(
@@ -1861,6 +1903,12 @@ pub const BRUH_SERVICE_CONTROL_BROWSER_SPEC: ::connectrpc::Spec = ::connectrpc::
 /// Static [`Spec`](::connectrpc::Spec) for the `BrowserInput` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_BROWSER_INPUT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/BrowserInput",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `GetBrowserFrame` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_GET_BROWSER_FRAME_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/GetBrowserFrame",
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
@@ -2582,7 +2630,8 @@ pub trait BruhService: Send + Sync + 'static {
     > + Send;
     /// The live browser pane (RFC 0026). Browser statuses arrive on `Watch`;
     /// JPEG frames, the fallback when WebRTC cannot connect, come from
-    /// `GET /api/browser/frame`. None of this reaches a transcript.
+    /// `GET /api/browser/frame`, or `GetBrowserFrame` for a client without
+    /// that route. None of this reaches a transcript.
     ///
     /// Start an agent's browser without an agent action. Nothing when running.
     ///
@@ -2745,6 +2794,33 @@ pub trait BruhService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::BrowserInputResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// One JPEG of a tab, as `GET /api/browser/frame` serves it: the attached
+    /// terminal's frames, which has only this socket. FAILED_PRECONDITION when
+    /// Firefox is not running (a viewer offers to start it), UNAVAILABLE when a
+    /// capture failed. Binary protocol only, as `BrowserInput`: `quality` is a
+    /// JSON number.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn get_browser_frame<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::GetBrowserFrameResponse,
             > + Send + use<'a, Self>,
         >,
     > + Send;
@@ -3875,6 +3951,35 @@ impl<S: BruhService> BruhServiceExt for S {
             .with_spec(BRUH_SERVICE_BROWSER_INPUT_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
+                "GetBrowserFrame",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.get_browser_frame(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::GetBrowserFrameResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_GET_BROWSER_FRAME_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
                 "SendSessionMessage",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -4266,6 +4371,12 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(BRUH_SERVICE_BROWSER_INPUT_SPEC),
+                )
+            }
+            "GetBrowserFrame" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_GET_BROWSER_FRAME_SPEC),
                 )
             }
             "SendSessionMessage" => {
@@ -4956,6 +5067,28 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .await?
                         .encode::<
                             crate::proto::bruh::web::v1::BrowserInputResponse,
+                        >(format)
+                })
+            }
+            "GetBrowserFrame" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+                    >::from_parts(&req, &body);
+                    svc.get_browser_frame(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::GetBrowserFrameResponse,
                         >(format)
                 })
             }
@@ -6776,6 +6909,51 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_BROWSER_INPUT_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the GetBrowserFrame RPC. Sends a request to /bruh.web.v1.BruhService/GetBrowserFrame.
+    pub async fn get_browser_frame(
+        &self,
+        request: crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.get_browser_frame_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the GetBrowserFrame RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn get_browser_frame_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::GetBrowserFrameResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_GET_BROWSER_FRAME_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

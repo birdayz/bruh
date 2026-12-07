@@ -112,6 +112,9 @@ pub struct BrowserCatalog {
 struct CatalogInner {
     browsers: Mutex<Vec<(String, Weak<Browser>)>>,
     revision: watch::Sender<u64>,
+    /// Viewers may stream natively, which needs Firefox's chrome context
+    /// scriptable. A frames-only catalog (the terminal's) keeps it closed.
+    streams: bool,
 }
 
 impl Default for BrowserCatalog {
@@ -131,10 +134,22 @@ impl std::fmt::Debug for BrowserCatalog {
 
 impl BrowserCatalog {
     pub fn new() -> Self {
+        Self::with_streams(true)
+    }
+
+    /// A catalog whose viewers only take frames: its browsers are watched,
+    /// controlled and recorded like any other, but launch without the chrome
+    /// access native streaming needs, so `start_stream` is refused.
+    pub fn frames_only() -> Self {
+        Self::with_streams(false)
+    }
+
+    fn with_streams(streams: bool) -> Self {
         BrowserCatalog {
             inner: Arc::new(CatalogInner {
                 browsers: Mutex::new(Vec::new()),
                 revision: watch::channel(0).0,
+                streams,
             }),
         }
     }
@@ -288,6 +303,12 @@ impl Shared {
     /// browser `bruh web` registers is watchable, watched at the moment or not.
     pub(crate) fn watchable(&self) -> bool {
         self.catalog.is_some()
+    }
+
+    /// Whether viewers may stream natively: a watchable browser whose
+    /// catalog is not frames-only.
+    pub(crate) fn streams(&self) -> bool {
+        self.catalog.as_ref().is_some_and(|c| c.inner.streams)
     }
 
     /// Why an agent action may not run now, if it may not.
@@ -1178,6 +1199,9 @@ impl LiveBrowser {
 
     /// Firefox's chrome context, if this Firefox lets us script it.
     async fn chrome(&self, client: &bidi::Client) -> Option<String> {
+        if !self.browser.shared.streams() {
+            return None;
+        }
         if let Some(known) = self.browser.shared.lock().chrome.clone() {
             return known;
         }

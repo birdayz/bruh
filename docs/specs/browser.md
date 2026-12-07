@@ -1106,7 +1106,7 @@ for concurrently scripted calls within one agent.
 
 **implemented.** `firefox --profile <dir> --no-remote --new-instance
 --remote-debugging-port 0 about:blank`, plus `--headless` by default, and
-system access for a watchable one. The first
+system access for a streaming one. The first
 browser tool call may set its `headless` parameter to `true` or `false`; that
 choice lasts until `close`. A call that asks an already-running browser to change
 mode is refused with an instruction to close it first rather than silently
@@ -1116,20 +1116,21 @@ default for calls that omit the parameter.
 - **Port 0.** Firefox picks a free port and prints
   `WebDriver BiDi listening on ws://…` to stderr, which is the only way to learn
   it. Two bruh sessions can therefore run at once.
-- **System access, only when watchable.** Granted by
+- **System access, only when streaming.** Granted by
   `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` in Firefox's environment (Firefox 159 and
   later). The old `--remote-allow-system-access` flag is not passed: 159 ignores
   it as a grant, and launched with it refuses BiDi its initial tab as
   privileged. An older Firefox, which read only the flag, therefore streams
-  frames rather than native video. A browser that is not watchable has the
-  variable removed from what it inherits. A browser with a
-  viewer catalog ([live viewing](#live-viewing-human-takeover-and-repro-recording))
-  — every browser a daemon conversation registers, whichever profile built
-  it, watched at the moment or not — needs it
+  frames rather than native video. A browser that does not stream has the
+  variable removed from what it inherits. A browser in a streaming viewer
+  catalog ([live viewing](#live-viewing-human-takeover-and-repro-recording))
+  — every browser a web conversation registers, watched at the moment or
+  not — needs it
   to open a privileged `mediaSource: "browser"` video track and an
   `RTCPeerConnection` in Firefox's chrome context, without touching any page's
   permissions. Chrome scripting is everything the user can do, so a browser
-  nobody can watch — the in-process terminal's — is launched without it. No network
+  nobody can watch, and one in a frames-only catalog (the terminal's, see
+  [in the terminal](#in-the-terminal)), is launched without it. No network
   preference changes with it: Firefox offers that privileged peer's real host
   addresses (not mDNS names a viewer elsewhere could not resolve), while pages
   keep their host addresses obfuscated as usual. A watchable browser does keep
@@ -1732,3 +1733,65 @@ They have handed it back: … Steps are oldest first, …
 `split_activity` turns a prompt back into its text and a summary of the block
 for display; text that only mentions the tag is left alone. Steps whose message
 is refused are restored ahead of any recorded since.
+
+
+### In the terminal
+
+**implemented.** (`crates/tui/src/browser_view.rs`, `crates/tui/src/graphics.rs`,
+[RFC 0034](../rfcs/0034-terminal-browser-view.md)). Ctrl-N or `:browser` opens
+the shown agent's browser full screen in the alternate screen (the root's when
+the shown agent has none). The terminal reaches browsers through
+`bruh_tui::BrowserView`: in process the `BrowserCatalog` itself, attached the
+daemon's RPCs ([daemon](daemon.md#the-attached-terminal)). In process its
+catalog is `BrowserCatalog::frames_only()`: browsers are
+watchable and recorded exactly as `bruh web`'s, but launch without system
+access, because the terminal never streams; `start_stream` is refused and
+`status.webrtc` is false. Only an interactive terminal registers one: a prompt
+run has nobody to watch. Attached, the browser is the daemon's, in its
+streaming catalog, since the web UI may watch the same conversation; the
+terminal asks only for frames, over `GetBrowserFrame`.
+
+**Pictures.** Frames are `frame(None, 85, since)` JPEGs, decoded and scaled
+off the UI thread to the exact pixels they will fill, aspect kept, centred
+between the headline (and a tab row when there are several) and the footer.
+One frame is asked for at a time, and the next only once the last is drawn;
+an unchanged page backs off to four looks a second, and input looks again at
+once. The terminal is asked once what it can draw, with its input paused:
+kitty's graphics query, DECRQM for SGR-Pixels mouse (1016), the cell size
+(CSI 16 t), and primary device attributes, whose reply ends the wait (at most
+half a second). Kitty graphics wins (RGB, zlib, placed at a pixel offset,
+replaced in place under one id, quiet so no reply arrives as input); sixel
+comes next (foot, WezTerm, xterm, tmux with sixel): a 6×6×6 cube with ordered
+dither plus 40 undithered greys, so text and page chrome stay clean, and a
+height of whole six-pixel bands. Anything else, or a terminal whose cell size
+is unknown, gets half blocks (`▀`, two pixels a cell, through ratatui's own
+diff). `BRUH_TERMINAL_GRAPHICS=kitty|sixel|blocks` overrides detection, for a
+multiplexer that hides the terminal. A moved picture clears the screen first,
+so no stale pixels remain beside the new one.
+
+**Pointer.** Mouse reporting (buttons, drags, motion, SGR) is on only while the
+view is open; in pixels when the terminal reports SGR-Pixels, else at cell
+centres. A point maps from the drawn picture to viewport CSS pixels. A press
+on the picture while the agent drives takes control first and then lands; a
+press that began on the page keeps reaching it, clamped, until released.
+Moves coalesce to the latest. Watching, the wheel scrolls nothing and says how
+to take control.
+
+**Keys.** Watching, keys are the view's: `c`/Enter take control (or start
+Firefox when it is not running, as `o` does), `m` marks a moment with a
+note, `[`/`]` switch between agents' browsers, Esc/`q`/Ctrl-N close. In
+control every key goes to the page as DOM key values, modifiers pressed around
+it, except the browser's own: Ctrl-G hands back, Ctrl-L edits the address,
+Alt-←/→ history, F5 or Ctrl-R reload, Ctrl-PgUp/PgDn tabs, Ctrl-T and Ctrl-W
+open and close one (never the last), F2 private mode, F3 mark, Ctrl-N close.
+Paste types its text.
+
+**Closing hands the browser back.** A human who closed the view is not still
+driving a page they cannot see, so the agent's next action is not refused for
+nobody. The line under the status bar says how many steps go with the next
+message. Sending a message (or telling a viewed agent) takes that agent's
+activity and appends its block; a refused message restores it and keeps the
+editor's text without it, and a colon command never takes it. Attached, the
+daemon's `Send` does all of this itself, as for the web UI: the terminal
+takes nothing, so the steps cannot be appended twice or lost between the two. The transcript
+shows the message with a summary of the steps, not the JSON.

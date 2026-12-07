@@ -1,6 +1,6 @@
 # Terminal panels
 
-Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-H (computers), Ctrl-W (diagnostics), Ctrl-R (tool outputs), and Ctrl-B (background tasks)
+Ctrl-P (provider/model/effort), Ctrl-S (sessions), Ctrl-K (available and loaded skills), Ctrl-M (MCP management), Ctrl-H (computers), Ctrl-W (diagnostics), Ctrl-R (tool outputs), Ctrl-B (background tasks), and Ctrl-N (the live browser view, see [browser](browser.md#in-the-terminal))
 share one frontend-owned visual language. Their colon-command equivalents use
 the same views. None of this presentation belongs in core.
 

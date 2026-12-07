@@ -105,6 +105,53 @@ async fn an_open_browser_is_watched_running_and_framed_until_firefox_goes() {
 }
 
 #[tokio::test]
+async fn frames_over_rpc_answer_as_the_route_does() {
+    let (_dir, server, fake) = serving(json!([])).await;
+    let id = create(&server).await;
+    ok(&server, "OpenBrowser", about(&id, json!({}))).await;
+    let ask = |since: &str| pb::GetBrowserFrameRequest {
+        conversation_id: id.clone(),
+        quality: Some(60),
+        since: since.into(),
+        ..Default::default()
+    };
+
+    let frame = rpc_frame(&server, ask("")).await.unwrap();
+    assert!(!frame.unchanged);
+    assert_eq!((frame.width, frame.height), testing::JPEG_SIZE);
+    let decoded =
+        image::load_from_memory_with_format(&frame.jpeg, image::ImageFormat::Jpeg).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), testing::JPEG_SIZE);
+    assert!(!frame.etag.is_empty());
+
+    // The same pixels again: no picture.
+    let same = rpc_frame(&server, ask(&frame.etag)).await.unwrap();
+    assert!(same.unchanged && same.jpeg.is_empty() && same.etag.is_empty());
+
+    // A capture that fails is not "nothing runs".
+    fake.fail("browsingContext.captureScreenshot", true);
+    assert_eq!(
+        rpc_frame(&server, ask("")).await.unwrap_err(),
+        "unavailable"
+    );
+    fake.fail("browsingContext.captureScreenshot", false);
+
+    fake.hang_up();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match rpc_frame(&server, ask("")).await {
+            Err(code) if code == "failed_precondition" => break,
+            other => assert!(
+                tokio::time::Instant::now() < deadline,
+                "still framed after Firefox went: {other:?}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    server.close().await;
+}
+
+#[tokio::test]
 async fn a_stream_is_started_answered_switched_and_stopped() {
     let (_dir, server, fake) = serving(json!([])).await;
     let id = create(&server).await;

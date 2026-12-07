@@ -220,7 +220,10 @@ async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
             .await
             .unwrap(),
             _ => {
-                let built = factory.terminal_fork(cwd, Arc::new(|_| {})).await.unwrap();
+                let built = factory
+                    .terminal_fork(cwd, Arc::new(|_| {}), None)
+                    .await
+                    .unwrap();
                 headless_session(built.session, built.agents)
             }
         };

@@ -672,6 +672,36 @@ async fn binary_input(
     Ok(crate::proto::bruh::web::v1::BrowserInputResponse::decode(&mut &bytes[..]).unwrap())
 }
 
+/// A binary Connect call of `method`, as a client whose requests carry
+/// numbers sends one: the decoded answer, or the error's code.
+async fn binary<Q: buffa::Message, A: buffa::Message>(
+    server: &Arc<Server>,
+    method: &str,
+    request: Q,
+) -> Result<A, String> {
+    let mut req = self::request("POST", &format!("{SERVICE}/{method}"));
+    req.headers_mut()
+        .insert("content-type", "application/proto".parse().unwrap());
+    *req.body_mut() = Body::from(request.encode_to_vec());
+    let response = call(server, req).await;
+    if !response.status().is_success() {
+        return Err(body(response).await["code"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_string());
+    }
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    Ok(A::decode_from_slice(&bytes).unwrap())
+}
+
+/// A frame over `GetBrowserFrame`, as the attached terminal asks for one.
+async fn rpc_frame(
+    server: &Arc<Server>,
+    request: crate::proto::bruh::web::v1::GetBrowserFrameRequest,
+) -> Result<crate::proto::bruh::web::v1::GetBrowserFrameResponse, String> {
+    binary(server, "GetBrowserFrame", request).await
+}
+
 /// One viewer input event, as the pane builds it.
 fn event(
     kind: crate::proto::bruh::web::v1::__buffa::oneof::browser_input_event::Kind,

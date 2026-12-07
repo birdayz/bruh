@@ -924,38 +924,6 @@ mod execution_tests {
     }
 }
 
-/// A browser as the live pane is told about it.
-pub(crate) fn browser_status(status: bruh_browser::live::Status) -> pb::BrowserStatus {
-    pb::BrowserStatus {
-        agent: status.agent,
-        running: status.running,
-        headless: status.headless,
-        viewport_width: status.viewport.0,
-        viewport_height: status.viewport.1,
-        tabs: status
-            .tabs
-            .into_iter()
-            .map(|tab| pb::BrowserTab {
-                id: tab.id,
-                url: tab.url,
-                title: tab.title,
-                ..Default::default()
-            })
-            .collect(),
-        active_tab: status.active_tab.unwrap_or_default(),
-        control: if status.human {
-            pb::BrowserControl::BROWSER_CONTROL_HUMAN
-        } else {
-            pb::BrowserControl::BROWSER_CONTROL_AGENT
-        }
-        .into(),
-        private_mode: status.private_mode,
-        recorded_steps: u32::try_from(status.recorded_steps).unwrap_or(u32::MAX),
-        webrtc: status.webrtc,
-        ..Default::default()
-    }
-}
-
 /// An item as the browser shows it: attachment manifests and browser activity
 /// become cards and provider opaque data stays behind.
 pub(crate) fn entry(item: &Item) -> pb::Entry {
@@ -2365,7 +2333,7 @@ impl Conversation {
             .statuses()
             .await
             .into_iter()
-            .map(browser_status)
+            .map(crate::proto_conv::browser_status_to_proto)
             .collect();
         let mut view = self.view.lock().unwrap();
         if view.browsers == statuses {

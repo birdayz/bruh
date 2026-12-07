@@ -171,6 +171,8 @@ pub mod __buffa {
         reg.register_json_any(super::__BROWSER_WHEEL_JSON_ANY);
         reg.register_json_any(super::__BROWSER_KEY_JSON_ANY);
         reg.register_json_any(super::__BROWSER_NEW_TAB_JSON_ANY);
+        reg.register_json_any(super::__GET_BROWSER_FRAME_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__GET_BROWSER_FRAME_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__VAULT_STATUS_INFO_JSON_ANY);
         reg.register_json_any(super::__SECRET_BROWSER_TARGET_JSON_ANY);
         reg.register_json_any(super::__SECRET_TOOL_TARGET_JSON_ANY);
@@ -773,6 +775,14 @@ pub use self::__buffa::view::BrowserKeyOwnedView;
 pub use self::__buffa::view::BrowserNewTabView;
 #[doc(inline)]
 pub use self::__buffa::view::BrowserNewTabOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::GetBrowserFrameRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::GetBrowserFrameRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::GetBrowserFrameResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::GetBrowserFrameResponseOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::VaultStatusInfoView;
 #[doc(inline)]

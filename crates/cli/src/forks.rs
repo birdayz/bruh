@@ -43,6 +43,9 @@ pub(crate) struct Display {
     /// The process's one dictation engine, shared with every fork.
     pub speech: Arc<dyn bruh_speech::Dictate>,
     pub provider_login: Option<Arc<dyn bruh_tui::ProviderLogin>>,
+    /// The terminal UI runs, so a session's browser is watchable (Ctrl-N);
+    /// a plain or prompt run has nobody to show it to.
+    pub interactive: bool,
 }
 
 #[derive(Clone)]
@@ -83,6 +86,14 @@ impl Factory {
             vault_hub,
             vault_settings,
         }
+    }
+
+    /// The catalog a new session's browser goes in: frames only, as the
+    /// startup session's, and only when the terminal UI can show it.
+    fn browsers(&self) -> Option<bruh_browser::BrowserCatalog> {
+        self.display
+            .interactive
+            .then(bruh_browser::BrowserCatalog::frames_only)
     }
 
     async fn construct(self, snapshot: SessionSnapshot) -> Result<HostedSession> {
@@ -137,11 +148,12 @@ impl Factory {
             let _ = notice_tx.send(message);
         });
         let built = factory
-            .terminal_fork(snapshot.cwd.clone(), notice.clone())
+            .terminal_fork(snapshot.cwd.clone(), notice.clone(), self.browsers())
             .await?;
         let crate::daemon::TerminalSession {
             session,
             agents,
+            browsers,
             secrets,
             mcp,
             computers,
@@ -294,6 +306,8 @@ impl Factory {
             browser_profile: Some(Arc::new(crate::BrowserProfiles::new(
                 self.opts.browser_profile.as_deref(),
             ))),
+            // Its own browser, frames only, as the session it came from.
+            browser: browsers.map(|catalog| Arc::new(catalog) as Arc<dyn bruh_tui::BrowserView>),
             agents: agents.map(|agents| Arc::new(agents) as bruh_tui::link::Agents),
             secrets: secret_control,
             speech: Some(self.display.speech.clone()),
@@ -460,10 +474,13 @@ impl Factory {
         let notice: crate::daemon::Notice = Arc::new(move |message| {
             let _ = notice_tx.send(message);
         });
-        let built = factory.terminal_fork(cwd, notice.clone()).await?;
+        let built = factory
+            .terminal_fork(cwd, notice.clone(), self.browsers())
+            .await?;
         let crate::daemon::TerminalSession {
             session,
             agents,
+            browsers,
             secrets,
             mcp,
             computers,
@@ -571,6 +588,8 @@ impl Factory {
             browser_profile: Some(Arc::new(crate::BrowserProfiles::new(
                 self.opts.browser_profile.as_deref(),
             ))),
+            // Its own browser, frames only, as the session it came from.
+            browser: browsers.map(|catalog| Arc::new(catalog) as Arc<dyn bruh_tui::BrowserView>),
             agents: agents.map(|agents| Arc::new(agents) as bruh_tui::link::Agents),
             secrets: secret_control,
             speech: Some(self.display.speech.clone()),

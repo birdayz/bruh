@@ -1309,6 +1309,45 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         })
     }
 
+    /// `GET /api/browser/frame` for a client with only this service: the
+    /// attached terminal. The same bounds and the same distinction between
+    /// nothing running and a capture that failed.
+    async fn get_browser_frame(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::GetBrowserFrameRequest>,
+    ) -> ServiceResult<pb::GetBrowserFrameResponse> {
+        bounded(request.tab, 128, "tab")?;
+        bounded(request.since, 128, "since")?;
+        let quality = match request.quality {
+            None => 75,
+            Some(quality @ 1..=100) => quality as u8,
+            Some(_) => return Err(invalid("Quality must be 1 to 100")),
+        };
+        let browser = self.browser(request.conversation_id, request.agent).await?;
+        let since = (!request.since.is_empty()).then_some(request.since);
+        let frame = match browser.frame(Some(request.tab), quality, since).await {
+            Ok(frame) => frame,
+            // Nothing to show is not a failure to show it: a viewer offers to
+            // start one. A capture that failed is an error it should report.
+            Err(error) if !browser.is_running().await => return Err(failed(error)),
+            Err(error) => return Err(ConnectError::unavailable(format!("{error:#}"))),
+        };
+        Response::ok(match frame {
+            None => pb::GetBrowserFrameResponse {
+                unchanged: true,
+                ..Default::default()
+            },
+            Some(frame) => pb::GetBrowserFrameResponse {
+                jpeg: frame.jpeg,
+                width: frame.width,
+                height: frame.height,
+                etag: frame.etag,
+                ..Default::default()
+            },
+        })
+    }
+
     async fn delete_agent(
         &self,
         _: RequestContext,

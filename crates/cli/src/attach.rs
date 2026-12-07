@@ -5,7 +5,9 @@
 //! protocol as the browser over the daemon's Unix socket (`Watch`, `Send`,
 //! `Stop`, `Compact`, `RunAction`, `DeleteAgent`, `ListProviders`,
 //! `GetModelInfo`, `GetProviderQuota`, `ListConversations`,
-//! `CreateConversation`, `RenameConversation`, `GetTranscript`).
+//! `CreateConversation`, `RenameConversation`, `GetTranscript`, and the
+//! live browser's `OpenBrowser`, `ControlBrowser`, `BrowserInput` and
+//! `GetBrowserFrame`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -326,6 +328,7 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
         mcp_control: Some(link.clone()),
         computers: None,
         browser_profile: None,
+        browser: Some(link.clone()),
         agents: Some(link.clone()),
         // As in process: without a password manager there is no control.
         secrets: snapshot
@@ -726,6 +729,9 @@ struct State {
     mcp: Arc<[bruh_tui::McpRuntimeEntry]>,
     /// The remote computer each agent, the root included, is attached to.
     computers: HashMap<String, bruh_tui::computers::Attached>,
+    /// The conversation's browsers as `Watch` last listed them, the root's
+    /// first: what Ctrl-N shows.
+    browsers: Vec<bruh_browser::live::Status>,
     /// Servers this terminal asked to authenticate: their authorization page
     /// opens here, where the human is, once the daemon has its URL.
     mcp_logins: std::collections::HashSet<String>,
@@ -775,6 +781,7 @@ impl Default for State {
             secrets: bruh_secrets::SecretState::default(),
             mcp: Arc::new([]),
             computers: HashMap::new(),
+            browsers: Vec::new(),
             mcp_logins: std::collections::HashSet::new(),
             applied_seq: 0,
             root_epoch: 0,
@@ -869,6 +876,11 @@ impl State {
                     Some((status.name.clone(), attached_from_proto(status)?))
                 })
                 .collect(),
+            browsers: snapshot
+                .browsers
+                .as_option()
+                .map(browsers_from_proto)
+                .unwrap_or_default(),
             applied_seq: snapshot.seq.unwrap_or(0),
             root_epoch: root.transcript_epoch,
             windows: snapshot
@@ -1067,6 +1079,8 @@ struct Link {
     commands: watch::Sender<u64>,
     agents: watch::Sender<u64>,
     secrets: watch::Sender<u64>,
+    /// Bumped when the cached browser list changes.
+    browsers: watch::Sender<u64>,
     /// Bumped when the cached task tally changes.
     tasks: watch::Sender<()>,
     /// Bumped after each Watch update is applied.
@@ -1125,6 +1139,7 @@ impl Link {
             commands: watch::channel(0).0,
             agents: watch::channel(0).0,
             secrets: watch::channel(0).0,
+            browsers: watch::channel(0).0,
             tasks: watch::channel(()).0,
             applied: watch::channel(()).0,
             hold: Mutex::new(Hold::Free),
@@ -1527,7 +1542,11 @@ impl Link {
                 state.mcp = servers;
             }
             Update::Snapshot(snapshot) => return self.replace_snapshot(*snapshot),
-            Update::Heartbeat(_) | Update::Browsers(_) => {}
+            Update::Browsers(list) => {
+                self.state.lock().unwrap().browsers = browsers_from_proto(&list);
+                self.browsers.send_modify(|v| *v += 1);
+            }
+            Update::Heartbeat(_) => {}
         }
         None
     }
@@ -1626,6 +1645,7 @@ impl Link {
         self.agents.send_modify(|v| *v += 1);
         self.commands.send_modify(|v| *v += 1);
         self.secrets.send_modify(|v| *v += 1);
+        self.browsers.send_modify(|v| *v += 1);
         self.recoveries.send(recovery).ok()?;
         Some(ready)
     }
@@ -2893,6 +2913,171 @@ impl bruh_tui::link::AgentTable for Link {
     fn shutdown(&self, _grace: Duration) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
+}
+
+fn browsers_from_proto(list: &pb::BrowserList) -> Vec<bruh_browser::live::Status> {
+    list.browsers
+        .iter()
+        .map(proto_conv::browser_status_from_proto)
+        .collect()
+}
+
+/// JPEG quality of a frame, as the in-process terminal asks for one: text
+/// stays crisp, a frame stays small on a socket that is a memory copy away.
+const FRAME_QUALITY: u32 = 85;
+
+impl Link {
+    /// `ControlBrowser` for `agent` in the shown conversation.
+    fn control_browser(
+        &self,
+        agent: &str,
+        action: pb::BrowserControlAction,
+        note: String,
+    ) -> BoxFuture<'static, Result<()>> {
+        let client = self.client.clone();
+        let request = pb::ControlBrowserRequest {
+            conversation_id: self.id(),
+            agent: agent.to_string(),
+            action: action.into(),
+            note,
+            ..Default::default()
+        };
+        self.later(async move { client.control_browser(request).await.map(|_| ()) })
+    }
+}
+
+/// The daemon's browsers, as Ctrl-N shows them (RFC 0026). Statuses come from
+/// `Watch`; frames, input and control are the web pane's RPCs, in the binary
+/// protocol `BrowserInput` needs, each bounded as a panel's call is. The
+/// human's recorded steps never come here: the daemon's `Send` takes them
+/// for whichever agent a message goes to, the root's or a viewed child's.
+impl bruh_tui::BrowserView for Link {
+    fn agents(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        state.browsers.iter().map(|b| b.agent.clone()).collect()
+    }
+
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.browsers.subscribe()
+    }
+
+    fn status(&self, agent: &str) -> BoxFuture<'static, Option<bruh_browser::live::Status>> {
+        let status = {
+            let state = self.state.lock().unwrap();
+            state.browsers.iter().find(|b| b.agent == agent).cloned()
+        };
+        Box::pin(async move { status })
+    }
+
+    fn open(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
+        let client = self.client.clone();
+        let request = pb::OpenBrowserRequest {
+            conversation_id: self.id(),
+            agent: agent.to_string(),
+            ..Default::default()
+        };
+        self.later(async move { client.open_browser(request).await.map(|_| ()) })
+    }
+
+    fn frame(
+        &self,
+        agent: &str,
+        since: Option<String>,
+    ) -> BoxFuture<'static, Result<Option<bruh_browser::live::Frame>>> {
+        let client = self.client.clone();
+        let request = pb::GetBrowserFrameRequest {
+            conversation_id: self.id(),
+            agent: agent.to_string(),
+            quality: Some(FRAME_QUALITY),
+            since: since.unwrap_or_default(),
+            ..Default::default()
+        };
+        self.later(async move {
+            let frame = client.get_browser_frame(request).await?.into_owned();
+            Ok((!frame.unchanged).then_some(bruh_browser::live::Frame {
+                jpeg: frame.jpeg,
+                width: frame.width,
+                height: frame.height,
+                etag: frame.etag,
+            }))
+        })
+    }
+
+    fn take_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
+        self.control_browser(
+            agent,
+            pb::BrowserControlAction::BROWSER_CONTROL_ACTION_TAKE,
+            String::new(),
+        )
+    }
+
+    fn release_control(&self, agent: &str) -> BoxFuture<'static, Result<()>> {
+        self.control_browser(
+            agent,
+            pb::BrowserControlAction::BROWSER_CONTROL_ACTION_RELEASE,
+            String::new(),
+        )
+    }
+
+    /// Asked for, not waited on: the terminal thread calls this. `Watch`
+    /// shows private mode once it is on; a refusal arrives as a notice.
+    fn set_private(&self, agent: &str, on: bool) -> Result<()> {
+        self.online()?;
+        let action = if on {
+            pb::BrowserControlAction::BROWSER_CONTROL_ACTION_PRIVATE_ON
+        } else {
+            pb::BrowserControlAction::BROWSER_CONTROL_ACTION_PRIVATE_OFF
+        };
+        let request = self.control_browser(agent, action, String::new());
+        let news = self.news.clone();
+        self.handle.spawn(async move {
+            if let Err(error) = request.await {
+                let _ = news.send(News::Event(Event::Notice {
+                    source: bruh_tui::link::CONNECTION.into(),
+                    message: format!("private mode was not changed: {error}"),
+                }));
+            }
+        });
+        Ok(())
+    }
+
+    fn mark(&self, agent: &str, note: String) -> BoxFuture<'static, Result<()>> {
+        self.control_browser(
+            agent,
+            pb::BrowserControlAction::BROWSER_CONTROL_ACTION_MARK,
+            note,
+        )
+    }
+
+    fn input(
+        &self,
+        agent: &str,
+        events: Vec<bruh_browser::live::Input>,
+    ) -> BoxFuture<'static, Result<()>> {
+        let client = self.client.clone();
+        let request = pb::BrowserInputRequest {
+            conversation_id: self.id(),
+            agent: agent.to_string(),
+            events: events
+                .iter()
+                .map(proto_conv::browser_input_to_proto)
+                .collect(),
+            ..Default::default()
+        };
+        self.later(async move { client.browser_input(request).await.map(|_| ()) })
+    }
+
+    /// Nothing to take here: the daemon attaches the steps to the message.
+    fn take_activity(
+        &self,
+        _agent: &str,
+    ) -> BoxFuture<'static, Option<bruh_browser::live::Activity>> {
+        Box::pin(async { None })
+    }
+
+    /// Never given any, so never any to put back: the daemon keeps a refused
+    /// message's steps itself.
+    fn restore_activity(&self, _activity: bruh_browser::live::Activity) {}
 }
 
 impl Link {

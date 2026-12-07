@@ -473,6 +473,17 @@ What differs from in-process:
   and session; switching back restores them. The selected child resets to root.
   The target's snapshot replaces the display before its later updates arrive.
   Stale selection metadata and stop requests cannot cross the session boundary.
+- **The browser view** (Ctrl-N, [browser](browser.md#in-the-terminal)) is
+  the daemon's conversation's: statuses from `Watch`'s browser list, frames
+  from `GetBrowserFrame` (the socket has no HTTP route), control and input
+  through the web pane's RPCs, input in the binary protocol it needs. Every
+  call is bounded as a panel's and none blocks the terminal thread; private
+  mode is asked for and shown once `Watch` says so. The browser itself keeps
+  the daemon's streaming catalog, so the web UI watching the same
+  conversation still gets video; the terminal only ever asks for frames. The
+  human's recorded steps are never fetched: `Send` takes them on the daemon
+  for whichever agent the message goes to, the root's or a viewed child's,
+  and puts them back when it is refused.
 - Not yet available attached: explicit `:detach`, live forks (Ctrl-F, `:live`),
   `:computers`, `:browser-profile` and configuration diagnostics. The palette and
   scrollback settings are read once at attach.

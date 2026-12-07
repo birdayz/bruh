@@ -65,3 +65,11 @@ rquickjs-sys = { path = "third_party/rquickjs-sys" }
 opt-level = 3
 [profile.dev.package.rquickjs-core]
 opt-level = 3
+# The terminal's browser view decodes, scales and compresses a frame many
+# times a second; unoptimized, that alone is slower than the page.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3

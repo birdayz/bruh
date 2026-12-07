@@ -133,6 +133,7 @@ impl BruhService for Controlled {
         stop_browser_stream(StopBrowserStreamRequest) -> StopBrowserStreamResponse,
         control_browser(ControlBrowserRequest) -> ControlBrowserResponse,
         browser_input(BrowserInputRequest) -> BrowserInputResponse,
+        get_browser_frame(GetBrowserFrameRequest) -> GetBrowserFrameResponse,
         send_session_message(SendSessionMessageRequest) -> SendSessionMessageResponse,
         wait_session_message(WaitSessionMessageRequest) -> WaitSessionMessageResponse,
         validate_session_message_source(ValidateSessionMessageSourceRequest) -> ValidateSessionMessageSourceResponse,

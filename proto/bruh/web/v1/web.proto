@@ -89,7 +89,8 @@ service BruhService {
 
   // The live browser pane (RFC 0026). Browser statuses arrive on `Watch`;
   // JPEG frames, the fallback when WebRTC cannot connect, come from
-  // `GET /api/browser/frame`. None of this reaches a transcript.
+  // `GET /api/browser/frame`, or `GetBrowserFrame` for a client without
+  // that route. None of this reaches a transcript.
   //
   // Start an agent's browser without an agent action. Nothing when running.
   rpc OpenBrowser(OpenBrowserRequest) returns (OpenBrowserResponse);
@@ -107,6 +108,12 @@ service BruhService {
   // the one request with JSON numbers, and the server's JSON decoding cannot
   // read numbers (serde_json's arbitrary_precision is on in bruh's build).
   rpc BrowserInput(BrowserInputRequest) returns (BrowserInputResponse);
+  // One JPEG of a tab, as `GET /api/browser/frame` serves it: the attached
+  // terminal's frames, which has only this socket. FAILED_PRECONDITION when
+  // Firefox is not running (a viewer offers to start it), UNAVAILABLE when a
+  // capture failed. Binary protocol only, as `BrowserInput`: `quality` is a
+  // JSON number.
+  rpc GetBrowserFrame(GetBrowserFrameRequest) returns (GetBrowserFrameResponse);
 
   // Local owner endpoints only. These never invoke human commands or resume a journal.
   rpc SendSessionMessage(SendSessionMessageRequest) returns (SendSessionMessageResponse);
@@ -1511,6 +1518,30 @@ enum BrowserHistory {
 
 message BrowserNewTab {
   string url = 1;
+}
+
+message GetBrowserFrameRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  // The agent's active tab when empty.
+  string tab = 3;
+  // JPEG quality, 1 to 100 (anything else is INVALID_ARGUMENT); 75 when unset.
+  optional uint32 quality = 4;
+  // The `etag` of the frame the viewer shows: the same pixels again come
+  // back `unchanged`, without a picture.
+  string since = 5;
+}
+
+message GetBrowserFrameResponse {
+  // The pixels are those of `since`; nothing else is set.
+  bool unchanged = 1;
+  bytes jpeg = 2;
+  // The frame's size in pixels.
+  uint32 width = 3;
+  uint32 height = 4;
+  // Changes when the pixels do.
+  string etag = 5;
 }
 
 enum VaultState {
