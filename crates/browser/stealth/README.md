@@ -31,6 +31,21 @@ crates/browser/stealth/make-stealth-firefox.sh /usr/lib/firefox ~/.local/opt/fir
 Re-run after every Firefox update (the copy is a full snapshot of the
 install directory).
 
+## Troubleshooting
+
+`firefox exited with exit status: 69` is Firefox's "remote agent not
+available": the agent could not listen. With a stealth copy the cause is
+almost always a copy without the `patch-omni.py` hook: `BRUH_AGENT_PORT` is
+ignored, the agent binds the fixed default 9222, and while one bruh browser
+holds that port every further launch exits with 69. Check which copy bruh
+runs (`BRUH_FIREFOX`) and that its `omni.ja` carries the hook:
+
+```sh
+unzip -p "$(dirname "$BRUH_FIREFOX")/omni.ja" chrome/remote/content/components/RemoteAgent.sys.mjs | grep -c BRUH_AGENT_PORT
+```
+
+0 means rebuild the copy with `make-stealth-firefox.sh`.
+
 ## Use
 
 Point bruh at the copy

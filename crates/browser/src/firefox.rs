@@ -73,6 +73,28 @@ pub fn native_agent_available(binary: &Path) -> bool {
         .all(|file| binary.parent().is_some_and(|dir| dir.join(file).is_file()))
 }
 
+/// Firefox's exit code when its remote agent cannot start
+/// (`EXIT_CODE_NOT_AVAILABLE` in `RemoteAgent.sys.mjs`).
+const AGENT_UNAVAILABLE: i32 = 69;
+
+/// What an exit status means when Firefox gave up on its remote agent.
+///
+/// The usual reason is a port already in use. For a stealth Firefox that is
+/// almost always a copy whose `omni.ja` lacks the `BRUH_AGENT_PORT` patch:
+/// its runtime-started agent binds the fixed default port 9222, so the first
+/// launch works and every concurrent one dies with this bare exit code.
+fn agent_unavailable_hint(native_agent: bool, code: Option<i32>) -> &'static str {
+    match (code, native_agent) {
+        (Some(AGENT_UNAVAILABLE), true) => {
+            " — its remote agent could not start, usually because its port is taken; a stealth Firefox whose omni.ja lacks the BRUH_AGENT_PORT patch always binds 9222, so rebuild it with crates/browser/stealth/make-stealth-firefox.sh"
+        }
+        (Some(AGENT_UNAVAILABLE), false) => {
+            " — its remote agent could not start, usually because its port is taken"
+        }
+        _ => "",
+    }
+}
+
 #[cfg(test)]
 struct RemoveTrace {
     group_alive: bool,
@@ -391,7 +413,10 @@ pub async fn launch(cfg: &Config) -> Result<Launched> {
             // a diagnostic that depends on which future polled first is a
             // diagnostic nobody can act on.
             let how = match tokio::time::timeout(REAP, child.wait()).await {
-                Ok(Ok(status)) => format!("exited with {status}"),
+                Ok(Ok(status)) => format!(
+                    "exited with {status}{}",
+                    agent_unavailable_hint(native_agent, status.code())
+                ),
                 Ok(Err(e)) => format!("could not be waited on: {e}"),
                 Err(_) => reason,
             };
@@ -776,6 +801,20 @@ mod tests {
     }
 
     /// The runtime autoconfig is detected next to the binary, nowhere else.
+    #[test]
+    fn an_agent_that_cannot_start_names_the_unpatched_stealth_copy() {
+        let stealth = agent_unavailable_hint(true, Some(69));
+        assert!(stealth.contains("BRUH_AGENT_PORT"), "{stealth}");
+        assert!(stealth.contains("make-stealth-firefox.sh"), "{stealth}");
+        let stock = agent_unavailable_hint(false, Some(69));
+        assert!(
+            stock.contains("port is taken") && !stock.contains("omni.ja"),
+            "{stock}"
+        );
+        assert_eq!(agent_unavailable_hint(true, Some(1)), "");
+        assert_eq!(agent_unavailable_hint(true, None), "");
+    }
+
     #[test]
     fn the_native_agent_requires_the_autoconfig_files_beside_the_binary() {
         let dir = tempfile::tempdir().unwrap();
