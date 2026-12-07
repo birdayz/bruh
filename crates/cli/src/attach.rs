@@ -122,6 +122,18 @@ struct Reopen {
     options: Option<pb::ConversationOptions>,
 }
 
+pub(crate) async fn daemon_available(socket: &Path) -> bool {
+    let channel = Channel::unix(socket);
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        channel
+            .client()
+            .get_account(pb::GetAccountRequest::default()),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
+}
+
 /// Attach the terminal to a conversation of the daemon at `socket`: the one
 /// `opts.resume` names, or a new one in this directory.
 pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {

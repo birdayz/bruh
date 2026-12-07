@@ -126,10 +126,21 @@ impl Daemon {
         pty
     }
 
+    pub fn auto_terminal(&self, extra: &[&str]) -> Pty {
+        self.terminal_with_attach(extra, false)
+    }
+
     /// A new terminal, including attachments made while the root is running.
     pub fn terminal(&self, extra: &[&str]) -> Pty {
+        self.terminal_with_attach(extra, true)
+    }
+
+    fn terminal_with_attach(&self, extra: &[&str], attach: bool) -> Pty {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bruh"));
-        cmd.arg("--attach").arg("--socket").arg(&self.socket);
+        if attach {
+            cmd.arg("--attach");
+        }
+        cmd.arg("--socket").arg(&self.socket);
         cmd.args(extra);
         cmd.env("HOME", &self.dir);
         cmd.env_remove("XDG_RUNTIME_DIR");

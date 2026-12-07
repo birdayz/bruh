@@ -18,9 +18,10 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
 
 ## Processes
 
-- Ordinary `bruh` keeps running the terminal and agent in process. One-shot
-  and plain modes also retain their own ownership. There is no automatic
-  attach or daemon spawning.
+- Interactive `bruh` attaches to a running daemon when its socket answers.
+  Without one, it runs the terminal and agent in process. One-shot and plain
+  modes retain their own ownership; no daemon is spawned automatically.
+  Options that cannot be passed to a daemon keep the session in process.
 - There is no editor-protocol (ACP) frontend. `bruh acp …` is refused rather
   than taken as a prompt; editors use the browser or an attached terminal.
 - A one-shot prompt is the positional arguments, or stdin with `--prompt-stdin`

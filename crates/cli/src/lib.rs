@@ -512,6 +512,46 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     Ok((o, prompt_stdin))
 }
 
+fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--socket" | "--resume" | "--provider" | "-p" | "--model" | "-m" | "--effort"
+            | "--browser-profile" => {
+                if args.next().is_none() {
+                    return false;
+                }
+            }
+            "--think" | "--no-context-files" | "--no-skills" | "--project-skills"
+            | "--no-browser" | "--no-desktop" => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod auto_attach_tests {
+    use super::auto_attach_args;
+
+    #[test]
+    fn only_daemon_compatible_options_auto_attach() {
+        let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(auto_attach_args(args(&[])));
+        assert!(auto_attach_args(args(&[
+            "--resume", "session", "--model", "model"
+        ])));
+        assert!(!auto_attach_args(args(&[
+            "providers",
+            "antigravity/default",
+            "login"
+        ])));
+        assert!(!auto_attach_args(args(&["--no-session"])));
+        assert!(!auto_attach_args(args(&["--plain"])));
+        assert!(!auto_attach_args(args(&["--socket"])));
+    }
+}
+
 /// Construct each startup instance from the settings owned by its provider.
 fn providers(process: &ProcessPlugins, config: &bruh_config::Config) -> Result<Providers> {
     let mut r = process.providers.instances(config)?;
@@ -1207,7 +1247,19 @@ async fn app(extensions: Extensions) -> Result<()> {
             }
         }
     }
-    if opts.attach {
+    let interactive = opts.prompt.is_none()
+        && !opts.plain
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
+    let socket = opts
+        .socket
+        .clone()
+        .unwrap_or_else(bruh_web::socket::default_socket_path);
+    let auto_attach = interactive
+        && !opts.no_session
+        && auto_attach_args(std::env::args().skip(1))
+        && attach::daemon_available(&socket).await;
+    if opts.attach || auto_attach {
         anyhow::ensure!(
             std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
             "--attach needs a terminal"
@@ -1226,10 +1278,6 @@ async fn app(extensions: Extensions) -> Result<()> {
             }
         };
     }
-    let interactive = opts.prompt.is_none()
-        && !opts.plain
-        && std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal();
     if interactive {
         bruh_tui::prewarm_highlighting();
     }

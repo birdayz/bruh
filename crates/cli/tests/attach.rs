@@ -29,6 +29,20 @@ fn until_shown(pty: &mut Pty, text: &str) {
 }
 
 #[test]
+fn interactive_terminal_automatically_attaches_to_a_running_daemon() {
+    let daemon = Daemon::start(r#"{"steps":[{"text":"Automatic attachment works."}]}"#);
+    let mut pty = daemon.auto_terminal(&[]);
+    pty.until_within(Duration::from_secs(60), |vt| vt.prompt().is_some());
+    pty.type_text("hello");
+    pty.send(key::ENTER);
+    until_shown(&mut pty, "Automatic attachment works.");
+    pty.settle();
+    pty.send(key::CTRL_D);
+    pty.wait_for_exit(Duration::from_secs(20));
+    assert_eq!(daemon.journals().len(), 1);
+}
+
+#[test]
 fn an_attached_terminal_runs_a_turn_in_the_daemon_and_detaching_keeps_the_conversation() {
     let daemon = Daemon::start(
         r#"{"steps":[
