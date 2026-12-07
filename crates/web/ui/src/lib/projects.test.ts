@@ -45,6 +45,21 @@ it("gives the first twelve projects twelve different colours, stable across call
   );
 });
 
+it("gives family magenta and gaming violet, whatever their rank", () => {
+  // "family" hashes to brown; the preference wins, and no other project
+  // within the first twelve takes a reserved colour.
+  const names = ["alpha", "beta", "gamma", "delta", "family", "gaming", "epsilon"];
+  const chats = names.flatMap((name, i) =>
+    Array.from({ length: 20 - i }, (_, n) => chat(`/p/${name}`, n)),
+  );
+  const projects = toProjects(chats, "");
+  const color = (name: string) => projects.find((p) => p.name === name)!.color;
+  expect(color("family")).toBe(8);
+  expect(color("gaming")).toBe(7);
+  expect(describe("/p/family").color).toBe(8);
+  expect(new Set(projects.map((p) => p.color)).size).toBe(names.length);
+});
+
 it("keeps project order and unique colours whatever the names", () => {
   const names = [
     "home", "tools", "bruh", "bruh-web", "demo-db", "device-demo", "widgets",

@@ -79,6 +79,12 @@ const PALETTE: Colour[] = [
   { l: 0.82, c: 0.08, h: 340 }, // rose
 ];
 
+/** Explicit project colours take priority over automatic allocation. */
+const PREFERRED_COLORS = new Map<string, number>([
+  ["gaming", 7], // violet
+  ["family", 8], // magenta
+]);
+
 /** What a name says it is about, first match wins. Short keys match a whole
  * word of the name; longer ones anywhere in it. */
 const HINTS: [string[], LucideIcon][] = [
@@ -162,7 +168,7 @@ export function describe(cwd: string, name = base(cwd)) {
   return {
     cwd,
     name,
-    color: hash(name) % PALETTE.length,
+    color: PREFERRED_COLORS.get(name) ?? hash(name) % PALETTE.length,
     icon: iconFor(name),
   };
 }
@@ -183,7 +189,8 @@ function apart(a: number, b: number): number {
  * directory. Ordered by how many conversations each has, so the busy ones
  * lead and the order holds still from one day to the next.
  *
- * Each takes its name's colour unless it is like one already taken; then the free colour least like those
+ * Preferred colours are reserved first. Others take their name's colour
+ * unless it is like one already taken; then the free colour least like those
  * taken. The first twelve never share a colour.
  */
 export function toProjects(chats: Chat[], home: string): Project[] {
@@ -216,10 +223,13 @@ export function toProjects(chats: Chat[], home: string): Project[] {
       (a, b) => b.chats.length - a.chats.length || a.name.localeCompare(b.name),
     );
   const distinct = projects.slice(0, PALETTE.length);
-  const taken: number[] = [];
+  const taken = distinct
+    .filter((project) => PREFERRED_COLORS.has(project.name))
+    .map((project) => project.color);
   const room = (color: number) =>
     Math.min(Infinity, ...taken.map((other) => apart(color, other)));
   for (const project of distinct) {
+    if (PREFERRED_COLORS.has(project.name)) continue;
     if (room(project.color) < LIKE) {
       const free = [...PALETTE.keys()].filter((color) => !taken.includes(color));
       project.color = free.reduce((best, color) =>
