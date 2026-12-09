@@ -669,7 +669,6 @@ impl CliFactory {
         if bruh_core::mock::active() {
             bruh_core::mock::register_tools(&toolbox)?;
         }
-        let mut terminal_computers = None;
         let browsers = match browsers {
             Some(catalog) => {
                 register_web_browser_with_secrets(opts, &toolbox, secrets.as_ref(), catalog)?
@@ -685,24 +684,27 @@ impl CliFactory {
                 None
             }
         };
-        if terminal {
-            if !opts.no_desktop
-                && let Some(desktop) = self.desktop().await
-            {
-                let desktop = Arc::new(desktop);
-                toolbox.register(desktop.clone(), desktop.definition())?;
-            }
-            let routed = bruh_core::Registry::new();
-            let catalog = bruh_computers::Catalog::new(&toolbox, &routed, cwd.clone(), true)?;
-            let compute = Arc::new(crate::computers::ComputeTool {
-                catalog: catalog.clone(),
-                path: bruh_config::default_path(),
-                mounts: Default::default(),
-                ports: Default::default(),
-            });
-            compute.register(&routed)?;
-            terminal_computers = Some((routed, catalog, compute));
-        } else {
+        if terminal
+            && !opts.no_desktop
+            && let Some(desktop) = self.desktop().await
+        {
+            let desktop = Arc::new(desktop);
+            toolbox.register(desktop.clone(), desktop.definition())?;
+        }
+        // Every daemon conversation, terminal or web, manages computers.
+        let routed = bruh_core::Registry::new();
+        let catalog = bruh_computers::Catalog::new(&toolbox, &routed, cwd.clone(), true)?;
+        let compute = Arc::new(crate::computers::ComputeTool {
+            catalog: catalog.clone(),
+            path: bruh_config::default_path(),
+            mounts: Default::default(),
+            ports: Default::default(),
+        });
+        compute.register(&routed)?;
+        let toolbox = routed;
+        if !terminal {
+            // Registered after the catalog: the web UI's widgets live on the
+            // controller, never on an attached computer.
             let widgets = Arc::new(
                 bruh_web::Widgets::new(
                     default_sessions_dir()
@@ -718,9 +720,6 @@ impl CliFactory {
             );
             toolbox.register(widgets.clone(), widgets.definition())?;
         }
-        let toolbox = terminal_computers
-            .as_ref()
-            .map_or(toolbox, |(tools, _, _)| tools.clone());
         let mut component_config = (*initial.value).clone();
         component_config.providers = self.provider_config.providers.clone();
         let mut components = crate::configuration::Components::new(component_config).await?;
@@ -745,13 +744,12 @@ impl CliFactory {
         // Built before the root, whose own `agents` tool they provide. The
         // skills catalog is handed over once discovered below.
         let skills_catalog = Arc::new(std::sync::OnceLock::new());
+        let machines = "Machine tools run on this agent's attached computer: local until you call await compute.attach({computer}) inside script, then everything runs there, never locally, until compute.detach({}). compute.list({}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another.";
         let system = if terminal {
-            format!(
-                "{SYSTEM_PROMPT}\n\nMachine tools run on this agent's attached computer: local until you call await compute.attach({{computer}}) inside script, then everything runs there, never locally, until compute.detach({{}}). compute.list({{}}) shows computers, capabilities and working directories. Local startup instructions and skills describe the controller, not necessarily the selected remote project. Read remote project instructions explicitly. Never reinterpret a path from one computer as a path on another."
-            )
+            format!("{SYSTEM_PROMPT}\n\n{machines}")
         } else {
             format!(
-                "{SYSTEM_PROMPT}\n\n{}\n\n{}",
+                "{SYSTEM_PROMPT}\n\n{machines}\n\n{}\n\n{}",
                 bruh_web::CHART_INSTRUCTIONS,
                 bruh_web::WIDGET_INSTRUCTIONS
             )
@@ -768,9 +766,7 @@ impl CliFactory {
                 compactor: components.compactor.clone(),
                 context: (!opts.no_context_files).then_some(home),
                 skills: skills_catalog.clone(),
-                computers: terminal_computers
-                    .as_ref()
-                    .map(|(_, catalog, _)| catalog.clone()),
+                computers: Some(catalog.clone()),
                 scratch_home: default_sessions_dir()
                     .parent()
                     .map(std::path::Path::to_path_buf),
@@ -832,9 +828,7 @@ impl CliFactory {
             true,
             true,
             skills_catalog.get(),
-            terminal_computers
-                .as_ref()
-                .map(|(_, catalog, _)| catalog.local_tool_router(bruh_agents::ROOT, None)),
+            Some(catalog.local_tool_router(bruh_agents::ROOT, None)),
         )?;
         if let Some(only) = &opts.only {
             let keep: Vec<String> = only
@@ -886,7 +880,7 @@ impl CliFactory {
                 McpSource::Own(connector, section)
             }
         };
-        let computer_section = terminal.then(|| components.computer_providers.clone());
+        let computer_section = components.computer_providers.clone();
         let config_notice = notice.clone();
         let diagnostics = crate::configuration::diagnostics(&components.runtime, move |message| {
             config_notice(message);
@@ -940,15 +934,8 @@ impl CliFactory {
         let script_host =
             bruh_script::HarnessHost::new(self.providers.clone(), agent.inbox(), None);
         agent = agent.with_execution_host(Arc::new(script_host));
-        let (computer_catalog, computer_runtime, compute) =
-            match (terminal_computers, computer_section) {
-                (Some((_, catalog, compute)), Some(section)) => {
-                    let runtime =
-                        crate::computers::Runtime::start_section(catalog.clone(), section);
-                    (Some(catalog), Some(runtime), Some(compute))
-                }
-                _ => (None, None, None),
-            };
+        let computer_runtime =
+            crate::computers::Runtime::start_section(catalog.clone(), computer_section);
         Ok(TerminalSession {
             session: SessionAgent {
                 agent,
@@ -957,8 +944,8 @@ impl CliFactory {
                     components: components.runtime,
                     diagnostics: Diagnostics(diagnostics),
                     secrets_reconciler: Diagnostics(secrets_reconciler),
-                    computer_runtime,
-                    compute,
+                    computer_runtime: Some(computer_runtime),
+                    compute: Some(compute),
                     notice,
                 })),
             },
@@ -966,7 +953,7 @@ impl CliFactory {
             browsers,
             secrets,
             mcp: mcp_runtime,
-            computers: computer_catalog,
+            computers: Some(catalog),
             #[cfg(test)]
             tools: test_tools,
         })

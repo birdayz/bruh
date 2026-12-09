@@ -48,7 +48,7 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
         assert_eq!(names(&built.tools.specs()), MINIMAL, "{interface}");
         assert_eq!(
             built.tools.snapshot().source_exposure("compute.list"),
-            (interface == "terminal").then_some(Exposure::Nested),
+            Some(Exposure::Nested),
             "{interface}"
         );
         // Even a tool published after construction is script-only, not removed.

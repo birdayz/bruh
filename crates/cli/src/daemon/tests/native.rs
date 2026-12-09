@@ -264,11 +264,10 @@ async fn native_profiles_preserve_real_browser_and_terminal_prompts_and_registra
                     request.system.contains(bruh_web::CHART_INSTRUCTIONS),
                     browser_profile
                 );
-                assert_eq!(
+                assert!(
                     request
                         .system
-                        .contains("Machine tools run on this agent's attached computer"),
-                    !browser_profile
+                        .contains("Machine tools run on this agent's attached computer")
                 );
                 assert_eq!(
                     request.tools.iter().any(|tool| tool.name == "browser"),
