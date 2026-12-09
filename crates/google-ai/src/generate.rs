@@ -1,0 +1,434 @@
+//! The Gemini `generateContent` API, streamed (`streamGenerateContent?alt=sse`),
+//! for the `gemini` type's `api: generate_content`: endpoints and gateways
+//! that do not forward the Interactions API.
+//!
+//! Stateless like the Interactions wire: every request carries the whole
+//! history as `contents`. Gemini signs its reasoning with a `thoughtSignature`
+//! on whichever part it chose (a thought, a text or a function call); the
+//! signature stays on the item that part became and replays on the same part.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use bruh_core::event::{Event, EventTx};
+use bruh_core::item::{Item, Opaque, Role, Usage, short_hash};
+use bruh_core::provider::{Request, ToolChoice, tool_names, wire_tool_name};
+use serde_json::{Value, json};
+
+use crate::wire::{SKIP_THOUGHT_SIGNATURE, parameters, signature_of, stream_error, wire_id};
+
+/// The streamed method for `model`, relative to the versioned base.
+pub fn path(model: &str) -> String {
+    format!("/models/{model}:streamGenerateContent?alt=sse")
+}
+
+/// The request body for one turn. `thinking_level` is the wire level, already
+/// checked against the model; `None` leaves the server's default.
+pub fn request_body(req: &Request<'_>, provider: &str, thinking_level: Option<&str>) -> Value {
+    let mut body = json!({ "contents": contents(req.items, provider, req.model) });
+    if !req.system.trim().is_empty() {
+        body["systemInstruction"] = json!({ "parts": [{ "text": req.system }] });
+    }
+    if !req.tools.is_empty() {
+        let declarations: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": wire_tool_name(&tool.name),
+                    "description": tool.description,
+                    "parameters": parameters(&tool.parameters),
+                })
+            })
+            .collect();
+        body["tools"] = json!([{ "functionDeclarations": declarations }]);
+        if req.output.tool_choice == ToolChoice::None {
+            body["toolConfig"] = json!({ "functionCallingConfig": { "mode": "NONE" } });
+        }
+    }
+    if let Some(level) = thinking_level {
+        body["generationConfig"] = json!({
+            "thinkingConfig": { "thinkingLevel": level, "includeThoughts": true },
+        });
+    }
+    body
+}
+
+fn push(contents: &mut Vec<Value>, role: &str, part: Value) {
+    match contents.last_mut() {
+        Some(last) if last["role"] == role => {
+            if let Some(parts) = last["parts"].as_array_mut() {
+                parts.push(part);
+            }
+        }
+        _ => contents.push(json!({ "role": role, "parts": [part] })),
+    }
+}
+
+/// Neutral history to `contents`, consecutive parts of one role merged into
+/// one turn, so a step's function responses travel together.
+///
+/// This model's signed parts replay with their signatures; its unsigned
+/// thoughts are dropped, and other models' reasoning degrades to prose. The
+/// first function call of a step with no signature ahead of it carries the
+/// validator-skip sentinel: Gemini rejects an unsigned call outright.
+pub fn contents(items: &[Item], provider: &str, model: &str) -> Vec<Value> {
+    let mut contents = Vec::new();
+    let mut call_names: HashMap<String, String> = HashMap::new();
+    let mut signed = false;
+    for item in items {
+        match item {
+            Item::Message {
+                role: Role::User,
+                text,
+                ..
+            } => {
+                signed = false;
+                if !text.trim().is_empty() {
+                    push(&mut contents, "user", json!({ "text": text }));
+                }
+            }
+            Item::Message {
+                role: Role::Assistant,
+                text,
+                ..
+            } => {
+                let signature = signature_of(item, provider, model);
+                if !text.trim().is_empty() || signature.is_some() {
+                    let mut part = json!({ "text": text });
+                    if let Some(signature) = signature {
+                        signed = true;
+                        part["thoughtSignature"] = json!(signature);
+                    }
+                    push(&mut contents, "model", part);
+                }
+            }
+            Item::Reasoning { text, opaque } => {
+                let mine = opaque.as_ref().is_some_and(|o| o.is_mine(provider, model));
+                if let Some(signature) = signature_of(item, provider, model) {
+                    signed = true;
+                    push(
+                        &mut contents,
+                        "model",
+                        json!({ "text": text, "thought": true, "thoughtSignature": signature }),
+                    );
+                } else if !mine && !text.trim().is_empty() {
+                    push(&mut contents, "model", json!({ "text": text }));
+                }
+            }
+            Item::ToolCall { id, name, args, .. } => {
+                let name = wire_tool_name(name);
+                call_names.insert(wire_id(id), name.clone());
+                let args = serde_json::from_str::<Value>(args)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                let mut part = json!({ "functionCall": { "name": name, "args": args } });
+                match signature_of(item, provider, model) {
+                    Some(signature) => part["thoughtSignature"] = json!(signature),
+                    None if !signed => part["thoughtSignature"] = json!(SKIP_THOUGHT_SIGNATURE),
+                    None => {}
+                }
+                signed = true;
+                push(&mut contents, "model", part);
+            }
+            Item::ToolResult {
+                id,
+                output,
+                is_error,
+                images,
+                ..
+            } => {
+                signed = false;
+                // Matched by name and order; an orphan cannot be expressed.
+                let Some(name) = call_names.get(&wire_id(id)) else {
+                    continue;
+                };
+                let key = if *is_error { "error" } else { "output" };
+                push(
+                    &mut contents,
+                    "user",
+                    json!({ "functionResponse": { "name": name, "response": { key: output } } }),
+                );
+                for image in images {
+                    push(
+                        &mut contents,
+                        "user",
+                        json!({ "inlineData": { "mimeType": image.media_type, "data": image.data } }),
+                    );
+                }
+            }
+        }
+    }
+    contents
+}
+
+enum Part {
+    Thought {
+        text: String,
+        signature: Option<String>,
+    },
+    Text {
+        text: String,
+        signature: Option<String>,
+    },
+    Call {
+        id: String,
+        name: String,
+        args: String,
+        signature: Option<String>,
+    },
+}
+
+impl Part {
+    fn signature(&mut self) -> &mut Option<String> {
+        match self {
+            Part::Thought { signature, .. }
+            | Part::Text { signature, .. }
+            | Part::Call { signature, .. } => signature,
+        }
+    }
+}
+
+/// Folds `GenerateContentResponse` chunks into items. Text of one kind
+/// accumulates until a signature closes it; a call arrives whole.
+pub struct Fold {
+    provider: String,
+    model: String,
+    names: BTreeMap<String, String>,
+    parts: Vec<Part>,
+    started: Instant,
+    next_call: usize,
+    /// The candidate's `finishReason`, once a chunk carried one.
+    pub finish_reason: Option<String>,
+    /// `promptFeedback.blockReason`: the prompt was refused outright.
+    pub blocked: Option<String>,
+    pub usage: Usage,
+    pub ttft: Option<Duration>,
+}
+
+impl Fold {
+    pub fn new(provider: &str, req: &Request<'_>, started: Instant) -> Self {
+        Self {
+            provider: provider.into(),
+            model: req.model.into(),
+            names: tool_names(req),
+            parts: Vec::new(),
+            started,
+            next_call: 0,
+            finish_reason: None,
+            blocked: None,
+            usage: Usage::default(),
+            ttft: None,
+        }
+    }
+
+    /// The stream has said all it will: a finish reason or a blocked prompt.
+    pub fn ended(&self) -> bool {
+        self.finish_reason.is_some() || self.blocked.is_some()
+    }
+
+    fn progress(&mut self) {
+        self.ttft.get_or_insert_with(|| self.started.elapsed());
+    }
+
+    pub fn event(&mut self, chunk: &Value, tx: &EventTx) -> Result<()> {
+        if chunk["error"].is_object() {
+            return Err(stream_error(&chunk["error"]));
+        }
+        if chunk["usageMetadata"].is_object() {
+            self.usage = map_usage(&chunk["usageMetadata"]);
+        }
+        if let Some(reason) = chunk["promptFeedback"]["blockReason"].as_str() {
+            self.blocked = Some(reason.into());
+        }
+        let candidate = &chunk["candidates"][0];
+        for part in candidate["content"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            self.part(part, tx);
+        }
+        if let Some(reason) = candidate["finishReason"].as_str() {
+            self.finish_reason = Some(reason.into());
+        }
+        Ok(())
+    }
+
+    fn part(&mut self, part: &Value, tx: &EventTx) {
+        let signature = part["thoughtSignature"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(call) = part.get("functionCall").filter(|c| c.is_object()) {
+            self.progress();
+            let provided = call["id"].as_str().filter(|id| !id.is_empty());
+            let duplicate = provided.is_some_and(|id| {
+                self.parts
+                    .iter()
+                    .any(|p| matches!(p, Part::Call { id: existing, .. } if existing == id))
+            });
+            let id = match provided {
+                Some(id) if !duplicate => id.to_string(),
+                _ => {
+                    self.next_call += 1;
+                    format!("call_{}_{}", short_hash(&self.model), self.next_call)
+                }
+            };
+            let args = call["args"]
+                .as_object()
+                .filter(|args| !args.is_empty())
+                .map(|args| Value::Object(args.clone()).to_string())
+                .unwrap_or_else(|| "{}".into());
+            self.parts.push(Part::Call {
+                id,
+                name: call["name"].as_str().unwrap_or_default().to_string(),
+                args,
+                signature,
+            });
+            return;
+        }
+        let Some(text) = part["text"].as_str() else {
+            if let Some(signature) = signature {
+                self.sign(signature);
+            }
+            return;
+        };
+        let thought = part["thought"].as_bool().unwrap_or(false);
+        if !text.is_empty() {
+            self.progress();
+            let _ = tx.send(if thought {
+                Event::ReasoningDelta(text.into())
+            } else {
+                Event::TextDelta(text.into())
+            });
+        }
+        let open = match self.parts.last_mut() {
+            Some(Part::Thought {
+                text: body,
+                signature: None,
+            }) if thought => Some(body),
+            Some(Part::Text {
+                text: body,
+                signature: None,
+            }) if !thought => Some(body),
+            _ => None,
+        };
+        match open {
+            Some(body) => body.push_str(text),
+            None if text.is_empty() && signature.is_some() => {
+                self.sign(signature.clone().unwrap_or_default());
+                return;
+            }
+            None if text.is_empty() => return,
+            None => self.parts.push(if thought {
+                Part::Thought {
+                    text: text.into(),
+                    signature: None,
+                }
+            } else {
+                Part::Text {
+                    text: text.into(),
+                    signature: None,
+                }
+            }),
+        }
+        if let Some(signature) = signature
+            && let Some(last) = self.parts.last_mut()
+        {
+            *last.signature() = Some(signature);
+        }
+    }
+
+    /// A signature on a part with nothing else signs the part before it, or
+    /// stands alone as a signed thought.
+    fn sign(&mut self, signature: String) {
+        if let Some(slot) = self.parts.last_mut().map(Part::signature)
+            && slot.is_none()
+        {
+            *slot = Some(signature);
+            return;
+        }
+        self.parts.push(Part::Thought {
+            text: String::new(),
+            signature: Some(signature),
+        });
+    }
+
+    pub fn finish(self) -> Vec<Item> {
+        let opaque = |signature: Option<String>| {
+            signature.map(|signature| {
+                Opaque::new(
+                    self.provider.clone(),
+                    self.model.clone(),
+                    json!({ "signature": signature }),
+                )
+            })
+        };
+        let mut items = Vec::new();
+        for part in self.parts {
+            match part {
+                Part::Thought { text, signature } => {
+                    if text.is_empty() && signature.is_none() {
+                        continue;
+                    }
+                    // Unsigned, it stays marked as this model's, so replay
+                    // drops it instead of degrading it to prose.
+                    let opaque = opaque(signature).unwrap_or_else(|| {
+                        Opaque::new(self.provider.clone(), self.model.clone(), json!({}))
+                    });
+                    items.push(Item::Reasoning {
+                        text,
+                        opaque: Some(opaque),
+                    });
+                }
+                Part::Text { text, signature } if text.is_empty() => {
+                    if signature.is_some() {
+                        items.push(Item::Reasoning {
+                            text,
+                            opaque: opaque(signature),
+                        });
+                    }
+                }
+                Part::Text { text, signature } => items.push(Item::Message {
+                    role: Role::Assistant,
+                    text,
+                    origin: None,
+                    opaque: opaque(signature),
+                }),
+                Part::Call {
+                    id,
+                    name,
+                    args,
+                    signature,
+                } => {
+                    let name = self.names.get(&name).cloned().unwrap_or(name);
+                    items.push(Item::ToolCall {
+                        id,
+                        name,
+                        args,
+                        opaque: opaque(signature),
+                    });
+                }
+            }
+        }
+        items
+    }
+}
+
+/// `usageMetadata` to bruh's: `promptTokenCount` includes the cached part,
+/// `candidatesTokenCount` excludes thinking.
+pub fn map_usage(usage: &Value) -> Usage {
+    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let input = count("promptTokenCount");
+    let thought = count("thoughtsTokenCount");
+    Usage {
+        input,
+        cached_input: count("cachedContentTokenCount").min(input),
+        cache_write: 0,
+        output: count("candidatesTokenCount") + thought,
+        reasoning: thought,
+    }
+}

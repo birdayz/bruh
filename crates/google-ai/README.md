@@ -6,7 +6,9 @@ Gemini through the Gemini Interactions API, in two provider types:
   the per-user quota method `POST /v1beta/interactions:createPerUserQuota`.
   Requests spend the plan's daily per-model quota, not a Cloud project's.
 - `gemini`: the standard `POST /v1beta/interactions` method with a Gemini API
-  key.
+  key, or with `api: generate_content` the classic streamed
+  `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`, for gateways
+  that do not forward the Interactions API.
 
 The seam both implement is specified in
 [`docs/specs/provider.md`](../../docs/specs/provider.md). Behaviour follows
@@ -129,6 +131,29 @@ else fails; a stream that ends without it is a retryable interruption. Usage
 maps `total_input_tokens` (including cached), `total_cached_tokens`, and output
 plus `total_thought_tokens`.
 
+### `api: generate_content`
+
+Same history, as `contents`: `user` and `model` turns, consecutive parts of
+one role merged, so a step's `functionResponse` parts (`{output}` or
+`{error}`, matched by name and order; images follow as `inlineData` parts)
+travel in one turn. Tools go as one `functionDeclarations` list with the same
+schema projection; `ToolChoice::None` sends `functionCallingConfig.mode: NONE`;
+a thinking level goes as `thinkingConfig { thinkingLevel, includeThoughts }`.
+
+A `thoughtSignature` sits on whichever part Gemini chose (thought, text or
+function call); it stays on the item that part became and replays on the same
+part. A signature-only part signs the part before it. This model's unsigned
+thoughts are dropped on replay; the first call of a step without a signature
+ahead of it carries the validator-skip sentinel.
+
+Streamed text of one kind (`thought` or not) accumulates until a signature
+closes it; calls arrive whole. `finishReason` `STOP` succeeds, `MAX_TOKENS` is
+an output-limit failure, any other reason fails, `promptFeedback.blockReason`
+fails, and a stream without a finish reason is a retryable interruption. Usage
+maps `promptTokenCount` (including cached), `cachedContentTokenCount`, and
+`candidatesTokenCount` plus `thoughtsTokenCount`. Refusals are classified as
+for Interactions.
+
 ## Errors and quota
 
 - 401 `CREDENTIALS_MISSING`: the endpoint did not recognise the
@@ -155,7 +180,7 @@ with the reset time when known.
 
 `google-ai-ultra`: `auth_path` (absolute), `client_id`, `client_secret`,
 `base_url`, `model`, `api_auth` (`bearer` default, or `dpop`). `gemini`: `api_key` (else `GEMINI_API_KEY`),
-`base_url`, `model`. Unknown keys are rejected.
+`base_url`, `model`, `api` (`interactions` default, or `generate_content`). Unknown keys are rejected.
 
 A `google-ai-ultra` `base_url` must be on `https://generativelanguage.googleapis.com`
 (any API version path): its requests carry the user's Google sign-in, which is

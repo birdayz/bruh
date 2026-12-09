@@ -32,7 +32,7 @@ pub fn valid_signature(signature: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
-fn wire_id(id: &str) -> String {
+pub(crate) fn wire_id(id: &str) -> String {
     if valid_wire_identifier(id) {
         id.to_string()
     } else {
@@ -40,7 +40,7 @@ fn wire_id(id: &str) -> String {
     }
 }
 
-fn signature_of<'a>(item: &'a Item, provider: &str, model: &str) -> Option<&'a str> {
+pub(crate) fn signature_of<'a>(item: &'a Item, provider: &str, model: &str) -> Option<&'a str> {
     item.own_opaque(provider, model)
         .and_then(|value| value["signature"].as_str())
         .filter(|signature| valid_signature(signature))
@@ -978,7 +978,7 @@ pub fn map_usage(usage: &Value) -> Usage {
     }
 }
 
-fn stream_error(error: &Value) -> anyhow::Error {
+pub(crate) fn stream_error(error: &Value) -> anyhow::Error {
     let message = error["message"]
         .as_str()
         .map(str::trim)

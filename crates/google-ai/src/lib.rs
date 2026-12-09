@@ -3,16 +3,21 @@
 //! - `google-ai-ultra`: Gemini on the signed-in user's Google AI plan, through
 //!   the Interactions API's per-user quota method. Sign-in is bruh's own
 //!   Google OAuth client with PKCE and a DPoP-bound refresh token ([`oauth`]).
-//! - `gemini`: the same Interactions API with a Gemini API key.
+//! - `gemini`: the same Interactions API with a Gemini API key, or with
+//!   `api: generate_content` the streamed `generateContent` method
+//!   ([`generate`]) for endpoints that do not forward Interactions.
 //!
 //! Both share the wire ([`wire`]). The plan's model roster is fixed
 //! ([`catalog`]): its scope cannot list models.
 
 pub mod catalog;
 pub mod dpop;
+pub mod generate;
 pub mod oauth;
 pub mod wire;
 
+#[cfg(test)]
+mod generate_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
@@ -112,6 +117,19 @@ pub struct ApiKeySettings {
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    /// Which Gemini method turns go to; default `interactions`.
+    pub api: Api,
+}
+
+/// The Gemini method an API-key instance sends turns to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Api {
+    /// `POST /interactions`.
+    #[default]
+    Interactions,
+    /// `POST /models/{model}:streamGenerateContent?alt=sse`.
+    GenerateContent,
 }
 
 enum Access {
@@ -144,6 +162,7 @@ struct Cap {
 
 pub struct GoogleAi {
     access: Access,
+    api: Api,
     http: reqwest::Client,
     base_url: String,
     default_model: String,
@@ -312,13 +331,15 @@ impl GoogleAi {
                 .ok()
                 .filter(|key| !key.trim().is_empty())
         });
-        Ok(Self::new(
+        let mut provider = Self::new(
             Access::ApiKey { key },
             base_url,
             settings
                 .model
                 .unwrap_or_else(|| catalog::DEFAULT_PLAN_MODEL.into()),
-        ))
+        );
+        provider.api = settings.api;
+        Ok(provider)
     }
 
     /// Signed in with bruh's built-in client, and Google has not yet answered
@@ -349,6 +370,7 @@ impl GoogleAi {
     fn new(access: Access, base_url: String, default_model: String) -> Self {
         Self {
             access,
+            api: Api::Interactions,
             http: http_client(),
             base_url,
             default_model,
@@ -735,11 +757,19 @@ impl Provider for GoogleAi {
         self.validate_output(&req.output)?;
         let started = Instant::now();
         let level = self.thinking_level(&req)?;
-        let body = wire::request_body(&req, self.name(), level);
-        let path = if self.is_plan() {
-            wire::PLAN_PATH
-        } else {
-            wire::API_KEY_PATH
+        let (body, path) = match self.api {
+            Api::Interactions if self.is_plan() => (
+                wire::request_body(&req, self.name(), level),
+                wire::PLAN_PATH.to_string(),
+            ),
+            Api::Interactions => (
+                wire::request_body(&req, self.name(), level),
+                wire::API_KEY_PATH.to_string(),
+            ),
+            Api::GenerateContent => (
+                generate::request_body(&req, self.name(), level),
+                generate::path(req.model),
+            ),
         };
         let url = format!("{}{path}", self.base_url);
         let mut rejected: Option<String> = None;
@@ -832,15 +862,44 @@ impl Provider for GoogleAi {
             return Err(refusal_error(self.name(), status, refusal));
         };
 
-        let mut fold = wire::Fold::new(self.name(), &req, started);
-        read_stream(
-            &mut fold,
-            response.bytes_stream().map(|part| part.map_err(Into::into)),
-            tx,
-            self.idle_timeout,
-            self.name(),
-        )
-        .await?;
+        let bytes = response.bytes_stream().map(|part| part.map_err(Into::into));
+        let (items, usage, ttft) = match self.api {
+            Api::Interactions => self.interaction(&req, started, bytes, tx).await?,
+            Api::GenerateContent => self.generation(&req, started, bytes, tx).await?,
+        };
+        if !items.iter().any(|item| {
+            matches!(
+                item,
+                bruh_core::item::Item::Message { .. } | bruh_core::item::Item::ToolCall { .. }
+            )
+        }) {
+            return Err(ResponseFailure::silent(
+                format!("{}: Gemini returned no answer", self.name()),
+                usage,
+                ttft,
+            )
+            .into());
+        }
+        Ok(Response { items, usage, ttft })
+    }
+}
+
+type Turn = (
+    Vec<bruh_core::item::Item>,
+    bruh_core::item::Usage,
+    Option<Duration>,
+);
+
+impl GoogleAi {
+    async fn interaction(
+        &self,
+        req: &Request<'_>,
+        started: Instant,
+        bytes: impl futures_util::Stream<Item = Result<bytes::Bytes>> + Send,
+        tx: &EventTx,
+    ) -> Result<Turn> {
+        let mut fold = wire::Fold::new(self.name(), req, started);
+        read_stream(&mut fold, bytes, tx, self.idle_timeout, self.name()).await?;
         let Some(status) = fold.completed.clone() else {
             return Err(Interrupted::new(
                 format!("{}: stream interrupted", self.name()),
@@ -873,21 +932,83 @@ impl Provider for GoogleAi {
                 .into());
             }
         }
-        let items = fold.finish();
-        if !items.iter().any(|item| {
-            matches!(
-                item,
-                bruh_core::item::Item::Message { .. } | bruh_core::item::Item::ToolCall { .. }
-            )
-        }) {
-            return Err(ResponseFailure::silent(
-                format!("{}: Gemini returned no answer", self.name()),
+        Ok((fold.finish(), usage, ttft))
+    }
+
+    async fn generation(
+        &self,
+        req: &Request<'_>,
+        started: Instant,
+        bytes: impl futures_util::Stream<Item = Result<bytes::Bytes>> + Send,
+        tx: &EventTx,
+    ) -> Result<Turn> {
+        let mut fold = generate::Fold::new(self.name(), req, started);
+        read_stream(&mut fold, bytes, tx, self.idle_timeout, self.name()).await?;
+        let usage = fold.usage;
+        let ttft = fold.ttft;
+        if let Some(reason) = &fold.blocked {
+            return Err(ResponseFailure::new(
+                format!("{}: Gemini blocked the prompt ({reason})", self.name()),
                 usage,
                 ttft,
             )
             .into());
         }
-        Ok(Response { items, usage, ttft })
+        match fold.finish_reason.as_deref() {
+            None => {
+                return Err(Interrupted::new(
+                    format!("{}: stream interrupted", self.name()),
+                    anyhow::anyhow!("stream ended before a finish reason"),
+                    true,
+                )
+                .into());
+            }
+            Some("STOP") => {}
+            Some("MAX_TOKENS") => {
+                return Err(ResponseFailure::new(
+                    format!("{}: Gemini stopped at the output limit", self.name()),
+                    usage,
+                    ttft,
+                )
+                .into());
+            }
+            Some(other) => {
+                return Err(ResponseFailure::new(
+                    format!("{}: Gemini stopped with finish reason {other}", self.name()),
+                    usage,
+                    ttft,
+                )
+                .into());
+            }
+        }
+        Ok((fold.finish(), usage, ttft))
+    }
+}
+
+/// What [`read_stream`] needs from either wire's fold.
+trait StreamFold {
+    fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()>;
+    /// The terminal event arrived; a transport error after it is not a failure.
+    fn ended(&self) -> bool;
+}
+
+impl StreamFold for wire::Fold {
+    fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()> {
+        wire::Fold::event(self, event, tx)
+    }
+
+    fn ended(&self) -> bool {
+        self.completed.is_some()
+    }
+}
+
+impl StreamFold for generate::Fold {
+    fn event(&mut self, event: &serde_json::Value, tx: &EventTx) -> Result<()> {
+        generate::Fold::event(self, event, tx)
+    }
+
+    fn ended(&self) -> bool {
+        generate::Fold::ended(self)
     }
 }
 
@@ -938,7 +1059,7 @@ async fn error_body(mut response: reqwest::Response) -> String {
 }
 
 async fn read_stream(
-    fold: &mut wire::Fold,
+    fold: &mut impl StreamFold,
     stream: impl futures_util::Stream<Item = Result<bytes::Bytes>> + Send,
     tx: &EventTx,
     idle_timeout: Duration,
@@ -955,7 +1076,7 @@ async fn read_stream(
         let chunk = match tokio::time::timeout(idle_timeout, stream.next()).await {
             Ok(Some(Ok(chunk))) => chunk,
             Ok(Some(Err(error))) => {
-                if fold.completed.is_some() {
+                if fold.ended() {
                     break;
                 }
                 return Err(interrupted(error));
@@ -1022,6 +1143,11 @@ impl GoogleAi {
 
 #[cfg(test)]
 impl GoogleAi {
+    pub(crate) fn with_api(mut self, api: Api) -> Self {
+        self.api = api;
+        self
+    }
+
     pub(crate) fn with_api_auth(mut self, scheme: ApiAuth) -> Self {
         if let Access::Plan { api_auth, .. } = &mut self.access {
             *api_auth = scheme;

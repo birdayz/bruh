@@ -1,0 +1,459 @@
+//! The `generateContent` contract against chunks shaped like the live
+//! endpoint's (signatures truncated, still valid base64), served locally.
+
+use bruh_core::event::Event;
+use bruh_core::item::{Image, Item, Opaque, Role};
+use bruh_core::provider::{
+    OutputOptions, Provider, Request, ResponseFailure, ToolChoice, ToolSpec,
+    is_retryable_interrupted,
+};
+use serde_json::{Value, json};
+
+use crate::test_server::{Reply, Requests, serve};
+use crate::{API_KEY_PROVIDER, Api, GoogleAi, generate};
+
+const SIG_CALL: &str = "Et4CCtsCAWkUfROH5SxXBgsP";
+const SIG_TEXT: &str = "Es8KCswKAWkUfRNkTU24eSaE";
+const PNG: &str = "iVBORw0KGgo=";
+const HYDROGEN: &str = "gemini-4-hydrogen";
+const PRO: &str = "gemini-3.5-pro";
+
+fn chunk(data: Value) -> String {
+    format!("data: {data}\r\n\r\n")
+}
+
+fn usage() -> Value {
+    json!({ "promptTokenCount": 50, "cachedContentTokenCount": 20, "candidatesTokenCount": 6, "thoughtsTokenCount": 546, "totalTokenCount": 602 })
+}
+
+/// A streamed thought summary, streamed text, then the signature on an empty
+/// final text part with the finish reason.
+fn text_turn(finish: &str) -> String {
+    [
+        chunk(json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": "**Listing Primes**\n\n", "thought": true }] } }] })),
+        chunk(json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": "1" }] } }] })),
+        chunk(json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": "7" }] } }] })),
+        chunk(json!({
+            "candidates": [{ "content": { "role": "model", "parts": [{ "text": "", "thoughtSignature": SIG_TEXT }] }, "finishReason": finish }],
+            "usageMetadata": usage(),
+        })),
+    ]
+    .concat()
+}
+
+/// Two parallel calls; only the first is signed, as Gemini does.
+fn call_turn() -> String {
+    [
+        chunk(json!({ "candidates": [{ "content": { "role": "model", "parts": [
+            { "functionCall": { "name": "read_file", "args": { "path": "src/auth.py" } }, "thoughtSignature": SIG_CALL },
+            { "functionCall": { "name": "read_file", "args": { "path": "src/main.py" } } },
+        ] } }] })),
+        chunk(json!({ "candidates": [{ "content": { "role": "model", "parts": [] }, "finishReason": "STOP" }], "usageMetadata": usage() })),
+    ]
+    .concat()
+}
+
+fn read_file() -> Vec<ToolSpec> {
+    vec![ToolSpec {
+        name: "read_file".into(),
+        description: "Reads a workspace file.".into(),
+        parameters: json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"],
+            "additionalProperties": false,
+        }),
+    }]
+}
+
+fn user(text: &str) -> Item {
+    Item::Message {
+        role: Role::User,
+        text: text.into(),
+        origin: None,
+        opaque: None,
+    }
+}
+
+fn result(id: &str, output: &str, is_error: bool, images: Vec<Image>) -> Item {
+    Item::ToolResult {
+        id: id.into(),
+        output: output.into(),
+        output_kind: Default::default(),
+        metadata: Default::default(),
+        elapsed: None,
+        is_error,
+        presentation: None,
+        synthetic: None,
+        images,
+    }
+}
+
+fn request<'a>(
+    model: &'a str,
+    items: &'a [Item],
+    tools: &'a [ToolSpec],
+    effort: Option<&'a str>,
+) -> Request<'a> {
+    Request {
+        conversation_id: None,
+        model,
+        effort,
+        system: "You are a software engineering agent.",
+        items,
+        tools,
+        output: OutputOptions::default(),
+    }
+}
+
+async fn generating(reply: impl Fn() -> Reply + Send + Sync + 'static) -> (GoogleAi, Requests) {
+    let (origin, requests) = serve(move |_, _| reply()).await;
+    let provider = GoogleAi::api_key_for_test("AIza-test", &origin).with_api(Api::GenerateContent);
+    (provider, requests)
+}
+
+async fn run(
+    provider: &GoogleAi,
+    req: Request<'_>,
+) -> (anyhow::Result<bruh_core::provider::Response>, Vec<Event>) {
+    let (tx, mut rx) = bruh_core::event::channel();
+    let result = provider.stream(req, &tx).await;
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    (result, events)
+}
+
+#[test]
+fn the_api_setting_defaults_to_interactions_and_takes_generate_content() {
+    assert_eq!(crate::ApiKeySettings::default().api, Api::Interactions);
+    let settings: crate::ApiKeySettings =
+        serde_json::from_value(json!({ "api": "generate_content" })).unwrap();
+    assert_eq!(settings.api, Api::GenerateContent);
+    assert!(serde_json::from_value::<crate::ApiKeySettings>(json!({ "api": "chat" })).is_err());
+    assert!(
+        serde_json::from_value::<crate::Settings>(json!({ "api": "generate_content" })).is_err()
+    );
+}
+
+#[tokio::test]
+async fn mixed_history_replays_as_merged_contents() {
+    let (provider, requests) = generating(|| Reply::sse(text_turn("STOP"))).await;
+    let items = vec![
+        user("Look at this"),
+        Item::Reasoning {
+            text: "Reading the file first.".into(),
+            opaque: Some(Opaque::new(
+                API_KEY_PROVIDER,
+                HYDROGEN,
+                json!({ "signature": SIG_CALL }),
+            )),
+        },
+        Item::ToolCall {
+            id: "call_1".into(),
+            name: "read_file".into(),
+            args: "{\"path\":\"src/auth.py\"}".into(),
+            opaque: None,
+        },
+        result("call_1", "def f(): ...", false, Vec::new()),
+        // This model's unsigned thought is dropped.
+        Item::Reasoning {
+            text: "Hmm.".into(),
+            opaque: Some(Opaque::new(API_KEY_PROVIDER, HYDROGEN, json!({}))),
+        },
+        Item::Message {
+            role: Role::Assistant,
+            text: "It defines f.".into(),
+            origin: None,
+            opaque: Some(Opaque::new(
+                API_KEY_PROVIDER,
+                HYDROGEN,
+                json!({ "signature": SIG_TEXT }),
+            )),
+        },
+        user("And the screenshot?"),
+        // A Claude turn: its reasoning degrades to prose, its first call gets the sentinel.
+        Item::Reasoning {
+            text: "Check the screenshot.".into(),
+            opaque: Some(Opaque::new(
+                "anthropic",
+                "claude-opus-5-5",
+                json!("anthropic-sig"),
+            )),
+        },
+        Item::ToolCall {
+            id: "toolu_2".into(),
+            name: "read_file".into(),
+            args: "{\"path\":\"shot.png\"}".into(),
+            opaque: None,
+        },
+        Item::ToolCall {
+            id: "toolu_3".into(),
+            name: "read_file".into(),
+            args: "not json".into(),
+            opaque: None,
+        },
+        result(
+            "toolu_2",
+            "binary file",
+            true,
+            vec![Image {
+                media_type: "image/png".into(),
+                data: PNG.into(),
+            }],
+        ),
+        result("toolu_3", "missing", true, Vec::new()),
+        result("orphan", "dropped", false, Vec::new()),
+    ];
+    let tools = read_file();
+    let mut req = request(HYDROGEN, &items, &tools, Some("xhigh"));
+    req.output.tool_choice = ToolChoice::None;
+    run(&provider, req).await.0.unwrap();
+
+    let requests = requests.lock().unwrap();
+    let sent = &requests[0];
+    assert_eq!(
+        sent.path,
+        "/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(sent.header("x-goog-api-key"), Some("AIza-test"));
+    assert!(sent.header("authorization").is_none());
+    let body = sent.json();
+    assert_eq!(
+        body["systemInstruction"],
+        json!({ "parts": [{ "text": "You are a software engineering agent." }] })
+    );
+    assert_eq!(
+        body["generationConfig"],
+        json!({ "thinkingConfig": { "thinkingLevel": "xhigh", "includeThoughts": true } })
+    );
+    assert_eq!(
+        body["tools"],
+        json!([{ "functionDeclarations": [{
+            "name": "read_file",
+            "description": "Reads a workspace file.",
+            "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] },
+        }] }])
+    );
+    assert_eq!(
+        body["toolConfig"],
+        json!({ "functionCallingConfig": { "mode": "NONE" } })
+    );
+    assert_eq!(
+        body["contents"],
+        json!([
+            { "role": "user", "parts": [{ "text": "Look at this" }] },
+            { "role": "model", "parts": [
+                { "text": "Reading the file first.", "thought": true, "thoughtSignature": SIG_CALL },
+                { "functionCall": { "name": "read_file", "args": { "path": "src/auth.py" } } },
+            ] },
+            { "role": "user", "parts": [
+                { "functionResponse": { "name": "read_file", "response": { "output": "def f(): ..." } } },
+            ] },
+            { "role": "model", "parts": [{ "text": "It defines f.", "thoughtSignature": SIG_TEXT }] },
+            { "role": "user", "parts": [{ "text": "And the screenshot?" }] },
+            { "role": "model", "parts": [
+                { "text": "Check the screenshot." },
+                { "functionCall": { "name": "read_file", "args": { "path": "shot.png" } }, "thoughtSignature": "skip_thought_signature_validator" },
+                { "functionCall": { "name": "read_file", "args": {} } },
+            ] },
+            { "role": "user", "parts": [
+                { "functionResponse": { "name": "read_file", "response": { "error": "binary file" } } },
+                { "inlineData": { "mimeType": "image/png", "data": PNG } },
+                { "functionResponse": { "name": "read_file", "response": { "error": "missing" } } },
+            ] },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_model_outside_the_plan_table_sends_no_thinking_config() {
+    let (provider, requests) = generating(|| Reply::sse(text_turn("STOP"))).await;
+    let items = [user("hi")];
+    run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .unwrap();
+    let body = requests.lock().unwrap()[0].json();
+    assert!(body.get("generationConfig").is_none());
+    assert!(body.get("tools").is_none());
+    assert!(body.get("toolConfig").is_none());
+}
+
+#[tokio::test]
+async fn streamed_thoughts_and_text_fold_with_the_signature_on_the_text() {
+    let (provider, _) = generating(|| Reply::sse(text_turn("STOP"))).await;
+    let items = [user("A prime?")];
+    let (result, events) = run(&provider, request(HYDROGEN, &items, &[], None)).await;
+    let response = result.unwrap();
+    assert_eq!(
+        response.items,
+        vec![
+            Item::Reasoning {
+                text: "**Listing Primes**\n\n".into(),
+                opaque: Some(Opaque::new(API_KEY_PROVIDER, HYDROGEN, json!({}))),
+            },
+            Item::Message {
+                role: Role::Assistant,
+                text: "17".into(),
+                origin: None,
+                opaque: Some(Opaque::new(
+                    API_KEY_PROVIDER,
+                    HYDROGEN,
+                    json!({ "signature": SIG_TEXT }),
+                )),
+            },
+        ]
+    );
+    let deltas: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ReasoningDelta(text) => Some(format!("r:{text}")),
+            Event::TextDelta(text) => Some(format!("t:{text}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, ["r:**Listing Primes**\n\n", "t:1", "t:7"]);
+    assert_eq!(response.usage.input, 50);
+    assert_eq!(response.usage.cached_input, 20);
+    assert_eq!(response.usage.output, 552);
+    assert_eq!(response.usage.reasoning, 546);
+    assert!(response.ttft.is_some());
+
+    // The signed text replays on the same part.
+    let contents = generate::contents(&response.items, API_KEY_PROVIDER, HYDROGEN);
+    assert_eq!(
+        json!(contents),
+        json!([{ "role": "model", "parts": [{ "text": "17", "thoughtSignature": SIG_TEXT }] }])
+    );
+}
+
+#[tokio::test]
+async fn parallel_calls_keep_their_signatures_and_replay_verbatim() {
+    let (provider, _) = generating(|| Reply::sse(call_turn())).await;
+    let items = [user("Read both")];
+    let tools = read_file();
+    let response = run(&provider, request(HYDROGEN, &items, &tools, None))
+        .await
+        .0
+        .unwrap();
+    let [
+        Item::ToolCall {
+            id: first,
+            name,
+            args,
+            opaque: Some(opaque),
+        },
+        Item::ToolCall {
+            id: second,
+            opaque: None,
+            ..
+        },
+    ] = response.items.as_slice()
+    else {
+        panic!("{:?}", response.items);
+    };
+    assert_eq!(name, "read_file");
+    assert_eq!(args, "{\"path\":\"src/auth.py\"}");
+    assert_eq!(opaque.value, json!({ "signature": SIG_CALL }));
+    assert_ne!(first, second);
+
+    let mut history = response.items.clone();
+    history.push(result(first, "a", false, Vec::new()));
+    history.push(result(second, "b", false, Vec::new()));
+    assert_eq!(
+        json!(generate::contents(&history, API_KEY_PROVIDER, HYDROGEN)),
+        json!([
+            { "role": "model", "parts": [
+                { "functionCall": { "name": "read_file", "args": { "path": "src/auth.py" } }, "thoughtSignature": SIG_CALL },
+                { "functionCall": { "name": "read_file", "args": { "path": "src/main.py" } } },
+            ] },
+            { "role": "user", "parts": [
+                { "functionResponse": { "name": "read_file", "response": { "output": "a" } } },
+                { "functionResponse": { "name": "read_file", "response": { "output": "b" } } },
+            ] },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn truncated_refused_blocked_and_error_streams_fail() {
+    let items = [user("hi")];
+
+    let (provider, _) = generating(|| Reply::sse(text_turn("MAX_TOKENS"))).await;
+    let error = run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("output limit"), "{error:#}");
+    assert!(error.downcast_ref::<ResponseFailure>().is_some());
+
+    let (provider, _) = generating(|| Reply::sse(text_turn("SAFETY"))).await;
+    let error = run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("SAFETY"), "{error:#}");
+
+    let (provider, _) = generating(|| {
+        Reply::sse(chunk(json!({ "promptFeedback": { "blockReason": "PROHIBITED_CONTENT" }, "usageMetadata": { "promptTokenCount": 4 } })))
+    })
+    .await;
+    let error = run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("PROHIBITED_CONTENT"),
+        "{error:#}"
+    );
+
+    let (provider, _) = generating(|| {
+        Reply::sse(chunk(
+            json!({ "candidates": [{ "content": { "parts": [{ "text": "par" }] } }] }),
+        ))
+    })
+    .await;
+    let error = run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .err()
+        .unwrap();
+    assert!(is_retryable_interrupted(&error), "{error:#}");
+
+    let (provider, _) = generating(|| {
+        Reply::sse(chunk(json!({ "error": { "code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE" } })))
+    })
+    .await;
+    let error = run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .err()
+        .unwrap();
+    assert!(is_retryable_interrupted(&error), "{error:#}");
+}
+
+#[tokio::test]
+async fn a_refused_request_is_classified_like_interactions() {
+    let (provider, _) = generating(|| {
+        Reply::json(
+            400,
+            json!({ "error": { "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT" } }),
+        )
+    })
+    .await;
+    let items = [user("hi")];
+    let error = run(&provider, request(PRO, &items, &[], None))
+        .await
+        .0
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("API key not valid"), "{error:#}");
+    assert!(!is_retryable_interrupted(&error));
+}
