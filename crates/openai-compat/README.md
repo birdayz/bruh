@@ -22,6 +22,25 @@ the new instance and never change environment variables. The existing
 constructors and builders keep their behavior, including removal of trailing
 slashes from the base URL. An API key remains optional for local servers.
 
+## Extra headers
+
+`extra_headers` maps header names to value templates, sent on every
+chat-completion request of the instance (not on `GET /models`). A template is
+literal text plus `{conversation_id}`, the opaque per-agent, per-session routing
+id; `{{` and `}}` are literal braces. A header that uses `{conversation_id}` is
+left out of a request that has none. Unknown variables, invalid names or values,
+and names the provider owns (`authorization`, `content-type`, `accept`, ...) fail
+startup.
+
+```yaml
+providers:
+  openai-compat:
+    ergo:
+      base_url: https://gateway.example/v1
+      extra_headers:
+        X-Claude-Code-Session-Id: "{conversation_id}"
+```
+
 ## Images
 
 A `tool` message is text-only across the servers implementing this API; images

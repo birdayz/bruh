@@ -83,6 +83,7 @@ fn explicit_settings_keep_instances_independent_without_network() {
         base_url: Some("http://127.0.0.1:8101/v1///".into()),
         api_key: Some("first-synthetic-key".into()),
         model: Some("first-model".into()),
+        ..Settings::default()
     })
     .unwrap();
     let second = OpenAiCompat::from_settings(
@@ -125,4 +126,70 @@ fn explicit_settings_keep_instances_independent_without_network() {
 
     *first.models.try_lock().unwrap() = Some(vec!["first-cached-model".into()]);
     assert!(second.models.try_lock().unwrap().is_none());
+}
+
+fn headers(pairs: &[(&str, &str)]) -> Settings {
+    Settings {
+        extra_headers: pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Settings::default()
+    }
+}
+
+async fn sent_headers(
+    provider: OpenAiCompat,
+    conversation_id: Option<&str>,
+) -> std::collections::HashMap<String, String> {
+    let (origin, seen) = bruh_core::headers::capture_request_headers();
+    let mut provider = provider.with_base_url(format!("{origin}/v1"));
+    provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let (tx, _rx) = bruh_core::event::channel();
+    let _ = provider
+        .stream(
+            Request {
+                conversation_id,
+                model: "qwen",
+                effort: None,
+                system: "s",
+                items: &[bruh_core::Item::user("hi")],
+                tools: &[],
+                output: Default::default(),
+            },
+            &tx,
+        )
+        .await;
+    seen.try_iter().last().unwrap()
+}
+
+#[tokio::test]
+async fn extra_headers_carry_the_conversation_id_and_are_omitted_without_one() {
+    let build = || {
+        OpenAiCompat::from_settings(headers(&[
+            ("X-Claude-Code-Session-Id", "{conversation_id}"),
+            ("X-Team", "core"),
+        ]))
+        .unwrap()
+    };
+    let sent = sent_headers(build(), Some("session-1")).await;
+    assert_eq!(sent["x-claude-code-session-id"], "session-1");
+    assert_eq!(sent["x-team"], "core");
+    let sent = sent_headers(build(), None).await;
+    assert!(!sent.contains_key("x-claude-code-session-id"));
+    assert_eq!(sent["x-team"], "core");
+}
+
+#[test]
+fn extra_headers_reject_unknown_variables_and_reserved_names() {
+    for pairs in [
+        &[("X-A", "{session}")][..],
+        &[("Authorization", "Bearer x")][..],
+        &[("bad name", "v")][..],
+    ] {
+        let error = OpenAiCompat::from_settings(headers(pairs))
+            .err()
+            .expect("must fail");
+        assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
+    }
 }

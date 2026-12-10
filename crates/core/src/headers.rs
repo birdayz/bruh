@@ -135,6 +135,48 @@ fn parse_template(header: &str, template: &str) -> Result<Vec<Part>> {
     Ok(parts)
 }
 
+/// A loopback server for adapter tests: it answers every request with a 400 and
+/// reports each request's headers, lowercased by name. A provider may make
+/// catalog calls before the completion, so the last report is the completion's.
+#[cfg(feature = "test-support")]
+pub fn capture_request_headers() -> (
+    String,
+    std::sync::mpsc::Receiver<std::collections::HashMap<String, String>>,
+) {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            let mut reader = std::io::BufReader::new(stream);
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut headers = std::collections::HashMap::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+                }
+            }
+            let length = headers
+                .get("content-length")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0);
+            let _ = reader.read_exact(&mut vec![0; length]);
+            let _ = sent.send(headers);
+            let _ = write!(
+                reader.into_inner(),
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+        }
+    });
+    (origin, seen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_core::event::EventTx;
+use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
     Interrupted, Provider, Request, Response, is_retryable_interrupted, sse,
 };
@@ -42,6 +43,9 @@ pub struct Settings {
     pub api_key: Option<String>,
     /// The default model for this instance.
     pub model: Option<String>,
+    /// Headers sent on every completion request. A value may use
+    /// `{conversation_id}`; see [`HeaderTemplates`].
+    pub extra_headers: std::collections::BTreeMap<String, String>,
 }
 
 pub struct OpenAiCompat {
@@ -49,6 +53,7 @@ pub struct OpenAiCompat {
     base_url: String,
     api_key: Option<String>,
     default_model: String,
+    extra_headers: HeaderTemplates,
     models: tokio::sync::Mutex<Option<Vec<String>>>,
     catalog_timeout: Duration,
     /// Why the last `/models` load failed; see [`Provider::catalog_error`].
@@ -74,6 +79,7 @@ impl OpenAiCompat {
                 .ok()
                 .filter(|s| !s.is_empty()),
             default_model: std::env::var("OPENAI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
+            extra_headers: HeaderTemplates::default(),
             models: tokio::sync::Mutex::new(None),
             catalog_timeout: CATALOG_TIMEOUT,
             catalog_error: std::sync::Mutex::new(None),
@@ -101,7 +107,10 @@ impl OpenAiCompat {
             }
         }
 
+        let extra_headers =
+            HeaderTemplates::parse(&settings.extra_headers, &[]).context("openai-compat")?;
         let mut provider = Self::new();
+        provider.extra_headers = extra_headers;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -278,6 +287,12 @@ impl Provider for OpenAiCompat {
                     .post(format!("{}/chat/completions", self.base_url)),
             )
             .header("accept", "text/event-stream")
+            .headers(
+                self.extra_headers
+                    .render(req.conversation_id)
+                    .into_iter()
+                    .collect(),
+            )
             .json(&wire::request_body(&req))
             .send()
             .await
