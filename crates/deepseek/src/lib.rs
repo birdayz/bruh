@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_core::event::EventTx;
+use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
     EffortOptions, Interrupted, Provider, Request, Response, RetryDeadline,
     is_retryable_interrupted, parse_retry_after_secs, retry_deadline, sse,
@@ -52,6 +53,9 @@ pub struct Settings {
     pub api_key: Option<String>,
     /// The default model for this instance.
     pub model: Option<String>,
+    /// Headers sent on every completion request. A value may use
+    /// `{conversation_id}`; see [`HeaderTemplates`].
+    pub extra_headers: std::collections::BTreeMap<String, String>,
 }
 
 /// One `GET /models` entry. DeepSeek's catalog carries the window, input
@@ -71,6 +75,7 @@ pub struct DeepSeek {
     base_url: String,
     api_key: Option<String>,
     default_model: String,
+    extra_headers: HeaderTemplates,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
 }
 
@@ -93,8 +98,8 @@ impl DeepSeek {
             api_key: std::env::var("DEEPSEEK_API_KEY")
                 .ok()
                 .filter(|key| !key.is_empty()),
-            default_model: std::env::var("DEEPSEEK_MODEL")
-                .unwrap_or_else(|_| DEFAULT_MODEL.into()),
+            default_model: std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
+            extra_headers: HeaderTemplates::default(),
             models: tokio::sync::Mutex::new(None),
         }
     }
@@ -120,7 +125,10 @@ impl DeepSeek {
             }
         }
 
+        let extra_headers =
+            HeaderTemplates::parse(&settings.extra_headers, &[]).context("deepseek")?;
         let mut provider = Self::new();
+        provider.extra_headers = extra_headers;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -191,7 +199,10 @@ impl DeepSeek {
     }
 
     async fn model(&self, id: &str) -> Option<ModelEntry> {
-        self.catalog().await.into_iter().find(|model| model.id == id)
+        self.catalog()
+            .await
+            .into_iter()
+            .find(|model| model.id == id)
     }
 
     /// Whether `model` takes images: from the catalog's `input_modalities`;
@@ -284,6 +295,12 @@ impl Provider for DeepSeek {
                     .post(format!("{}/chat/completions", self.base_url)),
             )
             .header("accept", "text/event-stream")
+            .headers(
+                self.extra_headers
+                    .render(req.conversation_id)
+                    .into_iter()
+                    .collect(),
+            )
             .json(&body)
             .send()
             .await
@@ -480,9 +497,14 @@ fn parse_catalog(body: &serde_json::Value) -> Result<Vec<ModelEntry>> {
             let id = entry["id"].as_str().filter(|id| !id.is_empty())?;
             Some(ModelEntry {
                 id: id.into(),
-                name: entry["name"].as_str().filter(|n| !n.is_empty()).map(Into::into),
+                name: entry["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(Into::into),
                 window: entry["context_window"].as_u64().filter(|w| *w > 0),
-                vision: strings(&entry["input_modalities"]).iter().any(|m| m == "image"),
+                vision: strings(&entry["input_modalities"])
+                    .iter()
+                    .any(|m| m == "image"),
                 efforts: strings(&entry["effort"]["supported_levels"]),
                 default_effort: entry["effort"]["default_level"].as_str().map(Into::into),
             })
@@ -554,11 +576,17 @@ mod tests {
         let provider = DeepSeek::new();
         for status in [408, 429, 500, 503] {
             let status = reqwest::StatusCode::from_u16(status).unwrap();
-            assert!(provider.is_retryable(&http_failure(status, "busy", None)), "{status}");
+            assert!(
+                provider.is_retryable(&http_failure(status, "busy", None)),
+                "{status}"
+            );
         }
         for status in [400, 401, 402, 422] {
             let status = reqwest::StatusCode::from_u16(status).unwrap();
-            assert!(!provider.is_retryable(&http_failure(status, "nope", None)), "{status}");
+            assert!(
+                !provider.is_retryable(&http_failure(status, "nope", None)),
+                "{status}"
+            );
         }
         let advised = http_failure(
             reqwest::StatusCode::TOO_MANY_REQUESTS,
