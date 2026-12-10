@@ -22,6 +22,26 @@ the new instance and never change environment variables. The existing
 constructors and builders keep their behavior, including removal of trailing
 slashes from the base URL. An API key remains optional for local servers.
 
+## Reasoning efforts
+
+`/models` does not list reasoning efforts, so an instance offers none unless
+`efforts` configures them. `efforts.levels` is nonempty, unique, nonblank, and
+in increasing order; `efforts.default` is optional and must be one of the levels.
+The levels apply to every model of the instance, and a selected level is sent as
+`reasoning_effort`. Without the setting no effort is offered or sent and the
+server picks. Validation is local.
+
+```yaml
+providers:
+  openai-compat:
+    ergo:
+      base_url: https://gateway.example/v1
+      model: us.amazon.ergo-1.0
+      efforts:
+        levels: [low, medium, high, xhigh, max]
+        default: high
+```
+
 ## Images
 
 A `tool` message is text-only across the servers implementing this API; images

@@ -83,6 +83,7 @@ fn explicit_settings_keep_instances_independent_without_network() {
         base_url: Some("http://127.0.0.1:8101/v1///".into()),
         api_key: Some("first-synthetic-key".into()),
         model: Some("first-model".into()),
+        ..Settings::default()
     })
     .unwrap();
     let second = OpenAiCompat::from_settings(
@@ -125,4 +126,74 @@ fn explicit_settings_keep_instances_independent_without_network() {
 
     *first.models.try_lock().unwrap() = Some(vec!["first-cached-model".into()]);
     assert!(second.models.try_lock().unwrap().is_none());
+}
+
+fn efforts(value: serde_json::Value) -> Settings {
+    serde_json::from_value(json!({ "efforts": value })).unwrap()
+}
+
+#[tokio::test]
+async fn configured_efforts_are_offered_for_every_model() {
+    let provider = OpenAiCompat::from_settings(efforts(json!({
+        "levels": ["low", "medium", "high", "xhigh", "max"],
+        "default": "high",
+    })))
+    .unwrap();
+    for model in ["us.amazon.ergo-1.0", "anything-else"] {
+        let options = provider.effort_options(model).await;
+        assert_eq!(options.levels, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(options.default.as_deref(), Some("high"));
+    }
+    assert!(!provider.efforts_from_catalog());
+
+    let no_default =
+        OpenAiCompat::from_settings(efforts(json!({ "levels": ["low", "high"] }))).unwrap();
+    let options = no_default.effort_options("m").await;
+    assert_eq!(options.levels, ["low", "high"]);
+    assert_eq!(options.default, None);
+}
+
+#[tokio::test]
+async fn unset_efforts_offer_none() {
+    let provider = OpenAiCompat::from_settings(Settings::default()).unwrap();
+    assert_eq!(provider.effort_options("m").await, EffortOptions::default());
+}
+
+#[tokio::test]
+async fn a_failed_catalog_is_not_why_a_configured_model_has_no_effort() {
+    use bruh_core::provider::EffortRefusal;
+    let provider = OpenAiCompat::from_settings(Settings::default()).unwrap();
+    *provider.catalog_error.lock().unwrap() = Some("401 Unauthorized".into());
+    let options = provider.effort_options("m").await;
+    assert_eq!(
+        EffortRefusal::explain(&provider, "m", &options).await,
+        EffortRefusal::NotOffered { have: Vec::new() }
+    );
+}
+
+#[test]
+fn invalid_efforts_are_rejected_at_startup() {
+    for value in [
+        json!({ "levels": [] }),
+        json!({ "levels": ["low", " "] }),
+        json!({ "levels": [""] }),
+        json!({ "levels": ["low", "low"] }),
+        json!({ "levels": ["low", "high"], "default": "max" }),
+    ] {
+        let error = OpenAiCompat::from_settings(efforts(value.clone()))
+            .err()
+            .unwrap_or_else(|| panic!("{value} must fail"));
+        assert!(error.to_string().contains("efforts"), "{error:#}");
+    }
+    for value in [
+        json!({ "levels": "low" }),
+        json!({ "default": "low" }),
+        json!({ "levels": ["low"], "extra": 1 }),
+        json!(["low"]),
+    ] {
+        assert!(
+            serde_json::from_value::<Settings>(json!({ "efforts": value })).is_err(),
+            "{value}"
+        );
+    }
 }
