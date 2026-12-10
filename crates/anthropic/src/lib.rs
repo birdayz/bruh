@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_core::event::EventTx;
+use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{EffortOptions, Provider, Request, RequestLimits, Response, sse};
 use futures_util::StreamExt;
 
@@ -49,6 +50,9 @@ pub struct Settings {
     pub base_url: Option<String>,
     /// The default model for this instance.
     pub model: Option<String>,
+    /// Headers sent on every messages request. A value may use
+    /// `{conversation_id}`; see [`HeaderTemplates`].
+    pub extra_headers: std::collections::BTreeMap<String, String>,
 }
 
 pub struct Anthropic {
@@ -56,6 +60,7 @@ pub struct Anthropic {
     endpoint: String,
     api_key: Option<String>,
     default_model: String,
+    extra_headers: HeaderTemplates,
     /// How to ask for thinking. One field, because the two modes exclude each
     /// other: naming an effort *is* choosing a budget, and a separate flag
     /// beside it would leave one of the two silently dead.
@@ -165,6 +170,7 @@ impl Anthropic {
                 .ok()
                 .filter(|key| !key.trim().is_empty()),
             default_model: DEFAULT_MODEL.into(),
+            extra_headers: HeaderTemplates::default(),
             thinking: Mode::Adaptive,
             max_tokens: None,
             models_endpoint: String::new(),
@@ -196,7 +202,18 @@ impl Anthropic {
                 bail!("anthropic: `base_url` must be an absolute HTTP(S) URL");
             }
         }
+        let extra_headers = HeaderTemplates::parse(
+            &settings.extra_headers,
+            &[
+                "x-api-key",
+                "anthropic-version",
+                "anthropic-beta",
+                "user-agent",
+            ],
+        )
+        .context("anthropic")?;
         let mut provider = Self::new();
+        provider.extra_headers = extra_headers;
         // The default persisted catalog belongs to the ambient key and origin.
         // An instance with its own keeps its catalog in memory only.
         if settings.api_key.is_some() || settings.base_url.is_some() {
@@ -390,6 +407,12 @@ impl Provider for Anthropic {
             .header("anthropic-beta", BETAS)
             .header("user-agent", USER_AGENT)
             .header("accept", "text/event-stream")
+            .headers(
+                self.extra_headers
+                    .render(req.conversation_id)
+                    .into_iter()
+                    .collect(),
+            )
             .json(&body)
             .send()
             .await
@@ -1676,5 +1699,68 @@ mod tests {
             format!("{error:#}").contains("malformed SSE data"),
             "{error:#}"
         );
+    }
+
+    fn with_headers(pairs: &[(&str, &str)]) -> Result<Anthropic> {
+        Anthropic::from_settings(Settings {
+            api_key: Some("test".into()),
+            extra_headers: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..Settings::default()
+        })
+    }
+
+    async fn sent_headers(
+        conversation_id: Option<&str>,
+    ) -> std::collections::BTreeMap<String, String> {
+        let (url, seen) = serve(vec![(400, "{}")]);
+        let mut provider = with_headers(&[
+            ("X-Claude-Code-Session-Id", "{conversation_id}"),
+            ("X-Team", "core"),
+        ])
+        .unwrap();
+        provider.endpoint = url;
+        provider.models_endpoint = "http://127.0.0.1:9/must-not-be-called".into();
+        provider.http = transport::client_builder().no_proxy().build().unwrap();
+        *provider.models.lock().await = Some(recorded_catalog());
+        let (tx, _rx) = bruh_core::event::channel();
+        let _ = provider
+            .stream(
+                Request {
+                    conversation_id,
+                    ..request("claude-opus-5-5")
+                },
+                &tx,
+            )
+            .await;
+        seen.recv().unwrap().headers
+    }
+
+    #[tokio::test]
+    async fn extra_headers_carry_the_conversation_id_and_are_omitted_without_one() {
+        let sent = sent_headers(Some("session-1")).await;
+        assert_eq!(sent["x-claude-code-session-id"], "session-1");
+        assert_eq!(sent["x-team"], "core");
+        assert_eq!(sent["x-api-key"], "test");
+        let sent = sent_headers(None).await;
+        assert!(!sent.contains_key("x-claude-code-session-id"));
+        assert_eq!(sent["x-team"], "core");
+    }
+
+    #[test]
+    fn extra_headers_reject_unknown_variables_and_reserved_names() {
+        for pairs in [
+            &[("X-A", "{session}")][..],
+            &[("X-Api-Key", "k")][..],
+            &[("Anthropic-Version", "1")][..],
+            &[("anthropic-beta", "x")][..],
+            &[("Authorization", "Bearer x")][..],
+            &[("User-Agent", "x")][..],
+        ] {
+            let error = with_headers(pairs).err().expect("must fail");
+            assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
+        }
     }
 }
