@@ -724,6 +724,7 @@ dependencies = [
  "base64 0.22.1",
  "bruh-shell",
  "futures-util",
+ "http",
  "image",
  "jsonschema",
  "libc",

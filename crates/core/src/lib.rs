@@ -27,6 +27,7 @@ pub mod execution;
 pub mod fmt;
 pub mod fs_op;
 pub mod gate;
+pub mod headers;
 pub mod images;
 pub mod inbox;
 pub mod interceptor;
