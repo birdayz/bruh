@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use bruh_core::event::EventTx;
 use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
-    Interrupted, Provider, Request, Response, is_retryable_interrupted, sse,
+    EffortOptions, Interrupted, Provider, Request, Response, is_retryable_interrupted, sse,
 };
 use futures_util::StreamExt;
 
@@ -46,6 +46,19 @@ pub struct Settings {
     /// Headers sent on every completion request. A value may use
     /// `{conversation_id}`; see [`HeaderTemplates`].
     pub extra_headers: std::collections::BTreeMap<String, String>,
+    /// The reasoning efforts every model of this instance accepts. Unset
+    /// offers none: `/models` does not list them.
+    pub efforts: Option<EffortSettings>,
+}
+
+/// Configured reasoning efforts, sent as `reasoning_effort`.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EffortSettings {
+    /// Accepted levels in increasing order; nonempty, unique, not blank.
+    pub levels: Vec<String>,
+    /// The level used when none is selected; one of `levels`.
+    pub default: Option<String>,
 }
 
 pub struct OpenAiCompat {
@@ -54,10 +67,39 @@ pub struct OpenAiCompat {
     api_key: Option<String>,
     default_model: String,
     extra_headers: HeaderTemplates,
+    efforts: EffortOptions,
     models: tokio::sync::Mutex<Option<Vec<String>>>,
     catalog_timeout: Duration,
     /// Why the last `/models` load failed; see [`Provider::catalog_error`].
     catalog_error: std::sync::Mutex<Option<String>>,
+}
+
+impl EffortSettings {
+    fn validate(self) -> Result<EffortOptions> {
+        if self.levels.is_empty() {
+            bail!("openai-compat: `efforts.levels` must not be empty");
+        }
+        for (i, level) in self.levels.iter().enumerate() {
+            if level.trim().is_empty() {
+                bail!("openai-compat: `efforts.levels` must not contain a blank level");
+            }
+            if self.levels[..i].contains(level) {
+                bail!("openai-compat: `efforts.levels` lists `{level}` twice");
+            }
+        }
+        if let Some(default) = &self.default
+            && !self.levels.contains(default)
+        {
+            bail!(
+                "openai-compat: `efforts.default` `{default}` is not one of `efforts.levels` ({})",
+                self.levels.join(", ")
+            );
+        }
+        Ok(EffortOptions {
+            levels: self.levels,
+            default: self.default,
+        })
+    }
 }
 
 impl OpenAiCompat {
@@ -80,6 +122,7 @@ impl OpenAiCompat {
                 .filter(|s| !s.is_empty()),
             default_model: std::env::var("OPENAI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
             extra_headers: HeaderTemplates::default(),
+            efforts: EffortOptions::default(),
             models: tokio::sync::Mutex::new(None),
             catalog_timeout: CATALOG_TIMEOUT,
             catalog_error: std::sync::Mutex::new(None),
@@ -109,8 +152,13 @@ impl OpenAiCompat {
 
         let extra_headers =
             HeaderTemplates::parse(&settings.extra_headers, &[]).context("openai-compat")?;
+        let efforts = match settings.efforts {
+            Some(efforts) => efforts.validate()?,
+            None => EffortOptions::default(),
+        };
         let mut provider = Self::new();
         provider.extra_headers = extra_headers;
+        provider.efforts = efforts;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -265,7 +313,12 @@ impl Provider for OpenAiCompat {
             .clone()
     }
 
-    /// It offers no efforts; `/models` only lists models.
+    /// The configured levels, for every model; `/models` only lists models, so
+    /// a failed catalog load is never why a model has none.
+    async fn effort_options(&self, _model: &str) -> EffortOptions {
+        self.efforts.clone()
+    }
+
     fn efforts_from_catalog(&self) -> bool {
         false
     }

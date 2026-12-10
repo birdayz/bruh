@@ -32,13 +32,26 @@ left out of a request that has none. Unknown variables, invalid names or values,
 and names the provider owns (`authorization`, `content-type`, `accept`, ...) fail
 startup.
 
+## Reasoning efforts
+
+`/models` does not list reasoning efforts, so an instance offers none unless
+`efforts` configures them. `efforts.levels` is nonempty, unique, nonblank, and
+in increasing order; `efforts.default` is optional and must be one of the levels.
+The levels apply to every model of the instance, and a selected level is sent as
+`reasoning_effort`. Without the setting no effort is offered or sent and the
+server picks. Validation is local.
+
 ```yaml
 providers:
   openai-compat:
     ergo:
       base_url: https://gateway.example/v1
+      model: us.amazon.ergo-1.0
       extra_headers:
         X-Claude-Code-Session-Id: "{conversation_id}"
+      efforts:
+        levels: [low, medium, high, xhigh, max]
+        default: high
 ```
 
 ## Images

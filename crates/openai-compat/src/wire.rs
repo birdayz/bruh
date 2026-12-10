@@ -533,6 +533,30 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_effort_goes_out_as_reasoning_effort() {
+        let request = |effort| Request {
+            conversation_id: None,
+            output: Default::default(),
+            model: "us.amazon.ergo-1.0",
+            effort,
+            system: "system",
+            items: &[],
+            tools: &[],
+        };
+        for level in ["low", "xhigh", "max"] {
+            assert_eq!(
+                request_body(&request(Some(level)))["reasoning_effort"],
+                level
+            );
+        }
+        assert!(
+            request_body(&request(None))
+                .get("reasoning_effort")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn summary_output_keeps_the_prompt_and_tools_and_uses_response_format() {
         use bruh_core::provider::{JsonSchema, OutputOptions, ToolChoice};
         let tools = [ToolSpec {
