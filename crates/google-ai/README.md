@@ -182,6 +182,14 @@ with the reset time when known.
 `base_url`, `model`, `api_auth` (`bearer` default, or `dpop`). `gemini`: `api_key` (else `GEMINI_API_KEY`),
 `base_url`, `model`, `api` (`interactions` default, or `generate_content`). Unknown keys are rejected.
 
+Both types also take `extra_headers`: header names mapped to value templates, sent
+on every generation request (not on catalog or token calls). A template is literal
+text plus `{conversation_id}`, the opaque per-agent, per-session routing id; `{{`
+and `}}` are literal braces. A header using `{conversation_id}` is left out of a
+request that has none. Unknown variables, invalid names or values, and names the
+provider owns (`x-goog-api-key`, `dpop`, `user-agent`, `authorization`,
+`content-type`, `accept`, ...) fail startup.
+
 A `google-ai-ultra` `base_url` must be on `https://generativelanguage.googleapis.com`
 (any API version path): its requests carry the user's Google sign-in, which is
 never sent to another origin. Gateways and other endpoints take the `gemini`
