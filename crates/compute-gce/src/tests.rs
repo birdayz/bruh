@@ -1029,6 +1029,70 @@ async fn connect_refuses_a_stopped_vm_and_pins_host_keys_from_guest_attributes()
     assert!(iap.iap_token().await.unwrap().is_none());
 }
 
+/// Hands out the queued token results in order, then repeats the last.
+struct Tokens {
+    inner: Arc<dyn crate::api::Api>,
+    results: std::sync::Mutex<std::collections::VecDeque<Result<String, String>>>,
+}
+#[async_trait::async_trait]
+impl crate::api::Api for Tokens {
+    async fn request(
+        &self,
+        method: crate::api::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> anyhow::Result<(u16, Value)> {
+        self.inner.request(method, path, query, body).await
+    }
+    async fn token(&self) -> anyhow::Result<String> {
+        let mut results = self.results.lock().unwrap();
+        let next = if results.len() > 1 {
+            results.pop_front().unwrap()
+        } else {
+            results.front().cloned().unwrap()
+        };
+        next.map_err(anyhow::Error::msg)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_iap_token_refresh_is_retried_soon_not_at_the_next_refresh() {
+    let (_dir, fake, mut gce) = fixture();
+    gce.config.iap = true;
+    gce.api = Arc::new(Tokens {
+        inner: fake,
+        results: std::sync::Mutex::new(
+            [
+                Ok("first".into()),
+                Err("invalid_rapt".into()),
+                Ok("fresh".into()),
+            ]
+            .into(),
+        ),
+    });
+    let token = gce.iap_token().await.unwrap().unwrap();
+    let settle = || async {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::sleep(crate::provider::IAP_TOKEN_REFRESH + Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(
+        *token.lock().unwrap(),
+        "first",
+        "the failed refresh keeps the old token"
+    );
+    tokio::time::sleep(crate::provider::IAP_TOKEN_RETRY).await;
+    settle().await;
+    assert_eq!(
+        *token.lock().unwrap(),
+        "fresh",
+        "retried after IAP_TOKEN_RETRY, not 20 minutes"
+    );
+}
+
 #[tokio::test]
 async fn connect_gives_up_when_the_guest_never_publishes_host_keys() {
     let (_dir, _fake, mut gce) = fixture();
