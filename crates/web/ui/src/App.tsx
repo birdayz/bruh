@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   Sparkles,
   SquareTerminal,
+  Smartphone,
   Sun,
   X,
 } from "lucide-react";
@@ -84,6 +85,7 @@ const TranscriptBlock = lazy(() =>
   })),
 );
 const loadBrowserPane = () => import("./components/browser-pane");
+const PhonePane = lazy(() => import("./components/phone-pane"));
 
 import {
   Dialog,
@@ -329,6 +331,34 @@ export default function App() {
   const [browserOpen, setBrowserOpen] = useState(
     () => sessionStorage.getItem("bruh-browser-open") === "1" && !isMobileLayout(),
   );
+  const [phoneOpen, setPhoneOpen] = useState(() => sessionStorage.getItem("bruh-phone-open") === "1");
+  /** How many phones this machine has connected; the toggle shows while any is. */
+  const [phones, setPhones] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const res = await fetch("/api/phone/devices", { credentials: "same-origin" });
+        if (res.ok) {
+          const body = await res.json();
+          if (!stopped) setPhones(Array.isArray(body.devices) ? body.devices.length : 0);
+        }
+      } catch {
+        // Offline or signed out: keep the last answer.
+      }
+      if (!stopped) timer = setTimeout(poll, 15000);
+    };
+    void poll();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, []);
+  useEffect(() => {
+    if (phoneOpen) sessionStorage.setItem("bruh-phone-open", "1");
+    else sessionStorage.removeItem("bruh-phone-open");
+  }, [phoneOpen]);
   const [browserWidth, setBrowserWidth] = useState(() =>
     Number(localStorage.getItem("bruh-browser-width")),
   );
@@ -1128,10 +1158,12 @@ export default function App() {
     );
   };
   const browsers = state.browsers;
-  const showBrowser = browserOpen && browsers.length > 0 && !!conversation && state.id === conversation;
+  const showPhone = phoneOpen && phones > 0;
+  const showBrowser =
+    !showPhone && browserOpen && browsers.length > 0 && !!conversation && state.id === conversation;
   // The phone's sheet is all there is: the chat behind it takes no focus and
   // no typing, so nothing meant for the page can reach the composer.
-  const sheetOpen = showBrowser && mobile;
+  const sheetOpen = (showBrowser || showPhone) && mobile;
   useEffect(() => {
     if (sheetOpen) blurOutside(document.querySelector(".browser-pane"));
   }, [sheetOpen]);
@@ -1382,6 +1414,7 @@ export default function App() {
                     }
                     onClick={() => {
                       setBrowserOpen(!showBrowser);
+                      if (!showBrowser) setPhoneOpen(false);
                       if (mobile) setSidebar(false);
                     }}
                   >
@@ -1650,6 +1683,41 @@ export default function App() {
             )}
           </>
   );
+  const phoneToggle = phones > 0 ? (
+                  <button
+                    className={`fork-button browser-toggle-button ${showPhone ? "is-open" : ""}`}
+                    aria-label={`${showPhone ? "Hide" : "Show"} phone`}
+                    aria-pressed={showPhone}
+                    title="Phone: the Android phone connected to this machine, live"
+                    onClick={() => {
+                      setPhoneOpen(!showPhone);
+                      if (!showPhone) setBrowserOpen(false);
+                      if (mobile) setSidebar(false);
+                    }}
+                  >
+                    <Smartphone size={14} />
+                    <span>Phone</span>
+                  </button>
+  ) : null;
+  const phonePane = showPhone ? (
+            <ChunkBoundary
+              onRetry={() => window.location.reload()}
+              fallback={() => (
+                <PaneShell mobile={mobile} width={pane.width}>
+                  <div className="browser-empty" role="alert">
+                    <h3>The phone could not load</h3>
+                    <button className="text-button" onClick={() => window.location.reload()}>
+                      Reload the page
+                    </button>
+                  </div>
+                </PaneShell>
+              )}
+            >
+              <Suspense fallback={<PaneShell mobile={mobile} width={pane.width} busy />}>
+                <PhonePane mobile={mobile} width={pane.width} onClose={() => setPhoneOpen(false)} />
+              </Suspense>
+            </ChunkBoundary>
+  ) : null;
   const browserPane = showBrowser && conversation ? (
             <ChunkBoundary
               onRetry={reloadBrowserPane}
@@ -1711,7 +1779,7 @@ export default function App() {
       ) : (
         <div
           ref={setLayout}
-          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${showBrowser && !mobile ? "with-browser" : ""}`}
+          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""}`}
           {...dragHandlers}
         >
           {/* On a phone it stays, faded out, for a swipe to fade it in. */}
@@ -1852,6 +1920,7 @@ export default function App() {
                 {secretsPill}
                 {tasksPill}
                 {browserToggle}
+                {phoneToggle}
                 <button
                   className="fork-button"
                   aria-label="Fork conversation"
@@ -1883,7 +1952,7 @@ export default function App() {
             {body}
           </main>
           )}
-          {browserPane}
+          {phonePane ?? browserPane}
           {dropOverlay}
         </div>
       )}

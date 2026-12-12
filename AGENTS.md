@@ -74,6 +74,8 @@ the spec first when changing behaviour on purpose.
   opaque secret handles in `script`, Firefox secret injection, and output leak guards.
 - [`docs/specs/desktop.md`](docs/specs/desktop.md) — driving this machine's
   desktop: why a window rather than a screen, and where the transports differ.
+- [`docs/specs/phone.md`](docs/specs/phone.md) — driving an Android phone over
+  adb: refs from the accessibility tree, a live scrcpy view, human takeover.
 - [`docs/specs/sandbox-controller.md`](docs/specs/sandbox-controller.md) — durable sandbox
   execution targets, observed readiness, reconciliation and replacement recovery.
 - [`docs/specs/speech.md`](docs/specs/speech.md) — dictation into the terminal's and

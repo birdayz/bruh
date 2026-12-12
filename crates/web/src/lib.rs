@@ -5,6 +5,7 @@ mod compress;
 mod conversation;
 mod forks;
 mod host;
+mod phone;
 pub mod proto_conv;
 mod provider_identity;
 mod provider_login;
@@ -306,6 +307,9 @@ impl Server {
             .route("/api/widgets/{id}/frame", get(widget_frame))
             .route("/api/widget-instances/{id}", get(widget_instance))
             .route("/api/speech", get(speech_socket))
+            .route("/api/phone/devices", get(phone::devices))
+            .route("/api/phone/stream", get(phone::stream))
+            .route("/api/phone/frame", get(phone::frame))
             .route("/api/schedules", get(schedules::list))
             .route("/api/schedule-runs", get(schedules::history))
             .route("/v1/audio/transcriptions", post(speech::transcriptions))
@@ -535,6 +539,8 @@ async fn protect(
             if request.method() != axum::http::Method::GET
                 || path.starts_with("/rpc/")
                 || path == "/api/speech"
+                || path == "/api/phone/stream"
+                || path == "/api/phone/stream"
             {
                 server.options.origin(request.headers())?;
             }

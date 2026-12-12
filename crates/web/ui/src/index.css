@@ -3523,6 +3523,11 @@ button.board-latest:hover:not(:disabled) {
   background: var(--accent);
   color: var(--foreground);
 }
+/* With a pane beside it the top bar is narrow, and Browser and Phone both
+   label themselves: the icons say enough there. */
+.app-layout.with-browser .browser-toggle-button span {
+  display: none;
+}
 .browser-dot {
   position: absolute;
   top: 4px;
@@ -4638,3 +4643,104 @@ button.board-latest:hover:not(:disabled) {
   color: var(--muted-foreground);
 }
 
+
+/* The live phone pane (components/phone-pane.tsx), inside .browser-pane. */
+.is-sheet .phone-header {
+  order: 3;
+  border-bottom: 0;
+  border-top: 1px solid var(--border);
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+}
+.is-sheet .phone-header .icon-button {
+  width: 36px;
+  height: 36px;
+}
+.phone-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.phone-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.phone-title em {
+  font-style: normal;
+  color: var(--muted-foreground);
+}
+.phone-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: #000;
+}
+.phone-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  touch-action: none;
+  outline: none;
+  cursor: default;
+}
+.phone-canvas.is-mine {
+  cursor: pointer;
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+.phone-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: #ddd;
+  font-size: 13px;
+}
+.phone-notice {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #eee;
+  font-size: 12px;
+  pointer-events: none;
+}
+.phone-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+}
+.phone-type {
+  flex: 1;
+  min-width: 0;
+}
+.phone-type input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: inherit;
+  font-size: 13px;
+}
+.phone-control {
+  margin-left: auto;
+}
+.phone-control.is-human {
+  background: var(--destructive, #c33);
+}

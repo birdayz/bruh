@@ -33,6 +33,7 @@ bruh-google-ai.workspace = true
 bruh-openai-compat.workspace = true
 bruh-browser.workspace = true
 bruh-desktop.workspace = true
+bruh-phone.workspace = true
 bruh-tui.workspace = true
 bruh-speech.workspace = true
 bruh-secrets.workspace = true

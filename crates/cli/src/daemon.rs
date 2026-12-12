@@ -684,6 +684,9 @@ impl CliFactory {
                 None
             }
         };
+        if !opts.no_phone {
+            crate::secrets::register_phone(&toolbox, secrets.as_ref())?;
+        }
         if terminal
             && !opts.no_desktop
             && let Some(desktop) = self.desktop().await

@@ -161,6 +161,29 @@ pub(crate) fn builtin_registry(
     r
 }
 
+/// Register the `phone` tool when this machine has `adb`, wrapped so a secret
+/// handle can be typed into a field without the model ever holding the value.
+pub(crate) fn register_phone(
+    toolbox: &bruh_core::Registry,
+    secrets: Option<&Arc<SecretBroker>>,
+) -> anyhow::Result<()> {
+    let Some(phone) = bruh_phone::Phone::detect() else {
+        return Ok(());
+    };
+    let def = phone.definition();
+    let tool: Arc<dyn bruh_core::Tool> = match secrets {
+        Some(broker) => Arc::new(SecretToolWrapper::new(
+            "phone",
+            Arc::new(phone),
+            Arc::clone(broker),
+            bruh_agents::ROOT,
+        )),
+        None => Arc::new(phone),
+    };
+    toolbox.register(tool, def)?;
+    Ok(())
+}
+
 /// Watch a `secrets` configuration section and reconcile the shared `VaultHub`
 /// while revoking active conversation leases whenever `SecretsSettings` changes.
 pub fn spawn_config_reconciler(

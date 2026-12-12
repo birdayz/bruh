@@ -589,6 +589,17 @@ fails to load offers to try again rather than taking the page down.
   waiting to go, with a discard button and, while the human still holds
   control, a way to return it.
 
+### The live phone pane
+
+A phone connected to the host (over `adb`) gets a Phone toggle in the top bar,
+shown while `GET /api/phone/devices` lists one (polled every 15 s). The pane takes
+the browser pane's place; opening one closes the other. It is the machine's
+phone, the same in every conversation: video over the `/api/phone/stream`
+WebSocket, decoded with WebCodecs, and — after Take control — the person's
+touches, wheel, keys, typed and pasted text. The stream socket is
+same-origin-checked like `/api/speech`. Protocol, ownership and what the agent
+is told are in the [phone spec](phone.md#live-view-and-takeover).
+
 ### Background tasks
 
 The top bar's Tasks pill appears once the root has started a background task

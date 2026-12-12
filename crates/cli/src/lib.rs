@@ -117,6 +117,9 @@ Browser (the `browser` tool, when a Firefox is found):
 Desktop (the `desktop` tool — windows, screenshots, clicking, typing):
       --no-desktop                Do not offer it, even on a supported session
 
+Phone (the `phone` tool — an Android phone over adb, when adb is installed):
+      --no-phone                  Do not offer it
+
   Each also reads an environment variable — BRUH_FIREFOX, BRUH_FIREFOX_PROFILE,
   BRUH_BROWSER_VIEWPORT, BRUH_BROWSER_HEADLESS — and the flag wins over it.
   bruh never opens the profile you browse with: a Firefox profile is
@@ -256,6 +259,7 @@ struct Opts {
     browser_headless: bool,
     no_browser: bool,
     no_desktop: bool,
+    no_phone: bool,
     no_secrets: bool,
     only: Option<String>,
     goal: bool,
@@ -309,6 +313,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         browser_headless: false,
         no_browser: false,
         no_desktop: false,
+        no_phone: false,
         no_secrets: false,
         only: None,
         goal: false,
@@ -384,6 +389,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             "--browser-headless" => o.browser_headless = true,
             "--no-browser" => o.no_browser = true,
             "--no-desktop" => o.no_desktop = true,
+            "--no-phone" => o.no_phone = true,
             "--no-secrets" => o.no_secrets = true,
             "--only" => o.only = Some(next("--only")?),
             "--goal" => o.goal = true,
@@ -1477,6 +1483,9 @@ async fn app(extensions: Extensions) -> Result<()> {
             catalog.register(bruh_agents::ROOT, &browser);
         }
         toolbox.register(browser.clone(), browser.definition())?;
+    }
+    if !opts.no_phone {
+        secrets::register_phone(&toolbox, secrets_broker.as_ref())?;
     }
     // Only on a session it can actually see. Detection runs the compositor's
     // IPC, so a machine with no desktop simply never offers the tool.

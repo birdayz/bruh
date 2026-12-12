@@ -1855,8 +1855,10 @@ it("shows the viewed agent's browser, says when it has none, and stops the last 
   // No agent picker: the pane is the viewed agent's.
   expect(container.querySelector(".browser-pane select")).toBeNull();
   expect(shownAgent()).toBe("root");
-  const agentOf = (i: number) => new URL(String(fetch.mock.calls[i][0]), "http://host").searchParams.get("agent");
-  await until(() => fetch.mock.calls.length > 0, "root's frames");
+  // Frames only: the page also polls for phones, which is not this pane's.
+  const frames = () => fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/browser/frame"));
+  const agentOf = (i: number) => new URL(String(frames()[i][0]), "http://host").searchParams.get("agent");
+  await until(() => frames().length > 0, "root's frames");
   expect(agentOf(0)).toBe("root");
 
   // Lead's browser is not running: it can be opened.
@@ -1866,9 +1868,9 @@ it("shows the viewed agent's browser, says when it has none, and stops the last 
   expect(container.querySelector(".browser-pane")?.textContent).toContain("The browser isn't running");
   expect(button("Open browser")).toBeDefined();
   // Root's frames stopped with root's view.
-  const asked = fetch.mock.calls.length;
+  const asked = frames().length;
   await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
-  expect(fetch.mock.calls.length).toBe(asked);
+  expect(frames().length).toBe(asked);
 
   // Scout has no browser at all: nothing to open, nothing of another's shown.
   await act(async () => button("scout").click());
@@ -1879,7 +1881,7 @@ it("shows the viewed agent's browser, says when it has none, and stops the last 
   expect(button("Open browser")).toBeUndefined();
   expect(pane.querySelector("video, canvas, .browser-chip, [role=tab]")).toBeNull();
   await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
-  expect(fetch.mock.calls.length).toBe(asked);
+  expect(frames().length).toBe(asked);
   // Its own close button still closes it.
   await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Close browser']")!.click());
   expect(container.querySelector(".browser-pane")).toBeNull();
@@ -1890,8 +1892,8 @@ it("shows the viewed agent's browser, says when it has none, and stops the last 
   await act(async () => button("root").click());
   await settle();
   expect(shownAgent()).toBe("root");
-  await until(() => fetch.mock.calls.length > asked, "root's frames again");
-  expect(agentOf(fetch.mock.calls.length - 1)).toBe("root");
+  await until(() => frames().length > asked, "root's frames again");
+  expect(agentOf(frames().length - 1)).toBe("root");
 });
 
 it("names the computer the agent on screen is attached to, and follows it as it moves", async () => {

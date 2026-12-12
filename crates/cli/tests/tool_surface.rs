@@ -36,6 +36,7 @@ async fn exercise(mode: &str, only: Option<&str>, expected: &[&str], direct_is_e
             "--no-context-files",
             "--no-browser",
             "--no-desktop",
+            "--no-phone",
             "--no-skills",
             "--storage",
             "jsonl",

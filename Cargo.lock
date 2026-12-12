@@ -529,6 +529,7 @@ dependencies = [
  "bruh-mcp",
  "bruh-md",
  "bruh-openai-compat",
+ "bruh-phone",
  "bruh-review",
  "bruh-review-harness",
  "bruh-sandbox-api",
@@ -889,6 +890,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bruh-phone"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bruh-core",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "bruh-review"
 version = "0.1.0"
 dependencies = [
@@ -1180,6 +1196,7 @@ dependencies = [
  "bruh-agents",
  "bruh-browser",
  "bruh-core",
+ "bruh-phone",
  "bruh-script",
  "bruh-secrets",
  "bruh-session-store",

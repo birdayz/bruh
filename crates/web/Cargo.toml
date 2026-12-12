@@ -8,6 +8,7 @@ license.workspace = true
 bruh-core.workspace = true
 bruh-agents.workspace = true
 bruh-browser.workspace = true
+bruh-phone.workspace = true
 bruh-secrets.workspace = true
 bruh-session-store.workspace = true
 bruh-speech.workspace = true
