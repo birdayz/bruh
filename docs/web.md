@@ -83,12 +83,17 @@ still frames over the same HTTP connection instead.
 
 ## Using the UI
 
-- **New conversation** starts a saved chat. Search and rename chats in the sidebar.
+- **New conversation** (Ctrl/Command+Shift+O) starts a chat in the selected
+  project. Search and rename chats in the sidebar. Press Ctrl/Command+K to
+  search, then Enter to open the first match or use the arrow keys to browse
+  results. Escape clears the search.
   The host quietly proposes a concise name after useful conversation, not simply
   a clipped first message. A greeting may leave it unnamed; later task details can
   refine an automatic name. New input never waits for naming. Renaming or **Clear
   name** makes the name your choice and disables further automatic changes for
   that conversation, including after reopening.
+- In narrow windows, **More actions** (the three dots in the conversation
+  header) holds **Fork**, **Download conversation** and the theme switch.
 - **Fork** opens an independent conversation from the root's committed history,
   even while a response or tool is running. The source keeps working. Unfinished
   streamed output, queued messages, unsent drafts and later results are not copied.
@@ -100,10 +105,11 @@ still frames over the same HTTP connection instead.
   fork request** explicitly clears that browser key; confirm **Fork and open**
   again to choose a new cutoff. The earlier request may already have created a
   saved fork, so this is not an automatic retry.
-- The home page, at `/`, shows the host at a glance: every provider with its
-  default model and how much of its subscription is left and when it resets,
-  every MCP server with its state and tools, and your projects. **Refresh usage**
-  checks again. **All**, or the bruh wordmark, goes home.
+- Home (`/`) shows projects first. Pick a project to start work there, or its
+  latest conversation to resume it. Below the projects, check each provider's
+  default model, remaining subscription allowance and reset time, and each MCP
+  server's state and tool count. **Refresh usage** checks again. **All** or the
+  bruh wordmark returns home.
 - Every project—the directory a conversation works in—has a tile with its own
   colour and shape. Pick one in the sidebar or on the home page to open its page:
   a new conversation there, with the project's conversations below the box. New
@@ -120,7 +126,7 @@ still frames over the same HTTP connection instead.
   only allow microphones on HTTPS or localhost, so over Tailscale open the
   HTTPS address (for example through `tailscale serve`), not `http://host:7777`.
 - Responses stream as tokens arrive; Markdown, tables and code render incrementally.
-- Expand **Thought process** or a tool card to see reasoning and tool results.
+- Expand **Reasoning** or a tool card to see reasoning and tool results.
 - **Stop** cancels the response and interrupts tools. It cannot undo side effects.
 - **Try again** appears when a turn fails and explicitly sends the last message
   again, with a warning about repeating tool actions. Reconnect never silently
@@ -132,7 +138,7 @@ still frames over the same HTTP connection instead.
   plus fresh live state. Otherwise it sends a fresh transcript window. The cache
   is disposable—the host keeps the complete journals—and signing out clears it.
   Conversation text is stored in the browser profile, so use a trusted profile.
-- Click the model name for a compact popover: choose a host-configured provider,
+- Click the model name or the reasoning control in the composer to pick a provider,
   search its models, and select a reasoning effort (or **Auto**). **Use model**
   applies the selection; dismissing the popover leaves the current settings alone.
   All three choices are saved for that chat and restored on reload. Unconfigured
@@ -161,8 +167,9 @@ still frames over the same HTTP connection instead.
 - The address bar names the open conversation (`/c/{id}`): bookmark it or open
   it in another tab to come back to that conversation, and use Back and Forward
   to move between the ones you opened.
-- Light/dark preference stays in your browser. Draft text is retained in session
-  storage. Pending, unsent file selections are not retained across page reload.
+- Light/dark preference stays in your browser and also applies to standalone
+  widget previews. Draft text is retained in session storage. Reloading the
+  page clears unsent file selections.
 
 Chats live in the session store (`~/.bruh/sessions`). All sessions in the
 configured store are listed in the sidebar, restoring each conversation's saved
@@ -338,6 +345,31 @@ may manually remove unused files; referenced files then show as unavailable,
 never silently change to another build. There is no automatic eviction.
 
 ## Build and development
+
+### Preview the UI without a host
+
+From the repository root, with Node 24:
+
+```sh
+cd crates/web/ui
+npm ci
+npm run demo
+```
+
+Open the [layout preview](http://127.0.0.1:5387/preview.html) to switch
+between phone, tablet and desktop sizes while editing with hot reload.
+The demo uses fictional data, needs no access key and never proxies to a bruh
+host. To try it directly, start at [Home](http://127.0.0.1:5387/).
+Use [a new chat](http://127.0.0.1:5387/c/new),
+[a conversation with code](http://127.0.0.1:5387/c/chat0),
+[multiple agents](http://127.0.0.1:5387/c/agents) or
+[many projects](http://127.0.0.1:5387/?many) to check different layouts.
+Try switching between projects with the sidebar expanded, then narrow the
+window to phone width and check both themes. Reload to reset the sample data.
+The demo does not run tools, upload files or sign in. For live requests
+instead, `npm run dev` proxies to a host on port 7777.
+
+### Embedded client
 
 `just install` replaces the installed binary safely, but does not itself restart
 an already-running web server. A host-configured install watcher may restart the

@@ -1,11 +1,12 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  CornerDownRight,
   Ellipsis,
   LayoutGrid,
-  MessageCircle,
   PenLine,
+  Plus,
 } from "lucide-react";
 import type { Chat } from "@/lib/chat";
 import { ago, colorStyle, period, type Project } from "@/lib/projects";
@@ -15,6 +16,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
+import "./home-page.css";
 
 type Look = Pick<Project, "name" | "color" | "icon">;
 
@@ -30,18 +32,21 @@ export function ProjectBadge({
 }) {
   const Icon = project.icon;
   return (
-    <span
+    <i
       className={`project-badge ${className}`}
       style={colorStyle(project.color)}
       aria-hidden="true"
     >
       <Icon size={size} strokeWidth={2.2} />
-    </span>
+    </i>
   );
 }
 
-/** How many tiles the sidebar shows before "more". */
-const SHOWN = 7;
+/**
+ * Projects shown before "all": with All, three full rows. A host with thirty
+ * projects must not push its conversations away.
+ */
+const SHOWN = 5;
 
 /** One tile per project, to pick it in a click: its colour, shape, name. */
 export function ProjectTiles({
@@ -60,20 +65,54 @@ export function ProjectTiles({
   const [open, setOpen] = useState(
     () => localStorage.getItem("bruh-projects-open") === "1",
   );
+  const grid = useRef<HTMLDivElement>(null);
+  const gridId = useId();
   const toggle = () => {
     localStorage.setItem("bruh-projects-open", open ? "0" : "1");
     setOpen(!open);
   };
-  let shown = open ? projects : projects.slice(0, SHOWN);
-  // The selected one stays in view, even when it is not a busy one.
+  const folded = projects.length > SHOWN;
+  let shown = open || !folded ? projects : projects.slice(0, SHOWN);
+  // The selected one stays in view, even when it is not a busy one: in place
+  // of the last, so that picking a project never changes how many tiles, or
+  // rows of them, there are. Nothing around them may move for a click.
   const chosen = projects.find((p) => p.cwd === selected);
-  if (chosen && !shown.includes(chosen)) shown = [...shown, chosen];
+  if (chosen && !shown.includes(chosen)) shown = [...shown.slice(0, -1), chosen];
+  // An opened list scrolls: when it opens, or first shows, its selected tile
+  // is brought into view. Never because of a click on one: what was clicked is
+  // where it is, and a list that moves under the pointer is not one to trust.
+  useEffect(() => {
+    const list = grid.current;
+    const tile = list?.querySelector<HTMLElement>(".tile.selected");
+    if (!list || !tile || list.scrollHeight <= list.clientHeight) return;
+    if (tile.offsetTop < list.scrollTop) list.scrollTop = tile.offsetTop;
+    else if (tile.offsetTop + tile.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = tile.offsetTop + tile.offsetHeight - list.clientHeight;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   return (
     <section className="project-tiles" aria-label="Projects">
-      <div className="history-heading">
-        PROJECTS <span>{projects.length || ""}</span>
-      </div>
-      <div className="tile-grid">
+      {folded ? (
+        <button
+          className="history-heading tiles-toggle"
+          aria-expanded={open}
+          aria-controls={gridId}
+          title={open ? "Show fewer projects" : `Show all ${projects.length} projects`}
+          onClick={toggle}
+        >
+          <span>Projects</span>
+          <span className="count">
+            {projects.length}
+            {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </span>
+        </button>
+      ) : (
+        <div className="history-heading">
+          <span>Projects</span>
+          <span className="count">{projects.length || ""}</span>
+        </div>
+      )}
+      <div id={gridId} ref={grid} className={`tile-grid ${open ? "open" : ""}`}>
         <button
           className={`tile tile-all ${selected ? "" : "selected"}`}
           aria-pressed={!selected}
@@ -81,7 +120,9 @@ export function ProjectTiles({
           onClick={() => onSelect(null)}
           title="Every conversation"
         >
-          <LayoutGrid size={16} strokeWidth={2.2} />
+          <i className="project-badge" aria-hidden="true">
+            <LayoutGrid size={12} strokeWidth={2.2} />
+          </i>
           <span>All</span>
           <small>{total}</small>
         </button>
@@ -95,18 +136,12 @@ export function ProjectTiles({
             onClick={() => onSelect(p.cwd)}
             title={p.cwd}
           >
-            <p.icon size={16} strokeWidth={2.2} />
+            <ProjectBadge project={p} size={12} />
             <span>{p.name}</span>
             <small>{p.chats.length || ""}</small>
           </button>
         ))}
       </div>
-      {projects.length > SHOWN && (
-        <button className="tiles-more" onClick={toggle}>
-          {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          {open ? "Fewer projects" : `All ${projects.length} projects`}
-        </button>
-      )}
     </section>
   );
 }
@@ -121,6 +156,10 @@ const MORE_ROWS = 150;
  * A host can have a thousand conversations. Rows are rendered as the list is
  * scrolled toward its end rather than all at once, and the list and each row
  * are memoized: nothing in it changes while a response streams.
+ *
+ * One row at a time takes Tab (the one last used, else the open one, else the
+ * first); the sidebar moves between rows with the arrow keys. A thousand
+ * rows are not a thousand tab stops.
  */
 export const ChatList = memo(function ChatList({
   chats,
@@ -140,6 +179,7 @@ export const ChatList = memo(function ChatList({
   onRename: (chat: Chat) => void;
 }) {
   const [limit, setLimit] = useState(FIRST_ROWS);
+  const [active, setActive] = useState<string | null>(null);
   const more = useRef<HTMLDivElement>(null);
   const hidden = chats.length > limit;
   useEffect(() => {
@@ -159,10 +199,17 @@ export const ChatList = memo(function ChatList({
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [hidden, limit]);
+  const activate = useCallback((id: string) => setActive(id), []);
+  const rendered = hidden ? chats.slice(0, limit) : chats;
+  const tabbable = (
+    rendered.find((c) => c.id === active) ??
+    rendered.find((c) => c.id === current) ??
+    rendered[0]
+  )?.id;
   const now = new Date();
   const nowMs = now.getTime();
   const groups: [string, Chat[]][] = [];
-  for (const chat of hidden ? chats.slice(0, limit) : chats) {
+  for (const chat of rendered) {
     const name = period(chat.activity, now);
     const last = groups.at(-1);
     if (last?.[0] === name) last[1].push(chat);
@@ -178,11 +225,13 @@ export const ChatList = memo(function ChatList({
               key={c.id}
               chat={c}
               selected={current === c.id}
+              tabbable={tabbable === c.id}
               project={projectOf(c)}
               showProject={showProject}
               disabled={disabled}
               age={ago(c.activity, nowMs)}
               onOpen={onOpen}
+              onActivate={activate}
               onRename={onRename}
             />
           ))}
@@ -193,61 +242,95 @@ export const ChatList = memo(function ChatList({
   );
 });
 
-const ChatRow = memo(function ChatRow({
-  chat: c,
-  selected,
-  project,
-  showProject,
-  disabled,
-  age,
-  onOpen,
-  onRename,
-}: {
+type RowProps = {
   chat: Chat;
   selected: boolean;
+  /** The one row Tab reaches. */
+  tabbable: boolean;
   project: Look;
   showProject: boolean;
   disabled: boolean;
   age: string;
   onOpen: (id: string) => void;
+  /** Focus came to this row. */
+  onActivate: (id: string) => void;
   onRename: (chat: Chat) => void;
-}) {
-  return (
-    <div
-      className={`chat-row ${selected ? "selected" : ""}`}
-      style={colorStyle(project.color)}
-    >
-      <button
-        className="chat-select"
-        disabled={disabled}
-        onClick={() => onOpen(c.id)}
-        title={`${project.name} · ${c.title}`}
+};
+
+const ChatRow = memo(
+  function ChatRow({
+    chat: c,
+    selected,
+    tabbable,
+    project,
+    showProject,
+    disabled,
+    age,
+    onOpen,
+    onActivate,
+    onRename,
+  }: RowProps) {
+    return (
+      <div
+        className={`chat-row ${selected ? "selected" : ""}`}
+        style={colorStyle(project.color)}
+        onFocus={() => onActivate(c.id)}
       >
-        <ProjectBadge project={project} size={13} />
-        <span className="chat-text">
+        <button
+          className="chat-select"
+          disabled={disabled}
+          tabIndex={tabbable ? 0 : -1}
+          aria-current={selected ? "true" : undefined}
+          onClick={() => onOpen(c.id)}
+          title={`${project.name} · ${c.title}`}
+        >
+          <ProjectBadge project={project} size={12} />
           <span className="chat-title">{c.title}</span>
-          <span className="chat-meta">
-            {showProject && <b>{project.name}</b>}
-            {age}
-          </span>
-        </span>
-      </button>
-      <RowMenu chat={c} onRename={onRename} />
-    </div>
-  );
-});
+          {/* The badge says it to the eye; the tooltip and this to the rest. */}
+          {showProject && <span className="sr-only">, {project.name}</span>}
+          <span className="chat-age">{age}</span>
+        </button>
+        <RowMenu chat={c} tabbable={tabbable} onRename={onRename} />
+      </div>
+    );
+  },
+  // A project's look is its name, colour and shape; the object holding them is
+  // rebuilt whenever any conversation changes, and must not redraw every row.
+  (a, b) =>
+    a.chat === b.chat &&
+    a.selected === b.selected &&
+    a.tabbable === b.tabbable &&
+    a.showProject === b.showProject &&
+    a.disabled === b.disabled &&
+    a.age === b.age &&
+    a.onOpen === b.onOpen &&
+    a.onActivate === b.onActivate &&
+    a.onRename === b.onRename &&
+    a.project.name === b.project.name &&
+    a.project.color === b.project.color &&
+    a.project.icon === b.project.icon,
+);
 
 /**
  * A row's options. The menu is a plain button until first used: a thousand
  * idle dropdowns, each with its own popper, scopes and presence, cost more
  * than the whole rest of the sidebar.
  */
-function RowMenu({ chat, onRename }: { chat: Chat; onRename: (chat: Chat) => void }) {
+function RowMenu({
+  chat,
+  tabbable,
+  onRename,
+}: {
+  chat: Chat;
+  tabbable: boolean;
+  onRename: (chat: Chat) => void;
+}) {
   const [armed, setArmed] = useState(false);
   const trigger = (
     <button
       className="chat-menu icon-button"
       aria-label={`Options for ${chat.title}`}
+      tabIndex={tabbable ? 0 : -1}
       {...(armed
         ? {}
         : {
@@ -263,14 +346,14 @@ function RowMenu({ chat, onRename }: { chat: Chat; onRename: (chat: Chat) => voi
             },
           })}
     >
-      <Ellipsis size={17} />
+      <Ellipsis size={16} />
     </button>
   );
   if (!armed) return trigger;
   return (
     <DropdownMenu defaultOpen>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="end">
         <DropdownMenuItem onClick={() => onRename(chat)}>
           <PenLine size={15} />
           Rename conversation
@@ -280,7 +363,19 @@ function RowMenu({ chat, onRename }: { chat: Chat; onRename: (chat: Chat) => voi
   );
 }
 
-/** The big tiles of the start page: every project, with its latest chat. */
+/** "3h", and on hover the time it stands for. */
+function Age({ at, now }: { at: number; now: number }) {
+  if (!at) return null;
+  return <small title={new Date(at).toLocaleString()}>{ago(at, now)}</small>;
+}
+
+/** Projects the home page shows before "Show all". */
+const FIRST_PROJECTS = 6;
+
+/**
+ * The home page's projects, one card each. The head starts a conversation
+ * there; the row below picks up the latest one again.
+ */
 export function ProjectBoard({
   projects,
   disabled,
@@ -292,47 +387,65 @@ export function ProjectBoard({
   onSelect: (cwd: string) => void;
   onOpen: (id: string) => void;
 }) {
+  const [all, setAll] = useState(false);
   const now = Date.now();
+  // Hiding one or two projects would cost a click and save nothing.
+  const folds = projects.length > FIRST_PROJECTS + 2;
+  const shown = folds && !all ? projects.slice(0, FIRST_PROJECTS) : projects;
   return (
-    <div className="board">
-      {projects.map((p) => {
-        const latest = p.chats[0];
-        return (
-          <div className="board-tile" key={p.cwd} style={colorStyle(p.color)}>
-            <button
-              className="board-head"
-              disabled={disabled}
-              onClick={() => onSelect(p.cwd)}
-              title={p.cwd}
-            >
-              <p.icon size={26} strokeWidth={2.1} />
-              <strong>{p.name}</strong>
-              <small>
-                {p.chats.length
-                  ? `${p.chats.length} conversation${p.chats.length === 1 ? "" : "s"}`
-                  : "No conversations yet"}
-              </small>
-            </button>
-            {latest ? (
+    <>
+      <ul className="board">
+        {shown.map((p) => {
+          const latest = p.chats[0];
+          return (
+            <li className="board-tile" key={p.cwd} style={colorStyle(p.color)}>
               <button
-                className="board-latest"
+                className="board-head"
                 disabled={disabled}
-                onClick={() => onOpen(latest.id)}
+                onClick={() => onSelect(p.cwd)}
+                title={p.cwd}
+                aria-label={`New conversation in ${p.name}`}
               >
-                <span>{latest.title}</span>
-                <small>{ago(latest.activity, now)}</small>
+                <ProjectBadge project={p} size={19} className="board-badge" />
+                <span className="board-name">
+                  <strong>{p.name}</strong>
+                  <small>
+                    {p.chats.length
+                      ? `${p.chats.length} conversation${p.chats.length === 1 ? "" : "s"}`
+                      : "No conversations yet"}
+                  </small>
+                </span>
+                <span className="board-add" aria-hidden="true">
+                  <Plus size={15} />
+                </span>
               </button>
-            ) : (
-              <span className="board-latest empty">Start the first one</span>
-            )}
-          </div>
-        );
-      })}
-    </div>
+              {latest && (
+                <button
+                  className="board-latest"
+                  disabled={disabled}
+                  onClick={() => onOpen(latest.id)}
+                  aria-label={`Resume ${latest.title}`}
+                >
+                  <CornerDownRight size={14} aria-hidden="true" />
+                  <span>{latest.title}</span>
+                  <Age at={latest.activity} now={now} />
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {folds && (
+        <button className="board-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          {all ? "Show fewer projects" : `Show all ${projects.length} projects`}
+        </button>
+      )}
+    </>
   );
 }
 
-/** How many of its conversations a project's page lists before "All". */
+/** How many of its conversations a project's page lists before "Show all". */
 const FIRST_CHATS = 12;
 
 /** A project's page: its conversations, the latest first, to pick one up again. */
@@ -352,9 +465,9 @@ export function ProjectChats({
   const [all, setAll] = useState(false);
   return (
     <section aria-label={`Conversations in ${project.name}`}>
-      <div className="board-heading">
+      <h2 className="home-heading">
         Conversations in {project.name} <span>{chats.length || ""}</span>
-      </div>
+      </h2>
       <RecentChats
         chats={all ? chats : chats.slice(0, FIRST_CHATS)}
         projectOf={projectOf}
@@ -363,16 +476,16 @@ export function ProjectChats({
         onOpen={onOpen}
       />
       {chats.length > FIRST_CHATS && (
-        <button className="tiles-more" onClick={() => setAll(!all)}>
+        <button className="board-more" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-          {all ? "Fewer conversations" : `All ${chats.length} conversations`}
+          {all ? "Show fewer conversations" : `Show all ${chats.length} conversations`}
         </button>
       )}
     </section>
   );
 }
 
-/** A project's recent conversations, as cards to pick up again. */
+/** A project's recent conversations, as rows to pick up again. */
 export function RecentChats({
   chats,
   projectOf,
@@ -387,32 +500,27 @@ export function RecentChats({
   onOpen: (id: string) => void;
 }) {
   const now = Date.now();
-  if (!chats.length)
-    return (
-      <div className="recent-empty">
-        <MessageCircle size={18} />
-        Nothing here yet. What you start above is the first.
-      </div>
-    );
+  if (!chats.length) return <p className="recent-empty">No conversations yet.</p>;
   return (
-    <div className="recent-list">
+    <ul className="recent-list">
       {chats.map((c) => {
         const project = projectOf(c);
         return (
-          <button
-            key={c.id}
-            className="recent-row"
-            style={colorStyle(project.color)}
-            disabled={disabled}
-            onClick={() => onOpen(c.id)}
-          >
-            <ProjectBadge project={project} size={15} />
-            <span className="recent-title">{c.title}</span>
-            {showProject && <b>{project.name}</b>}
-            <small>{ago(c.activity, now)}</small>
-          </button>
+          <li key={c.id} style={colorStyle(project.color)}>
+            <button
+              className="recent-row"
+              disabled={disabled}
+              onClick={() => onOpen(c.id)}
+              title={c.title}
+            >
+              {showProject && <ProjectBadge project={project} size={13} />}
+              <span className="recent-title">{c.title}</span>
+              {showProject && <b>{project.name}</b>}
+              <Age at={c.activity} now={now} />
+            </button>
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }

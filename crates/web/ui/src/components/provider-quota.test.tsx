@@ -304,7 +304,7 @@ it("shows user-like remaining-quota labels and bars consistently without enabled
   });
   await act(async () => root.render(<QuotaDetails view={{ phase: "loaded", report, stale: false }} />));
   const rows = el.querySelectorAll(".quota-meter");
-  expect([...rows].map(row => row.querySelector("h4")!.textContent)).toEqual(["Remaining quota", "Unused allowance", "Exhausted allowance", "Inactive allowance"]);
+  expect([...rows].map(row => row.querySelector(".quota-meter-name")!.textContent)).toEqual(["Remaining quota", "Unused allowance", "Exhausted allowance", "Inactive allowance"]);
   expect(rows[0].textContent).toContain("98.59% remaining");
   expect(rows[0].querySelector('[role="meter"]')!.getAttribute("aria-valuetext")).toBe("98.59% remaining");
   expect(rows[0].querySelector('[role="meter"] > span')!.getAttribute("style")).toContain("width: 98.59%");
@@ -331,7 +331,7 @@ it("names user-like Claude windows generically and complements USED facts rather
   });
   await act(async () => root.render(<QuotaDetails view={{ phase: "loaded", report, stale: false }} />));
   const rows = el.querySelectorAll(".quota-meter");
-  expect([...rows].map(row => row.querySelector("h4")!.textContent)).toEqual(["Five hour", "Seven day", "Seven day sonnet", "Keep_source_label"]);
+  expect([...rows].map(row => row.querySelector(".quota-meter-name")!.textContent)).toEqual(["Five hour", "Seven day", "Seven day sonnet", "Keep_source_label"]);
   expect(rows[0].textContent).toContain("78% remaining");
   expect(rows[1].textContent).toContain("31% remaining");
   expect(rows[2].textContent).toContain("17.5% remaining");
@@ -374,7 +374,7 @@ it("suppresses a group repeating the raw window heading source without casefoldi
   });
   await act(async () => root.render(<QuotaDetails view={{ phase: "loaded", report, stale: false }} />));
   const rows = el.querySelectorAll(".quota-meter");
-  expect(rows[0].querySelector("h4")!.textContent).toBe("Session");
+  expect(rows[0].querySelector(".quota-meter-name")!.textContent).toBe("Session");
   expect(rows[0].textContent).not.toContain("Group: session");
   expect(rows[0].textContent).toContain("Scope: session");
   expect(rows[1].textContent).toContain("Group: Session");
@@ -404,23 +404,23 @@ it("distinguishes status-only parent facts from genuinely unknown window and amo
     expect(rows[index].querySelector('[role="meter"]')).toBeNull();
     expect(rows[index].textContent).not.toContain("Amount unknown");
   }
-  expect(rows[0].querySelector("h4")!.textContent).toBe("Allowance status");
+  expect(rows[0].querySelector(".quota-meter-name")!.textContent).toBe("Allowance status");
   expect(rows[0].textContent).toContain("Source permission: allowed");
   expect(rows[0].textContent).toContain("Reported limit: not reached");
-  expect(rows[1].querySelector("h4")!.textContent).toBe("Allowance status");
+  expect(rows[1].querySelector(".quota-meter-name")!.textContent).toBe("Allowance status");
   expect(rows[1].textContent).toContain("Source permission: not allowed");
   expect(rows[1].textContent).toContain("Reported limit: reached");
-  expect(rows[2].querySelector("h4")!.textContent).toBe("Source status label");
+  expect(rows[2].querySelector(".quota-meter-name")!.textContent).toBe("Source status label");
   expect(rows[2].textContent).toContain("Source permission: allowed");
   expect(rows[2].textContent).toContain("Reported limit: reached");
-  expect(rows[3].querySelector("h4")!.textContent).toBe("Allowance status");
+  expect(rows[3].querySelector(".quota-meter-name")!.textContent).toBe("Allowance status");
   expect(rows[3].textContent).toContain("Allowance inactive");
   for (const index of [4, 5, 6, 7, 8, 9]) expect(rows[index].querySelector(".quota-measure")!.textContent).toBe("Amount unknown");
-  expect(rows[4].querySelector("h4")!.textContent).toBe("Unknown window");
-  expect(rows[5].querySelector("h4")!.textContent).toBe("0s window");
-  expect(rows[7].querySelector("h4")!.textContent).toBe("Allowance 8");
-  expect(rows[8].querySelector("h4")!.textContent).toBe("Allowance 9");
-  expect(rows[9].querySelector("h4")!.textContent).toBe("Source window label");
+  expect(rows[4].querySelector(".quota-meter-name")!.textContent).toBe("Unknown window");
+  expect(rows[5].querySelector(".quota-meter-name")!.textContent).toBe("0s window");
+  expect(rows[7].querySelector(".quota-meter-name")!.textContent).toBe("Allowance 8");
+  expect(rows[8].querySelector(".quota-meter-name")!.textContent).toBe("Allowance 9");
+  expect(rows[9].querySelector(".quota-meter-name")!.textContent).toBe("Source window label");
   expect(el.textContent).not.toMatch(/enabled|primary|normal/i);
 });
 
@@ -441,13 +441,13 @@ it("formats exact elapsed window durations locally without calendar inference or
   });
   await act(async () => root.render(<QuotaDetails view={{ phase: "loaded", report, stale: false }} />));
   const rows = el.querySelectorAll(".quota-meter");
-  expect(rows[0].querySelector("h4")!.textContent).toBe("7d window");
-  expect(rows[1].querySelector("h4")!.textContent).toBe("Source label unchanged");
+  expect(rows[0].querySelector(".quota-meter-name")!.textContent).toBe("7d window");
+  expect(rows[1].querySelector(".quota-meter-name")!.textContent).toBe("Source label unchanged");
   expect(rows[1].textContent).toContain("5h1s");
-  expect(rows[2].querySelector("h4")!.textContent).toBe("15m1.123s window");
-  expect(rows[3].querySelector("h4")!.textContent).toBe("104249991374d7h36m33.000000001s window");
-  expect(rows[4].querySelector("h4")!.textContent).toBe("0.000000001s window");
-  expect(rows[5].querySelector("h4")!.textContent).toBe("0s window");
+  expect(rows[2].querySelector(".quota-meter-name")!.textContent).toBe("15m1.123s window");
+  expect(rows[3].querySelector(".quota-meter-name")!.textContent).toBe("104249991374d7h36m33.000000001s window");
+  expect(rows[4].querySelector(".quota-meter-name")!.textContent).toBe("0.000000001s window");
+  expect(rows[5].querySelector(".quota-meter-name")!.textContent).toBe("0s window");
   expect(el.textContent).not.toMatch(/weekly|calendar|rolling|starts at/i);
 });
 
@@ -484,4 +484,18 @@ it("distinguishes ready empty, unsupported, no data, failures, loading, unknown 
   expect(el.textContent).not.toContain("Source primary allowance");
   expect(el.textContent).toContain("Status: <script>severity</script>");
   expect(el.querySelector("script")).toBeNull();
+});
+
+it("puts each allowance's value beside its name, ahead of the bar and the supplied facts", async () => {
+  const report = facts();
+  await act(async () => root.render(<QuotaDetails view={{ phase: "loaded", report, age: 4000, stale: false }} />));
+  const rows = el.querySelectorAll(".quota-meter");
+  const head = rows[3].querySelector(".quota-meter-head")!;
+  expect(head.querySelector(".quota-meter-name")!.textContent).toBe("exact allowance");
+  expect(head.querySelector(".quota-measure")!.textContent).toBe("0% remaining");
+  expect(head.nextElementSibling!.getAttribute("role")).toBe("meter");
+  // Names are labels, not headings: the picker has no heading level for them to continue.
+  expect(el.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+  // A status-only allowance has a name and no value.
+  expect(rows[1].querySelector(".quota-meter-head .quota-measure")).toBeNull();
 });

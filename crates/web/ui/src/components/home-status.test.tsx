@@ -12,13 +12,14 @@ import {
 
 const rpc = vi.hoisted(() => ({
   listProviders: vi.fn(),
+  startProviderLogin: vi.fn(),
   getProviderQuota: vi.fn(),
 }));
 vi.mock("@/lib/rpc", async (original) => ({
   ...(await original<typeof import("@/lib/rpc")>()),
   client: rpc,
 }));
-import { HomeStatus, resetsIn } from "./home-status";
+import { agoText, HomeStatus, resetsIn } from "./home-status";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -71,7 +72,7 @@ it("shows each provider's readiness and what is left of its subscription, readin
   expect(container.querySelectorAll(".usage-meter")[1].getAttribute("data-tone")).toBe("critical");
   expect(compat).toContain("Usage needs signing in again");
   expect(anthropic).toContain("Unavailable");
-  expect(anthropic).toContain("Not signed in");
+  expect(anthropic).not.toContain("signed in");
   expect(container.querySelector('[aria-label="Providers"] header')?.textContent).toContain("2/3 ready");
   // Only available providers are asked, once each, and not forced.
   expect(rpc.getProviderQuota).toHaveBeenCalledTimes(2);
@@ -111,6 +112,142 @@ it("says when MCP servers are not known yet or there are none", async () => {
   expect(container.querySelector('[aria-label="MCP servers"]')?.textContent).toContain("Loading…");
   await act(async () => root.render(<HomeStatus mcp={[]} />));
   expect(container.querySelector('[aria-label="MCP servers"]')?.textContent).toContain("No MCP servers configured.");
+});
+
+const reading = (meters: object[], extra: object = {}) => ({
+  status: QuotaStatus.READY,
+  snapshot: { observedAt: new Date().toISOString(), meters },
+  age: { seconds: 4n, nanos: 0 },
+  freshFor: { seconds: 600n, nanos: 0 },
+  ...extra,
+});
+const used = (sourceLabel: string, value: number) => ({
+  sourceLabel,
+  sourceScopeLabels: [],
+  measure: { kind: { case: "usedFraction", value } },
+});
+const providerRows = () => [...container.querySelectorAll('[aria-label="Providers"] .status-row')];
+const name = (row: Element) => row.querySelector("strong")?.textContent;
+
+it("lists ready providers first, each group in the server's order, and unavailable ones as single rows", async () => {
+  const provider = (type: string, available: boolean) => ({ id: { type, name: "default" }, available, defaultModel: `${type}-model` });
+  rpc.listProviders.mockResolvedValue({ providers: [
+    provider("off-a", false), provider("on-b", true), provider("off-c", false), provider("on-d", true), provider("off-e", false),
+  ] });
+  rpc.getProviderQuota.mockResolvedValue({ report: reading([used("5 hours", 0.5)]) });
+  await act(async () => root.render(<HomeStatus mcp={[]} />));
+  await settle();
+  expect(providerRows().map(name)).toEqual(["on-b", "on-d", "off-a", "off-c", "off-e"]);
+  expect(container.querySelector('[aria-label="Providers"] header')?.textContent).toContain("2/5 ready");
+  const [ready, , off] = providerRows();
+  expect(ready.querySelector(".usage-meter")).not.toBeNull();
+  expect(off.textContent).toBe("off-aoff-a-modelUnavailable");
+  expect(off.querySelector("ul, p")).toBeNull();
+  expect(rpc.getProviderQuota).toHaveBeenCalledTimes(2);
+});
+
+it("keeps interactive sign-in on unavailable rows and refreshes the list on completion", async () => {
+  const id = { type: "example", name: "default" };
+  rpc.listProviders.mockResolvedValueOnce({ providers: [{ id, available: false, interactiveLogin: true }] })
+    .mockResolvedValueOnce({ providers: [{ id, available: true }] });
+  rpc.startProviderLogin.mockImplementationOnce(async function* () {
+    yield { update: { case: "completed" } };
+  });
+  rpc.getProviderQuota.mockResolvedValue({ report: reading([used("Daily", 0.25)]) });
+  await act(async () => root.render(<HomeStatus mcp={[]} />));
+  const signIn = container.querySelector<HTMLButtonElement>('[aria-label="Sign in to example"]')!;
+  expect(signIn.closest('.provider-row')?.getAttribute("data-state")).toBe("off");
+  await act(async () => signIn.click());
+  await settle();
+  expect(rpc.listProviders).toHaveBeenCalledTimes(2);
+  expect(container.querySelector(".provider-sign-in")).toBeNull();
+  expect(providerRows()[0].textContent).toContain("75% left");
+});
+
+it("does not read usage or offer Refresh when no provider is available", async () => {
+  rpc.listProviders.mockResolvedValue({ providers: [{ id: { type: "off", name: "work" }, available: false, defaultModel: "" }] });
+  await act(async () => root.render(<HomeStatus mcp={[]} />));
+  await settle();
+  expect(rpc.getProviderQuota).not.toHaveBeenCalled();
+  expect(container.querySelector<HTMLButtonElement>(".status-refresh")!.disabled).toBe(true);
+  expect(providerRows().map((row) => row.textContent)).toEqual(["off/workUnavailable"]);
+});
+
+it("marks a reading stale only when the server's freshness has run out, and says how old it is", async () => {
+  rpc.listProviders.mockResolvedValue({ providers: ["fresh", "stale", "failed"].map((type) => ({ id: { type, name: "default" }, available: true, defaultModel: "" })) });
+  rpc.getProviderQuota.mockImplementation(async ({ provider }: { provider: { type: string } }) => ({
+    report: provider.type === "fresh"
+      // Four minutes old but still inside its freshness: current, whatever its age.
+      ? reading([used("5 hours", 0.25)], { age: { seconds: 240n, nanos: 0 }, freshFor: { seconds: 600n, nanos: 0 } })
+      : provider.type === "stale"
+        ? reading([used("5 hours", 0.25)], { age: { seconds: 720n, nanos: 0 }, freshFor: { seconds: 0n, nanos: 0 } })
+        : reading([used("5 hours", 0.25)], { status: QuotaStatus.FAILED, error: { kind: QuotaErrorKind.TIMEOUT }, age: { seconds: 3900n, nanos: 0 }, freshFor: { seconds: 600n, nanos: 0 } }),
+  }));
+  await act(async () => root.render(<HomeStatus mcp={[]} />));
+  await settle();
+  const [fresh, stale, failed] = providerRows();
+  expect(fresh.textContent).toContain("75% left");
+  expect(fresh.textContent).not.toContain("Stale");
+  expect(fresh.querySelector(".usage-meters")!.getAttribute("data-stale")).toBe("false");
+  expect(stale.textContent).toContain("75% left");
+  expect(stale.querySelector(".usage-foot")!.textContent).toBe("Stale · last known 12m ago");
+  expect(stale.querySelector(".usage-meters")!.getAttribute("data-stale")).toBe("true");
+  // A failed read keeps showing its last reading, and says both things.
+  expect(failed.querySelector(".usage-foot")!.textContent).toBe("Usage check timed outStale · last known 1h 5m ago");
+  expect(failed.querySelector(".usage-meters")!.getAttribute("data-stale")).toBe("true");
+});
+
+it("shows allowances without a bar as plain amounts, and bars with their value for assistive technology", async () => {
+  rpc.listProviders.mockResolvedValue({ providers: [{ id: { type: "odd", name: "default" }, available: true, defaultModel: "" }] });
+  const meter = (sourceLabel: string, kind: object, extra: object = {}) => ({ sourceLabel, sourceScopeLabels: [], measure: { kind }, ...extra });
+  rpc.getProviderQuota.mockResolvedValue({ report: reading([
+    used("Daily", 0.4),
+    meter("Credits", { case: "remainingAmount", value: { value: 1250n, unit: "credits" } }),
+    meter("Open", { case: "unlimited", value: {} }),
+    meter("Burst", { case: "unknown", value: {} }, { limitReached: true }),
+    meter("Mystery", { case: "unknown", value: {} }),
+  ]) });
+  await act(async () => root.render(<HomeStatus mcp={[]} />));
+  await settle();
+  const lines = [...container.querySelectorAll(".usage-meter")];
+  expect(lines.map((line) => line.querySelector(".usage-amount")!.textContent)).toEqual(["60% left", "1250 credits left", "Unlimited", "Limit reached", "Unknown"]);
+  expect(lines.map((line) => line.getAttribute("data-bar"))).toEqual([null, "none", "none", "none", "none"]);
+  expect(container.querySelectorAll('[role="meter"]')).toHaveLength(1);
+  expect(container.querySelector('[role="meter"]')!.getAttribute("aria-valuetext")).toBe("60% left");
+  expect(lines[3].getAttribute("data-tone")).toBe("critical");
+});
+
+it("stacks the sections when either list is long, and does not count a handful as long", async () => {
+  const provider = (index: number) => ({ id: { type: `p${index}`, name: "default" }, available: true, defaultModel: "" });
+  rpc.getProviderQuota.mockResolvedValue({ report: reading([]) });
+  const servers = (count: number) => Array.from({ length: count }, (_, index) =>
+    create(McpServerSchema, { id: `s${index}`, state: McpServerState.READY, transport: "stdio" }));
+  const sizes = () => [...container.querySelectorAll(".status-panel")].map((panel) => panel.getAttribute("data-size"));
+  rpc.listProviders.mockResolvedValue({ providers: Array.from({ length: 6 }, (_, index) => provider(index)) });
+  await act(async () => root.render(<HomeStatus mcp={servers(15)} />));
+  await settle();
+  expect(sizes()).toEqual([null, null]);
+  rpc.listProviders.mockResolvedValue({ providers: Array.from({ length: 7 }, (_, index) => provider(index)) });
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<HomeStatus mcp={servers(16)} />));
+  await settle();
+  expect(sizes()).toEqual(["many", "many"]);
+});
+
+it("leaves the counts out of the headings when there is nothing to count", async () => {
+  rpc.listProviders.mockResolvedValue({ providers: [] });
+  await act(async () => root.render(<HomeStatus mcp={[]} />));
+  await settle();
+  expect(container.querySelector('[aria-label="Providers"] h2')?.textContent).toBe("Providers ");
+  expect(container.querySelector('[aria-label="MCP servers"] h2')?.textContent).toBe("MCP servers ");
+});
+
+it("says how long ago a reading was taken", () => {
+  expect(agoText(45_000)).toBe("45s ago");
+  expect(agoText(12 * 60_000 + 59_000)).toBe("12m ago");
+  expect(agoText(125 * 60_000)).toBe("2h 5m ago");
+  expect(agoText((2 * 1440 + 60) * 60_000)).toBe("2d 1h ago");
 });
 
 it("says when a reset is due", () => {

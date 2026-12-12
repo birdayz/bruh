@@ -1,0 +1,476 @@
+/* The home page and a project's start page. Colours, fonts and radii are the
+   shared tokens of index.css. Compact: the first screen holds the projects. */
+
+.welcome-scroll {
+  overflow-y: auto;
+  flex: 1;
+}
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  /* The conversation's own column: the composer keeps its width when the
+     first message is sent. */
+  width: min(100% - 32px, var(--chat-column) - 32px);
+  margin: clamp(10px, 2.5vh, 20px) auto 32px;
+}
+.welcome.home-page {
+  gap: 16px;
+  width: min(100% - 32px, 1000px);
+  margin-top: 0;
+}
+
+/* Section headings: the home page's, the status panels' and a project's. */
+.home-heading {
+  margin: 0 0 8px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--foreground);
+}
+.home-heading > span {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Home: the title, where the workspace is, and the landscape on the rule. */
+.home-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: clamp(84px, 11.5vh, 108px);
+  border-bottom: 1px solid var(--border);
+}
+.home-hero-text {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  /* A long path gives way before it reaches the drawing. */
+  max-width: 42%;
+  padding: 8px 0 10px;
+}
+.home-hero h1 {
+  margin: 0 0 3px;
+  font-family: var(--font-display);
+  font-size: clamp(30px, 3.6vw, 40px);
+  font-weight: 400;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+}
+/* Sized by its height, so a short header never crops the sun off the top. */
+.home-hero .home-hero-art {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  width: auto;
+  max-width: 64%;
+  height: calc(100% - 6px);
+  aspect-ratio: 4.5 / 1;
+  color: var(--foreground);
+}
+.hero-path {
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  font: 13px/1.4 var(--font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  color: var(--muted-foreground);
+}
+.hero-path-dir {
+  /* Short of room the parents shrink first, the name only after them. */
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hero-path-leaf {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+/* A project's start page: its tile, its name and, beside it, where it is. */
+.project-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.project-hero-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  min-width: 0;
+}
+.project-badge.large {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.project-hero h1 {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 3vw, 30px);
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+.project-hero .hero-path {
+  max-width: 100%;
+}
+
+/* The top bar's own action while the sidebar is hidden. */
+.home-new-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.home-new-chat svg {
+  flex: none;
+}
+.home-new-chat span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-new-chat em {
+  font-style: normal;
+  font-weight: 500;
+  opacity: 0.78;
+}
+.home-new-chat:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 86%, var(--background));
+}
+
+/* Projects: a tile and a name to start a conversation there; below, the latest
+   conversation to pick up again. Three across at most, 224px at least. The
+   project's colour stays on its tile. */
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(224px, calc((100% - 20px) / 3)), 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.board-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.board-tile:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow);
+}
+.board-head {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.board-head:hover:not(:disabled) {
+  background: var(--accent);
+}
+.board-head .board-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.board-name {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.board-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--foreground);
+}
+.board-name small {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+}
+.board-add {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+.board-head:hover:not(:disabled) .board-add {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.board-latest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--soft);
+  font-size: 13px;
+  text-align: left;
+  color: var(--foreground);
+}
+.board-latest:hover:not(:disabled) {
+  background: var(--accent);
+}
+.board-latest svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.board-latest span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-latest small {
+  flex: none;
+  padding-top: 1px;
+  font: 12px/1 var(--font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+/* The card clips its corners, so a focus ring goes inside. */
+.board-head:focus-visible,
+.board-latest:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.board-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 5px 10px 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.board-more:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+/* A project's conversations, in the composer's column. */
+.recent-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.recent-list > li + li {
+  border-top: 1px solid var(--border);
+}
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+}
+.recent-row:hover:not(:disabled) {
+  background: var(--accent);
+}
+.recent-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.recent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-row b {
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.recent-row small {
+  flex: none;
+  min-width: 28px;
+  padding-top: 1px;
+  font: 12px/1 var(--font-mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
+  text-align: right;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.recent-empty {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+/* Touch: the rows stay easy to hit. */
+@media (pointer: coarse) {
+  .home-new-chat {
+    height: 36px;
+  }
+  .board-latest {
+    height: 40px;
+  }
+  .recent-row {
+    min-height: 40px;
+  }
+}
+@media (max-width: 760px) {
+  .home-hero-text {
+    max-width: 52%;
+  }
+  .home-hero .home-hero-art {
+    max-width: 48%;
+  }
+}
+@media (max-width: 540px) {
+  .welcome {
+    gap: 12px;
+    width: calc(100% - 16px);
+    margin-top: 8px;
+    margin-bottom: 24px;
+  }
+  .welcome.home-page {
+    gap: 14px;
+    width: calc(100% - 24px);
+  }
+  .home-hero {
+    min-height: 76px;
+  }
+  .home-hero-text {
+    max-width: 54%;
+    padding: 4px 0 8px;
+  }
+  .home-hero h1 {
+    font-size: 30px;
+  }
+  .hero-path {
+    font-size: 12px;
+  }
+  /* A vignette of the sun and the nearest peaks, beside the text. */
+  .home-hero .home-hero-art {
+    width: 44%;
+    max-width: none;
+    height: 72px;
+    aspect-ratio: auto;
+  }
+  .board {
+    gap: 6px;
+  }
+  /* The head stays 44px tall to tap. */
+  .board-head {
+    padding: 6px 10px;
+  }
+  .board-head .board-badge {
+    width: 32px;
+    height: 32px;
+  }
+  .board-latest {
+    height: 40px;
+  }
+  .recent-row {
+    min-height: 40px;
+  }
+  .project-hero {
+    gap: 8px;
+  }
+  .project-badge.large {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+  .project-hero h1 {
+    font-size: 26px;
+  }
+}
+/* Short screens (a phone on its side): the title and landscape shrink. */
+@media (max-height: 520px) {
+  .home-hero {
+    min-height: 76px;
+  }
+  .home-hero h1 {
+    font-size: 28px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-tile,
+  .board-add {
+    transition: none;
+  }
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Login } from "@/App";
+import { Login } from "./login";
 import { authenticationExpired } from "@/lib/auth";
 import { isWidgetId, parseWidget, type WidgetInstance } from "@/lib/widget";
 import { WidgetView } from "./widget-block";

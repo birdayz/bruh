@@ -1,0 +1,304 @@
+/**
+ * Fixtures for UI iteration. `npm run demo` loads this ahead of the app, and the
+ * web client's calls are then answered in memory with invented data: no host, no
+ * access key, no network. It is not part of the embedded client.
+ * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
+ * (Markdown, reasoning, tool calls), `/c/long` and `/c/agents`. Flags are read once,
+ * at load. Sending gets a canned streamed reply that Stop ends; state resets on reload.
+ */
+import type { MessageInitShape } from "@bufbuild/protobuf";
+import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
+import {
+  AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
+  QuotaErrorKind, QuotaStatus, TaskStateKind, TurnEnded_Reason,
+  type AgentStatusSchema, type AgentUpdateSchema, type EntrySchema, type QuotaReportSchema, type SnapshotSchema,
+  type WatchResponseSchema,
+} from "@/gen/bruh/web/v1/web_pb";
+import { binaryClient, client } from "@/lib/rpc";
+
+type Entry = MessageInitShape<typeof EntrySchema>;
+// Without the whole-message variant, which spreading would drag in.
+type Status = Exclude<MessageInitShape<typeof AgentStatusSchema>, { $typeName: string }>;
+type Report = MessageInitShape<typeof QuotaReportSchema>;
+type Watch = MessageInitShape<typeof WatchResponseSchema>;
+type Change = NonNullable<MessageInitShape<typeof AgentUpdateSchema>["change"]>;
+
+const search = new URLSearchParams(location.search);
+const [many, empty, login] = ["many", "empty", "login"].map((flag) => search.has(flag));
+const at = (minutes: number) => Date.now() + minutes * 60_000;
+
+// These host reads use HTTP directly rather than the RPC clients below.
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const path = typeof input === "string" ? input.split("?", 1)[0] : undefined;
+  if (path === "/api/phone/devices") return Response.json({ available: true, devices: [] });
+  if (path === "/api/schedules") return Response.json({ schedules: [], nextOffset: null });
+  if (path === "/api/schedule-runs") return Response.json({ runs: [], nextOffset: null });
+  return originalFetch(input, init);
+};
+
+// Projects and conversations.
+const home = "/home/demo/projects/";
+const projects = [
+  "lumen-app", "sunroom-site", "jukebox-music", "cluster-infra", "japan-trip", "reading-notes",
+  ...(many ? [
+    "family", "gaming", "weather-station", "sensor-pipeline", "shop-site", "dev-tools",
+    "completely-way-too-long-of-a-folder-name-for-the-app", "labs", "home", "sql-editor", "inventory",
+  ] : []),
+];
+const workspace = home + projects[0];
+const titles = [
+  "Tighten up the settings panel", "Preview the new landing page", "Queue for Saturday night",
+  "Migrate workers to containers", "Kyoto and Osaka itinerary", "Organize reading list", "Reduce bundle size",
+  "Building a better search index", "Draft a release checklist", "Improve mobile navigation",
+  "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
+  "Working on accessibility", "Clean up unused dependencies",
+];
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", agents: "Polish the settings panel" };
+const picked = { provider: { type: "aurora-plan", name: "default" }, model: "aurora-2-pro", effort: "high" };
+const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
+  id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
+  activity: BigInt(at(-(i < 2 ? 2 + i * 14 : i < 4 ? i * 60 : i * 280))), revision: 1n,
+}));
+const started = new Map<string, string>(); // conversation made by CreateConversation -> its project
+
+// Providers, with what their subscriptions have left, and MCP servers.
+const usage = (...meters: [label: string, used: number, resetsInMinutes: number][]) => (): Report => ({
+  status: QuotaStatus.READY, age: { seconds: 4n }, freshFor: { seconds: 600n },
+  snapshot: {
+    observedAt: new Date().toISOString(),
+    meters: meters.map(([sourceLabel, used, minutes]) => ({
+      sourceLabel, measure: { kind: { case: "usedFraction", value: used } }, resetsAt: new Date(at(minutes)).toISOString(),
+    })),
+  },
+});
+const providers = [
+  { type: "aurora-plan", models: ["aurora-2-pro", "aurora-2-max", "aurora-2-lite", "aurora-1.5-pro"], quota: usage(["5 hours", 0.32, 192], ["Weekly", 0.78, 6354]) },
+  { type: "meridian", models: ["meridian-1.5-sol", "meridian-1.5-mini"], quota: usage(["5 hours", 0.17, 90], ["Weekly", 0.42, 1824]) },
+  { type: "cobalt", models: ["cobalt-4-flash", "cobalt-4-lite"], quota: usage(["Daily", 0.13, 740]) },
+  { type: "tern-api", models: ["tern-3-large"], off: true },
+  ...(many ? [
+    { type: "quill-code", models: ["quill-k2.1"], quota: usage(["Daily", 0.93, 55], ["Weekly", 0.81, 2900]) },
+    { type: "basalt", models: ["basalt-v3-pro", "basalt-v3-lite"], quota: (): Report => ({ status: QuotaStatus.FAILED, error: { kind: QuotaErrorKind.RATE_LIMITED } }) },
+    { type: "fennel-local", models: ["fennel-8b:q4"], quota: (): Report => ({ status: QuotaStatus.UNSUPPORTED }) },
+    { type: "osprey-compat", models: ["osprey-30b"], quota: usage(["Daily", 0.4, 300]) },
+  ] : []),
+];
+const servers = (empty ? [] : [
+  "files", "repo", "calendar", "playlist", "wiki", "weather", "database", "design",
+  ...(many ? ["chat", "drive", "issues", "printer", "docs", "lights", "maps", "mail"] : []),
+]).map((id, i) => ({
+  id, tools: 4 + i, transport: i % 3 === 1 ? "http" : "stdio",
+  ...(i === 4 ? { state: McpServerState.AUTHORIZATION_REQUIRED, detail: "Access token expired." }
+    : i === 6 ? { state: McpServerState.DEGRADED, detail: "Connection refused at 127.0.0.1:5432." }
+    : { state: McpServerState.READY }),
+}));
+
+// Transcripts.
+const fence = "```";
+const say = (role: Message_Role, text: string, origin = Message_Origin.UNSPECIFIED): Entry =>
+  ({ kind: { case: "message", value: { role, text, origin } } });
+const user = (text: string) => say(Message_Role.USER, text);
+const bot = (text: string) => say(Message_Role.ASSISTANT, text);
+const call = (id: string, name: string, args: object): Entry =>
+  ({ kind: { case: "toolCall", value: { id, name, args: JSON.stringify(args) } } });
+const result = (id: string, output: string, elapsedMs: bigint, isError = false): Entry =>
+  ({ kind: { case: "toolResult", value: { id, output, elapsedMs, isError } } });
+const turn: Entry[] = [
+  user("Can you check why the settings panel closes as soon as I click a dropdown?"),
+  { kind: { case: "reasoning", value: { text: "I’ll check the event handlers on both the panel and the picker." } } },
+  call("1", "bash", { command: 'rg -n "onPointerDown|onBlur" src/components/settings.tsx' }),
+  result("1", "24:  onBlur={onClose}", 1140n),
+  bot(`The panel listens for \`blur\` on the entire form. Clicking the dropdown moves focus from the input to the trigger, so that handler closes the panel.
+
+Keep the panel open when focus moves between its controls:
+
+${fence}tsx
+function onBlur(event: React.FocusEvent<HTMLFormElement>) {
+  if (!event.currentTarget.contains(event.relatedTarget)) {
+    onClose();
+  }
+}
+${fence}
+
+For a portaled dropdown, use the dialog’s **outside interaction** handler instead. The menu lives outside the form in the DOM.`),
+];
+const longTurn: Entry[] = [
+  ...turn,
+  user("Add a regression test and run it."),
+  call("2", "bash", { command: "npm test -- --run settings" }),
+  result("2", 'FAIL  src/components/settings.test.tsx > keeps the panel open\nAssertionError: expected "onClose" not to be called\n  at src/components/settings.test.tsx:42:30', 6320n, true),
+  call("3", "bash", { command: "npm test -- --run settings" }),
+  result("3", " ✓ src/components/settings.test.tsx (4 tests) 212ms\n\n Test Files  1 passed (1)\n      Tests  4 passed (4)", 2110n),
+  bot(`## Regression coverage
+
+| Interaction | Result |
+| :- | :- |
+| Open the menu | Stays open |
+| Tab to the next control | Stays open |
+| Click outside | Closes |
+
+${fence}tsx
+it("keeps the panel open while focus moves between its controls", async () => {
+  render(<SettingsPanel onClose={onClose} />);
+  await user.click(screen.getByRole("combobox", { name: "Theme" }));
+  expect(onClose).not.toHaveBeenCalled();
+});
+${fence}
+
+The locale list is one line, which the code block scrolls instead of wrapping:
+
+${fence}ts
+export const SUPPORTED_LOCALES = ["de-DE", "en-GB", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR", "sv-SE", "tr-TR"] as const;
+${fence}`),
+];
+
+// The agents page: a busy root with three sub-agents and background tasks.
+const crew = [
+  { name: "visuals", model: "aurora-2-lite", request: "Tidy spacing in the sidebar and check both themes.", said: "Spacing and contrast are updated in both themes." },
+  { name: "tests", model: "aurora-2-lite", request: "Run the settings panel tests and report failures.", said: "Running the suite.",
+    state: AgentState.RUNNING, activity: { tool: "bash", args: JSON.stringify({ command: "npm test -- --run settings" }) } },
+  { name: "navigation", model: "aurora-2-pro", request: "Check keyboard navigation in the drawer.", said: "Starting with focus order.",
+    lastError: "Provider returned 429 (rate limited)." },
+];
+const job = (id: bigint, command: string, elapsedMs: bigint, state = TaskStateKind.RUNNING) =>
+  ({ id, state, elapsedMs, ready: state === TaskStateKind.FINISHED, tool: "bash", args: JSON.stringify({ command }) });
+const tasks = [job(1n, "npm run dev", 94_000n), job(2n, "npm test -- --watch", 41_000n), job(3n, "npm run lint", 12_000n, TaskStateKind.FINISHED)];
+
+function statusOf(id: string, over: Status = {}): Status {
+  const busy = id === "agents";
+  return {
+    name: "root", ...picked, cwd: started.get(id) ?? chats.find((c) => c.id === id)?.cwd ?? workspace,
+    contextTokens: 35_000n, contextWindow: 200_000n, state: busy ? AgentState.RUNNING : AgentState.IDLE,
+    ...(busy && {
+      phase: Phase.RUNNING_TOOLS, activity: { tool: "bash", args: JSON.stringify({ command: "npm run build" }) },
+      cost: { steps: 23, freshInput: 64_000n, cachedInput: 310_000n, output: 12_000n },
+      execution: { computer: "build-machine", connection: ExecutionTarget_Connection.CONNECTED },
+    }),
+    ...over,
+  };
+}
+
+function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
+  const fresh = id.startsWith("new"), busy = id === "agents";
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : turn;
+  const team = !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
+    status: statusOf(id, {
+      name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,
+      cost: { steps: 12 - 4 * i, freshInput: BigInt(24_000 - 8_000 * i), cachedInput: BigInt(96_000 - 30_000 * i), output: BigInt(4_800 - 1_500 * i) },
+      ...rest,
+    }),
+    transcript: [say(Message_Role.USER, `[request #1 from root]\n${request}`, Message_Origin.AGENT), bot(said)],
+  }));
+  return {
+    conversationId: id, titleRevision: 1n, secretsEnabled: true, agents: [{ status: statusOf(id), transcript }, ...team],
+    title: fresh ? "" : chats.find((c) => c.id === id)?.title ?? scenes[id] ?? "Settings",
+    browsers: { browsers: [{ agent: "root", running: false }] },
+    taskList: busy ? { tasks } : undefined,
+  };
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const beat = { update: { case: "heartbeat", value: {} } } as const;
+
+// One stream call: `first`, then whatever `subscribe`'s push adds until the call ends (it returns
+// its cleanup), and a heartbeat while quiet so the page does not take a quiet stream for a dead one.
+function feed<T>(first: NoInfer<T>, signal: AbortSignal, subscribe?: (push: (item: T) => void) => () => void): AsyncIterable<T | typeof beat> {
+  const queue: (T | typeof beat)[] = [first];
+  let wake = () => {};
+  const unsubscribe = subscribe?.((item) => { queue.push(item); wake(); });
+  const close = () => { unsubscribe?.(); wake(); };
+  if (signal.aborted) close();
+  else signal.addEventListener("abort", close, { once: true });
+  return (async function* () {
+    while (!signal.aborted) {
+      while (queue.length) yield queue.shift()!;
+      await Promise.race([new Promise<void>((resolve) => (wake = resolve)), pause(15_000)]);
+      if (!queue.length && !signal.aborted) yield beat;
+    }
+  })();
+}
+
+// An open Watch call. A reply belongs to the one it was sent on, and ends with it or with Stop.
+type Stream = { push: (item: Watch) => void; turn?: AbortController };
+const live = new Map<string, Stream>(); // by conversation: the latest call
+const update = (agent: string, change: Change): Watch => ({ update: { case: "agent", value: { agent, change } } });
+const canned = "Canned reply: nothing here reaches a model.\n\n- Text streams in word by word.\n- Reload to start over.";
+const thought = "Reading the request.";
+
+/** What a model would stream: reasoning, then the answer word by word. */
+async function* answer(): AsyncGenerator<Change> {
+  await pause(500);
+  yield { case: "delta", value: { kind: Delta_Kind.REASONING, text: thought } };
+  await pause(700);
+  yield { case: "entry", value: { kind: { case: "reasoning", value: { text: thought } } } };
+  for (const text of canned.match(/\S+\s*/g) ?? []) {
+    await pause(40);
+    yield { case: "delta", value: { kind: Delta_Kind.TEXT, text } };
+  }
+  yield { case: "entry", value: bot(canned) };
+}
+
+async function reply(stream: Stream, id: string, agent: string, prompt: string) {
+  const emit = (change: Change) => stream.push(update(agent, change));
+  const settle = (state: AgentState) => agent === "root" && emit({ case: "status", value: statusOf(id, { state }) });
+  emit({ case: "entry", value: user(prompt) });
+  if (stream.turn) return; // a turn is running: the message joins it
+  const turn = (stream.turn = new AbortController());
+  settle(AgentState.RUNNING);
+  for await (const change of answer()) {
+    if (turn.signal.aborted) break;
+    emit(change);
+  }
+  emit({ case: "turnEnded", value: { reason: turn.signal.aborted ? TurnEnded_Reason.STOPPED : TurnEnded_Reason.COMPLETE } });
+  settle(AgentState.IDLE);
+  stream.turn = undefined;
+}
+
+const host: Partial<ServiceImpl<typeof BruhService>> = {
+  getAccount: () => {
+    if (login) throw new ConnectError("Sign in required.", Code.Unauthenticated);
+    return { cwd: workspace, maxUploadBytes: 25n * 1024n * 1024n };
+  },
+  watchConversations: (_, { signal }) => feed({ update: { case: "snapshot", value: { conversations: chats } } }, signal),
+  watchHost: (_, { signal }) => feed({ update: { case: "mcp", value: { servers } } }, signal),
+  listProviders: () => ({
+    providers: empty ? [] : providers.map(({ type, models, off }) => ({ id: { type, name: "default" }, defaultModel: models[0], available: !off })),
+  }),
+  getProviderQuota: ({ provider }) => ({ report: providers.find((p) => p.type === provider?.type)?.quota?.() }),
+  getModelInfo: ({ provider }) => {
+    const { models } = providers.find((p) => p.type === provider?.type) ?? providers[0];
+    return { defaultModel: models[0], models, contextWindow: 200_000n, efforts: ["low", "medium", "high", "xhigh", "max"] };
+  },
+  createConversation: ({ cwd }) => {
+    const id = `new${started.size}`;
+    started.set(id, cwd || workspace);
+    return { id };
+  },
+  renameConversation: ({ title, revision }) => ({ title, revision: revision + 1n }),
+  watch: ({ conversationId: id }, { signal }) =>
+    feed({ update: { case: "snapshot", value: snapshot(id) } }, signal, (push) => {
+      const stream: Stream = { push };
+      live.set(id, stream);
+      return () => { stream.turn?.abort(); if (live.get(id) === stream) live.delete(id); };
+    }),
+  send: ({ conversationId: id, agent, text }) => {
+    const stream = live.get(id);
+    if (stream) void reply(stream, id, agent || "root", text);
+    return {};
+  },
+  stop: ({ conversationId: id }) => {
+    live.get(id)?.turn?.abort();
+    return {};
+  },
+  configure: ({ conversationId: id, provider, model, effort }) => {
+    Object.assign(picked, { provider: provider ?? picked.provider, model: model || picked.model, effort: effort || picked.effort });
+    live.get(id)?.push(update("root", { case: "status", value: statusOf(id) }));
+    return {};
+  },
+};
+
+// Whatever the host does not implement fails with "not implemented", never with a request.
+const fake = createClient(BruhService, createRouterTransport(({ service }) => void service(BruhService, host)));
+Object.assign(client, fake);
+Object.assign(binaryClient, fake);

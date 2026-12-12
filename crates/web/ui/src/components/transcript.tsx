@@ -1,5 +1,5 @@
-import { memo, useState } from "react";
-import { Check, Copy, Download, FileText, ArrowUpRight, Globe, MapPin } from "lucide-react";
+import { cloneElement, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Check, ChevronRight, Copy, Download, FileText, Globe, MapPin } from "lucide-react";
 import {
   Message,
   MessageContent,
@@ -10,61 +10,41 @@ import {
   ReasoningContent,
   ReasoningTrigger,
 } from "./ai-elements/reasoning";
-import { Tool, ToolContent, ToolInput } from "./ai-elements/tool";
+import { Tool, ToolContent } from "./ai-elements/tool";
 import { BrandMark } from "./brand";
 import { FileDiffView } from "./diff-view";
-import { ScriptWorkbench, parseScriptResult } from "./script-tool";
+import { ScriptSection, ScriptWorkbench, parseScriptResult, prettyJson } from "./script-tool";
 import { ToolImages } from "./tool-images";
 import { WidgetView } from "./widget-block";
 import { widgetResult, type WidgetSpec } from "@/lib/widget";
 import { ToolHeading } from "./tool-heading";
+import { copyText } from "@/lib/clipboard";
 import { formatDuration, toolSummary } from "@/lib/tool-summary";
 import { type Attachment, type Block, type BrowserActivity } from "@/lib/chat";
 import { OutputKind } from "@/gen/bruh/web/v1/web_pb";
 
-async function copyText(text: string) {
-  if (navigator.clipboard && window.isSecureContext)
-    return navigator.clipboard.writeText(text);
-  const field = document.createElement("textarea");
-  field.value = text;
-  field.style.position = "fixed";
-  field.style.opacity = "0";
-  document.body.append(field);
-  field.select();
-  const copied = document.execCommand("copy");
-  field.remove();
-  if (!copied) throw new Error("Clipboard unavailable");
-}
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const name =
+    state === "copied" ? "Copied" : state === "failed" ? "Copy failed — select the text to copy it" : "Copy message";
   return (
     <button
+      type="button"
       className="icon-button copy-button"
-      aria-label={
-        copied
-          ? "Copied"
-          : failed
-            ? "Copy failed — select text to copy"
-            : "Copy message"
-      }
-      title={
-        copied
-          ? "Copied!"
-          : failed
-            ? "Select the message and copy manually"
-            : "Copy message"
-      }
+      data-state={state}
+      aria-label={name}
+      title={name}
       onClick={() => {
-        copyText(text)
-          .then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1800);
-          })
-          .catch(() => setFailed(true));
+        void copyText(text).then((copied) => {
+          setState(copied ? "copied" : "failed");
+          window.clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => setState("idle"), copied ? 1800 : 3500);
+        });
       }}
     >
-      {copied ? <Check size={15} /> : <Copy size={15} />}
+      {state === "copied" ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
     </button>
   );
 }
@@ -87,13 +67,13 @@ export function AttachmentCard({
           aria-label={`Preview ${file.name}`}
         >
           <img src={url} loading="lazy" alt={file.name} />
-          <span>
+          <span aria-hidden="true">
             <ArrowUpRight size={16} />
           </span>
         </button>
       ) : (
-        <span className="attachment-icon">
-          <FileText size={22} />
+        <span className="attachment-icon" aria-hidden="true">
+          <FileText size={20} />
         </span>
       )}
       <div className="attachment-details">
@@ -116,7 +96,7 @@ export function AttachmentCard({
         className="icon-button"
         aria-label={`Download ${file.name}`}
       >
-        <Download size={15} />
+        <Download size={16} aria-hidden="true" />
       </a>
     </div>
   );
@@ -127,6 +107,25 @@ const markdownComponents = {
       [External image{alt ? `: ${alt}` : ""} — not loaded for privacy]
     </span>
   ),
+  /**
+   * Wide code scrolls sideways in a box with nothing focusable in it, which the
+   * keyboard cannot reach. Streamdown marks a block through `pre` and gives the
+   * code element's other props (`CodeBlock` takes HTML attributes) to that box,
+   * so it is made a labelled, focusable group here.
+   */
+  pre: ({ children }: { children?: ReactNode }) => {
+    if (!isValidElement<Record<string, unknown>>(children)) return children;
+    const language = /language-(\S+)/.exec(String(children.props.className ?? ""))?.[1];
+    return cloneElement(children, {
+      "data-block": "true",
+      tabIndex: 0,
+      role: "group",
+      "aria-label": language ? `${language} code` : "Code",
+    });
+  },
+  /** A task-list checkbox is read-only and has no label of its own. */
+  input: ({ checked, type }: { checked?: boolean; type?: string }) =>
+    type === "checkbox" ? <input type="checkbox" checked={!!checked} readOnly disabled aria-label="Done" /> : null,
 };
 function geolocTitle(raw: string): string {
   try {
@@ -181,7 +180,6 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   /** An agent's colour, by name. */
   colorOf: (name: string) => string;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const identity = <Identity speaker={speaker} />;
   if (block.kind === "tool") {
     let input: unknown = block.args;
@@ -251,13 +249,19 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
     }
 
+    const callName = block.name ?? "tool";
+    const argText = block.args?.trim() ?? "";
+    const fields = typeof input === "object" && input !== null && !Array.isArray(input) ? Object.keys(input) : [];
+    const command =
+      block.name === "bash" && fields.length === 1 && typeof (input as { command?: unknown }).command === "string"
+        ? (input as { command: string }).command
+        : undefined;
     return (
       <div className="assistant-tool">
         {showIdentity && identity}
-        <Tool className="tool-card">
+        <Tool className="tool-card" data-status={toolState}>
           <ToolHeading
             title={headingTitle}
-            kind={directDiff || block.name === "edit" || block.name === "write" ? "edit" : "tool"}
             detail={headingDetail}
             fileSummary={directDiff ? { added: directDiff.added, removed: directDiff.removed } : undefined}
             elapsed={block.elapsed != null ? formatDuration(block.elapsed) : undefined}
@@ -265,30 +269,27 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             state={toolState}
           />
           <ToolContent>
-            {block.metadata?.notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
-            {block.metadata?.computer && <div className="tool-result-heading">Computer: {block.metadata.computer}</div>}
-            {block.metadata?.read && <div className="tool-result-heading">{block.metadata.read.path} · line {block.metadata.read.start_line} · bytes {block.metadata.read.start_byte}–{block.metadata.read.end_byte}{block.metadata.read.truncated ? " · truncated" : ""}</div>}
-            <ToolInput input={input} />
-            {block.output !== undefined && (
-              <div className="tool-result">
-                <div className="tool-result-heading">
-                  <span>{block.isError ? "Error" : "Result"}</span>
-                  <CopyButton text={block.output} />
-                </div>
-                <pre>
-                  {expanded ? block.output : block.output.slice(0, 12000)}
-                </pre>
-                {block.output.length > 12000 && (
-                  <button
-                    className="text-button"
-                    onClick={() => setExpanded(!expanded)}
-                  >
-                    {expanded
-                      ? "Show less"
-                      : `Show full result (${block.output.length.toLocaleString()} characters)`}
-                  </button>
-                )}
-              </div>
+            {block.metadata?.notes?.map((note, index) => <p className="tool-note" key={index}>{note}</p>)}
+            {block.metadata?.computer && <p className="tool-note">Computer: {block.metadata.computer}</p>}
+            {block.metadata?.read && <p className="tool-note">{block.metadata.read.path} · line {block.metadata.read.start_line} · bytes {block.metadata.read.start_byte}–{block.metadata.read.end_byte}{block.metadata.read.truncated ? " · truncated" : ""}</p>}
+            {command !== undefined ? (
+              <ScriptSection title="Command" label={`${callName} command`} text={command} language="bash" />
+            ) : (
+              argText !== "" && argText !== "{}" && (
+                <ScriptSection title="Arguments" label={`${callName} arguments`} text={prettyJson(argText)} language="json" />
+              )
+            )}
+            {block.output === "" && !block.isError ? (
+              <p className="tool-empty">No output</p>
+            ) : (
+              block.output !== undefined && (
+                <ScriptSection
+                  title={block.isError ? "Error" : "Result"}
+                  label={`${callName} ${block.isError ? "error" : "result"}`}
+                  text={block.output}
+                  error={block.isError}
+                />
+              )
             )}
             {sharedMedia}
           </ToolContent>
@@ -310,9 +311,12 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {showIdentity && identity}
         <Reasoning isStreaming={block.streaming} defaultOpen={false}>
           <ReasoningTrigger>
-            {block.streaming ? "Thinking it through…" : "Thought process"}
+            <ChevronRight className="reasoning-chevron" size={14} aria-hidden />
+            <span className={block.streaming ? "reasoning-live" : undefined}>{block.streaming ? "Thinking…" : "Reasoning"}</span>
           </ReasoningTrigger>
-          <ReasoningContent>{block.text}</ReasoningContent>
+          <ReasoningContent tabIndex={0} role="group" aria-label="Reasoning">
+            {block.text}
+          </ReasoningContent>
         </Reasoning>
       </div>
     );
@@ -327,6 +331,36 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   if (block.origin === "runtime" || block.origin === "compaction")
     return <SystemMessage block={block} />;
   const user = block.kind === "user";
+  const bubble = !!block.text && (
+    <MessageContent className={user ? "user-bubble" : "assistant-prose"}>
+      {user ? (
+        <div className="whitespace-pre-wrap">
+          {block.text}
+          {block.geoloc && (
+            <span
+              className="user-geoloc"
+              title={geolocTitle(block.geoloc)}
+              aria-label={geolocTitle(block.geoloc)}
+            >
+              <MapPin size={11} />
+            </span>
+          )}
+        </div>
+      ) : (
+        <MessageResponse
+          isAnimating={!!block.streaming}
+          components={markdownComponents}
+        >
+          {block.text}
+        </MessageResponse>
+      )}
+    </MessageContent>
+  );
+  const actions = !block.streaming && !!block.text && (
+    <div className="message-actions">
+      <CopyButton text={block.text} />
+    </div>
+  );
   return (
     <Message
       from={user ? "user" : "assistant"}
@@ -343,35 +377,18 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       {user && block.browserActivity && (
         <BrowserActivityCard activity={block.browserActivity} />
       )}
-      {!!block.text && (
-        <MessageContent className={user ? "user-bubble" : "assistant-prose"}>
-          {user ? (
-            <div className="whitespace-pre-wrap">
-              {block.text}
-              {block.geoloc && (
-                <span
-                  className="user-geoloc"
-                  title={geolocTitle(block.geoloc)}
-                  aria-label={geolocTitle(block.geoloc)}
-                >
-                  <MapPin size={11} />
-                </span>
-              )}
-            </div>
-          ) : (
-            <MessageResponse
-              isAnimating={!!block.streaming}
-              components={markdownComponents}
-            >
-              {block.text}
-            </MessageResponse>
-          )}
-        </MessageContent>
-      )}
-      {!block.streaming && block.text && (
-        <div className="message-actions">
-          <CopyButton text={block.text} />
-        </div>
+      {user ? (
+        bubble && (
+          <div className="user-turn">
+            {actions}
+            {bubble}
+          </div>
+        )
+      ) : (
+        <>
+          {bubble}
+          {actions}
+        </>
       )}
     </Message>
   );
@@ -390,7 +407,7 @@ function BrowserActivityCard({ activity }: { activity: BrowserActivity }) {
         </span>
         {activity.agent && <em>{activity.agent}</em>}
       </summary>
-      <ol>
+      <ol tabIndex={0} aria-label="Steps">
         {activity.steps.map((step, i) => (
           <li key={i}>{step}</li>
         ))}
@@ -477,7 +494,9 @@ function SystemMessage({ block }: { block: Block }) {
       <summary>
         {compaction ? "Earlier conversation, summarized" : "From bruh"}
       </summary>
-      <div className="whitespace-pre-wrap">{block.text}</div>
+      <div className="whitespace-pre-wrap" tabIndex={0} role="group" aria-label={compaction ? "Summary" : "Message from bruh"}>
+        {block.text}
+      </div>
     </details>
   );
 }

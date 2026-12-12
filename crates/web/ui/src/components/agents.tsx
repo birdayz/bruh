@@ -13,7 +13,12 @@ import {
   formatSpend,
   summarizeAgentActivity,
 } from "@/lib/agents";
+import { MOBILE_QUERY } from "@/lib/layout";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+
+/** A phone or a touch screen starts with the list closed: its height is the transcript's. */
+const startsClosed = () =>
+  typeof matchMedia === "function" && matchMedia(`${MOBILE_QUERY}, (pointer: coarse)`).matches;
 
 export function AgentIndicator({ agent }: { agent: AgentView }) {
   const { state, pausedReason, lastError } = agent.status;
@@ -70,10 +75,18 @@ export function AgentsPanel({
   onDelete: (name: string) => void;
   canDelete: boolean;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(() => !startsClosed());
   if (agents.length < 2) return null;
   const running = agents.filter(
     (a) => a.status.state === AgentState.RUNNING,
+  ).length;
+  // Closed, the heading is all there is to see: it says who needs something.
+  const paused = agents.filter((a) => a.status.state === AgentState.PAUSED).length;
+  const failed = agents.filter(
+    (a) =>
+      !!a.status.lastError &&
+      a.status.state !== AgentState.RUNNING &&
+      a.status.state !== AgentState.PAUSED,
   ).length;
   const root = agents[0].name;
   return (
@@ -83,10 +96,12 @@ export function AgentsPanel({
         onClick={() => setOpen(!open)}
         aria-expanded={open}
       >
-        <span>AGENTS</span>
+        <span className="agents-title">Agents</span>
         <span className="agents-count">
           {agents.length}
           {running ? ` · ${running} running` : ""}
+          {paused > 0 && <span className="agents-flag"> · {paused} paused</span>}
+          {failed > 0 && <span className="agents-flag failed"> · {failed} failed</span>}
         </span>
         <ChevronDown size={13} className={open ? "" : "-rotate-90"} />
       </button>

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -9,9 +9,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { CodeBlock } from "./ai-elements/code-block";
-import { getStatusBadge, type ToolPart } from "./ai-elements/tool";
+import type { ToolPart } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
-import { RunningToolTime } from "./tool-heading";
+import { RunningToolTime, ToolStatus } from "./tool-heading";
+import { copyText } from "@/lib/clipboard";
 import type { CodeExecution, ToolImage } from "@/lib/chat";
 import { ToolImages } from "./tool-images";
 import { formatDuration, sampleCalls, toolSummary } from "@/lib/tool-summary";
@@ -45,7 +46,7 @@ function pendingTask(text?: string): string | undefined {
 function readable(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value, null, 2) ?? "undefined";
 }
-function prettyJson(text: string): string {
+export function prettyJson(text: string): string {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 }
 function readableCallResult(text: string): string {
@@ -63,19 +64,23 @@ export function ScriptSection({ title, label = title, text, language = "text", e
 }) {
   const [expanded, setExpanded] = useState(false);
   const [copyState, setCopyState] = useState("");
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   const preview = text.slice(0, PREVIEW_CHARS).split("\n").slice(0, PREVIEW_LINES).join("\n");
   const long = preview.length < text.length;
   return (
-    <section className={`script-section${error ? " script-error" : ""}`} aria-label={label}>
-      <div className="tool-result-heading">
-        <span>{title}</span>
+    <section className={`script-section${error ? " script-error" : ""}`} role="group" aria-label={label}>
+      <div className="script-section-header">
+        <span className="script-section-title">{title}</span>
+        <span className="script-copy-status" role="status">{copyState}</span>
         <button type="button" className="text-button script-copy" aria-label={`Copy ${label.toLowerCase()}`} onClick={async () => {
-          try { await navigator.clipboard.writeText(text); setCopyState("Copied"); }
-          catch { setCopyState("Copy unavailable — select text to copy"); }
+          const copied = await copyText(text);
+          setCopyState(copied ? "Copied" : "Copy unavailable — select text to copy");
+          window.clearTimeout(timer.current);
+          timer.current = window.setTimeout(() => setCopyState(""), copied ? 2000 : 4000);
         }}>Copy</button>
-        <span role="status">{copyState}</span>
       </div>
-      <div className={`script-code-viewport${language === "typescript" ? "" : " script-wrap"}`} tabIndex={0} aria-label={`${label} content`}>
+      <div className={`script-code-viewport${language === "typescript" ? "" : " script-wrap"}`} tabIndex={0} role="group" aria-label={`${label} content`}>
         {language === "text" ? <pre>{expanded ? text : preview}</pre> : <CodeBlock code={expanded ? text : preview} language={language} showLineNumbers={language === "typescript"} />}
       </div>
       {long && <button type="button" className="text-button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -142,7 +147,7 @@ function ScriptCalls({ trace, omitted }: { trace: Trace[]; omitted: { calls: num
     next = index + 1;
   }
   if (trace.length > next) rows.push(gap(trace.length - next, "gap-end"));
-  return <section className="script-calls" aria-label="Tool calls">
+  return <section className="script-calls" role="group" aria-label="Tool calls">
     <div className="tool-result-heading">
       <span>Tool calls</span>
       <span className="script-calls-count">{total.toLocaleString()}{failed > 0 && <span className="script-calls-failed"> · {failed.toLocaleString()} failed</span>}</span>
@@ -351,8 +356,9 @@ export function ScriptWorkbench({
   };
 
   return (
-    <div className={`w-full rounded-md border tool-card script-workbench${activeTab ? " is-open" : ""}`}>
+    <div className={`w-full rounded-md border tool-card script-workbench${activeTab ? " is-open" : ""}`} data-status={state}>
       <div className="script-tabbar">
+        <ToolStatus state={state} />
         <div className="script-tablist" role="tablist" aria-label={`${title} views`}>
           <button
             type="button"
@@ -451,9 +457,8 @@ export function ScriptWorkbench({
           ) : state === "input-available" && startedAt !== undefined ? (
             <RunningToolTime startedAt={startedAt} />
           ) : null}
-          {getStatusBadge(state)}
           <ChevronDownIcon
-            className={`tool-heading-chevron size-4 shrink-0 text-muted-foreground${activeTab ? " is-open" : ""}`}
+            className={`tool-heading-chevron${activeTab ? " is-open" : ""}`}
             aria-hidden
           />
         </button>

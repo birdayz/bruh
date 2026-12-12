@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
+import { CheckIcon, ChevronDownIcon, ClockIcon, XIcon } from "lucide-react";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
 import { formatDuration } from "@/lib/tool-summary";
-import { ChevronDownIcon, FilePenLineIcon, TerminalSquareIcon, WrenchIcon } from "lucide-react";
-import { getStatusBadge, type ToolPart } from "./ai-elements/tool";
+import type { ToolPart } from "./ai-elements/tool";
 
 /**
  * Only the live counter rerenders on each tick, not the tool's input or output.
@@ -20,10 +20,42 @@ export function RunningToolTime({ startedAt }: { startedAt: number }) {
   return elapsed >= 1000 ? <span className="tool-heading-elapsed">{formatDuration(elapsed)}</span> : null;
 }
 
-/** A tool card's heading: what was called and on what, how long it took, and how it ended. */
+const STATUS_LABELS: Record<ToolPart["state"], string> = {
+  "approval-requested": "Awaiting approval",
+  "approval-responded": "Responded",
+  "input-streaming": "Pending",
+  "input-available": "Running",
+  "output-available": "Completed",
+  "output-denied": "Denied",
+  "output-error": "Error",
+};
+
+/**
+ * Where a call stands, legible without colour: a ring while it runs, a tick or
+ * a cross once it has ended. The word is there for assistive technology.
+ */
+export function ToolStatus({ state }: { state: ToolPart["state"] }) {
+  const running = state === "input-available" || state === "input-streaming" || state === "approval-responded";
+  const icon = running ? (
+    <span className="tool-spinner" aria-hidden />
+  ) : state === "output-error" || state === "output-denied" ? (
+    <XIcon aria-hidden />
+  ) : state === "approval-requested" ? (
+    <ClockIcon aria-hidden />
+  ) : (
+    <CheckIcon aria-hidden />
+  );
+  return (
+    <span className="tool-status" data-status={state}>
+      {icon}
+      <span className="sr-only">{STATUS_LABELS[state]}</span>
+    </span>
+  );
+}
+
+/** A tool card's heading: how the call stands, what was called and on what, and how long it took. */
 export function ToolHeading({
   title,
-  kind = "tool",
   detail,
   fileSummary,
   elapsed,
@@ -31,7 +63,6 @@ export function ToolHeading({
   state,
 }: {
   title: string;
-  kind?: "script" | "edit" | "tool";
   /** Arguments are set as code; prose, such as a script's call count, is not. */
   detail?: { text: string; code: boolean };
   /** File-change summary badge for direct edit/write calls. */
@@ -40,15 +71,9 @@ export function ToolHeading({
   startedAt?: number;
   state: ToolPart["state"];
 }) {
-  const Icon =
-    kind === "script"
-      ? TerminalSquareIcon
-      : kind === "edit"
-        ? FilePenLineIcon
-        : WrenchIcon;
   return (
-    <CollapsibleTrigger className="tool-heading">
-      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    <CollapsibleTrigger className="tool-heading" data-status={state}>
+      <ToolStatus state={state} />
       <span className="tool-heading-name">{title}</span>
       {detail && (
         <span
@@ -74,8 +99,7 @@ export function ToolHeading({
       ) : state === "input-available" && startedAt !== undefined ? (
         <RunningToolTime startedAt={startedAt} />
       ) : null}
-      {getStatusBadge(state)}
-      <ChevronDownIcon className="tool-heading-chevron size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <ChevronDownIcon className="tool-heading-chevron" aria-hidden />
     </CollapsibleTrigger>
   );
 }

@@ -985,6 +985,7 @@ function BrowserView({
     <div ref={view} className="browser-view" data-agent={agent}>
       <header className="browser-header">
         <div className="browser-bar">
+          <h2 className="browser-title">Browser</h2>
           <span className={chip.tone ? `browser-chip ${chip.tone}` : "browser-chip"} title={chip.title}>
             <i />
             {chip.label}
@@ -1447,6 +1448,7 @@ function NoBrowser({ agent, mobile, onClose }: { agent: string; mobile: boolean;
     <div className="browser-view" data-agent={agent}>
       <header className="browser-header">
         <div className="browser-bar">
+          <h2 className="browser-title">Browser</h2>
           <span className="browser-bar-spacer" />
           <button className="icon-button browser-close" onClick={onClose} aria-label="Close browser" title="Close browser">
             <X size={mobile ? 19 : 16} />

@@ -76,6 +76,7 @@ it("keeps Stop and add-to-turn Send distinct while a response is running", async
   const send = actions.querySelector<HTMLButtonElement>(".send-button")!;
   expect(stop.type).toBe("button");
   expect(stop.getAttribute("aria-label")).toBe("Stop response");
+  expect(stop.textContent).toBe("Stop");
   expect(send.type).toBe("submit");
   expect(send.getAttribute("aria-label")).toBe("Add to the running turn");
   expect(send.disabled).toBe(false);
@@ -149,4 +150,59 @@ it("says recorded browser steps go with the message, which may then be empty", a
   await act(async () => root.render(<Composer {...options} browser={{ ...browser, steps: 0 }} />));
   expect(container.querySelector(".browser-steps-chip")).toBeNull();
   expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(true);
+});
+
+it("names the reasoning setting as a key and a value, and falls back to Model settings", async () => {
+  await act(async () => root.render(<Composer {...props()} effort="xhigh" />));
+  const chip = container.querySelector<HTMLButtonElement>(".effort-button")!;
+  expect(chip.querySelector(".effort-key")!.textContent).toBe("Reasoning");
+  expect(chip.querySelector(".effort-value")!.textContent).toBe("xhigh");
+  // The key may be clipped in a narrow composer, never dropped from the name.
+  expect(chip.textContent).toBe("Reasoning xhigh");
+  expect(chip.getAttribute("aria-haspopup")).toBe("dialog");
+
+  await act(async () => root.render(<Composer {...props()} effort="" />));
+  expect(chip.querySelector(".effort-key")).toBeNull();
+  expect(chip.textContent).toBe("Model settings");
+});
+
+it("has no caption under the box; the keys are in Send's tooltip", async () => {
+  await act(async () => root.render(<Composer {...props()} />));
+  expect(container.querySelector(".composer-caption, .keyboard-hint")).toBeNull();
+  expect(container.textContent).not.toMatch(/mistakes|new line/i);
+  const send = container.querySelector<HTMLButtonElement>(".send-button")!;
+  expect(send.title).toBe("Send · Enter, or Shift+Enter for a new line");
+  await act(async () => root.render(<Composer {...props()} busy />));
+  expect(send.title).toBe("Add to the running turn · Enter");
+});
+
+it("lists draft attachments, each removable by a button named after it", async () => {
+  const revoke = vi.fn();
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = () => "blob:draft";
+    static revokeObjectURL = revoke;
+  });
+  await act(async () => root.render(<Composer {...props()} />));
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await act(async () => {
+    Object.defineProperty(input, "files", {
+      value: [
+        new File(["x"], "notes.txt", { type: "text/plain" }),
+        new File(["y"], "shot.png", { type: "image/png" }),
+        new File(["z"], "", { type: "text/plain" }),
+      ],
+    });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect([...container.querySelectorAll(".draft-file-name")].map((n) => n.textContent)).toEqual([
+    "notes.txtDocument",
+    "shot.pngImage",
+    "AttachmentDocument",
+  ]);
+  expect(container.querySelector("img")!.getAttribute("alt")).toBe("shot.png");
+  // An attachment without a name is still named for assistive technology.
+  expect(container.querySelector('[aria-label="Remove attachment"]')).not.toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Remove notes.txt"]')!.click());
+  expect(container.querySelectorAll(".draft-file")).toHaveLength(2);
+  expect(revoke).toHaveBeenCalledWith("blob:draft");
 });

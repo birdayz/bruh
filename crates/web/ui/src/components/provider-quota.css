@@ -1,9 +1,13 @@
+/* Subscription quota in the model picker: what the provider last reported, one allowance per row. */
 .provider-quota {
   margin: 8px 3px 0;
   border-bottom: 1px solid var(--border);
-  font-size: 11px;
+  font-size: 12px;
 }
-.quota-toggle, .quota-heading, .quota-toggle > span:last-child, .quota-refresh {
+.quota-toggle,
+.quota-heading,
+.quota-toggle > span:last-child,
+.quota-refresh {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -12,23 +16,114 @@
 .quota-toggle {
   width: 100%;
   padding: 10px 5px;
+  font-size: 12.5px;
+  font-weight: 500;
   text-align: left;
 }
-.quota-toggle > span:last-child { color: var(--muted-foreground); }
-.quota-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
-.quota-details { padding: 0 5px 10px; }
-.quota-heading { margin-bottom: 8px; }
-.quota-refresh { color: var(--primary); font-size: 10px; }
-.quota-refresh:disabled { opacity: 0.5; }
-.quota-details p { line-height: 1.6; margin: 5px 0; color: var(--muted-foreground); }
-.quota-details, .quota-meter { overflow-wrap: anywhere; }
-.quota-meters { list-style: none; padding: 0; margin: 10px 0 0; }
-.quota-meter { border: 1px solid var(--border); border-radius: 8px; padding: 9px; margin-top: 7px; }
-.quota-meter h4 { font-size: 12px; font-weight: 550; margin: 0 0 4px; }
-.quota-measure { display: block; margin: 7px 0; font-weight: 550; font-variant-numeric: tabular-nums; }
-.quota-bar { height: 5px; background: var(--soft); border-radius: 3px; overflow: hidden; margin: 7px 0; }
-.quota-bar > span { display: block; height: 100%; background: var(--primary); }
-.quota-meter[data-tone="warning"] .quota-bar > span { background: #b87912; }
+.quota-toggle > span:last-child {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.quota-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.quota-details {
+  padding: 0 5px 12px;
+  overflow-wrap: anywhere;
+}
+.quota-heading {
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+.quota-heading strong {
+  font-weight: 600;
+}
+.quota-refresh {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.quota-refresh:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.quota-details p {
+  margin: 4px 0;
+  color: var(--muted-foreground);
+  line-height: 1.5;
+}
+.quota-details p.quota-observation {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.quota-meters {
+  margin: 8px 0 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+}
+.quota-meter {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.quota-meter:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.quota-meter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+.quota-meter-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.quota-measure {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.quota-meter p {
+  margin: 2px 0 0;
+}
+.quota-bar {
+  height: 6px;
+  margin: 7px 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+  overflow: hidden;
+}
+.quota-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+}
+.quota-meter[data-tone="warning"] .quota-bar > span { background: var(--warning); }
 .quota-meter[data-tone="critical"] .quota-bar > span { background: var(--destructive); }
-.quota-meter[data-stale="true"] .quota-bar { opacity: 0.45; }
-.quota-toggle:focus-visible, .quota-refresh:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.quota-meter[data-tone="critical"] .quota-measure { color: var(--destructive); }
+.quota-meter[data-stale="true"] .quota-bar > span { opacity: 0.45; }
+.quota-toggle:focus-visible,
+.quota-refresh:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+@media (forced-colors: active) {
+  .quota-bar {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .quota-bar > span {
+    background: Highlight;
+  }
+}

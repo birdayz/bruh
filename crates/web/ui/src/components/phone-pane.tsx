@@ -429,7 +429,7 @@ export default function PhonePane({
   }
 
   return (
-    <PaneShell mobile={mobile} width={width}>
+    <PaneShell label="Phone" mobile={mobile} width={width}>
       <div className="phone-header">
         <Smartphone size={16} />
         <span className="phone-title">

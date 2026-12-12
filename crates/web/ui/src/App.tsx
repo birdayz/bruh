@@ -12,26 +12,21 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
-  ArrowRight,
   Check,
   Download,
   Ellipsis,
-  FileText,
   GitFork,
   Globe,
-  KeyRound,
   LoaderCircle,
   LogOut,
-  MessageCircle,
   Moon,
   PanelLeft,
   Plus,
   RefreshCw,
   Search,
   Settings2,
-  ShieldCheck,
-  Sparkles,
   SquareTerminal,
   Smartphone,
   Sun,
@@ -49,7 +44,7 @@ import { authenticationExpired } from "./lib/auth";
 import { decodeTranscriptCache, TranscriptLog } from "./lib/transcript-cache";
 import { transcriptStorage } from "./lib/transcript-storage";
 import { forkKey } from "./lib/fork";
-import { HomePage } from "./components/home-page";
+import { HomePage, ProjectHero } from "./components/home-page";
 import { conversationPath, createdInThisTab, linkedConversation, rememberCreated } from "./lib/route";
 import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./lib/titles";
 import { applyListChange, toChat } from "./lib/conversation-list";
@@ -59,6 +54,7 @@ import { BrowserControl, BrowserControlAction, Phase, SessionSwitchState, type M
 import { paneWidth } from "./lib/browser";
 import type { ProviderId } from "./lib/provider";
 import { blurOutside, isMobileLayout, SIDEBAR_WIDTH } from "./lib/layout";
+import { applyTheme, initialTheme, saveTheme, type Theme } from "./lib/theme";
 import { useSidebarSwipe } from "./lib/sidebar-swipe";
 import { ChunkBoundary, useReloadableLazy } from "./components/chunk-boundary";
 import { PaneShell } from "./components/browser-shell";
@@ -69,7 +65,8 @@ import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets"
 import { TasksPill } from "./components/tasks";
 import { ComputerPill } from "./components/computer-pill";
 import { Composer, formatBytes } from "./components/composer";
-import { BrandMark } from "./components/brand";
+import { BrandMark, Wordmark } from "./components/brand";
+import { Login } from "./components/login";
 import { DiagnosticMessage } from "./components/diagnostic-message";
 import {
   ChatList,
@@ -283,6 +280,12 @@ async function follow<T>(
   }
 }
 
+/** A dialog, popover or menu is open: keys belong to it, not to the page behind it. */
+const overlayOpen = () =>
+  document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null;
+/** An input method is composing text; its keys are its own. */
+const composing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
 export default function App() {
   const [auth, setAuth] = useState<"loading" | "in" | "out">("loading");
   const signedOut = auth === "out";
@@ -307,6 +310,8 @@ export default function App() {
   );
   const [viewing, setViewing] = useState<string | null>(null);
   const [chats, setChats] = useState<Chat[]>([]);
+  /** The first list has arrived; until then an empty one is not known to be empty. */
+  const [hasList, setHasList] = useState(false);
   const titles = useRef(new Map<string, TitleObservation>());
   const rememberTitle = useCallback((id: string, title: string, revision: bigint) => {
     if (observeTitle(titles.current, id, title, revision))
@@ -335,6 +340,7 @@ export default function App() {
   /** How many phones this machine has connected; the toggle shows while any is. */
   const [phones, setPhones] = useState(0);
   useEffect(() => {
+    if (auth !== "in") return;
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     const poll = async () => {
@@ -354,7 +360,7 @@ export default function App() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [auth]);
   useEffect(() => {
     if (phoneOpen) sessionStorage.setItem("bruh-phone-open", "1");
     else sessionStorage.removeItem("bruh-phone-open");
@@ -362,13 +368,7 @@ export default function App() {
   const [browserWidth, setBrowserWidth] = useState(() =>
     Number(localStorage.getItem("bruh-browser-width")),
   );
-  const [theme, setTheme] = useState(() => {
-    const saved = localStorage.getItem("bruh-theme");
-    // The LCARS look, which is gone, was a dark one.
-    if (saved === "light" || saved === "dark") return saved;
-    if (saved === "lcars") return "dark";
-    return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
+  const [theme, setTheme] = useState<Theme>(initialTheme);
   const [suggestion, setSuggestion] = useState({ text: "", sequence: 0 });
   const [settings, setSettings] = useState(false);
   const [secretsOpen, setSecretsOpen] = useState(false);
@@ -386,6 +386,8 @@ export default function App() {
   const [forkNotice, setForkNotice] = useState<{ id: string; publication: bigint; records: bigint } | null>(null);
   const uploadBusy = useRef(false);
   const blocked = uploading || creating;
+  /** What the page-wide keys must know, as of the latest render. */
+  const keyState = useRef({ blocked: false, sheetOpen: false });
   const selected = useRef<string | null>(conversation);
   selected.current = conversation;
   const search = useRef<HTMLInputElement>(null);
@@ -405,6 +407,7 @@ export default function App() {
   // whole list, then each change any process makes to the session store.
   useEffect(() => {
     if (auth !== "in") return;
+    setHasList(false);
     const abort = new AbortController();
     const { signal } = abort;
     const listed = (next: (previous: Chat[]) => Chat[]) =>
@@ -420,6 +423,7 @@ export default function App() {
         if (update.case === "snapshot") {
           const chats = observe(update.value.conversations.map(toChat));
           listed(() => chats);
+          setHasList(true);
           return true;
         }
         if (update.case === "changed") {
@@ -465,13 +469,8 @@ export default function App() {
     void import("./components/transcript");
   }, []);
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle("dark", theme === "dark");
-    document.querySelector('meta[name="theme-color"]')?.setAttribute(
-      "content",
-      theme === "dark" ? "#191d1b" : "#f8f9f6",
-    );
-    localStorage.setItem("bruh-theme", theme);
+    applyTheme(theme);
+    saveTheme(theme);
   }, [theme]);
   useEffect(() => {
     const abort = new AbortController();
@@ -974,20 +973,39 @@ export default function App() {
   }, [forkSource, forking, openChat]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSidebar(true);
-        setTimeout(() => search.current?.focus(), 0);
+      if (e.key === "Escape") {
+        setDragging(false);
+        // On a phone it closes the drawer, once nothing in it has taken the
+        // key: a search to clear, a menu.
+        if (!e.defaultPrevented && !composing(e) && isMobileLayout() && !overlayOpen())
+          setSidebar(false);
+        return;
       }
+      // The shortcuts are for the signed-in page, not a login, nor a phone's
+      // browser sheet with the page inert behind it; not for a held key, an
+      // input method, an open dialog or menu, or a key already handled.
+      if (authRef.current !== "in" || keyState.current.sheetOpen) return;
       if (
-        (e.metaKey || e.ctrlKey) &&
-        e.shiftKey &&
-        e.key.toLowerCase() === "o"
-      ) {
+        !(e.metaKey || e.ctrlKey) ||
+        e.altKey ||
+        e.repeat ||
+        e.defaultPrevented ||
+        composing(e) ||
+        overlayOpen()
+      )
+        return;
+      const letter = e.key.toLowerCase();
+      if (letter === "k" && !e.shiftKey) {
         e.preventDefault();
-        void newChat();
+        // Shown before it is asked for focus: a hidden sidebar takes none.
+        flushSync(() => setSidebar(true));
+        search.current?.focus();
+        search.current?.select();
+      } else if (letter === "o" && e.shiftKey) {
+        e.preventDefault();
+        // As the button: nothing while a conversation is being made or an upload runs.
+        if (!keyState.current.blocked) void newChat();
       }
-      if (e.key === "Escape") setDragging(false);
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
@@ -1125,6 +1143,14 @@ export default function App() {
     [sendText],
   );
   const openSettings = useCallback(() => setSettings(true), []);
+  /**
+   * The workspace menu's Model settings. The picker opens from the top bar, so
+   * a phone's drawer, which would stay open over it, goes first.
+   */
+  const openModelSettings = useCallback(() => {
+    if (isMobileLayout()) setSidebar(false);
+    setSettings(true);
+  }, []);
   const stop = useCallback(
     () =>
       command(() =>
@@ -1164,8 +1190,16 @@ export default function App() {
   // The phone's sheet is all there is: the chat behind it takes no focus and
   // no typing, so nothing meant for the page can reach the composer.
   const sheetOpen = (showBrowser || showPhone) && mobile;
+  keyState.current = { blocked, sheetOpen };
+  // What a phone's open drawer or sheet covers is out of reach of keys and
+  // taps, so that Tab cannot wind up on the page behind it. The sidebar is
+  // out of reach while it is shut, or shown only for a swipe.
+  const pageInert = sheetOpen || (mobile && sidebar);
   useEffect(() => {
-    if (sheetOpen) blurOutside(document.querySelector(".browser-pane"));
+    if (sheetOpen) {
+      setSidebar(false);
+      blurOutside(document.querySelector(".browser-pane"));
+    }
   }, [sheetOpen]);
   useSidebarSwipe(layout, { enabled: mobile && !sheetOpen, open: sidebar, onSettle: setSidebar });
   const pane = paneWidth(browserWidth, windowWidth, sidebar && !mobile ? SIDEBAR_WIDTH : 0);
@@ -1236,7 +1270,7 @@ export default function App() {
   const hereLook = useMemo(() => lookOf(here.cwd), [lookOf, here.cwd]);
   /** Every conversation, or only the open one's project's; then the search. */
   const filtered = useMemo(() => {
-    const needle = query.toLowerCase();
+    const needle = query.trim().toLowerCase();
     return chats.filter(
       (c) =>
         (!onlyHere || (c.cwd || account.cwd) === hereLook.cwd) &&
@@ -1418,13 +1452,18 @@ export default function App() {
                       if (mobile) setSidebar(false);
                     }}
                   >
-                    <Globe size={14} />
-                    <span>Browser</span>
+                    <Globe size={15} />
+                    <span className="pill-label">Browser</span>
                     {(browserLive || browserHuman) && (
                       <i className={browserHuman ? "browser-dot human" : "browser-dot"} aria-hidden="true" />
                     )}
                   </button>
   ) : null;
+  // The conversation's name, if it has one. Its title is the page's heading
+  // unless the start page below carries it, as the project's name.
+  const named = state.title || chat?.title;
+  const Heading = empty && state.loaded ? "span" : "h1";
+  const forkDisabled = !conversation || !state.ready || connection !== "online" || blocked || forking;
   const modelSelector = (
                 <ModelSelector
                   open={settings}
@@ -1447,7 +1486,7 @@ export default function App() {
               <div className="connection-banner" role="status">
                 <span>
                   Forked at committed publication {String(forkNotice.publication)} ({String(forkNotice.records)} records).
-                  Unfinished output and later source results are excluded. Working files are shared.
+                  Unfinished output and later source results are not included. Working files are shared with the source.
                 </span>
                 <button aria-label="Dismiss fork notice" onClick={() => setForkNotice(null)}><X size={14} /></button>
               </div>
@@ -1472,7 +1511,7 @@ export default function App() {
               </div>
             )}
             {connection === "offline" && (
-              <div className="connection-banner" role="status">
+              <div className="connection-banner is-warning" role="status">
                 <span>
                   Connection lost. Your conversation keeps running on your
                   host. Reconnecting…
@@ -1496,9 +1535,9 @@ export default function App() {
                   <SquareTerminal size={26} strokeWidth={1.8} />
                   <h2>Open in another bruh session</h2>
                   <p>
-                    Something else, a terminal perhaps, has this conversation
+                    Another process, such as a terminal, has this conversation
                     open, and only one bruh can write to it at a time. Close it
-                    there and it opens here by itself.
+                    there and it opens here automatically.
                   </p>
                   <button
                     className="text-button"
@@ -1521,14 +1560,7 @@ export default function App() {
             ) : empty ? (
               <div className="welcome-scroll">
                 <section className="welcome">
-                  <header className="project-hero">
-                    <ProjectBadge project={here} size={30} className="large" />
-                    <div>
-                      <div className="hero-eyebrow">New conversation in</div>
-                      <h1>{here.name}</h1>
-                      <code title={here.cwd}>{here.cwd}</code>
-                    </div>
-                  </header>
+                  <ProjectHero project={here} />
                   {secretPrompts}
                   {composer}
                   <ProjectChats
@@ -1540,12 +1572,6 @@ export default function App() {
                     onOpen={openChat}
                   />
                   <ProjectSchedules project={here.cwd} onOpen={openChat} />
-                  <div className="welcome-footnote">
-                    <PaperclipIcon />
-                    <span>
-                      Bring your images, documents, or a half-formed thought.
-                    </span>
-                  </div>
                 </section>
               </div>
             ) : (
@@ -1695,17 +1721,20 @@ export default function App() {
                       if (mobile) setSidebar(false);
                     }}
                   >
-                    <Smartphone size={14} />
-                    <span>Phone</span>
+                    <Smartphone size={15} />
+                    <span className="pill-label">Phone</span>
                   </button>
   ) : null;
   const phonePane = showPhone ? (
             <ChunkBoundary
               onRetry={() => window.location.reload()}
               fallback={() => (
-                <PaneShell mobile={mobile} width={pane.width}>
+                <PaneShell label="Phone" mobile={mobile} width={pane.width}>
                   <div className="browser-empty" role="alert">
                     <h3>The phone could not load</h3>
+                    <button className="text-button" onClick={() => setPhoneOpen(false)}>
+                      Close
+                    </button>
                     <button className="text-button" onClick={() => window.location.reload()}>
                       Reload the page
                     </button>
@@ -1713,7 +1742,7 @@ export default function App() {
                 </PaneShell>
               )}
             >
-              <Suspense fallback={<PaneShell mobile={mobile} width={pane.width} busy />}>
+              <Suspense fallback={<PaneShell label="Phone" mobile={mobile} width={pane.width} busy />}>
                 <PhonePane mobile={mobile} width={pane.width} onClose={() => setPhoneOpen(false)} />
               </Suspense>
             </ChunkBoundary>
@@ -1766,8 +1795,8 @@ export default function App() {
             >
               <div>
                 <Plus size={32} />
-                <h2>A little more context.</h2>
-                <p>Drop images or files to attach them to your message.</p>
+                <h2>Attach files</h2>
+                <p>Drop images or files to add them to your message.</p>
                 <small>Up to 10 files · {formatBytes(account.maxUpload)} each</small>
               </div>
             </div>
@@ -1792,8 +1821,9 @@ export default function App() {
             />
           )}
           <Sidebar
-            inert={sheetOpen}
+            inert={sheetOpen || !sidebar}
             blocked={blocked}
+            loading={!hasList}
             chosen={chosen}
             projects={projects}
             total={chats.length}
@@ -1807,19 +1837,22 @@ export default function App() {
             projectOf={projectOf}
             cwd={account.cwd}
             theme={theme}
+            modelSettings={
+              home ? "hidden" : state.ready && !!root && connection === "online" ? "ready" : "unavailable"
+            }
             searchRef={search}
             onSelectProject={selectProject}
             onNewChat={startChat}
             onClose={closeSidebar}
             onOpen={openChat}
             onRename={startRename}
-            onSettings={openSettings}
+            onSettings={openModelSettings}
             onToggleTheme={toggleTheme}
             onSignOut={signOut}
           />
           {home ? (
             <HomePage
-              inert={sheetOpen}
+              inert={pageInert}
               sidebar={sidebar}
               onOpenSidebar={openSidebar}
               theme={theme}
@@ -1827,14 +1860,16 @@ export default function App() {
               cwd={account.cwd}
               mcp={hostMcp}
               projects={projects}
+              chosen={chosen}
               disabled={blocked}
               onSelectProject={selectProject}
+              onNewChat={startChat}
               onOpen={openChat}
               error={state.error}
               onDismissError={dismissError}
             />
           ) : (
-          <main className="main-panel" style={colorStyle(here.color)} inert={sheetOpen}>
+          <main className="main-panel" style={colorStyle(here.color)} inert={pageInert}>
             <header className="topbar">
               <div className="topbar-left">
                 {!sidebar && (
@@ -1843,56 +1878,61 @@ export default function App() {
                     onClick={() => setSidebar(true)}
                     aria-label="Open sidebar"
                   >
-                    <PanelLeft size={19} />
+                    <PanelLeft size={18} />
                   </button>
                 )}
-                {modelSelector}
-                <span className="topbar-separator" />
-                <button
-                  className="project-pill"
-                  style={colorStyle(here.color)}
-                  title={`${here.cwd}: show its conversations`}
-                  onClick={() => {
-                    setProject(here.cwd);
-                    picked.current = here.cwd;
-                    setQuery("");
-                    setSidebar(true);
-                  }}
-                >
-                  <here.icon size={14} strokeWidth={2.3} />
-                  {here.name}
-                </button>
-                <span
-                  className={`topbar-title ${empty ? "is-empty" : ""}`}
-                  title={empty ? undefined : title}
-                >
-                  {empty ? "Room for a good idea" : title}
-                </span>
-                {agent && state.agents.length > 1 && (
-                  <span
-                    className="talking-to"
-                    style={
-                      {
-                        "--agent-color": colorOf(agent.name),
-                      } as React.CSSProperties
-                    }
+                <div className="topbar-heading">
+                  <Heading
+                    className={`topbar-title ${named ? "" : "is-empty"}`}
+                    title={named || undefined}
                   >
-                    <i className="agent-dot" />
-                    Talking to <strong>{agent.name}</strong>
-                    {agent.status.parent && (
-                      <span> · created by {agent.status.parent}</span>
-                    )}
-                    {agent.status.lastError && !busy && (
-                      <em
-                        className="talking-to-error"
-                        title={agent.status.lastError}
+                    {named || "New conversation"}
+                  </Heading>
+                  <div className="topbar-meta">
+                    <button
+                      className="project-pill"
+                      style={colorStyle(here.color)}
+                      title={`${here.cwd}: show its conversations`}
+                      onClick={() => {
+                        setProject(here.cwd);
+                        picked.current = here.cwd;
+                        setQuery("");
+                        setSidebar(true);
+                      }}
+                    >
+                      <here.icon size={14} strokeWidth={2} />
+                      <span>{here.name}</span>
+                    </button>
+                    {modelSelector}
+                    {agent && state.agents.length > 1 && (
+                      <span
+                        className="talking-to"
+                        title={`Talking to ${agent.name}${agent.status.parent ? ` · created by ${agent.status.parent}` : ""}`}
+                        style={
+                          {
+                            "--agent-color": colorOf(agent.name),
+                          } as React.CSSProperties
+                        }
                       >
-                        · last turn failed
-                      </em>
+                        <i className="agent-dot" />
+                        <span className="talking-to-label">Talking to </span>
+                        <strong>{agent.name}</strong>
+                        {agent.status.parent && (
+                          <span className="talking-to-parent"> · created by {agent.status.parent}</span>
+                        )}
+                        {agent.status.lastError && !busy && (
+                          <em
+                            className="talking-to-error"
+                            title={agent.status.lastError}
+                          >
+                            · last turn failed
+                          </em>
+                        )}
+                      </span>
                     )}
-                  </span>
-                )}
-                {computerPill}
+                    {computerPill}
+                  </div>
+                </div>
               </div>
               <div className="topbar-actions">
                 <span
@@ -1916,37 +1956,70 @@ export default function App() {
                             : "Offline"}
                   </span>
                 </span>
-                {/* Kept where the viewed agent has none, so the pane can say so. */}
-                {secretsPill}
-                {tasksPill}
-                {browserToggle}
-                {phoneToggle}
-                <button
-                  className="fork-button"
-                  aria-label="Fork conversation"
-                  title="Fork committed root history; the source keeps running"
-                  disabled={!conversation || !state.ready || connection !== "online" || blocked || forking}
-                  onClick={startFork}
-                >
-                  <GitFork size={14} /> <span>Fork</span>
-                </button>
-                {blocks.length > 0 && (
+                <div className="topbar-pills">
+                  {secretsPill}
+                  {tasksPill}
+                  {/* Kept where the viewed agent has none, so the pane can say so. */}
+                  {browserToggle}
+                  {phoneToggle}
+                </div>
+                <div className="topbar-utility">
+                  <button
+                    className="fork-button"
+                    aria-label="Fork conversation"
+                    title="Fork committed history. The original keeps running."
+                    disabled={forkDisabled}
+                    onClick={startFork}
+                  >
+                    <GitFork size={15} />
+                    <span className="pill-label">Fork</span>
+                  </button>
+                  {blocks.length > 0 && (
+                    <button
+                      className="icon-button"
+                      title="Download conversation"
+                      aria-label="Download conversation"
+                      onClick={downloadConversation}
+                    >
+                      <Download size={16} />
+                    </button>
+                  )}
                   <button
                     className="icon-button"
-                    title="Download conversation"
-                    aria-label="Download conversation"
-                    onClick={downloadConversation}
+                    onClick={toggleTheme}
+                    aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
                   >
-                    <Download size={16} />
+                    {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
                   </button>
-                )}
-                <button
-                  className="icon-button"
-                  onClick={toggleTheme}
-                  aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
-                >
-                  {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-                </button>
+                </div>
+                {/* The same three actions, where the header is too narrow for them. */}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      className="icon-button topbar-more"
+                      aria-label="More actions"
+                      title="More actions"
+                    >
+                      <Ellipsis size={18} />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem disabled={forkDisabled} onClick={startFork}>
+                      <GitFork size={15} />
+                      Fork conversation
+                    </DropdownMenuItem>
+                    {blocks.length > 0 && (
+                      <DropdownMenuItem onClick={downloadConversation}>
+                        <Download size={15} />
+                        Download conversation
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem onClick={toggleTheme}>
+                      {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+                      Switch to {theme === "dark" ? "light" : "dark"} theme
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </header>
             {body}
@@ -1966,20 +2039,20 @@ export default function App() {
       <Dialog open={!!forkSource} onOpenChange={(open) => { if (!open && !forking) setForkSource(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Explore another thought.</DialogTitle>
+            <DialogTitle>Fork conversation</DialogTitle>
             <DialogDescription>
-              Fork the root’s committed history now, even while it is working. The source keeps running.
-              Unfinished streamed text and reasoning, queued input, unsent drafts and later source results are not copied.
-              Both conversations share working files and external services; this does not isolate file changes.
+              <span>Starts a new conversation from this one’s committed history, even while it is working. This conversation keeps running.</span>
+              <span>Unfinished streamed text and reasoning, queued input, unsent drafts and later results are not copied.</span>
+              <span>Both conversations share working files and external services, so file changes are not isolated.</span>
             </DialogDescription>
           </DialogHeader>
           {forkError && <>
-            <p role="alert">{forkError} Retry uses the same fork request, not a new copy.</p>
+            <p role="alert" className="dialog-alert">{forkError} Retry uses the same fork request, not a new copy.</p>
             <button className="text-button" disabled={forking} onClick={() => {
               if (forkSource) sessionStorage.removeItem(`bruh-fork-${forkSource}`);
               setForkError(null);
             }}>Start a separate fork request</button>
-            <p>This explicitly chooses a new cutoff and key. The previous request may already have created a saved fork.</p>
+            <p className="dialog-note">A separate request uses a new cutoff and key. The previous request may already have created a saved fork.</p>
           </>}
           <button className="primary-button" disabled={forking} onClick={() => void forkChat()}>
             {forking ? <LoaderCircle size={16} className="animate-spin" /> : <GitFork size={16} />}
@@ -1995,10 +2068,10 @@ export default function App() {
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>A name that’s easy to find.</DialogTitle>
+            <DialogTitle>Rename conversation</DialogTitle>
             <DialogDescription>
-              Rename or clear this conversation’s name. Its history stays the same;
-              your choice disables further automatic naming.
+              Setting or clearing the name turns off automatic naming. The
+              conversation history is unchanged.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -2062,10 +2135,10 @@ export default function App() {
       <Dialog open={retry} onOpenChange={setRetry}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Give it another go?</DialogTitle>
+            <DialogTitle>Resend the last message?</DialogTitle>
             <DialogDescription>
-              This sends your last message again. Tools may run again and
-              repeat changes on your host.
+              Sends the last message again. Tools can run again and repeat
+              their changes on this host.
             </DialogDescription>
           </DialogHeader>
           <button
@@ -2096,6 +2169,7 @@ export default function App() {
 const Sidebar = memo(function Sidebar({
   inert,
   blocked,
+  loading,
   chosen,
   projects,
   total,
@@ -2109,6 +2183,7 @@ const Sidebar = memo(function Sidebar({
   projectOf,
   cwd,
   theme,
+  modelSettings,
   searchRef,
   onSelectProject,
   onNewChat,
@@ -2121,6 +2196,8 @@ const Sidebar = memo(function Sidebar({
 }: {
   inert: boolean;
   blocked: boolean;
+  /** The first list of conversations has not arrived. */
+  loading: boolean;
   chosen: Project | null;
   projects: Project[];
   /** Conversations in every project. */
@@ -2138,6 +2215,11 @@ const Sidebar = memo(function Sidebar({
   projectOf: (chat: Chat) => Pick<Project, "name" | "color" | "icon">;
   cwd: string;
   theme: string;
+  /**
+   * The model picker that Model settings opens. The home page has none, and
+   * one that is not ready (connecting, offline) cannot be opened.
+   */
+  modelSettings: "hidden" | "unavailable" | "ready";
   searchRef: React.RefObject<HTMLInputElement | null>;
   onSelectProject: (cwd: string | null) => void;
   onNewChat: () => void;
@@ -2148,6 +2230,54 @@ const Sidebar = memo(function Sidebar({
   onToggleTheme: () => void;
   onSignOut: () => void;
 }) {
+  const mac = navigator.platform.startsWith("Mac");
+  const list = useRef<HTMLElement>(null);
+  /** A search is under way; spaces alone are not one. */
+  const searching = query.trim() !== "";
+  /** The directory a new conversation starts in. */
+  const startsIn = chosen?.cwd ?? cwd;
+  /** Model settings was chosen: the picker it opens takes focus, not the menu's button. */
+  const settingsChosen = useRef(false);
+  /** The conversations' buttons in order: what the arrow keys move between. */
+  const rows = () =>
+    Array.from(
+      list.current?.querySelectorAll<HTMLButtonElement>(".chat-select:not(:disabled)") ?? [],
+    );
+  const searchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Keys that pick a candidate in an input method belong to it.
+    if (composing(e.nativeEvent)) return;
+    if (e.key === "ArrowDown") {
+      const [first] = rows();
+      if (!first) return;
+      e.preventDefault();
+      first.focus();
+    } else if (e.key === "Enter") {
+      if (!searching || blocked || !chats.length) return;
+      e.preventDefault();
+      onOpen(chats[0].id);
+    } else if (e.key === "Escape") {
+      if (query) {
+        // The search clears first; on a phone the next Escape closes the drawer.
+        e.preventDefault();
+        onQuery("");
+      } else if (!isMobileLayout()) e.currentTarget.blur();
+    }
+  };
+  const listKey = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (!(e.target instanceof Element && e.target.matches(".chat-select"))) return;
+    const all = rows();
+    const next = all[all.indexOf(e.target as HTMLButtonElement) + (e.key === "ArrowDown" ? 1 : -1)];
+    e.preventDefault();
+    if (next) next.focus();
+    // Above the first is the search it came from.
+    else if (e.key === "ArrowUp") searchRef.current?.focus();
+  };
+  const clearSearch = () => {
+    onQuery("");
+    searchRef.current?.focus();
+  };
   return (
     <aside className="sidebar" aria-label="Conversation sidebar" inert={inert}>
       <div className="sidebar-brand">
@@ -2157,33 +2287,32 @@ const Sidebar = memo(function Sidebar({
           disabled={blocked}
           title="Home"
         >
-          <BrandMark />
-          <span>
-            bruh<span className="brand-period">.</span>
-          </span>
+          <Wordmark />
         </button>
         <button
           className="icon-button"
           onClick={onClose}
           aria-label="Collapse sidebar"
+          title="Collapse sidebar"
         >
-          <PanelLeft size={18} />
+          <PanelLeft size={18} strokeWidth={1.9} />
         </button>
       </div>
+      {/* Always the same: where it starts is in its name and tooltip, and in
+          the picked tile, never in a line of its own that moves what follows. */}
       <button
-        className={`new-chat ${chosen ? "in-project" : ""}`}
-        style={chosen ? colorStyle(chosen.color) : undefined}
+        className="new-chat"
         onClick={onNewChat}
         disabled={blocked}
+        title={startsIn ? `New conversation in ${startsIn}` : undefined}
+        aria-keyshortcuts="Control+Shift+O Meta+Shift+O"
       >
-        <Plus size={18} />
-        <span>
+        <Plus size={17} strokeWidth={2.2} />
+        <span className="new-chat-text">
           New conversation
-          {chosen && <em> in {chosen.name}</em>}
+          {chosen && <span className="sr-only"> in {chosen.name}</span>}
         </span>
-        <kbd>
-          {navigator.platform.startsWith("Mac") ? "⇧ ⌘ O" : "Ctrl ⇧ O"}
-        </kbd>
+        <kbd aria-hidden="true">{mac ? "⇧ ⌘ O" : "Ctrl ⇧ O"}</kbd>
       </button>
       <ProjectTiles
         projects={projects}
@@ -2193,22 +2322,30 @@ const Sidebar = memo(function Sidebar({
         onSelect={onSelectProject}
       />
       <div className="search-box">
-        <Search size={16} />
+        <Search size={15} strokeWidth={2} aria-hidden="true" />
         <input
           ref={searchRef}
           value={query}
           onChange={(e) => onQuery(e.target.value)}
+          onKeyDown={searchKey}
           placeholder={onlyHere ? `Search ${here.name}` : "Search conversations"}
           aria-label="Search conversations"
+          aria-keyshortcuts="Control+K Meta+K"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="go"
         />
-        {query && (
+        {query ? (
           <button
             className="icon-button"
             aria-label="Clear search"
-            onClick={() => onQuery("")}
+            title="Clear search"
+            onClick={clearSearch}
           >
-            <X size={13} />
+            <X size={14} />
           </button>
+        ) : (
+          <kbd aria-hidden="true">{mac ? "⌘ K" : "Ctrl K"}</kbd>
         )}
       </div>
       <label className="only-project" style={colorStyle(here.color)} title={here.cwd}>
@@ -2218,24 +2355,32 @@ const Sidebar = memo(function Sidebar({
           onChange={(e) => onOnlyHere(e.target.checked)}
         />
         <span>Only this project</span>
-        <ProjectBadge project={here} size={9} />
+        <ProjectBadge project={here} size={10} />
         <b>{here.name}</b>
       </label>
       <div
         className="history-heading"
-        style={onlyHere ? colorStyle(here.color) : undefined}
+        style={onlyHere && !searching ? colorStyle(here.color) : undefined}
       >
-        {onlyHere ? (
+        {searching ? (
+          <span>Results</span>
+        ) : onlyHere ? (
           <span className="history-project">
-            <ProjectBadge project={here} size={11} />
-            {here.name.toUpperCase()}
+            <ProjectBadge project={here} size={10} />
+            {here.name}
           </span>
         ) : (
-          "ALL CONVERSATIONS"
+          <span>All conversations</span>
         )}
-        <span>{chats.length || ""}</span>
+        <span className="count">{loading ? "" : chats.length}</span>
       </div>
-      <nav className="chat-list" aria-label="Saved conversations">
+      <nav
+        ref={list}
+        className="chat-list"
+        aria-label="Saved conversations"
+        aria-busy={loading}
+        onKeyDown={listKey}
+      >
         <ChatList
           chats={chats}
           current={current}
@@ -2246,39 +2391,64 @@ const Sidebar = memo(function Sidebar({
           onRename={onRename}
         />
         {!chats.length && (
-          <div className="history-empty">
-            <MessageCircle size={24} />
-            <p>{query ? "No conversations found" : "A fresh start."}</p>
-            <span>
-              {query
-                ? "Try a different search."
-                : onlyHere
-                  ? `Conversations in ${here.name} will show up here.`
-                  : "Your conversations will find a home here."}
-            </span>
+          <div className="history-empty" role={loading ? "status" : undefined}>
+            {loading ? (
+              <p>Loading conversations…</p>
+            ) : searching ? (
+              <>
+                <p>No matching conversations{onlyHere && ` in ${here.name}`}</p>
+                {onlyHere && (
+                  <button onClick={() => onOnlyHere(false)}>Search all projects</button>
+                )}
+                <button onClick={clearSearch}>Clear search</button>
+              </>
+            ) : (
+              <p>{onlyHere ? `No conversations in ${here.name}` : "No conversations"}</p>
+            )}
           </div>
         )}
       </nav>
+      <div className="sr-only" role="status">
+        {searching && !loading
+          ? `${chats.length} matching ${chats.length === 1 ? "conversation" : "conversations"}`
+          : ""}
+      </div>
       <div className="sidebar-bottom">
         <div className="workspace-row">
-          <div className="workspace-avatar">B</div>
-          <div>
-            <strong>Your workspace</strong>
-            <span title={cwd}>
+          <div className="workspace-info">
+            <span>Workspace</span>
+            <strong title={cwd}>
               {cwd.split("/").filter(Boolean).at(-1) ?? "Local workspace"}
-            </span>
+            </strong>
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button className="icon-button" aria-label="Workspace menu">
-                <Ellipsis size={19} />
+                <Ellipsis size={18} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={onSettings}>
-                <Settings2 size={15} />
-                Settings
-              </DropdownMenuItem>
+            <DropdownMenuContent
+              align="end"
+              side="top"
+              onCloseAutoFocus={(e) => {
+                // Back on its button, focus would dismiss the picker just opened.
+                if (!settingsChosen.current) return;
+                settingsChosen.current = false;
+                e.preventDefault();
+              }}
+            >
+              {modelSettings !== "hidden" && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    settingsChosen.current = true;
+                    onSettings();
+                  }}
+                  disabled={modelSettings !== "ready"}
+                >
+                  <Settings2 size={15} />
+                  Model settings
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={onToggleTheme}>
                 {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
                 Switch to {theme === "dark" ? "light" : "dark"} theme
@@ -2294,105 +2464,6 @@ const Sidebar = memo(function Sidebar({
     </aside>
   );
 });
-
-function PaperclipIcon() {
-  return <FileText size={14} />;
-}
-export function Login({
-  loading,
-  onLogin,
-}: {
-  loading: boolean;
-  onLogin: () => Promise<void>;
-}) {
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  return (
-    <main className="login-screen">
-      <div className="login-wordmark">
-        <BrandMark />
-        <span>bruh.</span>
-      </div>
-      <div className="login-card">
-        <div className="login-symbol">
-          <Sparkles size={30} />
-        </div>
-        <div className="welcome-eyebrow">YOUR EVERYDAY THINKING PARTNER</div>
-        <h1>
-          A little help.
-          <br />
-          <em>A lot of possibility.</em>
-        </h1>
-        <p>
-          Your conversations, your tools, your own little corner of the
-          internet.
-        </p>
-        {loading ? (
-          <div className="login-loading">
-            <LoaderCircle className="animate-spin" size={20} />
-            Getting your workspace ready…
-          </div>
-        ) : (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              setError("");
-              try {
-                await api("login", {
-                  method: "POST",
-                  headers: { authorization: `Bearer ${key.trim()}` },
-                });
-                setKey("");
-                await onLogin();
-              } catch (e) {
-                setError((e as Error).message);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <label htmlFor="access-key">Workspace access key</label>
-            <div className="login-input">
-              <KeyRound size={18} />
-              <input
-                id="access-key"
-                type="password"
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                placeholder="Paste your access key"
-                autoComplete="current-password"
-                autoFocus
-                required
-              />
-            </div>
-            {error && (
-              <p role="alert" className="login-error">
-                {error}
-              </p>
-            )}
-            <button className="primary-button" disabled={busy || !key.trim()}>
-              {busy ? "Opening your workspace…" : "Come on in"}
-              {busy ? (
-                <LoaderCircle size={18} className="animate-spin" />
-              ) : (
-                <ArrowRight size={18} />
-              )}
-            </button>
-            <div className="login-help">
-              Your host’s key is in <code>~/.bruh/web-token</code>.
-            </div>
-          </form>
-        )}
-      </div>
-      <div className="login-footer">
-        <ShieldCheck size={15} />
-        Made for your private network. No account to create.
-      </div>
-    </main>
-  );
-}
 
 /** Screens of transcript kept loaded above the view. */
 const PRELOAD_SCREENS = 3;

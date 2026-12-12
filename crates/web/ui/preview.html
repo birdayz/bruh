@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bruh preview</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+  /* Dev only: served by `npm run demo`, never built or embedded. */
+  :root { color-scheme: light dark; --bg: #efece5; --bar: #fbfaf7; --ink: #24231f; --mute: #5f5a50; --line: #ded9cd; --hot: #e65d30; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #141311; --bar: #1a1917; --ink: #ece8e0; --mute: #b5b0a4; --line: #35332f; } }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
+  body.off { display: grid; place-items: center; color: var(--mute); }
+  header { display: flex; align-items: center; gap: 10px; flex: none; height: 46px; padding: 0 14px; overflow-x: auto; white-space: nowrap; background: var(--bar); border-bottom: 1px solid var(--line); }
+  header > * { flex: none; }
+  header svg { color: var(--hot); margin-right: 2px; }
+  select, button { height: 30px; padding: 0 10px; font: inherit; color: inherit; background: var(--bar); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--bg); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--bar); }
+  :focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+  .seg { display: flex; gap: 4px; }
+  label { display: flex; gap: 6px; align-items: center; color: var(--mute); cursor: pointer; }
+  input { accent-color: var(--ink); }
+  output, a { font: 12px ui-monospace, Menlo, monospace; color: var(--mute); }
+  output { margin-left: auto; }
+  a { text-underline-offset: 3px; }
+  main { flex: 1; display: flex; min-height: 0; overflow: auto; padding: 24px; }
+  .sheet { margin: auto; flex: none; overflow: hidden; border-radius: 10px; box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgb(36 35 31 / .14); }
+  main.fluid { padding: 0; }
+  main.fluid .sheet { margin: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
+  iframe { display: block; border: 0; background: var(--bar); transform-origin: 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="10" y="1.5" width="4" height="21" rx="1.3"/><rect x="10" y="1.5" width="4" height="21" rx="1.3" transform="rotate(60 12 12)"/><rect x="10" y="1.5" width="4" height="21" rx="1.3" transform="rotate(120 12 12)"/></svg>
+  <select id="scene" aria-label="Scene"></select>
+  <div class="seg" id="sizes" role="group" aria-label="Size"></div>
+  <button id="turn" title="Swap width and height">Rotate</button>
+  <label><input type="checkbox" id="fit"> Fit</label>
+  <button id="reload" title="Reload the app and reset its sample data">Reload</button>
+  <output id="size" aria-live="polite"></output>
+  <a id="open" target="_blank" rel="noopener" title="Open the page on its own"></a>
+</header>
+<main><div class="sheet"><iframe id="app" title="bruh app"></iframe></div></main>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  if (!(import.meta.env.MODE === "demo" && import.meta.env.DEV)) {
+    document.body.className = "off";
+    document.body.textContent = "Start with npm run demo.";
+  } else {
+    const scenes = { "/": "Home", "/?many": "Home, many projects", "/?empty": "Home, empty", "/?login": "Sign in", "/c/new": "New conversation", "/c/chat0": "Conversation", "/c/long": "Long transcript", "/c/agents": "Agents and computer" };
+    const sizes = { Phone: [390, 844], Tablet: [768, 1024], "Tablet wide": [1024, 768], Desktop: [1366, 768], Fluid: null };
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("bruh-preview")); } catch {}
+    const state = { scene: "/c/chat0", size: "Phone", turn: false, fit: true, ...saved };
+    if (!Object.hasOwn(scenes, state.scene)) state.scene = "/c/chat0";
+    if (!Object.hasOwn(sizes, state.size)) state.size = "Phone";
+    const app = $("app"), stage = document.querySelector("main"), sheet = document.querySelector(".sheet");
+    $("scene").innerHTML = Object.entries(scenes).map(([path, name]) => `<option value="${path}">${name}</option>`).join("");
+    $("sizes").innerHTML = Object.keys(sizes).map((name) => `<button>${name}</button>`).join("");
+    let loaded = "", wasPhone = null;
+    // The frame keeps its own state across sizes; only a new scene or Reload resets it.
+    const layout = () => {
+      let [w, h] = sizes[state.size] ?? [];
+      const fluid = !w;
+      if (!fluid && state.turn) [w, h] = [h, w];
+      // Fit shrinks a frame that is bigger than the room, never grows one; without it the stage scrolls.
+      const s = fluid || !state.fit ? 1 : Math.min(1, (stage.clientWidth - 48) / w, (stage.clientHeight - 48) / h);
+      stage.classList.toggle("fluid", fluid);
+      sheet.style.cssText = fluid ? "" : `width:${w * s}px;height:${h * s}px`;
+      app.style.cssText = fluid ? "width:100%;height:100%" : `width:${w}px;height:${h}px;transform:scale(${s})`;
+      $("size").textContent = `${app.clientWidth} × ${app.clientHeight}${s < 1 ? ` · ${Math.round(s * 100)}%` : ""}`;
+    };
+    // `resized`: a new size was chosen, so the app may need to meet its other layout afresh.
+    const apply = (resized) => {
+      try { localStorage.setItem("bruh-preview", JSON.stringify(state)); } catch {}
+      $("scene").value = state.scene;
+      $("fit").checked = state.fit;
+      $("turn").disabled = !sizes[state.size];
+      $("turn").setAttribute("aria-pressed", state.turn && !!sizes[state.size]);
+      for (const button of $("sizes").children) button.setAttribute("aria-pressed", button.textContent === state.size);
+      if (loaded !== state.scene) app.src = loaded = state.scene;
+      $("open").href = state.scene;
+      $("open").textContent = `${state.scene} ↗`;
+      layout();
+      // The app opens its sidebar when it mounts, not on resize: across its phone layout (850px) a fresh mount shows what that device would.
+      const phone = app.clientWidth <= 850;
+      if (resized && wasPhone !== null && phone !== wasPhone) app.contentWindow.location.reload();
+      wasPhone = phone;
+    };
+    $("scene").onchange = (e) => { state.scene = e.target.value; apply(); };
+    $("sizes").onclick = (e) => { if (e.target.closest("button")) { state.size = e.target.textContent; apply(true); } };
+    $("turn").onclick = () => { state.turn = !state.turn; apply(true); };
+    $("fit").onchange = (e) => { state.fit = e.target.checked; apply(); };
+    $("reload").onclick = () => app.contentWindow.location.reload();
+    new ResizeObserver(layout).observe(stage);
+    apply();
+  }
+</script>
+</body>
+</html>

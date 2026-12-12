@@ -6,11 +6,13 @@ import type { ReactNode } from "react";
  * load take exactly the room the pane will.
  */
 export function PaneShell({
+  label = "Browser",
   mobile,
   width,
   busy,
   children,
 }: {
+  label?: string;
   mobile: boolean;
   width: number;
   busy?: boolean;
@@ -19,7 +21,7 @@ export function PaneShell({
   return (
     <aside
       className={`browser-pane ${mobile ? "is-sheet" : ""}`}
-      aria-label="Browser"
+      aria-label={label}
       aria-busy={busy || undefined}
       style={mobile ? undefined : { width }}
     >

@@ -48,8 +48,21 @@ function licenseAssets() {
   };
 }
 
-export default defineConfig({
-  plugins: [licenseAssets(), react(), tailwindcss()],
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    licenseAssets(),
+    react(),
+    tailwindcss(),
+    mode === "demo" && {
+      name: "bruh-demo",
+      apply: "serve",
+      // Load fixtures before main.tsx without adding them to the production graph.
+      transformIndexHtml(_html, { path }) {
+        if (path === "/preview.html") return;
+        return [{ tag: "script", attrs: { type: "module", src: "/src/demo.ts" } }];
+      },
+    },
+  ],
   // Which bundle a dictation ran with, in the server's log.
   define: { __BRUH_BUILD__: JSON.stringify(new Date().toISOString()) },
   resolve: {
@@ -77,9 +90,10 @@ export default defineConfig({
   },
   build: { outDir: "dist", emptyOutDir: true, assetsInlineLimit: 0 },
   server: {
-    proxy: {
+    // No requests from the demo, including login and uploads, reach a real host.
+    proxy: mode === "demo" ? undefined : {
       "/api": "http://127.0.0.1:7777",
       "/rpc": "http://127.0.0.1:7777",
     },
   },
-});
+}));

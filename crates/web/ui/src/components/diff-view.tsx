@@ -3,6 +3,7 @@ import { ChevronDownIcon, FilePenLineIcon } from "lucide-react";
 import type { BundledLanguage, ThemedToken } from "shiki";
 import { highlightCode } from "./ai-elements/code-block";
 import { unifiedDiff, type FileDiff } from "@/lib/chat";
+import { copyText } from "@/lib/clipboard";
 
 const DIFF_PREVIEW_LINES = 120;
 
@@ -185,7 +186,7 @@ export function FileDiffView({
 
   let hunks = 0;
   return (
-    <section className="diff-card" aria-label={`Changes to ${titlePath}`}>
+    <section className="diff-card" role="group" aria-label={`Changes to ${titlePath}`}>
       <div className="diff-card-header">
         <button
           type="button"
@@ -208,12 +209,7 @@ export function FileDiffView({
           className="text-button diff-card-copy"
           aria-label={`Copy changes to ${titlePath}`}
           onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(rawUnified);
-              setCopyState("Copied");
-            } catch {
-              setCopyState("Copy unavailable");
-            }
+            setCopyState((await copyText(rawUnified)) ? "Copied" : "Copy unavailable");
           }}
         >
           Copy

@@ -240,21 +240,22 @@ function ComposerInner({
         <PromptInputFooter className="composer-footer">
           <PromptInputTools className="composer-settings">
             <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
-            <span className="composer-divider" />
+            <span className="composer-divider" aria-hidden="true" />
             <button
               type="button"
               className="effort-button"
               onClick={onSettings}
               disabled={!ready}
+              aria-haspopup="dialog"
               title="Model and reasoning settings"
             >
               {effort ? (
                 <>
-                  <span className="effort-spark">✧</span> {effort}{" "}
-                  reasoning
+                  <span className="effort-key">Reasoning</span>{" "}
+                  <span className="effort-value">{effort}</span>
                 </>
               ) : (
-                "Model settings"
+                <span className="effort-value">Model settings</span>
               )}
             </button>
             <ContextMeter status={status} />
@@ -281,7 +282,8 @@ function ComposerInner({
                 aria-label="Stop response"
                 title="Stop this turn"
               >
-                <Square size={13} fill="currentColor" />
+                <Square size={13} fill="currentColor" aria-hidden="true" />
+                <span>Stop</span>
               </button>
             )}
             <PromptInputSubmit
@@ -303,22 +305,21 @@ function ComposerInner({
                     ? "Add to the running turn"
                     : "Send message"
               }
+              title={
+                busy
+                  ? "Add to the running turn · Enter"
+                  : "Send · Enter, or Shift+Enter for a new line"
+              }
             >
               {uploading || loading || (!ready && connected) ? (
                 <LoaderCircle className="size-5 animate-spin" />
               ) : (
-                <ArrowUp className="size-[22px]" />
+                <ArrowUp className="size-5" />
               )}
             </PromptInputSubmit>
           </div>
         </PromptInputFooter>
       </PromptInput>
-      <div className="composer-caption">
-        <span>bruh can make mistakes. Double-check what matters.</span>
-        <span className="keyboard-hint">
-          ↵ to send <span>·</span> Shift ↵ for a new line
-        </span>
-      </div>
     </div>
   );
 }
@@ -594,14 +595,14 @@ function AttachButton({
   const files = usePromptInputAttachments();
   return (
     <button
-      className="icon-button"
+      className="composer-attach"
       type="button"
       onClick={files.openFileDialog}
       aria-label="Attach images or files"
       title={`Attach images or files · up to ${formatBytes(maxFileSize)} each`}
       disabled={disabled}
     >
-      <Paperclip size={19} />
+      <Paperclip size={18} aria-hidden="true" />
     </button>
   );
 }
@@ -616,11 +617,11 @@ function AttachmentDrafts({ disabled }: { disabled: boolean }) {
             <img src={f.url} alt={f.filename ?? "Image attachment"} />
           ) : (
             <span className="draft-file-icon">
-              <FileText size={23} />
+              <FileText size={20} aria-hidden="true" />
             </span>
           )}
           <span className="draft-file-name">
-            {f.filename ?? "Attachment"}
+            {f.filename || "Attachment"}
             <small>
               {f.mediaType.startsWith("image/") ? "Image" : "Document"}
             </small>
@@ -629,7 +630,7 @@ function AttachmentDrafts({ disabled }: { disabled: boolean }) {
             type="button"
             onClick={() => files.remove(f.id)}
             disabled={disabled}
-            aria-label={`Remove ${f.filename}`}
+            aria-label={`Remove ${f.filename || "attachment"}`}
             className="icon-button"
           >
             <X size={14} />

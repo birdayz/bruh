@@ -130,12 +130,23 @@ export function TasksPill({ tasks }: { tasks: Tasks }) {
       <Popover.Trigger asChild>
         <button
           type="button"
-          className={`fork-button tasks-pill ${running > 0 ? "is-running" : ""} ${shown ? "is-open" : ""}`}
+          className={`fork-button tasks-pill ${running > 0 ? "is-running" : ready > 0 ? "has-ready" : ""} ${shown ? "is-open" : ""}`}
           aria-label={`Background tasks: ${summary}`}
           title={`Background tasks: ${summary}`}
         >
-          {running > 0 ? <LoaderCircle size={14} className="animate-spin" /> : <ListTodo size={14} />}
-          <span>{running > 0 ? `Tasks · ${running}` : ready > 0 ? `Tasks · ${ready} ready` : "Tasks"}</span>
+          {running > 0 ? <LoaderCircle size={15} className="animate-spin" /> : <ListTodo size={15} />}
+          <span className="pill-text">
+            <span className="pill-label">Tasks</span>
+            {(running > 0 || ready > 0) && (
+              <>
+                <span className="pill-sep"> · </span>
+                <span className="pill-count">
+                  {running > 0 ? running : ready}
+                  {running === 0 && <span className="pill-note"> ready</span>}
+                </span>
+              </>
+            )}
+          </span>
         </button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -146,36 +157,36 @@ export function TasksPill({ tasks }: { tasks: Tasks }) {
           collisionPadding={12}
           aria-label="Background tasks"
         >
-          <div className="model-popover-heading">
-            <div>
-              <ListTodo size={16} />
-              <strong>Background tasks</strong>
-              <span className="tasks-summary">{summary}</span>
-            </div>
+          <div className="tasks-heading">
+            <ListTodo size={16} aria-hidden="true" />
+            <strong>Background tasks</strong>
+            <span className="tasks-summary">{summary}</span>
             <Popover.Close className="icon-button" aria-label="Close background tasks">
               <X size={16} />
             </Popover.Close>
           </div>
-          <ol className="tasks-list">
-            {[...tasks.list].reverse().map(task => (
-              <li key={String(task.id)} className="task-row" data-state={stateWord(task)}>
-                <details>
-                  <summary>
-                    <span className="task-state">
-                      <StateIcon task={task} />
-                      {stateWord(task)}
-                    </span>
-                    <code className="task-command" title={taskCommand(task)}>{taskCommand(task)}</code>
-                    <span className="task-meta">
-                      {task.tool} · #{String(task.id)} · {elapsed(task, tasks, now)}
-                    </span>
-                  </summary>
-                  <TaskDetail task={task} />
-                </details>
-              </li>
-            ))}
-          </ol>
-          {tasks.omitted > 0n && <p className="task-note">{String(tasks.omitted)} older not shown.</p>}
+          <div className="tasks-body">
+            <ol className="tasks-list">
+              {[...tasks.list].reverse().map(task => (
+                <li key={String(task.id)} className="task-row" data-state={stateWord(task)}>
+                  <details>
+                    <summary>
+                      <span className="task-state">
+                        <StateIcon task={task} />
+                        {stateWord(task)}
+                      </span>
+                      <code className="task-command" title={taskCommand(task)}>{taskCommand(task)}</code>
+                      <span className="task-meta">
+                        {task.tool} · #{String(task.id)} · {elapsed(task, tasks, now)}
+                      </span>
+                    </summary>
+                    <TaskDetail task={task} />
+                  </details>
+                </li>
+              ))}
+            </ol>
+            {tasks.omitted > 0n && <p className="task-note">{String(tasks.omitted)} older not shown.</p>}
+          </div>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

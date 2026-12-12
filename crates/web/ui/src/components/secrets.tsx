@@ -595,22 +595,30 @@ export function SecretsPill({
   const pending = secrets.pendingRequests.length;
   const leases = secrets.activeLeases.length;
   const count = pending || leases;
+  const detail =
+    pending > 0
+      ? `${pending} pending secret request${pending === 1 ? "" : "s"}`
+      : leases > 0
+        ? `${leases} active secret lease${leases === 1 ? "" : "s"}`
+        : null;
   return (
     <button
       type="button"
       className={`fork-button secrets-pill ${pending > 0 ? "has-pending" : ""}`}
-      aria-label="Vaults and secret leases"
-      title={
-        pending > 0
-          ? `${pending} pending secret request${pending === 1 ? "" : "s"}`
-          : leases > 0
-            ? `${leases} active secret lease${leases === 1 ? "" : "s"}`
-            : "Vaults and secret leases"
-      }
+      aria-label={detail ? `Secrets: ${detail}` : "Secrets: vaults and leases"}
+      title={detail ?? "Vaults and secret leases"}
       onClick={onClick}
     >
-      {pending > 0 ? <ShieldAlert size={14} /> : <ShieldCheck size={14} />}
-      <span>{count > 0 ? `Secrets · ${count}` : "Secrets"}</span>
+      {pending > 0 ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
+      <span className="pill-text">
+        <span className="pill-label">Secrets</span>
+        {count > 0 && (
+          <>
+            <span className="pill-sep"> · </span>
+            <span className="pill-count">{count}</span>
+          </>
+        )}
+      </span>
     </button>
   );
 }

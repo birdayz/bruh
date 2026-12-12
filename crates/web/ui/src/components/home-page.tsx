@@ -1,15 +1,19 @@
-import { House, Moon, PanelLeft, Sun, X } from "lucide-react";
+import { useId } from "react";
+import { Moon, PanelLeft, Plus, Sun, X } from "lucide-react";
 import type { McpServer } from "@/gen/bruh/web/v1/web_pb";
-import type { Project } from "@/lib/projects";
+import { colorStyle, type Project } from "@/lib/projects";
 import { DiagnosticMessage } from "./diagnostic-message";
 import { HomeStatus } from "./home-status";
-import { ProjectBoard } from "./projects";
+import { Landscape } from "./landscape";
+import { ProjectBadge, ProjectBoard } from "./projects";
 import { ProjectSchedules } from "./project-schedules";
+import "./home-page.css";
 
 /**
- * The home page, at `/`: the host at a glance — its providers, its MCP
- * servers and its projects — with no conversation open. A project's own page
- * is a new conversation there.
+ * The home page, at `/`: the workspace at a glance, with no conversation
+ * open. Its projects come first, to start or resume work in one click; the
+ * host's providers and MCP servers follow. A project's own page is a new
+ * conversation there.
  */
 export function HomePage({
   inert,
@@ -20,8 +24,10 @@ export function HomePage({
   cwd,
   mcp,
   projects,
+  chosen,
   disabled,
   onSelectProject,
+  onNewChat,
   onOpen,
   error,
   onDismissError,
@@ -36,13 +42,18 @@ export function HomePage({
   cwd: string;
   mcp: McpServer[] | null;
   projects: Project[];
+  /** The picked project, where a new conversation starts. */
+  chosen?: Pick<Project, "name"> | null;
   disabled: boolean;
   onSelectProject: (cwd: string) => void;
+  /** A new conversation in the picked project. */
+  onNewChat: () => void;
   onOpen: (id: string) => void;
   /** Why the last thing asked of it failed, such as starting a conversation. */
   error: string | null;
   onDismissError: () => void;
 }) {
+  const projectsId = useId();
   return (
     <main className="main-panel home-panel" inert={inert}>
       <header className="topbar">
@@ -55,6 +66,15 @@ export function HomePage({
           <span className="topbar-title">Home</span>
         </div>
         <div className="topbar-actions">
+          {!sidebar && (
+            <button className="home-new-chat" onClick={onNewChat} disabled={disabled}>
+              <Plus size={15} aria-hidden="true" />
+              <span>
+                New conversation
+                {chosen && <em> in {chosen.name}</em>}
+              </span>
+            </button>
+          )}
           <button
             className="icon-button"
             onClick={onToggleTheme}
@@ -66,26 +86,25 @@ export function HomePage({
       </header>
       <div className="welcome-scroll">
         <section className="welcome home-page">
-          <header className="project-hero">
-            <span className="project-badge large" aria-hidden="true">
-              <House size={30} strokeWidth={2.2} />
-            </span>
-            <div>
-              <div className="hero-eyebrow">Home</div>
-              <h1>Your host at a glance</h1>
-              <code title={cwd}>{cwd}</code>
+          <header className="home-hero">
+            <div className="home-hero-text">
+              <h1>Workspace</h1>
+              <DirectoryPath path={cwd} />
             </div>
+            <Landscape className="home-hero-art" />
           </header>
+          <section aria-labelledby={projectsId}>
+            <h2 id={projectsId} className="home-heading">
+              Your projects <span>{projects.length || ""}</span>
+            </h2>
+            <ProjectBoard
+              projects={projects}
+              disabled={disabled}
+              onSelect={onSelectProject}
+              onOpen={onOpen}
+            />
+          </section>
           <HomeStatus mcp={mcp} />
-          <div className="board-heading">
-            Your projects <span>{projects.length || ""}</span>
-          </div>
-          <ProjectBoard
-            projects={projects}
-            disabled={disabled}
-            onSelect={onSelectProject}
-            onOpen={onOpen}
-          />
           <ProjectSchedules onOpen={onOpen} />
         </section>
       </div>
@@ -98,5 +117,38 @@ export function HomePage({
         </div>
       )}
     </main>
+  );
+}
+
+/** The header of a project's start page: which project, and where it lives. */
+export function ProjectHero({
+  project,
+}: {
+  project: Pick<Project, "cwd" | "name" | "color" | "icon">;
+}) {
+  return (
+    <header className="project-hero" style={colorStyle(project.color)}>
+      <ProjectBadge project={project} size={22} className="large" />
+      <div className="project-hero-text">
+        <h1>{project.name}</h1>
+        <DirectoryPath path={project.cwd} />
+      </div>
+    </header>
+  );
+}
+
+/**
+ * A directory: its parents quiet, its own name strong. When there is not
+ * room for all of it the parents give way first, never the name.
+ */
+function DirectoryPath({ path }: { path: string }) {
+  if (!path) return null;
+  const trimmed = path.replace(/\/+$/, "");
+  const cut = trimmed.lastIndexOf("/") + 1;
+  return (
+    <code className="hero-path" title={path}>
+      <span className="hero-path-dir">{trimmed.slice(0, cut)}</span>
+      <span className="hero-path-leaf">{trimmed.slice(cut) || path}</span>
+    </code>
   );
 }

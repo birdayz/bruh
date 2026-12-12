@@ -16,12 +16,25 @@ versioned and embedded at compile time. `cargo build` never invokes npm or downl
 frontend packages. After changing UI source, run `npm ci && npm run build` in
 `crates/web/ui` before building Rust.
 
+For visual iteration, `npm run demo` serves the same components with fictional
+in-memory conversations and host data on loopback. It supports hot reload,
+works without a running bruh host or access key, and never forwards requests to
+a real host. The demo's `/preview.html` opens the real app in a resizable frame
+with phone, tablet and desktop presets and links to the sample states. Neither
+the fixtures nor the preview page ship in the embedded client.
+
 Responsive light/dark UI: searchable saved chats, new chat, rename, Markdown/code
 rendering and copy, streaming text and reasoning, tool status/results, stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.
+The saved theme applies to the whole client, including sign-in and standalone
+widget previews. A preview uses it without opening a conversation, contacting
+the chat service or changing the widget's own styles.
 
-On phones the sidebar is a drawer over the page, sliding in and out. A sideways
+On phones the sidebar is a drawer over the page. Keyboard focus stays out of
+the page behind the open drawer and out of the drawer when it is closed.
+When the browser or phone pane becomes a full-screen sheet, the drawer
+closes so dismissing the sheet returns to the chat. A
 swipe to the right, started anywhere on the page (not only at the screen's edge,
 which phones keep for their own Back), pulls it open under the finger; a swipe to
 the left on the drawer or the dimmed page pushes it closed. Let go, it settles
@@ -30,23 +43,35 @@ scrolling, to content that can still scroll that way (wide code, tables), to a
 long press, a second finger or a zoomed page, and to the browser's sheet.
 
 The home page, at `/`, is the host at a glance, with no conversation open and
-none created. **Providers** lists every configured instance (`ListProviders`),
-ready or not, with its default model, and for each ready one what its subscription
-has left: one line per active quota meter with the remaining fraction, its scope
-labels and when it resets. Showing the home page is the human demand that reads
-quota, once per instance; **Refresh usage** reads again with `refresh`. Nothing
-polls. **MCP servers** lists the host's servers, which every conversation shares,
+none created. **Providers** lists every configured instance (`ListProviders`)
+and its default model, ready instances first. For each ready instance, show
+what its subscription has left: one line per active quota meter with the
+remaining fraction, scope labels and reset time. Label stale values. Opening Home
+reads quota once per instance; **Refresh usage** reads again with `refresh`.
+Nothing polls. **MCP servers** lists the host's servers, which every conversation shares,
 with their state, transport and tool count, and how many are connected. They
 come from `WatchHost`: the whole list first, then the whole list again whenever
 any server changes, with the same heartbeats as `Watch`. The browser holds it
 open only while the home page shows, reopens it like the conversation list, and
 keeps the last list for the next visit. **Your projects** has a tile for every
-project with its latest conversation.
+project with its latest conversation. Put the projects before the host details,
+so a large installation doesn't push starting or resuming work off screen.
+For more than eight projects, show six initially and offer to show all.
+Keep both actions distinct: the project opens its start page, the conversation
+continues that chat. When the sidebar is hidden, Home also offers **New
+conversation**, with the same project selection as in the sidebar. Selecting
+a project must not shift the sidebar controls or conversation list.
 
 A project's page is a new conversation's start page there: the composer, then
 the project's conversations, latest first (the first twelve, then all on
 request). Picking a project anywhere opens it; **All**, or the bruh wordmark,
 goes home.
+
+The conversation header identifies the chat, project, model and, when there
+are several agents, the one receiving input. At narrow widths (including the
+browser split view), **More actions** groups Fork, Download and the theme
+switch. These actions must remain reachable without widening the chat.
+
 Pending tool cards show an increasing elapsed time in their headings after one
 second, using the same duration format as completed calls. Each call counts from
 when this browser first observed it, using a monotonic clock; switching agents or
@@ -413,7 +438,14 @@ project opens its page, a new conversation there, and new conversations start
 there; the choice survives reload. The server's own cwd is always a project, even without
 conversations. The sidebar lists every conversation, whatever project is picked.
 **Only this project**, below the search, narrows it to the open conversation's
-project; that choice also survives reload.
+project; that choice also survives reload. Expanding the project list never
+makes search or conversation history unreachable, even on a short screen.
+Ctrl/Command+K opens and focuses search. With a search query, Enter opens
+the first match. Down focuses the first result; Up and Down move between
+results. Up from the first returns to search. Escape in search clears a query
+before closing the drawer on a phone. Ctrl/Command+Shift+O starts a new
+conversation under the same conditions as the button. These shortcuts don't
+act through a dialog, menu or the phone's browser sheet.
 
 The list is live. `WatchConversations` sends the whole list first, then each
 change as whole changed rows and removed IDs, with the same heartbeats as
@@ -428,10 +460,13 @@ stream with backoff; title observations keep their revision guard.
 
 Rename uses the session store's
 revision check. An anchored model popover offers host-registered providers,
-searchable models and model-specific reasoning efforts. Unconfigured providers
-are shown as unavailable; credentials remain on the host. Validate provider
-readiness, model and effort before queueing the change. Provider/model/effort choices use a frontend-owned, atomically replaced
-settings sidecar and survive reload. Provider identities are structured
+searchable models and model-specific reasoning efforts. Open it from the model
+name or the composer's reasoning control. Focus search on a fine pointer, not
+on touch where doing so would raise a keyboard. Closing with Escape returns
+focus to the opening control. Unconfigured providers are shown as unavailable;
+credentials remain on the host. Validate provider readiness, model and effort
+before queueing the change. Provider/model/effort choices use a frontend-owned,
+atomically replaced settings sidecar and survive reload. Provider identities are structured
 `{type, name}` pairs in the protocol, the settings sidecar and journal metadata;
 bare strings are not accepted. The picker distinguishes configured instances of
 the same provider type. Catalog, context-window and quota observations are keyed
@@ -469,6 +504,8 @@ one's conversation; what is typed there goes to that
 agent's queue as the human's input (`Send` with `agent`), and Stop stops that
 agent's turn. Human input to any agent unpauses agents paused for want of it.
 Deleting an agent deletes those it created; the root cannot be deleted.
+On phones and touch screens the agent list starts collapsed to leave room for
+messages. The heading still shows counts of running, paused and failed agents.
 
 Input delivery is a separate runtime projection, not an inference from status or
 chat bubbles. `Agent.delivery` and the `AgentUpdate.delivery` change carry core's

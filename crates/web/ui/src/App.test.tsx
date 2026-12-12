@@ -43,8 +43,17 @@ vi.mock("./lib/transcript-storage", () => ({ transcriptStorage: {
 vi.mock("./components/ui/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  DropdownMenuContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DropdownMenuItem: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => <button role="menuitem" onClick={onClick}>{children}</button>,
+  DropdownMenuContent: ({ children, onCloseAutoFocus }: PropsWithChildren<{ onCloseAutoFocus?: (e: Event) => void }>) => (
+    <div onClick={() => {
+      if (!onCloseAutoFocus) return;
+      const close = new Event("closeAutoFocus", { cancelable: true });
+      onCloseAutoFocus(close);
+      if (!close.defaultPrevented) container.querySelector<HTMLButtonElement>('[aria-label="Workspace menu"]')?.focus();
+    }}>{children}</div>
+  ),
+  DropdownMenuItem: ({ children, onClick, disabled }: PropsWithChildren<{ onClick?: () => void; disabled?: boolean }>) => (
+    <button role="menuitem" disabled={disabled} onClick={onClick}>{children}</button>
+  ),
 }));
 
 // Keep the real picker and its controlled open state, not Popover's jsdom geometry.
@@ -677,6 +686,38 @@ it("shows the host at a bare address, opens a project's page from it, and goes b
   }
 });
 
+it("offers a new conversation in the home page's top bar once the sidebar is hidden, in the project last picked", async () => {
+  vi.mocked(client.listConversations).mockResolvedValue({ conversations: [
+    { id: "a", title: "Tune the reader", model: "m", activity: 2n, revision: 1n, cwd: "/p/demo-db" },
+  ] } as never);
+  try {
+    await act(async () => root.render(<App />));
+    await settle();
+    // The sidebar has its own button; the page adds none beside it.
+    expect(container.querySelector(".home-new-chat")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Collapse sidebar']")!.click());
+    expect(container.querySelector(".home-new-chat")?.textContent).toBe("New conversation");
+    // A project's page is that project's new conversation, headed by its name and place.
+    await act(async () => container.querySelector<HTMLButtonElement>('.board-head[title="/p/demo-db"]')!.click());
+    await settle();
+    expect(client.createConversation).toHaveBeenLastCalledWith({ cwd: "/p/demo-db" });
+    await snapshot([{ status: status("root", { cwd: "/p/demo-db" }) }]);
+    expect(container.querySelector(".project-hero h1")?.textContent).toBe("demo-db");
+    expect(container.querySelector(".project-hero .hero-path")?.getAttribute("title")).toBe("/p/demo-db");
+    // Back at home, the same project is still the one a new conversation starts in.
+    await act(async () => window.history.back());
+    await until(() => live().length === 0, "Back to close the conversation");
+    const start = container.querySelector<HTMLButtonElement>(".home-new-chat")!;
+    expect(start.textContent).toBe("New conversation in demo-db");
+    await act(async () => start.click());
+    await settle();
+    expect(client.createConversation).toHaveBeenLastCalledWith({ cwd: "/p/demo-db" });
+    expect(live().map((s) => s.id)).toEqual(["new-2"]);
+  } finally {
+    vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
+  }
+});
+
 it("opens in the dark theme where the LCARS look, now gone, was saved", async () => {
   localStorage.setItem("bruh-theme", "lcars");
   await act(async () => root.render(<App />));
@@ -866,6 +907,7 @@ it("uses snapshot and live title revisions for sidebar rename despite older list
     await act(async () => options.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     const rename = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Rename conversation"))!;
     await act(async () => rename.click());
+    expect(document.querySelector('[role="dialog"] [data-slot="dialog-title"]')?.textContent).toBe("Rename conversation");
     const save = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent?.includes("Save name"))!;
     await act(async () => save.click());
     expect(client.renameConversation).toHaveBeenCalledWith({ id: "saved", title: "Useful refinement", revision: 8n });
@@ -876,6 +918,50 @@ const lists = () => rpc.lists as ListStream[];
 const listTitles = () => [...container.querySelectorAll(".chat-list .chat-title")].map((node) => node.textContent);
 const summary = (id: string, title: string, activity: bigint, revision = 1n) =>
   ({ id, title, revision, model: "mock", cwd: "/fixture", activity });
+
+it("shows a loading status, not a zero count, until the first conversation list arrives", async () => {
+  let release!: () => void;
+  vi.mocked(client.listConversations).mockImplementationOnce(() =>
+    new Promise(resolve => { release = () => resolve({ conversations: [] } as never); }),
+  );
+  await act(async () => root.render(<App />));
+  const list = sidebarEl().querySelector(".chat-list")!;
+  const count = sidebarEl().querySelector(":scope > .history-heading .count")!;
+  expect(list.getAttribute("aria-busy")).toBe("true");
+  expect(list.querySelector('[role="status"]')?.textContent).toBe("Loading conversations…");
+  expect(count.textContent).toBe("");
+
+  await act(async () => release());
+  expect(list.getAttribute("aria-busy")).toBe("false");
+  expect(list.querySelector(".history-empty")?.textContent).toBe("No conversations");
+  expect(count.textContent).toBe("0");
+});
+
+it("can widen an empty project search, announce matches and clear the search", async () => {
+  vi.mocked(client.listConversations).mockResolvedValueOnce({ conversations: [
+    summary("a", "First", 2n), { ...summary("b", "Second", 1n), cwd: "/other" },
+  ] } as never);
+  await act(async () => root.render(<App />));
+  const only = sidebarEl().querySelector<HTMLInputElement>(".only-project input")!;
+  const status = sidebarEl().querySelector('.sr-only[role="status"]')!;
+  await act(async () => only.click());
+  await typeInto(searchBox(), "second");
+  expect(sidebarEl().querySelector(".history-empty p")?.textContent).toBe("No matching conversations in fixture");
+  expect(status.textContent).toBe("0 matching conversations");
+  await act(async () => button("Search all projects").click());
+  expect(only.checked).toBe(false);
+  expect(searchBox().value).toBe("second");
+  expect(listTitles()).toEqual(["Second"]);
+  expect(status.textContent).toBe("1 matching conversation");
+
+  await typeInto(searchBox(), "missing");
+  expect(sidebarEl().querySelector(".history-empty p")?.textContent).toBe("No matching conversations");
+  await act(async () => button("Clear search").click());
+  expect(searchBox().value).toBe("");
+  expect(document.activeElement).toBe(searchBox());
+  expect(status.textContent).toBe("");
+  expect(listTitles()).toEqual(["First", "Second"]);
+});
 
 it("streams the conversation list: changes and removals in place, a fresh list after reconnecting", async () => {
   window.history.replaceState(null, "", "/c/saved");
@@ -946,6 +1032,7 @@ it("forks while generating with a fresh composer and without sending or stopping
   const stops = vi.mocked(client.stop).mock.calls.length;
   await act(async () => fork.click());
   const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Fork conversation");
   expect(dialog.textContent).toContain("Unfinished streamed text and reasoning");
   expect(dialog.textContent).toContain("share working files");
   const confirm = [...dialog.querySelectorAll("button")].find((button) => button.textContent?.includes("Fork and open"))!;
@@ -1529,6 +1616,10 @@ it("shows the session title in the topbar, omits input delivery, and offers Try 
   const topbarTitle = container.querySelector(".topbar-title")!;
   expect(topbarTitle.textContent).toBe("Node compatibility run");
   expect(topbarTitle.classList.contains("is-empty")).toBe(false);
+  // The page's one level-one heading, whatever the header's width does to it.
+  expect(topbarTitle.tagName).toBe("H1");
+  expect(topbarTitle.getAttribute("title")).toBe("Node compatibility run");
+  expect(container.querySelectorAll("h1")).toHaveLength(1);
   expect(container.querySelector(".input-delivery")).toBeNull();
   expect(button("Try again")).toBeUndefined();
 
@@ -1537,6 +1628,59 @@ it("shows the session title in the topbar, omits input delivery, and offers Try 
     transcript: [userMessage],
   }] as never, "Node compatibility run", 1n);
   expect(button("Try again")).not.toBeUndefined();
+});
+
+it("leaves the level-one heading to a new conversation's start page, and names it plainly in the header", async () => {
+  await renderNew();
+  await snapshot([{ status: status("root") }]);
+  const title = container.querySelector(".topbar-title")!;
+  expect(title.tagName).toBe("SPAN");
+  expect(title.textContent).toBe("New conversation");
+  expect(title.classList.contains("is-empty")).toBe(true);
+  expect(container.querySelectorAll("h1")).toHaveLength(1);
+  expect(container.querySelector("h1")?.closest(".project-hero")).not.toBeNull();
+});
+
+it("keeps fork, download and the theme in the header's menu for when it is too narrow for them", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  await snapshot([{ status: status("root"), transcript: [cachedMessage("Earlier reply")] }] as never, "Saved", 1n);
+  const menu = container.querySelector(".topbar-actions")!;
+  expect(menu.querySelector('[aria-label="More actions"]')).not.toBeNull();
+  expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual([
+    "Fork conversation",
+    "Download conversation",
+    expect.stringMatching(/^Switch to (dark|light) theme$/),
+  ]);
+  await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Fork and open");
+});
+
+it("asks before resending the last message, naming the risk, and sends it again once confirmed", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  const userMessage = create(EntrySchema, {
+    kind: { case: "message", value: { role: Message_Role.USER, text: "Very cool" } },
+  });
+  await snapshot([{
+    status: status("root", { lastError: "503 upstream unavailable" }),
+    transcript: [userMessage],
+  }] as never, "Node compatibility run", 1n);
+  vi.mocked(client.send).mockClear();
+  await act(async () => button("Try again").click());
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('[data-slot="dialog-title"]')?.textContent).toBe("Resend the last message?");
+  expect(dialog.textContent).toContain("Tools can run again and repeat their changes on this host.");
+  // Asking sends nothing.
+  expect(client.send).not.toHaveBeenCalled();
+  const confirm = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Try again"))!;
+  await act(async () => confirm.click());
+  await settle();
+  expect(client.send).toHaveBeenCalledOnce();
+  expect(client.send).toHaveBeenCalledWith(expect.objectContaining({ text: "Very cool" }));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
 it("attaches <user-geoloc> on the first send and dedupes until location changes", async () => {
@@ -1733,6 +1877,45 @@ it("opens the browser as a sheet on a phone, closing the sidebar, and never by i
   }
 });
 
+it("switches between browser and phone, keeping the chat inert under the phone sheet", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/phone/devices"
+    ? Response.json({ available: true, devices: [{ serial: "demo", name: "Demo", state: "unauthorized" }] })
+    : new Response(null, { status: 204 })));
+  const width = window.innerWidth;
+  const resize = async (value: number) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+  };
+  try {
+    await resize(1366);
+    window.history.replaceState(null, "", "/c/saved");
+    await act(async () => root.render(<App />));
+    await settle();
+    await snapshot([{ status: status("root"), transcript: [cachedMessage("Earlier reply")] }] as never);
+    await pushUpdate({ case: "browsers", value: { browsers: [browserStatus("root", { running: false })] } as never });
+    const click = (label: string) => act(async () => container.querySelector<HTMLButtonElement>(
+      `[aria-label^="${label}"]`,
+    )!.click());
+    await click("Show browser");
+    await until(() => !!container.querySelector('[aria-label="Close browser"]'), "browser pane");
+    await click("Show phone");
+    await until(() => !!container.querySelector('[aria-label="Close phone"]'), "phone pane");
+    expect(container.querySelectorAll(".browser-pane")).toHaveLength(1);
+    expect(container.querySelector('[aria-label="Close browser"]')).toBeNull();
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+    await resize(390);
+    expect(container.querySelector('.browser-pane.is-sheet[aria-label="Phone"]')).not.toBeNull();
+    expect(pageEl().hasAttribute("inert")).toBe(true);
+    expect(sidebarEl().hasAttribute("inert")).toBe(true);
+    expect(pressKey({ key: "k", ctrlKey: true }).defaultPrevented).toBe(false);
+    await click("Close phone");
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+    expect(container.querySelector(".browser-pane")).toBeNull();
+  } finally {
+    await resize(width);
+  }
+});
+
 it("opens the sidebar on a phone with a swipe to the right, and closes it with one to the left", async () => {
   const width = window.innerWidth;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
@@ -1833,6 +2016,37 @@ it("keeps the conversation when the browser pane's chunk fails to load, and load
   }
 });
 
+it("lets the user close a failed phone sheet and return to the conversation", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    available: true, devices: [{ serial: "demo", name: "Demo", state: "unauthorized" }],
+  })));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.resetModules();
+  vi.doMock("./components/phone-pane", () => { throw new TypeError("Failed to fetch dynamically imported module"); });
+  try {
+    const { default: FreshApp } = await import("./App");
+    window.history.replaceState(null, "", "/c/saved");
+    await act(async () => root.render(<FreshApp />));
+    await settle();
+    await snapshot([{ status: status("root"), transcript: [cachedMessage("Earlier reply")] }] as never);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Show phone"]')!.click());
+    const alert = () => container.querySelector('.is-sheet[aria-label="Phone"] [role="alert"]');
+    await until(() => !!alert(), "the failed phone sheet");
+    expect(alert()?.textContent).toContain("The phone could not load");
+    expect(pageEl().hasAttribute("inert")).toBe(true);
+    const close = [...alert()!.querySelectorAll("button")].find(b => b.textContent === "Close")!;
+    await act(async () => close.click());
+    expect(container.querySelector(".browser-pane")).toBeNull();
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+    expect(container.querySelector(".test-transcript")?.textContent).toBe("Earlier reply");
+  } finally {
+    vi.doUnmock("./components/phone-pane");
+    vi.resetModules();
+    logged.mockRestore();
+  }
+});
+
 it("shows the viewed agent's browser, says when it has none, and stops the last one's media", async () => {
   const fetch = vi.fn(async (_url: unknown) => new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", fetch);
@@ -1851,7 +2065,7 @@ it("shows the viewed agent's browser, says when it has none, and stops the last 
   await import("./components/browser-pane");
   const toggle = container.querySelector<HTMLButtonElement>(".browser-toggle-button")!;
   await act(async () => toggle.click());
-  await settle();
+  await until(() => !!shownAgent(), "the viewed agent's browser");
   // No agent picker: the pane is the viewed agent's.
   expect(container.querySelector(".browser-pane select")).toBeNull();
   expect(shownAgent()).toBe("root");
@@ -2364,5 +2578,217 @@ it("shows reverse 10s switch countdown after 300ms guard, supports Switch now, a
   } finally {
     now.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+/** A key pressed, on the page or on `target`; the event says whether anything took it. */
+function pressKey(init: KeyboardEventInit, target: EventTarget = document) {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+/** Types into a controlled input, as the browser does. */
+async function typeInto(input: HTMLInputElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const sidebarEl = () => container.querySelector(".sidebar")!;
+const pageEl = () => container.querySelector(".main-panel")!;
+const searchBox = () => container.querySelector<HTMLInputElement>('[aria-label="Search conversations"]')!;
+
+it("opens the sidebar's search with Ctrl+K, but leaves the key to dialogs, menus, input methods and held keys", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  await snapshot();
+  const layout = container.querySelector(".app-layout")!;
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Collapse sidebar"]')!.click());
+  // Shut, it is out of Tab's reach.
+  expect(layout.classList.contains("sidebar-hidden")).toBe(true);
+  expect(sidebarEl().hasAttribute("inert")).toBe(true);
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.setAttribute("role", "dialog");
+  expect(pressKey({ key: "k", ctrlKey: true }).defaultPrevented).toBe(false);
+  dialog.setAttribute("role", "menu");
+  expect(pressKey({ key: "k", ctrlKey: true }).defaultPrevented).toBe(false);
+  dialog.remove();
+  expect(pressKey({ key: "k", ctrlKey: true, isComposing: true }).defaultPrevented).toBe(false);
+  expect(pressKey({ key: "k", ctrlKey: true, repeat: true }).defaultPrevented).toBe(false);
+  expect(pressKey({ key: "K", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+  expect(layout.classList.contains("sidebar-hidden")).toBe(true);
+  expect(pressKey({ key: "k", metaKey: true }).defaultPrevented).toBe(true);
+  expect(layout.classList.contains("sidebar-hidden")).toBe(false);
+  expect(sidebarEl().hasAttribute("inert")).toBe(false);
+  expect(document.activeElement).toBe(searchBox());
+});
+
+it("leaves shortcuts and device discovery off the sign-in screen", async () => {
+  vi.mocked(client.getAccount).mockRejectedValueOnce(new ConnectError("Sign in", Code.Unauthenticated));
+  const fetch = vi.fn(async () => Response.json({ devices: [] }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => root.render(<App />));
+  await settle();
+  expect(container.querySelector("#access-key")).not.toBeNull();
+  expect(pressKey({ key: "k", ctrlKey: true }).defaultPrevented).toBe(false);
+  expect(pressKey({ key: "O", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+  expect(rpc.created).toBe(0);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not start a second conversation while Ctrl+Shift+O's first request is pending", async () => {
+  await act(async () => root.render(<App />));
+  await settle();
+  let finish!: () => void;
+  const create = vi.mocked(client.createConversation).mockClear().mockImplementationOnce(() =>
+    new Promise(resolve => { finish = () => resolve({ id: "pending" } as never); }),
+  );
+  const shortcut = { key: "O", ctrlKey: true, shiftKey: true };
+  pressKey(shortcut);
+  pressKey(shortcut);
+  expect(create).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+});
+
+it("does not start a conversation from Ctrl+Shift+O on repeat or behind a dialog", async () => {
+  await act(async () => root.render(<App />));
+  await settle();
+  expect(pressKey({ key: "O", ctrlKey: true, shiftKey: true, repeat: true }).defaultPrevented).toBe(false);
+  const dialog = document.body.appendChild(document.createElement("div"));
+  dialog.setAttribute("role", "dialog");
+  expect(pressKey({ key: "O", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+  dialog.remove();
+  expect(rpc.created).toBe(0);
+  expect(pressKey({ key: "O", ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+  await settle();
+  expect(rpc.created).toBe(1);
+});
+
+it("moves from the search to the first result with Down, opens it with Enter once something is typed, and clears with Escape", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  vi.mocked(client.listConversations).mockResolvedValue({ conversations: [
+    summary("a", "Alpha notes", 3n), summary("b", "Beta plan", 2n), summary("c", "Alpha budget", 1n),
+  ] } as never);
+  try {
+    await act(async () => root.render(<App />));
+    await settle();
+    await snapshot();
+    const search = searchBox();
+    await typeInto(search, "alpha");
+    expect(listTitles()).toEqual(["Alpha notes", "Alpha budget"]);
+    const rows = () => [...container.querySelectorAll<HTMLButtonElement>(".chat-list .chat-select")];
+    // Only the row last used takes Tab; the arrows do the rest.
+    expect(rows().map((row) => row.tabIndex)).toEqual([0, -1]);
+    act(() => search.focus());
+    expect(pressKey({ key: "ArrowDown", isComposing: true }, search).defaultPrevented).toBe(false);
+    expect(pressKey({ key: "ArrowDown" }, search).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(rows()[0]);
+    pressKey({ key: "ArrowDown" }, rows()[0]);
+    expect(document.activeElement).toBe(rows()[1]);
+    expect(rows().map((row) => row.tabIndex)).toEqual([-1, 0]);
+    pressKey({ key: "ArrowUp" }, rows()[1]);
+    pressKey({ key: "ArrowUp" }, rows()[0]);
+    expect(document.activeElement).toBe(search);
+    // Spaces are not a search: Enter opens nothing, and the list stays whole.
+    await typeInto(search, "   ");
+    expect(listTitles()).toEqual(["Alpha notes", "Beta plan", "Alpha budget"]);
+    expect(pressKey({ key: "Enter" }, search).defaultPrevented).toBe(false);
+    expect(live().map((s) => s.id)).toEqual(["saved"]);
+    await typeInto(search, "budget");
+    expect(pressKey({ key: "Enter", isComposing: true }, search).defaultPrevented).toBe(false);
+    expect(pressKey({ key: "Enter" }, search).defaultPrevented).toBe(true);
+    await settle();
+    expect(live().map((s) => s.id)).toEqual(["c"]);
+    expect(window.location.pathname).toBe("/c/c");
+    expect(pressKey({ key: "Escape" }, search).defaultPrevented).toBe(true);
+    expect(search.value).toBe("");
+  } finally {
+    vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
+  }
+});
+
+it("keeps what a phone's open drawer covers out of Tab's reach, and closes it with Escape once the search is clear", async () => {
+  const width = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
+  try {
+    window.history.replaceState(null, "", "/c/saved");
+    await act(async () => root.render(<App />));
+    await settle();
+    await snapshot();
+    const layout = container.querySelector(".app-layout")!;
+    // Shut: the page is whole, the drawer unreachable.
+    expect(layout.classList.contains("sidebar-hidden")).toBe(true);
+    expect(sidebarEl().hasAttribute("inert")).toBe(true);
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Open sidebar']")!.click());
+    expect(sidebarEl().hasAttribute("inert")).toBe(false);
+    expect(pageEl().hasAttribute("inert")).toBe(true);
+    await typeInto(searchBox(), "x");
+    // The first Escape clears the search; the drawer stays.
+    expect(pressKey({ key: "Escape" }, searchBox()).defaultPrevented).toBe(true);
+    expect(searchBox().value).toBe("");
+    expect(layout.classList.contains("sidebar-hidden")).toBe(false);
+    pressKey({ key: "Escape" }, searchBox());
+    expect(layout.classList.contains("sidebar-hidden")).toBe(true);
+    expect(sidebarEl().hasAttribute("inert")).toBe(true);
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+    // Model settings closes it, so that the picker is not opened under it.
+    vi.mocked(client.getModelInfo).mockResolvedValue(create(GetModelInfoResponseSchema, { defaultModel: "mock-1", models: ["mock-1"] }) as never);
+    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Open sidebar']")!.click());
+    await act(async () => button("Model settings").click());
+    expect(layout.classList.contains("sidebar-hidden")).toBe(true);
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+    expect(document.querySelector(".model-popover")).not.toBeNull();
+    // And on a wide screen an open sidebar leaves the page alone.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Open sidebar']")?.click());
+    expect(pageEl().hasAttribute("inert")).toBe(false);
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  }
+});
+
+it("offers Model settings in the workspace menu only where there is a model picker", async () => {
+  await act(async () => root.render(<App />));
+  await settle();
+  const items = () => [...container.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+  expect(items().some((text) => text?.includes("Model settings"))).toBe(false);
+  expect(items().some((text) => text?.includes("Sign out"))).toBe(true);
+  await act(async () => button("New conversation").click());
+  await settle();
+  expect(button("Model settings").disabled).toBe(true);
+  await snapshot();
+  expect(button("Model settings").disabled).toBe(false);
+  const menu = container.querySelector<HTMLButtonElement>('[aria-label="Workspace menu"]')!;
+  vi.mocked(client.getModelInfo).mockResolvedValue(create(GetModelInfoResponseSchema, { defaultModel: "mock-1", models: ["mock-1"] }));
+  await act(async () => button("Model settings").click());
+  expect(document.querySelector(".model-popover")).not.toBeNull();
+  expect(document.activeElement).not.toBe(menu);
+});
+
+it("tells a new conversation's project by its name, not by a line that moves the sidebar", async () => {
+  vi.mocked(client.listConversations).mockResolvedValue({ conversations: [
+    { id: "a", title: "Tune the reader", model: "m", activity: 2n, revision: 1n, cwd: "/p/demo-db" },
+  ] } as never);
+  try {
+    await act(async () => root.render(<App />));
+    await settle();
+    const cta = () => container.querySelector<HTMLButtonElement>(".new-chat")!;
+    expect(cta().children).toHaveLength(3);
+    expect(cta().title).toBe("New conversation in /fixture");
+    await act(async () => container.querySelector<HTMLButtonElement>('.tile[title="/p/demo-db"]')!.click());
+    await settle();
+    // Same parts, same text on screen; the project is in the name and the tooltip.
+    expect(cta().children).toHaveLength(3);
+    expect(cta().querySelector(".new-chat-text")!.childNodes[0].textContent).toBe("New conversation");
+    expect(cta().querySelector(".sr-only")?.textContent).toBe(" in demo-db");
+    expect(cta().title).toBe("New conversation in /p/demo-db");
+  } finally {
+    vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
   }
 });

@@ -1,74 +1,120 @@
+/*
+ * Host status on the home page: providers with what is left of their
+ * subscriptions, and the MCP servers.
+ *
+ * The sections sit side by side while there is room. Each is as tall as its
+ * own list, so a short one never stretches into an empty card. When a list is
+ * long (data-size="many") they stack, and each list flows in two columns.
+ */
 .home-status {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 10px;
-  margin: 16px 0 4px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 18px 24px;
+  align-items: start;
+  width: 100%;
+  margin: 0;
+}
+.home-status:has(> .status-panel[data-size="many"]) {
+  grid-template-columns: minmax(0, 1fr);
 }
 .status-panel {
-  container: status-panel / inline-size;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card);
-  padding: 9px 11px 10px;
 }
 .status-panel > header {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 6px;
+  justify-content: space-between;
+  gap: 12px;
+  /* The same height with or without the button, so cards side by side start level. */
+  min-height: 28px;
+  margin-bottom: 8px;
 }
-.status-panel h2 {
+.status-panel > header > h2 {
   margin: 0;
-  font-size: 12.5px;
-  font-weight: 700;
-}
-.status-panel > header > span {
-  color: var(--muted-foreground);
-  font-size: 11px;
 }
 .status-refresh {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  color: var(--primary);
-  font-size: 10.5px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px 0 8px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
 }
-.status-refresh:disabled {
-  opacity: 0.45;
+.status-refresh:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.status-refresh:focus-visible {
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .status-panel > header,
+  .status-refresh {
+    min-height: 36px;
+  }
+}
+
+.status-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
 }
 .status-empty {
-  margin: 6px 0 2px;
+  margin: 0;
+  padding: 14px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: 13px;
 }
+
+/* Rows rule themselves off from the one above. The list is pulled up under the
+   card's own border so that no row starts with a doubled line. Two columns
+   only where each can hold a full-size row. */
 .status-list {
   list-style: none;
-  margin: 0;
+  margin: -1px 0 0;
   padding: 0;
+  columns: 2 26rem;
+  column-gap: 0;
+  column-rule: 1px solid var(--border);
 }
 .status-row {
-  padding: 6px 0;
-  border-top: 1px solid var(--border);
+  container: status-row / inline-size;
+  break-inside: avoid;
   min-width: 0;
+  padding: 11px 14px 12px;
+  border-top: 1px solid var(--border);
 }
-.status-row:first-child {
-  border-top: 0;
+.provider-row[data-state="off"],
+.mcp-row {
+  padding-block: 9px;
 }
+.mcp-row[data-state="warn"] {
+  background: var(--warning-soft);
+}
+.mcp-row[data-state="bad"] {
+  background: var(--destructive-soft);
+}
+
 .status-row-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   min-width: 0;
-  font-size: 12px;
 }
-.status-row-head strong {
+.status-row-head > strong {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.4;
 }
 .status-row-head code {
   min-width: 0;
@@ -76,122 +122,237 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
 }
-.status-row-head small {
-  flex: none;
+.provider-row[data-state="off"] .status-row-head > strong {
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-weight: 500;
+}
+
+/* One word and a dot for what a provider or server is doing. Healthy and idle
+   states stay quiet; only trouble is coloured. */
+.status-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 .status-dot {
-  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--muted-foreground);
 }
-.status-chip {
-  flex: none;
-  margin-left: auto;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  background: var(--muted);
-  color: var(--muted-foreground);
+.status-state[data-state="ok"] .status-dot { background: var(--success); }
+.status-state[data-state="warn"] .status-dot { background: var(--warning); }
+.status-state[data-state="bad"] .status-dot { background: var(--destructive); }
+.status-state[data-state="busy"] .status-dot { background: var(--primary); }
+.status-state[data-state="off"] .status-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--muted-foreground);
 }
-.status-dot[data-state="ok"] { background: #3d9a5b; }
-.status-dot[data-state="warn"] { background: #c88a1a; }
-.status-dot[data-state="busy"] { background: #5b8fd0; }
-.status-dot[data-state="bad"] { background: var(--destructive); }
-.status-chip[data-state="ok"] { background: #3d9a5b22; color: #2f7d48; }
-.status-chip[data-state="warn"] { background: #c88a1a22; color: #9a6a10; }
-.status-chip[data-state="busy"] { background: #5b8fd022; color: #3d6fae; }
-.status-chip[data-state="bad"] { background: color-mix(in srgb, var(--destructive) 14%, transparent); color: var(--destructive); }
-.dark .status-chip[data-state="ok"] { color: #8fd3a4; }
-.dark .status-chip[data-state="warn"] { color: #e8b862; }
-.dark .status-chip[data-state="busy"] { color: #9cc0ee; }
-.status-note {
-  margin: 3px 0 0 14px;
+.status-state[data-state="warn"] { color: var(--warning); font-weight: 600; }
+.status-state[data-state="bad"] { color: var(--destructive); font-weight: 600; }
+
+/* Transport and tool count line up down the list. */
+.mcp-row .status-row-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3rem 4.25rem 7.75rem;
+  column-gap: 10px;
+}
+.status-meta {
+  display: contents;
+}
+.mcp-row .status-meta > code { grid-column: 2; }
+.mcp-row .status-meta > small {
+  grid-column: 3;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.mcp-row .status-state {
+  grid-column: 4;
+  justify-self: end;
+}
+
+.status-note,
+.usage-foot {
+  margin: 5px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.usage-meters {
-  list-style: none;
-  margin: 4px 0 0 14px;
-  padding: 0;
-  display: grid;
-  /* The same columns for every provider, so the bars line up. */
-  grid-template-columns: minmax(0, 170px) minmax(60px, 1fr) 72px 104px;
-  column-gap: 8px;
-  row-gap: 3px;
-  align-items: center;
-  font-size: 11px;
+.status-note[data-tone="warn"],
+.usage-foot > [data-tone="warn"] {
+  color: var(--warning);
 }
-.usage-meters[data-stale="true"] {
-  opacity: 0.6;
+.mcp-row .status-note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.usage-foot {
+  display: grid;
+  margin-top: 8px;
+}
+.usage-foot > [data-tone="warn"],
+.usage-foot b {
+  font-weight: 600;
+}
+.usage-foot b {
+  color: var(--foreground);
+}
+
+/* What is left of each allowance: label, bar, amount, and when it resets.
+   The same columns for every provider, so the bars line up. */
+.usage-meters {
+  display: grid;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
 }
 .usage-meter {
-  display: contents;
+  display: grid;
+  grid-template-columns: 7rem minmax(3rem, 1fr) 4.75rem 6.75rem;
+  column-gap: 12px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 1.4;
 }
 .usage-label {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .usage-bar {
-  height: 5px;
+  height: 6px;
   border-radius: 3px;
-  background: var(--soft);
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
   overflow: hidden;
 }
 .usage-bar > span {
   display: block;
   height: 100%;
+  border-radius: inherit;
   background: var(--primary);
 }
-.usage-meter[data-tone="warning"] .usage-bar > span { background: #c88a1a; }
+.usage-meter[data-tone="warning"] .usage-bar > span { background: var(--warning); }
 .usage-meter[data-tone="critical"] .usage-bar > span { background: var(--destructive); }
-.usage-meter[data-tone="critical"] .usage-amount { color: var(--destructive); }
+.usage-meters[data-stale="true"] .usage-bar > span { opacity: 0.45; }
 .usage-amount {
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
   text-align: right;
+  overflow-wrap: anywhere;
+}
+.usage-amount b {
+  color: var(--foreground);
+  font-weight: 600;
+}
+/* No bar (unlimited, a count, unknown): the amount takes the bar's room. */
+.usage-meter[data-bar="none"] .usage-amount {
+  grid-column: 2 / 4;
+}
+.usage-meter[data-tone="critical"] .usage-amount,
+.usage-meter[data-tone="critical"] .usage-amount b {
+  color: var(--destructive);
 }
 .usage-reset {
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
-/* Too narrow for the columns (a phone, or the two panels side by side): each
-   meter is its label, reset and amount on one line over a full-width bar. */
-@container status-panel (max-width: 479px) {
-  .usage-meters {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-  }
+
+/* Too narrow for four columns (a phone, or a column of two): label and reset
+   on one line, over the bar and its amount. */
+@container status-row (max-width: 399px) {
   .usage-meter {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    grid-template-areas: "label reset amount" "bar bar bar";
-    column-gap: 8px;
-    row-gap: 3px;
+    grid-template-columns: minmax(0, 1fr) 4.75rem;
+    row-gap: 4px;
+  }
+  .usage-label {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    max-width: 58%;
+  }
+  .usage-reset {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-self: end;
+  }
+  .usage-bar {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .usage-amount {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .usage-meter[data-bar="none"] .usage-amount {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+}
+/* Not enough room for a name, a model and a state side by side: the model, or
+   the transport and tool count, go on a second line. */
+@container status-row (max-width: 339px) {
+  .provider-row .status-row-head {
+    flex-wrap: wrap;
+    row-gap: 1px;
+  }
+  .provider-row .status-row-head > strong { flex: 1 1 0; }
+  .provider-row .status-row-head > .status-state { order: 2; }
+  .provider-row .status-row-head > code { order: 3; flex: 1 1 100%; }
+  .mcp-row .status-row-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 1px;
+  }
+  .status-meta {
+    display: flex;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    gap: 10px;
     align-items: baseline;
   }
-  .usage-label { grid-area: label; }
-  .usage-reset { grid-area: reset; }
-  .usage-amount { grid-area: amount; }
-  .usage-bar { grid-area: bar; }
-  .usage-bar-none { display: none; }
-  .usage-meter:has(> .usage-bar-none) { grid-template-areas: "label reset amount"; }
+  .mcp-row .status-meta > code,
+  .mcp-row .status-meta > small { grid-column: auto; text-align: left; }
+  .mcp-row .status-state { grid-column: 2; grid-row: 1; }
 }
-@media (max-width: 640px) {
-  .home-status {
-    grid-template-columns: 1fr;
+
+@media (forced-colors: active) {
+  .usage-bar {
+    border: 1px solid CanvasText;
+    background: Canvas;
   }
+  .usage-bar > span {
+    background: Highlight;
+  }
+  .status-dot {
+    background: CanvasText;
+  }
+  .status-state[data-state="off"] .status-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px CanvasText;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .status-state[data-state="busy"] .status-dot {
+    animation: status-pulse 1.4s ease-in-out infinite;
+  }
+}
+@keyframes status-pulse {
+  50% { opacity: 0.4; }
 }

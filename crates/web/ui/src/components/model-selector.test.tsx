@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { act, type PropsWithChildren, type HTMLAttributes } from "react";
 
+type FocusHooks = {
+  onOpenAutoFocus: (e: Event) => void;
+  onInteractOutside: () => void;
+  onCloseAutoFocus: (e: Event) => void;
+};
+let focusHooks: FocusHooks;
+
 // Exercise our picker, not Radix's portal/focus geometry (jsdom has no layout).
 vi.mock("radix-ui", async (original) => {
   const actual = await original<typeof import("radix-ui")>();
@@ -18,7 +25,10 @@ vi.mock("radix-ui", async (original) => {
     Root: ({ children, open }: PropsWithChildren<{ open: boolean }>) => <div data-open={open}>{children}</div>,
     Trigger: Box,
     Portal: Box,
-    Content: ({ children, className }: PropsWithChildren<HTMLAttributes<HTMLDivElement>>) => <div className={className}>{children}</div>,
+    Content: (props: PropsWithChildren<HTMLAttributes<HTMLDivElement> & FocusHooks & { ref: React.Ref<HTMLDivElement> }>) => {
+      focusHooks = props;
+      return <div ref={props.ref} className={props.className} tabIndex={-1}>{props.children}</div>;
+    },
     Close: ({ children, ...props }: PropsWithChildren<HTMLAttributes<HTMLButtonElement>>) => <button {...props}>{children}</button>,
   } };
 });
@@ -77,6 +87,30 @@ function button(label: string): HTMLButtonElement {
   if (!found) throw new Error(`Missing button ${label}`);
   return found;
 }
+
+it.each([true, false])("focuses search only for fine pointers (%s) and restores the opener unless dismissed outside", async fine => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: fine && query === "(pointer: fine)" }));
+  await act(async () => root.render(<ModelSelector provider={firstProvider} model="model-a" effort={null}
+    open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} />));
+  // The composer's effort button is not the popover's own trigger.
+  const opener = el.appendChild(document.createElement("button"));
+  const other = el.appendChild(document.createElement("button"));
+  opener.focus();
+  const open = new Event("openAutoFocus", { cancelable: true });
+  focusHooks.onOpenAutoFocus(open);
+  expect(open.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(el.querySelector(fine ? '[aria-label="Search models"]' : '.model-popover'));
+  const close = new Event("closeAutoFocus", { cancelable: true });
+  focusHooks.onCloseAutoFocus(close);
+  expect(close.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(opener);
+
+  focusHooks.onOpenAutoFocus(open);
+  focusHooks.onInteractOutside();
+  other.focus();
+  focusHooks.onCloseAutoFocus(new Event("closeAutoFocus", { cancelable: true }));
+  expect(document.activeElement).toBe(other);
+});
 
 it("keeps quota outside catalog validity and performs no quota reads on startup, picker-open, model, effort or redraw", async () => {
   const apply = vi.fn();
@@ -277,4 +311,37 @@ it("retains the full current identity placeholder when it is absent from a nonem
   expect(button("Use model").disabled).toBe(false);
   await act(async () => button("Use model").click());
   expect(apply).toHaveBeenCalledExactlyOnceWith({ provider: expect.objectContaining(secondProvider), model: "model-a", effort: null });
+});
+
+const typeInto = (input: HTMLInputElement, value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+it("counts the models, filters them, and says why a list is empty", async () => {
+  const render = () => act(async () => root.render(<ModelSelector provider={{ ...firstProvider }} model="model-a" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} />));
+  await render();
+  expect(el.querySelector(".model-popover-heading")?.textContent).toBe("Model settings");
+  expect(el.querySelector(".model-list-heading .model-meta")?.textContent).toBe("2 models");
+  const search = el.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+  await act(async () => typeInto(search, "b"));
+  expect(el.querySelector(".model-list-heading .model-meta")?.textContent).toBe("1 of 2");
+  expect([...el.querySelectorAll(".model-option")].map(option => option.textContent)).toEqual(["model-b"]);
+  await act(async () => typeInto(search, "zzz"));
+  expect(el.querySelector(".model-options")?.textContent).toContain("No matching models. Try another name.");
+  expect(el.querySelector(".model-skeleton")).toBeNull();
+});
+
+it("holds the list's place with rows and a status while the catalogue loads", async () => {
+  let resolve!: (info: GetModelInfoResponse) => void;
+  vi.mocked(client.getModelInfo).mockImplementation(() => new Promise<GetModelInfoResponse>(done => { resolve = done; }));
+  await act(async () => root.render(<ModelSelector provider={{ ...firstProvider }} model="" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} />));
+  expect(el.querySelectorAll(".model-skeleton i")).toHaveLength(4);
+  expect(el.querySelector(".model-skeleton")?.getAttribute("aria-hidden")).toBe("true");
+  expect(el.querySelector('.model-options [role="status"]')?.textContent).toBe("Fetching models…");
+  expect(el.querySelectorAll(".model-option")).toHaveLength(0);
+  await act(async () => resolve(create(GetModelInfoResponseSchema, { defaultModel: "model-a", models: ["model-a"], contextWindow: 10000n, efforts: [] })));
+  expect(el.querySelector(".model-skeleton")).toBeNull();
+  expect(el.querySelector(".model-list-heading .model-meta")?.textContent).toBe("1 model");
+  expect(el.querySelector(".model-effort")?.textContent).toContain("This model manages its own reasoning effort.");
 });

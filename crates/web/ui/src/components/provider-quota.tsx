@@ -78,22 +78,24 @@ function Meter({ meter, index, stale }: { meter: QuotaMeter; index: number; stal
     : severity?.case === "known" && severity.value === QuotaSourceSeverity_Known.WARNING ? "warning" : "normal";
   return (
     <li className="quota-meter" data-tone={tone} data-stale={stale}>
-      <h4>{label}</h4>
-      {group && <p>Group: {group}</p>}
-      {scopes.map((scope, scopeIndex) => <p key={scopeIndex}>Scope: {scope}</p>)}
-      {(windowDetail || duration) && <p>{windowDetail && `Window: ${windowDetail}`}{windowDetail && duration && " · "}{duration}</p>}
-      {!statusOnly && <strong className="quota-measure">
-        {remainingText !== undefined ? remainingText
-          : measure?.case === "remainingAmount" ? `${measure.value.value.toString()}${suppliedText(measure.value.unit) ? ` ${measure.value.unit} remaining` : " remaining (unit not supplied)"}`
-          : measure?.case === "unlimited" ? "Explicitly unlimited"
-          : "Amount unknown"}
-      </strong>}
+      <div className="quota-meter-head">
+        <span className="quota-meter-name">{label}</span>
+        {!statusOnly && <strong className="quota-measure">
+          {remainingText !== undefined ? remainingText
+            : measure?.case === "remainingAmount" ? `${measure.value.value.toString()}${suppliedText(measure.value.unit) ? ` ${measure.value.unit} remaining` : " remaining (unit not supplied)"}`
+            : measure?.case === "unlimited" ? "Explicitly unlimited"
+            : "Amount unknown"}
+        </strong>}
+      </div>
       {remaining !== undefined && !meter.disabled && (
         <div className="quota-bar" role="meter" aria-label={`${label} remaining quota`}
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.max(0, Math.min(100, remaining * 100))} aria-valuetext={`${remainingText}${stale ? " · stale observation" : ""}`}>
           <span style={{ width: `${Math.max(0, Math.min(100, remaining * 100))}%` }} />
         </div>
       )}
+      {group && <p>Group: {group}</p>}
+      {scopes.map((scope, scopeIndex) => <p key={scopeIndex}>Scope: {scope}</p>)}
+      {(windowDetail || duration) && <p>{windowDetail && `Window: ${windowDetail}`}{windowDetail && duration && " · "}{duration}</p>}
       {meter.allowed !== undefined && <p>Source permission: {meter.allowed ? "allowed" : "not allowed"}</p>}
       {meter.limitReached !== undefined && <p>Reported limit: {meter.limitReached ? "reached" : "not reached"}</p>}
       {meter.disabled === true && <p>Allowance inactive</p>}

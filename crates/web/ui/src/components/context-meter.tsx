@@ -6,10 +6,19 @@ import {
   ContextContent,
   ContextContentHeader,
   ContextContentBody,
-  ContextContentFooter,
 } from "./ai-elements/context";
 import { contextLevel } from "@/lib/chat";
 import type { AgentStatus } from "@/gen/bruh/web/v1/web_pb";
+
+/** From these shares of the window, the meter is drawn in a warning and in an error ink. */
+const WARNING_AT = 0.7;
+const CRITICAL_AT = 0.9;
+export function contextTone(used: number, capacity: number): "warning" | "critical" | undefined {
+  const share = used / capacity;
+  return share >= CRITICAL_AT ? "critical" : share >= WARNING_AT ? "warning" : undefined;
+}
+const percent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1, style: "percent" });
+
 export function ContextMeter({ status }: { status: AgentStatus | undefined }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useCallback((node: HTMLButtonElement | null) => {
@@ -33,16 +42,19 @@ export function ContextMeter({ status }: { status: AgentStatus | undefined }) {
     return (
       <span
         className="context-unknown"
+        role="img"
+        aria-label="Context usage unknown"
         title={
           maximum
             ? `Context capacity: ${maximum.toLocaleString()} tokens. Usage appears after the first model response.`
             : "This provider has not reported context capacity."
         }
       >
-        <CircleGauge size={17} />
+        <CircleGauge size={16} aria-hidden="true" />
         <span>—</span>
       </span>
     );
+  const tone = contextTone(level, maximum);
   return (
     <Context
       usedTokens={level}
@@ -53,13 +65,19 @@ export function ContextMeter({ status }: { status: AgentStatus | undefined }) {
       <ContextTrigger
         ref={triggerRef}
         className="context-trigger"
-        aria-label="Context usage"
+        aria-label={`Context usage ${percent.format(level / maximum)}`}
+        data-level={tone}
         onClick={() => setOpen(true)}
         aria-expanded={open}
       />
-      <ContextContent side="top" align="end" className="context-popover">
+      <ContextContent
+        side="top"
+        align="end"
+        className="context-popover"
+        data-level={tone}
+      >
         <div className="context-heading">
-          Conversation context<span>Last measured prompt · spend so far</span>
+          Context window<span>Last measured prompt</span>
           <button
             type="button"
             className="context-close"
@@ -69,8 +87,9 @@ export function ContextMeter({ status }: { status: AgentStatus | undefined }) {
             <X size={14} />
           </button>
         </div>
-        <ContextContentHeader />
-        <ContextContentBody>
+        <ContextContentHeader className="context-header" />
+        <ContextContentBody className="context-body">
+          <p className="context-section">Spend so far</p>
           <div className="usage-row">
             <span>Fresh input</span>
             <b>{n(cost?.freshInput)}</b>
@@ -92,9 +111,6 @@ export function ContextMeter({ status }: { status: AgentStatus | undefined }) {
             <b>{n(cost?.steps)}</b>
           </div>
         </ContextContentBody>
-        <ContextContentFooter>
-          <span>Auto-compaction keeps conversations going.</span>
-        </ContextContentFooter>
       </ContextContent>
     </Context>
   );
