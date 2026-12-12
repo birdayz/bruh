@@ -498,7 +498,12 @@ owner-only file in the temporary directory whose path the marker names, the
 same marker the MCP wrapper uses for oversized output. The value shown in the
 terminal and web is cut structurally to 32 KiB — the largest strings, arrays and
 objects first, each cut saying how much it dropped. The interpreter's larger
-internal result bound still applies, and exceeding it remains an error.
+internal result bound (`output_bytes`, 1 MiB) still applies, and exceeding it
+remains an error, for the default export and for each host result. The error
+names the bound and the size and stores the whole value in a new file under the
+session scratchpad's `outputs/` (the temporary directory without one): "result
+byte limit of 1.0 MiB exceeded (1.3 MiB); output stored in <path>", so the model
+reads the file instead of running the work again.
 
 A coordinator chooses this text through `Coordinator::model_text`; core keeps
 the `{result, error}` envelope for renderers and for coordinators that do not

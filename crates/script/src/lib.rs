@@ -1321,7 +1321,7 @@ fn run(
                             None => (false, "nothing was handed over to await".to_string()),
                         };
                         if text.len() > limits.output_bytes {
-                            return Err(ScriptError("host result byte limit exceeded".into()));
+                            return Err(over_limit("host result", limits.output_bytes, &text, scratchpad.as_deref()));
                         }
                         admission.reacquire(&cancel, started, limits.wall_time)?;
                         settle_handoff
@@ -1402,7 +1402,7 @@ fn run(
                             None => (None, false),
                         };
                         if text.len() > limits.output_bytes {
-                            return Err(ScriptError("host result byte limit exceeded".into()));
+                            return Err(over_limit("host result", limits.output_bytes, &text, scratchpad.as_deref()));
                         }
                         complete
                             .call::<_, ()>((id, ok, text, exit_code, reported_one))
@@ -1480,14 +1480,22 @@ fn run(
                 exported_bytes =
                     exported_bytes.saturating_add(encoded.map_or(0, |encoded| encoded.len()));
                 if exported_bytes > limits.output_bytes {
-                    return Err(ScriptError("export byte limit exceeded".into()));
+                    return Err(ScriptError(format!(
+                        "export byte limit of {} exceeded",
+                        byte_size(limits.output_bytes)
+                    )));
                 }
             }
             let value: JsValue = namespace.get("default").map_err(|e| js_error(&ctx, e))?;
             let text: Option<String> = serialize.call((value,)).map_err(|e| js_error(&ctx, e))?;
             let bytes = text.as_ref().map_or(0, String::len);
             if bytes.saturating_add(exported_bytes) > limits.output_bytes {
-                return Err(ScriptError("result byte limit exceeded".into()));
+                return Err(over_limit(
+                    "result",
+                    limits.output_bytes,
+                    text.as_deref().unwrap_or_default(),
+                    scratchpad.as_deref(),
+                ));
             }
             let value = match &text {
                 Some(text) => serde_json::from_str(text).map_err(|e| ScriptError(e.to_string()))?,
@@ -1634,6 +1642,36 @@ struct NodeHost {
     heap_bytes: usize,
     cwd: Option<std::path::PathBuf>,
     scratchpad: Option<std::path::PathBuf>,
+}
+
+/// A result too large to hand back: say which limit, how large it was, and
+/// where the whole of it now is, so the model can read it from there instead of
+/// running the work again.
+fn over_limit(what: &str, limit: usize, text: &str, scratchpad: Option<&std::path::Path>) -> ScriptError {
+    let saved = bruh_core::tools::spill::output_dir(scratchpad)
+        .and_then(|dir| bruh_core::tools::spill::Spill::SCRIPT.save(text, &dir));
+    let head = format!(
+        "{what} byte limit of {} exceeded ({})",
+        byte_size(limit),
+        byte_size(text.len())
+    );
+    ScriptError(match saved {
+        Ok(path) => format!("{head}; output stored in {}", path.display()),
+        Err(error) => format!("{head}; the output could not be stored: {error}"),
+    })
+}
+
+/// `512 bytes`, `32.0 KiB`, `1.0 MiB`.
+fn byte_size(bytes: usize) -> String {
+    const KIB: f64 = 1024.0;
+    let n = bytes as f64;
+    if n >= KIB * KIB {
+        format!("{:.1} MiB", n / (KIB * KIB))
+    } else if n >= KIB {
+        format!("{:.1} KiB", n / KIB)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 fn host_error(message: impl Into<String>) -> rquickjs::Error {

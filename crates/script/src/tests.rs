@@ -272,11 +272,18 @@ async fn bounded_output_and_logs() {
     .await
     .unwrap();
     assert_eq!(result.logs, vec!["abcd"]);
-    assert!(
-        execute("export default 'x'.repeat(20)", host(), limits)
-            .await
-            .is_err()
-    );
+    // Too large to return: the error names the limit and the size, and the
+    // whole result waits in a file the model can read instead.
+    let error = execute("export default 'x'.repeat(20)", host(), limits)
+        .await
+        .unwrap_err()
+        .to_string();
+    let (head, path) = error
+        .split_once("; output stored in ")
+        .unwrap_or_else(|| panic!("{error}"));
+    assert_eq!(head, "result byte limit of 16 bytes exceeded (22 bytes)");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), format!("\"{}\"", "x".repeat(20)));
+    std::fs::remove_file(path).unwrap();
 }
 #[tokio::test]
 async fn nodes_own_modules_load_by_import_and_require() {
