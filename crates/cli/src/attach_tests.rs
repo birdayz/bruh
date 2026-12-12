@@ -172,6 +172,7 @@ async fn typed_usage_dispatch_and_result_enrichment_decode_without_a_second_comp
         usage,
         elapsed,
         ttft,
+        ..
     }) = news.try_recv().unwrap()
     else {
         panic!("expected exact step usage")

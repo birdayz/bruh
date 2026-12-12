@@ -59,6 +59,7 @@ impl RetryPolicy {
     ) -> Result<Response> {
         self.stream_observed(provider, request, output, events, || {})
             .await
+            .map(|(response, _)| response)
     }
 
     /// Signal actual dispatch only after local validation, once per logical
@@ -71,7 +72,7 @@ impl RetryPolicy {
         output: &EventTx,
         events: &EventTx,
         dispatched: impl FnOnce() + Send,
-    ) -> Result<Response> {
+    ) -> Result<(Response, Option<Duration>)> {
         self.validate()?;
         provider.validate_output(&request.output)?;
         // Private auxiliary generations share notices, not the live draft.
@@ -86,7 +87,8 @@ impl RetryPolicy {
         loop {
             let prior_elapsed = started.elapsed();
             attempts += 1;
-            let (result, committed) = attempt(provider, request.clone(), output, fallback).await;
+            let (result, committed, reasoned) =
+                attempt(provider, request.clone(), output, fallback).await;
             match result {
                 Err(error)
                     if !committed && !measured_failure(&error) && provider.is_retryable(&error) =>
@@ -135,7 +137,11 @@ impl RetryPolicy {
                 Err(error) => return Err(final_failure(error, attempts, prior_elapsed)),
                 Ok(mut response) => {
                     response.ttft = response.ttft.map(|ttft| ttft.saturating_add(prior_elapsed));
-                    return Ok(response);
+                    // Thinking is timed like elapsed: from the logical request's
+                    // start, prior attempts included, to this attempt's last
+                    // reasoning text.
+                    let thinking = reasoned.map(|at| at.saturating_duration_since(started));
+                    return Ok((response, thinking));
                 }
             }
         }
@@ -174,18 +180,24 @@ async fn attempt(
     request: Request<'_>,
     output: &EventTx,
     fallback: bool,
-) -> (Result<Response>, bool) {
+) -> (Result<Response>, bool, Option<tokio::time::Instant>) {
     if output.is_closed() {
         let result = if fallback {
             provider.stream_fallback(request, output).await
         } else {
             provider.stream(request, output).await
         };
-        return (result, false);
+        return (result, false, None);
     }
     let (tx, mut rx) = event::channel();
     let mut committed = false;
+    // When the last nonempty reasoning text went by: where thinking ended, as
+    // far as anyone outside the provider can tell.
+    let mut reasoned = None;
     let mut forward = |event: Event| {
+        if matches!(&event, Event::ReasoningDelta(text) if !text.is_empty()) {
+            reasoned = Some(tokio::time::Instant::now());
+        }
         // Display-only text and reasoning may be abandoned behind a retry
         // boundary. A provider reporting committed items or tool activity is
         // outside the sampling contract; never replay those effects.
@@ -214,7 +226,7 @@ async fn attempt(
     while let Ok(event) = rx.try_recv() {
         forward(event);
     }
-    (result, committed)
+    (result, committed, reasoned)
 }
 
 #[cfg(test)]

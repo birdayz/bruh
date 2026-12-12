@@ -95,6 +95,9 @@ pub struct UsageSample {
     pub elapsed: Option<Duration>,
     /// Time to first nonempty generated output, when the provider reported any.
     pub ttft: Option<Duration>,
+    /// Request start to the end of the last streamed reasoning text, measured
+    /// by core from the reasoning deltas. `None` when no reasoning streamed.
+    pub thinking: Option<Duration>,
 }
 
 impl UsageSample {
@@ -108,7 +111,15 @@ impl UsageSample {
             usage,
             elapsed: Some(whole_ms(elapsed)),
             ttft: ttft.map(whole_ms),
+            thinking: None,
         }
+    }
+
+    /// The same sample with its reasoning time, to the millisecond.
+    pub fn thinking(mut self, thinking: Option<Duration>) -> Self {
+        self.thinking = thinking
+            .map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)));
+        self
     }
 }
 
@@ -119,6 +130,7 @@ impl From<Usage> for UsageSample {
             usage,
             elapsed: None,
             ttft: None,
+            thinking: None,
         }
     }
 }

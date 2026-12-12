@@ -128,6 +128,9 @@ pub enum Event {
         usage: Usage,
         elapsed: Duration,
         ttft: Option<Duration>,
+        /// Request start to the end of the last streamed reasoning, in the
+        /// scope of `elapsed`; `None` when no reasoning text streamed.
+        thinking: Option<Duration>,
     },
     /// Interceptor-owned work. Adds spend, but does not replace the conversation
     /// context measurement or finish its streamed response.

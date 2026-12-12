@@ -235,6 +235,48 @@ async fn retry_waits_are_included_in_elapsed_and_ttft() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn thinking_ends_at_the_successful_attempts_last_reasoning_text() {
+    struct Thinks;
+    #[async_trait]
+    impl Provider for Thinks {
+        fn name(&self) -> &str {
+            "thinks"
+        }
+        fn default_model(&self) -> &str {
+            "model"
+        }
+        async fn stream(&self, _: Request<'_>, tx: &EventTx) -> Result<Response> {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = tx.send(Event::ReasoningDelta("plan".into()));
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            let _ = tx.send(Event::ReasoningDelta("more".into()));
+            // Empty reasoning and the answer do not extend it.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tx.send(Event::ReasoningDelta(String::new()));
+            let _ = tx.send(Event::TextDelta("done".into()));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Ok(Response {
+                items: vec![crate::Item::assistant("done")],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
+    let (tx, _rx) = event::channel();
+    let (_, thinking) = RetryPolicy::default()
+        .stream_observed(&Thinks, request(), &tx, &tx, || {})
+        .await
+        .unwrap();
+    assert_eq!(thinking, Some(Duration::from_millis(1200)));
+    // No reasoning text, no thinking time.
+    let (_, thinking) = RetryPolicy::default()
+        .stream_observed(&Flaky::new(0), request(), &tx, &tx, || {})
+        .await
+        .unwrap();
+    assert_eq!(thinking, None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn caps_backoff_and_reports_the_final_failure_without_an_extra_retry() {
     let provider = Flaky::new(100);
     let (tx, mut rx) = event::channel();

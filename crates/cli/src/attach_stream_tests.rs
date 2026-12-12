@@ -1066,6 +1066,7 @@ async fn real_producer_usage_precedes_dispatch_and_connection_loss_does_not_canc
                 usage,
                 elapsed,
                 ttft,
+                ..
             }) => {
                 observed.push("usage");
                 main = Some((usage, elapsed, ttft));

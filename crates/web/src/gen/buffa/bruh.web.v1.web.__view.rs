@@ -28215,6 +28215,12 @@ impl ::serde::Serialize for AttachmentOwnedView {
 pub struct ReasoningView<'a> {
     /// Field 1: `text`
     pub text: &'a str,
+    /// Request start to the end of its step's last streamed reasoning, as core
+    /// measured it; unset in journals written before it was recorded, and on a
+    /// live entry until the step's usage arrives (see StepUsage.thinking_ms).
+    ///
+    /// Field 2: `thinking_ms`
+    pub thinking_ms: ::core::option::Option<u64>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ReasoningView<'a> {
@@ -28254,6 +28260,13 @@ impl<'a> ::buffa::MessageView<'a> for ReasoningView<'a> {
                 )?;
                 view.text = ::buffa::types::borrow_str(&mut cur)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.thinking_ms = Some(::buffa::types::decode_uint64(&mut cur)?);
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -28277,6 +28290,7 @@ impl<'a> ::buffa::MessageView<'a> for ReasoningView<'a> {
         let _ = __buffa_src;
         ::core::result::Result::Ok(super::super::Reasoning {
             text: self.text.to_string(),
+            thinking_ms: self.thinking_ms,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -28291,6 +28305,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ReasoningView<'a> {
         if !self.text.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.text) as u64;
         }
+        if let Some(v) = self.thinking_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -28304,6 +28321,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ReasoningView<'a> {
         use ::buffa::Enumeration as _;
         if !self.text.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.text, buf);
+        }
+        if let Some(v) = self.thinking_ms {
+            ::buffa::types::put_uint64_field(2u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -28328,6 +28348,10 @@ impl<'__a> ::serde::Serialize for ReasoningView<'__a> {
         let mut __map = __s.serialize_map(::core::option::Option::None)?;
         if !::buffa::json_helpers::skip_if::is_empty_str(self.text) {
             __map.serialize_entry("text", self.text)?;
+        }
+        if let ::core::option::Option::Some(__v) = self.thinking_ms {
+            __map
+                .serialize_entry("thinkingMs", &::buffa::json_helpers::ProtoJson(&__v))?;
         }
         __map.end()
     }
@@ -28424,6 +28448,15 @@ impl ReasoningOwnedView {
     #[must_use]
     pub fn text(&self) -> &'_ str {
         self.0.reborrow().text
+    }
+    /// Request start to the end of its step's last streamed reasoning, as core
+    /// measured it; unset in journals written before it was recorded, and on a
+    /// live entry until the step's usage arrives (see StepUsage.thinking_ms).
+    ///
+    /// Field 2: `thinking_ms`
+    #[must_use]
+    pub fn thinking_ms(&self) -> ::core::option::Option<u64> {
+        self.0.reborrow().thinking_ms
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ReasoningView<'static>>>
@@ -30475,6 +30508,11 @@ pub struct StepUsageView<'a> {
     pub elapsed_ns: ::core::option::Option<u64>,
     /// Field 10: `ttft_ns`
     pub ttft_ns: ::core::option::Option<u64>,
+    /// Request start to the end of the step's last streamed reasoning; belongs to
+    /// the step's reasoning entries settled since the previous main usage.
+    ///
+    /// Field 11: `thinking_ms`
+    pub thinking_ms: ::core::option::Option<u64>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for StepUsageView<'a> {
@@ -30577,6 +30615,13 @@ impl<'a> ::buffa::MessageView<'a> for StepUsageView<'a> {
                 )?;
                 view.ttft_ns = Some(::buffa::types::decode_uint64(&mut cur)?);
             }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.thinking_ms = Some(::buffa::types::decode_uint64(&mut cur)?);
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -30609,6 +30654,7 @@ impl<'a> ::buffa::MessageView<'a> for StepUsageView<'a> {
             reasoning: self.reasoning,
             elapsed_ns: self.elapsed_ns,
             ttft_ns: self.ttft_ns,
+            thinking_ms: self.thinking_ms,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -30648,6 +30694,9 @@ impl<'a> ::buffa::ViewEncode<'a> for StepUsageView<'a> {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
         if let Some(v) = self.ttft_ns {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.thinking_ms {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -30690,6 +30739,9 @@ impl<'a> ::buffa::ViewEncode<'a> for StepUsageView<'a> {
         }
         if let Some(v) = self.ttft_ns {
             ::buffa::types::put_uint64_field(10u32, v, buf);
+        }
+        if let Some(v) = self.thinking_ms {
+            ::buffa::types::put_uint64_field(11u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -30765,6 +30817,10 @@ impl<'__a> ::serde::Serialize for StepUsageView<'__a> {
         }
         if let ::core::option::Option::Some(__v) = self.ttft_ns {
             __map.serialize_entry("ttftNs", &::buffa::json_helpers::ProtoJson(&__v))?;
+        }
+        if let ::core::option::Option::Some(__v) = self.thinking_ms {
+            __map
+                .serialize_entry("thinkingMs", &::buffa::json_helpers::ProtoJson(&__v))?;
         }
         __map.end()
     }
@@ -30912,6 +30968,14 @@ impl StepUsageOwnedView {
     #[must_use]
     pub fn ttft_ns(&self) -> ::core::option::Option<u64> {
         self.0.reborrow().ttft_ns
+    }
+    /// Request start to the end of the step's last streamed reasoning; belongs to
+    /// the step's reasoning entries settled since the previous main usage.
+    ///
+    /// Field 11: `thinking_ms`
+    #[must_use]
+    pub fn thinking_ms(&self) -> ::core::option::Option<u64> {
+        self.0.reborrow().thinking_ms
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<StepUsageView<'static>>>

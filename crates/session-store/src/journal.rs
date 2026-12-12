@@ -83,6 +83,8 @@ pub(crate) struct StoredUsage {
     elapsed_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thinking_ms: Option<u64>,
 }
 
 impl From<UsageSample> for StoredUsage {
@@ -92,6 +94,7 @@ impl From<UsageSample> for StoredUsage {
             usage: sample.usage,
             elapsed_ms: sample.elapsed.map(ms),
             ttft_ms: sample.ttft.map(ms),
+            thinking_ms: sample.thinking.map(ms),
         }
     }
 }
@@ -102,6 +105,7 @@ impl From<StoredUsage> for UsageSample {
             usage: stored.usage,
             elapsed: stored.elapsed_ms.map(std::time::Duration::from_millis),
             ttft: stored.ttft_ms.map(std::time::Duration::from_millis),
+            thinking: stored.thinking_ms.map(std::time::Duration::from_millis),
         }
     }
 }

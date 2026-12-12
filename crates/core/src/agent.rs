@@ -1424,12 +1424,7 @@ impl Agent {
                     // error or rejects a completed response. Auxiliary usage is
                     // already accounted separately and must not be counted twice.
                     if let Some(measurement) = measurement {
-                        self.record_usage(
-                            measurement.usage,
-                            measurement.elapsed,
-                            measurement.ttft,
-                            tx,
-                        )?;
+                        self.record_usage(measurement, tx)?;
                     }
                     // When nothing owed an answer (such as one agent reply while
                     // others are still due), silence ends the step quietly. When
@@ -1499,10 +1494,12 @@ impl Agent {
                 usage,
                 ttft,
                 elapsed,
+                thinking,
             } = measurement.unwrap_or(UsageRecord {
                 usage: resp.usage,
                 ttft: resp.ttft,
                 elapsed,
+                thinking: None,
             });
             let mut conversation = self
                 .invoked
@@ -1531,9 +1528,9 @@ impl Agent {
                 .cloned()
                 .map(SessionRecord::Item)
                 .collect();
-            records.push(SessionRecord::Usage(UsageSample::timed(
-                usage, elapsed, ttft,
-            )));
+            records.push(SessionRecord::Usage(
+                UsageSample::timed(usage, elapsed, ttft).thinking(thinking),
+            ));
             let final_text = calls
                 .is_empty()
                 .then(|| self.final_response_text(&records).map(str::to_owned));
@@ -1548,6 +1545,7 @@ impl Agent {
                 usage,
                 elapsed,
                 ttft,
+                thinking,
             });
             // Do not advertise rest between the candidate and its check.
             if !calls.is_empty() || conversation.is_none() || !self.stop_enabled()? {
@@ -2406,7 +2404,7 @@ impl Agent {
     fn flush_main_usage(&mut self, tx: &EventTx) -> Result<()> {
         for invocation in std::mem::take(&mut self.invoked) {
             if let Some(measured) = invocation.usage {
-                self.record_usage(measured.usage, measured.elapsed, measured.ttft, tx)?;
+                self.record_usage(measured, tx)?;
             }
         }
         Ok(())
@@ -2447,26 +2445,27 @@ impl Agent {
     /// Log the sample and pass it on untouched. Frontends get the measurement,
     /// not this agent's running total — they keep their own, over whatever
     /// window they are drawing.
-    fn record_usage(
-        &mut self,
-        usage: Usage,
-        elapsed: std::time::Duration,
-        ttft: Option<std::time::Duration>,
-        tx: &EventTx,
-    ) -> Result<()> {
+    fn record_usage(&mut self, measured: UsageRecord, tx: &EventTx) -> Result<()> {
+        let UsageRecord {
+            usage,
+            elapsed,
+            ttft,
+            thinking,
+        } = measured;
         let mut next = self.state.clone();
         next.record_usage(usage);
         self.commit_state(
             next,
-            &[SessionRecord::Usage(UsageSample::timed(
-                usage, elapsed, ttft,
-            ))],
+            &[SessionRecord::Usage(
+                UsageSample::timed(usage, elapsed, ttft).thinking(thinking),
+            )],
             tx,
         )?;
         let _ = tx.send(Event::Usage {
             usage,
             elapsed,
             ttft,
+            thinking,
         });
         Ok(())
     }
@@ -2755,6 +2754,8 @@ struct UsageRecord {
     usage: Usage,
     elapsed: std::time::Duration,
     ttft: Option<std::time::Duration>,
+    /// See [`UsageSample::thinking`]; only main requests measure it.
+    thinking: Option<std::time::Duration>,
 }
 
 struct AuxiliaryRecord {
@@ -2882,6 +2883,7 @@ impl InterceptorCx for NativeInterceptorCx {
                     usage: response.usage,
                     elapsed,
                     ttft: response.ttft,
+                    thinking: None,
                 };
                 attempt.finish(
                     AuxiliaryOutcome::Completed {
@@ -2899,6 +2901,7 @@ impl InterceptorCx for NativeInterceptorCx {
                         usage: failure.usage(),
                         elapsed,
                         ttft: failure.ttft(),
+                        thinking: None,
                     });
                 attempt.finish(
                     AuxiliaryOutcome::Failed {
@@ -2982,11 +2985,10 @@ impl ModelNext for ModelChain<'_, '_> {
                 commit_records(
                     session,
                     plugins,
-                    &[SessionRecord::Usage(UsageSample::timed(
-                        usage.usage,
-                        usage.elapsed,
-                        usage.ttft,
-                    ))],
+                    &[SessionRecord::Usage(
+                        UsageSample::timed(usage.usage, usage.elapsed, usage.ttft)
+                            .thinking(usage.thinking),
+                    )],
                     self.tx,
                 )?;
                 **state = next;
@@ -2994,6 +2996,7 @@ impl ModelNext for ModelChain<'_, '_> {
                     usage: usage.usage,
                     elapsed: usage.elapsed,
                     ttft: usage.ttft,
+                    thinking: usage.thinking,
                 });
             }
             let auxiliary = std::mem::take(&mut *self.cx.records.lock().unwrap());
@@ -3044,9 +3047,12 @@ impl ModelNext for ModelChain<'_, '_> {
                 self.tx,
                 || self.waiting.submit(&call.model),
         );
-        let response = match self.cx.turn.clone() {
+        let (response, thinking) = match match self.cx.turn.clone() {
             Some(turn) => turn.scope(stream).await,
             None => stream.await,
+        } {
+            Ok((response, thinking)) => (Ok(response), thinking),
+            Err(error) => (Err(error), None),
         };
         self.waiting.preparing();
         let elapsed = started.elapsed();
@@ -3059,6 +3065,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 usage: response.usage,
                 ttft: response.ttft,
                 elapsed,
+                thinking,
             }),
             Err(error) => error
                 .downcast_ref::<ResponseFailure>()
@@ -3066,6 +3073,7 @@ impl ModelNext for ModelChain<'_, '_> {
                     usage: failure.usage(),
                     ttft: failure.ttft(),
                     elapsed,
+                    thinking: None,
                 }),
         };
         response

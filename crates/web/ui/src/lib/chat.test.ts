@@ -91,6 +91,33 @@ const opened = (): ChatState =>
 const blocks = (state: ChatState, name = "root") =>
   state.agents.find((a) => a.name === name)!.blocks;
 
+describe("thinking time", () => {
+  it("reaches the step's reasoning from its usage, not a retried attempt's or an earlier step's", () => {
+    const reasoning = (text: string, failedAttempt?: boolean): EntryInit => ({
+      kind: { case: "reasoning", value: { text } },
+      ...(failedAttempt ? { failedAttempt } : {}),
+    });
+    const usage = (thinkingMs: bigint) =>
+      update("root", { case: "status", value: status("root", { lastStepUsage: { thinkingMs } }) });
+    const state = reduceBatch(opened(), [
+      entry("root", user("go")),
+      entry("root", reasoning("first")),
+      usage(1500n),
+      entry("root", reasoning("failed", true)),
+      entry("root", reasoning("second")),
+      entry("root", assistant("done")),
+      usage(25700n),
+    ]);
+    expect(blocks(state).map((b) => [b.text, b.thinkingMs])).toEqual([
+      ["go", undefined],
+      ["first", 1500],
+      ["failed", undefined],
+      ["second", 25700],
+      ["done", undefined],
+    ]);
+  });
+});
+
 describe("snapshot", () => {
   it("replaces everything, including output still being written", () => {
     let state = reduceBatch(opened(), [

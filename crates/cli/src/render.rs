@@ -260,6 +260,7 @@ impl Renderer {
                 usage,
                 elapsed,
                 ttft,
+                ..
             } => {
                 self.cost.record(usage);
                 self.flush_batch();

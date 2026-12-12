@@ -1783,6 +1783,8 @@ impl Link {
                                 usage: u,
                                 elapsed,
                                 ttft,
+                                // The web protocol puts it on the reasoning entry.
+                                thinking: None,
                             }
                         });
                     }

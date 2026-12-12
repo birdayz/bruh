@@ -329,3 +329,66 @@ async fn partial_retry_publishes_its_notice_before_sealed_entries_without_a_snap
         );
     }
 }
+
+#[test]
+fn a_steps_usage_stamps_its_reasoning_with_the_thinking_time() {
+    let reasoning = Item::Reasoning {
+        text: "plan".into(),
+        opaque: None,
+    };
+    let answer = Item::assistant("done");
+    let thinking = Some(Duration::from_millis(2400));
+    let thought = |entries: &[pb::Entry]| -> Vec<Option<u64>> {
+        entries
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                Some(Kind::Reasoning(reasoning)) => Some(reasoning.thinking_ms),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut view = AgentView::new("root");
+    view.fold(&Event::ReasoningDelta("failed".into()));
+    view.fold(&boundary(false));
+    view.fold(&Event::ReasoningDelta("plan".into()));
+    // Items still settle at once; the time follows with the usage.
+    assert_eq!(view.fold(&Event::Item(reasoning.clone())).len(), 1);
+    assert_eq!(view.fold(&Event::Item(answer.clone())).len(), 1);
+    let changes = view.fold(&Event::Usage {
+        usage: Default::default(),
+        elapsed: Duration::from_secs(3),
+        ttft: None,
+        thinking,
+    });
+    let Some(Change::Status(status)) = changes.last() else {
+        panic!("usage publishes the status");
+    };
+    assert_eq!(status.last_step_usage.as_option().unwrap().thinking_ms, Some(2400));
+    // The failed attempt's partial keeps no time; the step's reasoning has it.
+    assert_eq!(thought(&view.transcript), [None, Some(2400)]);
+    // The next step's usage does not reach back.
+    view.fold(&Event::Usage {
+        usage: Default::default(),
+        elapsed: Duration::from_secs(1),
+        ttft: None,
+        thinking: Some(Duration::from_millis(10)),
+    });
+    assert_eq!(thought(&view.transcript), [None, Some(2400)]);
+
+    // Reloaded from the journal, the step's usage record gives the same time;
+    // a journal from before the measurement gives none.
+    let records = [
+        SessionRecord::Item(reasoning.clone()),
+        SessionRecord::Item(answer.clone()),
+        SessionRecord::Usage(
+            bruh_core::session::UsageSample::timed(Default::default(), Duration::from_secs(3), None)
+                .thinking(thinking),
+        ),
+    ];
+    let replay = AgentView::with_records("root", &records);
+    assert_eq!(texts(&replay.transcript), ["plan", "done"]);
+    assert_eq!(thought(&replay.transcript), [Some(2400)]);
+    let old = AgentView::with_history("root", [reasoning, answer]);
+    assert_eq!(thought(&old.transcript), [None]);
+}

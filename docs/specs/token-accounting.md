@@ -168,7 +168,13 @@ describes the active prompt. Auxiliary usage alone never invalidates that sample
 Each usage record also carries the request's client-observed timing, when it
 was measured: `elapsed_ms`, the same request scope as `Event::Usage::elapsed`
 (setup, queueing, prior retries and streaming included), and `ttft_ms`, the
-time to first nonempty generated output, as defined under Rendering. Both sit
+time to first nonempty generated output, as defined under Rendering, and
+`thinking_ms`, the time from the same start to the last nonempty reasoning text
+of the successful attempt. Core measures it in the retry layer from the
+`ReasoningDelta` events every provider forwards, so no provider measures it; it
+is absent when no reasoning text streamed (hidden or omitted reasoning). It also
+rides on `Event::Usage::thinking`, and the web transcript shows it on the
+step's reasoning ("Thought for 2.4s"). All three sit
 beside the provider's counts in the record's `data` rather than inside
 `Usage`, which holds only what the provider measured; in core the logical record
 is a `UsageSample`. They are optional fields: journals written before they were

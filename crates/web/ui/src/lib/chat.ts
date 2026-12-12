@@ -134,6 +134,10 @@ export type Block = {
   metadata?: ResultMetadata;
   isError?: boolean;
   elapsed?: number;
+  /** Reasoning: request start to the end of its streamed thinking, when measured. */
+  thinkingMs?: number;
+  /** Display-only output of a provider attempt that failed and was retried. */
+  failedAttempt?: boolean;
   /** Monotonic browser time when this pending call was first observed. */
   startedAt?: number;
   presentation?: CodeExecution;
@@ -347,6 +351,9 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
         : "assistant";
   let text = e.value.text;
   const extra: Partial<Block> = {};
+  if (e.case === "reasoning" && e.value.thinkingMs !== undefined)
+    extra.thinkingMs = Number(e.value.thinkingMs);
+  if (entry.failedAttempt) extra.failedAttempt = true;
   if (e.case === "message") {
     if (e.value.attachments.length)
       extra.attachments = e.value.attachments.map((a) => ({
@@ -390,6 +397,23 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
     nextKey: nextKey + 1,
     blocks: [...blocks, { key: nextKey, kind, text, ...extra }],
   };
+}
+
+/**
+ * A main step's usage names how long it thought: its reasoning is the settled
+ * reasoning since the last that already has a time (or the last human message).
+ */
+export function stampThinking(blocks: Block[], ms: number): Block[] {
+  let from = blocks.length;
+  while (from > 0) {
+    const b = blocks[from - 1];
+    if (b.kind === "user" && !b.origin) break;
+    if (b.kind === "reasoning" && b.thinkingMs !== undefined) break;
+    from--;
+  }
+  const stamped = (b: Block) => b.kind === "reasoning" && !b.streaming && !b.failedAttempt;
+  if (!blocks.slice(from).some(stamped)) return blocks;
+  return blocks.map((b, i) => (i >= from && stamped(b) ? { ...b, thinkingMs: ms } : b));
 }
 
 function updateAgent(
@@ -436,7 +460,12 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
             error: null,
           }),
         };
-      return updateAgent(state, name, (a) => ({ ...a, status: c.value }));
+      const thinking = c.value.lastStepUsage?.auxiliary ? undefined : c.value.lastStepUsage?.thinkingMs;
+      return updateAgent(state, name, (a) => ({
+        ...a,
+        status: c.value,
+        blocks: thinking === undefined ? a.blocks : stampThinking(a.blocks, Number(thinking)),
+      }));
     }
     case "delivery":
       return updateAgent(state, name, (a) =>

@@ -10,6 +10,7 @@ import {
   ReasoningContent,
   ReasoningTrigger,
 } from "./ai-elements/reasoning";
+import { Shimmer } from "./ai-elements/shimmer";
 import { Tool, ToolContent } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
 import { ScriptSection, ScriptWorkbench, parseScriptResult, prettyJson } from "./script-tool";
@@ -309,7 +310,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       <div className="assistant-reasoning">
         {showIdentity && identity}
         <Reasoning isStreaming={block.streaming} defaultOpen={false}>
-          <ReasoningTrigger />
+          <ReasoningTrigger getThinkingMessage={(streaming) => thinkingLabel(streaming, block.thinkingMs)} />
           <ReasoningContent tabIndex={0} role="group" aria-label="Reasoning">
             {block.text}
           </ReasoningContent>
@@ -415,6 +416,12 @@ function BrowserActivityCard({ activity }: { activity: BrowserActivity }) {
       )}
     </details>
   );
+}
+
+/** "Thinking…" while it streams; then how long, as measured, or just "Thought". */
+function thinkingLabel(streaming: boolean, ms: number | undefined) {
+  if (streaming) return <Shimmer duration={1}>Thinking...</Shimmer>;
+  return <p>{ms === undefined ? "Thought" : `Thought for ${formatDuration(ms)}`}</p>;
 }
 
 function Identity({ speaker }: { speaker: Speaker }) {

@@ -4763,6 +4763,7 @@ impl Ui {
                 usage,
                 elapsed,
                 ttft,
+                ..
             } => {
                 // Whatever is still live belongs above this line, not below it.
                 self.flush_streaming()?;
@@ -6244,6 +6245,7 @@ mod tests {
                     usage: Default::default(),
                     elapsed: Duration::ZERO,
                     ttft: None,
+                    thinking: None,
                 },
                 start("c", "read", 1),
                 end("c", "source"),
@@ -6253,6 +6255,7 @@ mod tests {
                     usage: Default::default(),
                     elapsed: Duration::ZERO,
                     ttft: None,
+                    thinking: None,
                 },
                 Event::Item(runtime),
                 Event::TextDelta("Task checked.".into()),
@@ -6297,6 +6300,7 @@ mod tests {
                     },
                     elapsed: Duration::from_secs(1),
                     ttft: None,
+                    thinking: None,
                 },
                 &mut rec,
             );
@@ -6324,6 +6328,7 @@ mod tests {
                 },
                 elapsed: Duration::from_secs(1),
                 ttft: None,
+                thinking: None,
             },
             &mut rec,
         );
@@ -8619,6 +8624,7 @@ mod tests {
                 },
                 elapsed: Duration::from_millis(1_800),
                 ttft: Some(Duration::from_millis(3)),
+                thinking: None,
             },
             &mut rec,
         );
@@ -9023,6 +9029,7 @@ mod tests {
             },
             elapsed: Duration::from_millis(5),
             ttft: None,
+            thinking: None,
         }))
         .unwrap();
         assert!(matches!(
@@ -9232,6 +9239,7 @@ mod tests {
                 },
                 elapsed: Duration::from_millis(2100),
                 ttft: Some(Duration::from_millis(400)),
+                thinking: None,
             },
             &mut rec,
         );
@@ -9249,6 +9257,7 @@ mod tests {
                 },
                 elapsed: Duration::from_millis(900),
                 ttft: None,
+                thinking: None,
             },
             &mut rec,
         );
@@ -9481,6 +9490,7 @@ mod tests {
                 },
                 elapsed: Duration::ZERO,
                 ttft: None,
+                thinking: None,
             },
             120,
         )
@@ -9504,6 +9514,7 @@ mod tests {
                 },
                 elapsed: std::time::Duration::from_millis(900),
                 ttft: Some(std::time::Duration::from_millis(420)),
+                thinking: None,
             },
             &mut rec,
         );
@@ -10438,6 +10449,7 @@ mod tests {
                 usage: Usage::default(),
                 elapsed: Duration::from_secs(1),
                 ttft: None,
+                thinking: None,
             },
             &mut log,
         );
@@ -10519,6 +10531,7 @@ mod tests {
             usage: Usage::default(),
             elapsed: Duration::from_secs(1),
             ttft: None,
+            thinking: None,
         });
         if calls.is_empty() {
             return out;

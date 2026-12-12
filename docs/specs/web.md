@@ -25,10 +25,13 @@ the fixtures nor the preview page ship in the embedded client.
 
 Responsive light/dark UI: searchable saved chats, new chat, rename, Markdown/code
 rendering and copy, streaming text and reasoning (AI Elements' Reasoning: brain
-icon, a "Thinking…" shimmer while it streams, "Thought for N seconds" after;
-reasoning loaded from history reads "Thought for a few seconds"; always closed
-until the reader opens it, so streaming never moves the transcript), tool
-status/results, stop,
+icon, a "Thinking…" shimmer while it streams, then "Thought for 2.4s" in the
+tool durations' format, from the step's measured thinking time (request start to
+its last streamed reasoning; core records it beside the step's usage, so it
+survives reload). The server holds a step's items from its first reasoning until
+that usage arrives, so the entry goes out once, with its time. Journals from
+before the measurement read "Thought". Always closed until the reader opens it,
+so streaming never moves the transcript), tool status/results, stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.
 Switch themes in the sidebar's **Workspace menu**, not in the home or

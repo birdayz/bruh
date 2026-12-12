@@ -23353,13 +23353,28 @@ pub struct Reasoning {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub text: ::buffa::alloc::string::String,
+    /// Request start to the end of its step's last streamed reasoning, as core
+    /// measured it; unset in journals written before it was recorded, and on a
+    /// live entry until the step's usage arrives (see StepUsage.thinking_ms).
+    ///
+    /// Field 2: `thinking_ms`
+    #[serde(
+        rename = "thinkingMs",
+        alias = "thinking_ms",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub thinking_ms: ::core::option::Option<u64>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for Reasoning {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("Reasoning").field("text", &self.text).finish()
+        f.debug_struct("Reasoning")
+            .field("text", &self.text)
+            .field("thinking_ms", &self.thinking_ms)
+            .finish()
     }
 }
 impl Reasoning {
@@ -23368,6 +23383,15 @@ impl Reasoning {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Reasoning";
+}
+impl Reasoning {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::thinking_ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_thinking_ms(mut self, value: u64) -> Self {
+        self.thinking_ms = Some(value);
+        self
+    }
 }
 ::buffa::impl_default_instance!(Reasoning);
 impl ::buffa::MessageName for Reasoning {
@@ -23392,6 +23416,9 @@ impl ::buffa::Message for Reasoning {
         if !self.text.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.text) as u64;
         }
+        if let Some(v) = self.thinking_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23404,6 +23431,9 @@ impl ::buffa::Message for Reasoning {
         use ::buffa::Enumeration as _;
         if !self.text.is_empty() {
             ::buffa::types::put_string_field(1u32, &self.text, buf);
+        }
+        if let Some(v) = self.thinking_ms {
+            ::buffa::types::put_uint64_field(2u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -23425,6 +23455,15 @@ impl ::buffa::Message for Reasoning {
                 )?;
                 ::buffa::types::merge_string(&mut self.text, buf)?;
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.thinking_ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -23434,6 +23473,7 @@ impl ::buffa::Message for Reasoning {
     }
     fn clear(&mut self) {
         self.text.clear();
+        self.thinking_ms = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -25200,6 +25240,17 @@ pub struct StepUsage {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub ttft_ns: ::core::option::Option<u64>,
+    /// Request start to the end of the step's last streamed reasoning; belongs to
+    /// the step's reasoning entries settled since the previous main usage.
+    ///
+    /// Field 11: `thinking_ms`
+    #[serde(
+        rename = "thinkingMs",
+        alias = "thinking_ms",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub thinking_ms: ::core::option::Option<u64>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -25217,6 +25268,7 @@ impl ::core::fmt::Debug for StepUsage {
             .field("reasoning", &self.reasoning)
             .field("elapsed_ns", &self.elapsed_ns)
             .field("ttft_ns", &self.ttft_ns)
+            .field("thinking_ms", &self.thinking_ms)
             .finish()
     }
 }
@@ -25247,6 +25299,13 @@ impl StepUsage {
     ///Sets [`Self::ttft_ns`] to `Some(value)`, consuming and returning `self`.
     pub fn with_ttft_ns(mut self, value: u64) -> Self {
         self.ttft_ns = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::thinking_ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_thinking_ms(mut self, value: u64) -> Self {
+        self.thinking_ms = Some(value);
         self
     }
 }
@@ -25300,6 +25359,9 @@ impl ::buffa::Message for StepUsage {
         if let Some(v) = self.ttft_ns {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
+        if let Some(v) = self.thinking_ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -25339,6 +25401,9 @@ impl ::buffa::Message for StepUsage {
         }
         if let Some(v) = self.ttft_ns {
             ::buffa::types::put_uint64_field(10u32, v, buf);
+        }
+        if let Some(v) = self.thinking_ms {
+            ::buffa::types::put_uint64_field(11u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -25429,6 +25494,15 @@ impl ::buffa::Message for StepUsage {
                     ::buffa::types::decode_uint64(buf)?,
                 );
             }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.thinking_ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -25447,6 +25521,7 @@ impl ::buffa::Message for StepUsage {
         self.reasoning = 0u64;
         self.elapsed_ns = ::core::option::Option::None;
         self.ttft_ns = ::core::option::Option::None;
+        self.thinking_ms = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }

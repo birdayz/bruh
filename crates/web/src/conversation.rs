@@ -134,6 +134,15 @@ struct AgentView {
     reasoning: String,
     calls: HashSet<String>,
     results: HashSet<String>,
+    /// Transcript indices of reasoning settled since the last main usage: the
+    /// step whose thinking time that usage will carry.
+    unthought: Vec<usize>,
+}
+
+/// What a view's history is rebuilt from: items, and each step's thinking time.
+enum Past {
+    Item(Box<Item>),
+    Thinking(Option<std::time::Duration>),
 }
 
 impl AgentView {
@@ -155,15 +164,57 @@ impl AgentView {
             reasoning: String::new(),
             calls: HashSet::new(),
             results: HashSet::new(),
+            unthought: Vec::new(),
         }
     }
 
+    #[cfg(test)]
     fn with_history(name: &str, items: impl IntoIterator<Item = Item>) -> Self {
+        Self::with_past(name, items.into_iter().map(|item| Past::Item(Box::new(item))))
+    }
+
+    /// From a journal: each step's usage record follows its items, so its
+    /// thinking time reaches the step's reasoning as it would have live.
+    fn with_records<'a>(name: &str, records: impl IntoIterator<Item = &'a SessionRecord>) -> Self {
+        Self::with_past(
+            name,
+            records.into_iter().filter_map(|record| match record {
+                SessionRecord::Item(item) => Some(Past::Item(Box::new(item.clone()))),
+                SessionRecord::Usage(sample) => Some(Past::Thinking(sample.thinking)),
+                _ => None,
+            }),
+        )
+    }
+
+    fn with_past(name: &str, past: impl IntoIterator<Item = Past>) -> Self {
         let mut view = AgentView::new(name);
-        for item in items {
-            view.settle(entry(&item));
+        for past in past {
+            match past {
+                Past::Item(item) => {
+                    view.settle(entry(&item));
+                }
+                Past::Thinking(thinking) => view.thought(thinking),
+            }
         }
         view
+    }
+
+    /// A main step's usage arrived: its reasoning took `thinking`. Stamped on
+    /// the settled entries in place, without a revision: a live client learns
+    /// it from the same usage on the status (`StepUsage::thinking_ms`), and a
+    /// later snapshot or page carries it.
+    fn thought(&mut self, thinking: Option<std::time::Duration>) {
+        let unthought = std::mem::take(&mut self.unthought);
+        let Some(ms) = thinking.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)) else {
+            return;
+        };
+        for index in unthought {
+            if let Some(Kind::Reasoning(reasoning)) =
+                self.transcript.get_mut(index).and_then(|entry| entry.kind.as_mut())
+            {
+                reasoning.thinking_ms = Some(ms);
+            }
+        }
     }
 
     /// Its whole state, with the latest of its transcript that fits `budget`.
@@ -319,7 +370,12 @@ impl AgentView {
             {
                 self.text.clear();
             }
-            Some(Kind::Reasoning(_)) => self.reasoning.clear(),
+            Some(Kind::Reasoning(_)) => {
+                self.reasoning.clear();
+                if entry.failed_attempt != Some(true) {
+                    self.unthought.push(self.transcript.len());
+                }
+            }
             _ => {}
         }
         self.transcript.push(entry.clone());
@@ -482,10 +538,13 @@ impl AgentView {
                 usage,
                 elapsed,
                 ttft,
+                thinking,
             } => {
                 self.cost.record(*usage);
                 self.measured = true;
+                self.thought(*thinking);
                 step_usage = Some(pb::StepUsage {
+                    thinking_ms: thinking.map(|d| d.as_millis() as u64),
                     input: usage.input,
                     cached_input: usage.cached_input,
                     cache_write: usage.cache_write,
@@ -1479,7 +1538,7 @@ impl Conversation {
                 _ => None,
             })
             .collect();
-        let mut root = AgentView::with_history(
+        let mut root = AgentView::with_past(
             bruh_agents::ROOT,
             records.iter().filter_map(|record| match record {
                 SessionRecord::Item(item) => {
@@ -1492,8 +1551,9 @@ impl Conversation {
                     {
                         *presentation = Some((*p).clone());
                     }
-                    Some(item)
+                    Some(Past::Item(Box::new(item)))
                 }
+                SessionRecord::Usage(sample) => Some(Past::Thinking(sample.thinking)),
                 _ => None,
             }),
         );
@@ -3019,7 +3079,7 @@ async fn load_agent(server: &Arc<Server>, entry: &bruh_agents::Entry) -> AgentVi
     };
     match loaded {
         Some(loaded) => {
-            let mut view = AgentView::with_history(&entry.name, loaded.items);
+            let mut view = AgentView::with_records(&entry.name, &loaded.records);
             view.measured = !loaded.usage.is_empty();
             view
         }
