@@ -197,7 +197,8 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     )
     page.locator(".agent-name").nth(1).evaluate('el => el.textContent = "investigate-mobile-navigation"')
     assert page.locator(".agent-select").nth(1).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-    assert box(".model-picker span")["width"] >= 12
+    name = box(".model-picker > span:not([role='img'])")
+    assert name["width"] >= 12, (box(".model-picker"), name)
     meta, actions = box(".topbar-meta"), box(".topbar-actions")
     assert meta["top"] >= actions["bottom"] or meta["right"] <= actions["left"], (meta, actions)
     assert page.locator(".topbar-meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1")

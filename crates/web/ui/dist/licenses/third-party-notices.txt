@@ -31,8 +31,9 @@ not a substitute for per-file terms.
 <!-- notice-source-sha256: crates/web/ui/AI-ELEMENTS-LICENSE a2acbf68dc5c6373b1830893d09759f13d17bb53e67868510faae2f3aa4cced2 -->
 <!-- notice-source-sha256: crates/web/ui/licenses/GEIST.txt 71609cbb5c78b5870d712eab73a31d76622635c6ed034ab5cee3b9ecbda8685f -->
 <!-- notice-source-sha256: crates/web/ui/licenses/KATEX-FONTS.txt 44943b2a7497d21a14fb6f04d58bf99055efb63abbc9edc6dc2587c55bd5868e -->
+<!-- notice-source-sha256: crates/web/ui/licenses/MODELS-DEV-LOGOS.txt 6e842e40ddabf392974a47cb18b1e46738c4b35b20e156fca9a8e7b9656727a7 -->
 <!-- notice-source-sha256: crates/web/ui/licenses/NEWSREADER.txt 26028ec4e13b650065fa525a09532176f8a668b76ff849ea01c564a7480f91e7 -->
-<!-- notice-source-sha256: crates/web/ui/licenses/collect-notices.mjs af448083506445bcdbe0bf1183d7f9a8040cd708aff4f9adef766168b8be2e84 -->
+<!-- notice-source-sha256: crates/web/ui/licenses/collect-notices.mjs ee2663af8bb60b22abbdef02a25e6715d09686aa7141b4fc98cdbad9cf32568b -->
 <!-- notice-source-sha256: crates/web/ui/licenses/rust-upstream/DelSkayn--rquickjs--d7ef5eeae702fea24c03643064de454f1c1dd4b0--LICENSE 976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70 -->
 <!-- notice-source-sha256: crates/web/ui/licenses/rust-upstream/Michael-F-Bryan--include_dir--d742c6fffce99ee89da91b934e7ce6fb2a82680c--LICENSE 9369f62987b3a116111f2edfdc4cc72633e44ddc94d5d0c68659cf537b76a31f -->
 <!-- notice-source-sha256: crates/web/ui/licenses/rust-upstream/Nugine--simd--d74c030d9dc4f3cae02146d1f497ff62726ef09a--LICENSE 71674605ec4c087fe9eb534e3e4f9e26eb2e4aabcd76a29fd156c6a844d44b3d -->
@@ -1542,9 +1543,10 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Vendored/adapted: Geist font 5.3.0 | OFL-1.1 | [403](#notice-403) |
 | Vendored/adapted: Newsreader font 5.3.0 | OFL-1.1 | [404](#notice-404) |
 | Vendored/adapted: KaTeX 0.16.47 fonts | OFL-1.1 | [534](#notice-534) |
+| Vendored/adapted: models.dev provider logos 47bca0693e957d595bd28feae9bf70edc19d1896 | MIT | [535](#notice-535) |
 | Vendored/adapted: Substrate protobuf projections f69f41d36fccd9ac5535b320696381ac83b9089e, Copyright 2026 Google LLC | Apache-2.0 | [19](#notice-19) |
-| vendored:shadcn/ui@4.21.0 | See included legal text | [535](#notice-535) |
-| vendored:Node-WPT-legacy-W3C | See included legal text | [536](#notice-536), [537](#notice-537), [538](#notice-538) |
+| vendored:shadcn/ui@4.21.0 | See included legal text | [536](#notice-536) |
+| vendored:Node-WPT-legacy-W3C | See included legal text | [537](#notice-537), [538](#notice-538), [539](#notice-539) |
 
 ## Full license and notice texts
 
@@ -33473,6 +33475,42 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 ### Notice 535
 
 Sources:
+- crates/web/ui/licenses/MODELS-DEV-LOGOS.txt
+
+`````text
+Provider logos in src/assets/provider-logos/ (anthropic, deepseek, google,
+moonshotai, openai, xai) are copied unmodified from models.dev at
+https://github.com/sst/models.dev revision 47bca0693e957d595bd28feae9bf70edc19d1896
+(served as https://models.dev/logos/<provider>.svg, the source AI Elements'
+ModelSelectorLogo loads at run time). The marks themselves remain trademarks of
+their owners and only identify each provider.
+
+MIT License
+
+Copyright (c) 2025 models.dev
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+`````
+
+### Notice 536
+
+Sources:
 - https://raw.githubusercontent.com/shadcn-ui/ui/7c9eaba1c0a6404c990c144a654792e3313c650d/LICENSE.md
 
 `````text
@@ -33499,7 +33537,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 `````
 
-### Notice 536
+### Notice 537
 
 Sources:
 - https://www.w3.org/Consortium/Legal/2008/04-testsuite-copyright.html
@@ -33529,7 +33567,7 @@ been invented; the license's example copyright placeholder remains a
 placeholder, not an attribution assigned to the fixtures.
 `````
 
-### Notice 537
+### Notice 538
 
 Sources:
 - https://www.w3.org/copyright/test-suite-license-2008/
@@ -33566,7 +33604,7 @@ Disclaimers
 THIS WORK IS PROVIDED BY W3C, MIT, ERCIM, KEIO, BEIHANG, THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL W3C, MIT, ERCIM, KEIO, BEIHANG, THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 `````
 
-### Notice 538
+### Notice 539
 
 Sources:
 - https://www.w3.org/copyright/3-clause-bsd-license-2008/

@@ -480,9 +480,14 @@ a change. A client replaces its list when a snapshot arrives and reopens a lost
 stream with backoff; title observations keep their revision guard.
 
 Rename uses the session store's
-revision check. An anchored model popover offers host-registered providers,
-searchable models and model-specific reasoning efforts. Open it from the model
-name or the composer's reasoning control. Focus search on a fine pointer, not
+revision check. The model picker is AI Elements' ModelSelector: a centred
+dialog with one searchable list of every configured provider instance's models,
+grouped by instance under its vendor's logo (bundled, never fetched), the
+current instance first; below it the chosen model's reasoning effort, context
+window and quota, and Compact / Use model. It loads each available instance's
+list when it opens, and the chosen model's details once a model is known. Its
+height is fixed so filtering never moves it. Open it from the model name or the
+composer's reasoning control. Focus search on a fine pointer, not
 on touch where doing so would raise a keyboard. Closing with Escape returns
 focus to the opening control. Unconfigured providers are shown as unavailable;
 credentials remain on the host. Validate provider readiness, model and effort

@@ -21,10 +21,13 @@ vi.mock("radix-ui", async (original) => {
       return <button className={className} disabled={choices.disabled} data-state={choices.value === value ? "checked" : "unchecked"} onClick={() => choices.onValueChange(value)}>{children}</button>;
     },
     Indicator: () => null,
-  }, Popover: {
+  }, Dialog: {
     Root: ({ children, open }: PropsWithChildren<{ open: boolean }>) => <div data-open={open}>{children}</div>,
     Trigger: Box,
     Portal: Box,
+    Overlay: () => null,
+    Title: Box,
+    Description: Box,
     Content: (props: PropsWithChildren<HTMLAttributes<HTMLDivElement> & FocusHooks & { ref: React.Ref<HTMLDivElement> }>) => {
       focusHooks = props;
       return <div ref={props.ref} className={props.className} tabIndex={-1}>{props.children}</div>;
@@ -47,7 +50,7 @@ vi.mock("@/lib/rpc", () => ({
   },
 }));
 import { client } from "@/lib/rpc";
-import { ModelSelector } from "./model-selector";
+import { ModelSelector, providerLogo } from "./model-selector";
 import { providerKey, type ProviderId } from "@/lib/provider";
 import { GetModelInfoResponseSchema, ListProvidersResponseSchema, ProviderIdentitySchema, StartProviderLoginResponseSchema, type GetModelInfoResponse } from "@/gen/bruh/web/v1/web_pb";
 
@@ -87,19 +90,35 @@ function button(label: string): HTMLButtonElement {
   if (!found) throw new Error(`Missing button ${label}`);
   return found;
 }
+/** A provider's group in the list. */
+const group = (provider: ProviderId) => el.querySelector<HTMLElement>(`[data-provider='${providerKey(provider)}']`)!;
+/** A model's row in a provider's group. */
+function row(provider: ProviderId, model: string): HTMLElement {
+  const found = [...group(provider).querySelectorAll<HTMLElement>(".model-option")].find(r => r.textContent === model);
+  if (!found) throw new Error(`Missing ${model} under ${providerKey(provider)}`);
+  return found;
+}
+const models = (provider: ProviderId) => [...group(provider).querySelectorAll(".model-option")].map(r => r.textContent);
+const choose = (provider: ProviderId, model: string) => act(async () => row(provider, model).click());
+const checked = () => [...el.querySelectorAll<HTMLElement>(".model-option[data-checked]")].map(r => [r.closest("[data-provider]")!.getAttribute("data-provider"), r.textContent]);
+const picker = (props: Partial<Parameters<typeof ModelSelector>[0]> = {}) => (
+  <ModelSelector provider={{ ...firstProvider }} model="model-a" effort={null} open onOpenChange={() => {}}
+    disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} {...props} />
+);
+const lists = () => vi.mocked(client.getModelInfo).mock.calls.filter(([request]) => !request.model).map(([request]) => request.provider);
+const details = () => vi.mocked(client.getModelInfo).mock.calls.filter(([request]) => request.model).map(([request]) => [request.provider, request.model]);
 
 it.each([true, false])("focuses search only for fine pointers (%s) and restores the opener unless dismissed outside", async fine => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: fine && query === "(pointer: fine)" }));
-  await act(async () => root.render(<ModelSelector provider={firstProvider} model="model-a" effort={null}
-    open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} />));
-  // The composer's effort button is not the popover's own trigger.
+  await act(async () => root.render(picker()));
+  // The composer's effort button is not the picker's own trigger.
   const opener = el.appendChild(document.createElement("button"));
   const other = el.appendChild(document.createElement("button"));
   opener.focus();
   const open = new Event("openAutoFocus", { cancelable: true });
   focusHooks.onOpenAutoFocus(open);
   expect(open.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(el.querySelector(fine ? '[aria-label="Search models"]' : '.model-popover'));
+  expect(document.activeElement).toBe(el.querySelector(fine ? '[aria-label="Search models"]' : ".model-selector"));
   const close = new Event("closeAutoFocus", { cancelable: true });
   focusHooks.onCloseAutoFocus(close);
   expect(close.defaultPrevented).toBe(true);
@@ -112,43 +131,52 @@ it.each([true, false])("focuses search only for fine pointers (%s) and restores 
   expect(document.activeElement).toBe(other);
 });
 
+it("lists every available instance's models, grouped, and loads nothing while closed", async () => {
+  await act(async () => root.render(picker({ open: false })));
+  expect(client.listProviders).not.toHaveBeenCalled();
+  expect(client.getModelInfo).not.toHaveBeenCalled();
+  await act(async () => root.render(picker()));
+  expect(lists()).toEqual([expect.objectContaining(firstProvider), expect.objectContaining(secondProvider)]);
+  expect(details()).toEqual([[expect.objectContaining(firstProvider), "model-a"]]);
+  expect(models(firstProvider)).toEqual(["model-a", "model-b"]);
+  expect(models(secondProvider)).toEqual(["model-a", "model-b"]);
+  expect(checked()).toEqual([[providerKey(firstProvider), "model-a"]]);
+  expect(el.querySelector(".model-effort")?.textContent).toContain("10K context");
+});
+
 it("keeps quota outside catalog validity and performs no quota reads on startup, picker-open, model, effort or redraw", async () => {
   const apply = vi.fn();
-  const render = (open: boolean) => act(async () => root.render(<ModelSelector provider={{ ...firstProvider }} model="model-a" effort={null} open={open} onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={apply} />));
-  await render(false);
-  expect(client.listProviders).not.toHaveBeenCalled();
+  await act(async () => root.render(picker({ open: false, onApply: apply })));
   expect(client.getProviderQuota).not.toHaveBeenCalled();
-  await render(true);
+  await act(async () => root.render(picker({ onApply: apply })));
   expect(client.listProviders).toHaveBeenCalledTimes(1);
   expect(client.getProviderQuota).not.toHaveBeenCalled();
-  await act(async () => button("model-b").click());
+  await choose(firstProvider, "model-b");
   await act(async () => button("high").click());
-  await render(true);
-  expect(button("model-b").dataset.state).toBe("checked");
+  await act(async () => root.render(picker({ onApply: apply })));
+  expect(checked()).toEqual([[providerKey(firstProvider), "model-b"]]);
   expect(button("high").dataset.state).toBe("checked");
-  expect(client.getModelInfo).toHaveBeenCalledTimes(2);
   expect(client.getProviderQuota).not.toHaveBeenCalled();
   expect(button("Use model").disabled).toBe(false);
   await act(async () => button("Subscription quotaView").click());
   expect(client.getProviderQuota).toHaveBeenCalledTimes(1);
   expect(button("Use model").disabled).toBe(false); // Held RPC cannot block the picker.
-  await act(async () => button("model-a").click());
+  await choose(firstProvider, "model-a");
   await act(async () => button("low").click());
   expect(client.getProviderQuota).toHaveBeenCalledTimes(1);
   await act(async () => rpc.calls[0].resolve(failedFacts()));
   expect(button("Use model").disabled).toBe(false);
   await act(async () => button("Use model").click());
-  expect(apply).toHaveBeenCalledWith({ provider: firstProvider, model: "model-a", effort: "low" });
+  expect(apply).toHaveBeenCalledWith({ provider: expect.objectContaining(firstProvider), model: "model-a", effort: "low" });
   expect(document.body.textContent).toContain("timed out");
-  expect(client.listProviders).toHaveBeenCalledTimes(1);
   await act(async () => button("Refresh quota").click());
   expect(client.getProviderQuota).toHaveBeenCalledTimes(2);
-  const select = document.querySelector('select[aria-label="Provider"]') as HTMLSelectElement;
-  await act(async () => { select.value = providerKey(secondProvider); select.dispatchEvent(new Event("change", { bubbles: true })); });
+  // Choosing another instance's model reads that instance's quota.
+  await choose(secondProvider, "model-b");
   expect(rpc.calls[1].signal.aborted).toBe(true);
   expect(client.getProviderQuota).toHaveBeenCalledTimes(3);
   expect(rpc.calls[2].provider).toMatchObject(secondProvider);
-  await render(false);
+  await act(async () => root.render(picker({ open: false, onApply: apply })));
   expect(rpc.calls[2].signal.aborted).toBe(true);
 });
 
@@ -161,21 +189,18 @@ it("offers login for an unavailable configured instance and reloads its catalog 
     yield create(StartProviderLoginResponseSchema, { update: { case: "completed", value: {} } });
   });
   const apply = vi.fn();
-  await act(async () => root.render(<ModelSelector provider={firstProvider} model="model-a" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={apply} />));
-  const select = document.querySelector('select[aria-label="Provider"]') as HTMLSelectElement;
-  expect(select.options[1].disabled).toBe(false);
-  expect(select.options[1].textContent).toContain("sign-in required");
-  await act(async () => {
-    select.value = providerKey(secondProvider);
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(button("Use model").disabled).toBe(true);
+  await act(async () => root.render(picker({ onApply: apply })));
+  expect(group(secondProvider).textContent).toContain("sign-in required");
+  expect(models(secondProvider)).toEqual([]);
+  expect(lists()).toEqual([expect.objectContaining(firstProvider)]);
   await act(async () => button("Sign in").click());
   expect(client.startProviderLogin).toHaveBeenCalledWith({ provider: expect.objectContaining(secondProvider) }, expect.anything());
   expect(client.listProviders).toHaveBeenCalledTimes(2);
-  expect(client.getModelInfo).toHaveBeenLastCalledWith({ provider: expect.objectContaining(secondProvider), model: "" }, expect.anything());
-  expect(button("Use model").disabled).toBe(false);
+  expect(lists()).toContainEqual(expect.objectContaining(secondProvider));
+  expect(models(secondProvider)).toEqual(["model-a", "model-b"]);
   expect(apply).not.toHaveBeenCalled();
+  await choose(secondProvider, "model-b");
+  expect(button("Use model").disabled).toBe(false);
 });
 
 it("selects and validates exact provider pairs without merging same-type instances or same-name types", async () => {
@@ -187,29 +212,28 @@ it("selects and validates exact provider pairs without merging same-type instanc
     { available: true },
   ] }));
   const apply = vi.fn();
-  const render = () => act(async () => root.render(<ModelSelector provider={{ ...firstProvider }} model="model-a" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={apply} />));
+  const render = () => act(async () => root.render(picker({ onApply: apply })));
   await render();
-  const select = document.querySelector('select[aria-label="Provider"]') as HTMLSelectElement;
-  expect([...select.options].map(option => [option.textContent, option.disabled])).toEqual([
-    ["customfutureprovider/first · not configured", true],
-    ["customfutureprovider/second", false],
-    ["anotherprovider/first", false],
+  expect([...el.querySelectorAll("[data-provider]")].map(g => g.querySelector(".model-group-heading")?.textContent)).toEqual([
+    "customfutureprovider/firstnot configured",
+    "customfutureprovider/second",
+    "anotherprovider/first",
   ]);
-  expect(select.value).toBe(providerKey(firstProvider));
+  expect(models(firstProvider)).toEqual([]);
+  expect(lists()).toEqual([expect.objectContaining(secondProvider), expect.objectContaining(otherProvider)]);
   expect(button("Use model").disabled).toBe(true);
-  expect(client.getModelInfo).toHaveBeenLastCalledWith({ provider: firstProvider, model: "model-a" }, expect.anything());
 
-  await act(async () => { select.value = providerKey(otherProvider); select.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(client.getModelInfo).toHaveBeenLastCalledWith({ provider: expect.objectContaining(otherProvider), model: "" }, expect.anything());
+  await choose(otherProvider, "model-a");
+  expect(details()).toContainEqual([expect.objectContaining(otherProvider), "model-a"]);
+  expect(checked()).toEqual([[providerKey(otherProvider), "model-a"]]);
   expect(button("Use model").disabled).toBe(false);
   await act(async () => button("Use model").click());
   expect(apply).toHaveBeenLastCalledWith({ provider: expect.objectContaining(otherProvider), model: "model-a", effort: null });
 
-  await act(async () => { select.value = providerKey(secondProvider); select.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(client.getModelInfo).toHaveBeenLastCalledWith({ provider: expect.objectContaining(secondProvider), model: "" }, expect.anything());
+  await choose(secondProvider, "model-a");
+  expect(checked()).toEqual([[providerKey(secondProvider), "model-a"]]);
   await render(); // A fresh but identical status identity must not reset the user's selection.
-  expect(client.getModelInfo).toHaveBeenCalledTimes(3);
-  expect(select.value).toBe(providerKey(secondProvider));
+  expect(checked()).toEqual([[providerKey(secondProvider), "model-a"]]);
   await act(async () => button("Use model").click());
   expect(apply).toHaveBeenLastCalledWith({ provider: expect.objectContaining(secondProvider), model: "model-a", effort: null });
 });
@@ -217,42 +241,47 @@ it("selects and validates exact provider pairs without merging same-type instanc
 it.each([
   { relationship: "same-type instances", previous: firstProvider, selected: secondProvider },
   { relationship: "same-name types", previous: secondProvider, selected: { type: "anotherprovider", name: "second" } },
-])("fences held catalogs and superseded successes and failures across $relationship", async ({ previous, selected }) => {
+])("fences held details and superseded successes and failures across $relationship", async ({ previous, selected }) => {
   const calls: {
     provider: ProviderId; model: string; signal: AbortSignal;
     resolve: (info: GetModelInfoResponse) => void; reject: (error: Error) => void;
   }[] = [];
-  // Deliberately ignore abort: the picker must guard every late completion itself.
-  vi.mocked(client.getModelInfo).mockImplementation((request, options) => new Promise<GetModelInfoResponse>((resolve, reject) => {
-    calls.push({ provider: create(ProviderIdentitySchema, request.provider), model: request.model ?? "", signal: options!.signal!, resolve, reject });
-  }));
+  const listing = (provider: ProviderId) => create(GetModelInfoResponseSchema, sameKey(provider, previous)
+    ? { defaultModel: "old-model", models: ["old-model", "old-late-success", "old-late-failure"] }
+    : { defaultModel: "selected-model", models: ["selected-model", "selected-alternative"] });
+  const sameKey = (a: ProviderId, b: ProviderId) => a.type === b.type && a.name === b.name;
+  // Lists answer at once; details are held. Deliberately ignore abort: the
+  // picker must guard every late completion itself.
+  vi.mocked(client.getModelInfo).mockImplementation((request, options) => {
+    const provider = create(ProviderIdentitySchema, request.provider);
+    if (!request.model) return Promise.resolve(listing(provider));
+    return new Promise<GetModelInfoResponse>((resolve, reject) => {
+      calls.push({ provider, model: request.model ?? "", signal: options!.signal!, resolve, reject });
+    });
+  });
   vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema, { providers: [
     { id: previous, available: true },
     { id: selected, available: true },
   ] }));
   const apply = vi.fn();
-  await act(async () => root.render(<ModelSelector provider={previous} model="" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={apply} />));
+  await act(async () => root.render(picker({ provider: previous, model: "", onApply: apply })));
   expect(calls).toHaveLength(1);
-  expect(calls[0]).toMatchObject({ provider: previous, model: "" });
+  expect(calls[0]).toMatchObject({ provider: previous, model: "old-model" });
   await act(async () => calls[0].resolve(create(GetModelInfoResponseSchema, {
     defaultModel: "old-model", models: ["old-model", "old-late-success", "old-late-failure"], efforts: ["old-effort"], contextWindow: 11000n,
   })));
-  expect(el.querySelector(".model-options")?.textContent).toContain("old-model");
   expect(el.querySelector(".model-effort")?.textContent).toContain("old-effort");
   expect(button("Use model").disabled).toBe(false);
-  await act(async () => button("old-late-success").click());
-  await act(async () => button("old-late-failure").click());
-  const select = document.querySelector('select[aria-label="Provider"]') as HTMLSelectElement;
-  await act(async () => { select.value = providerKey(selected); select.dispatchEvent(new Event("change", { bubbles: true })); });
+  await choose(previous, "old-late-success");
+  await choose(previous, "old-late-failure");
+  await choose(selected, "selected-model");
   expect(calls).toHaveLength(4);
   expect(calls[1]).toMatchObject({ provider: previous, model: "old-late-success" });
   expect(calls[2]).toMatchObject({ provider: previous, model: "old-late-failure" });
   expect(calls[1].signal.aborted).toBe(true);
   expect(calls[2].signal.aborted).toBe(true);
-  expect(calls[3]).toMatchObject({ provider: selected, model: "" });
+  expect(calls[3]).toMatchObject({ provider: selected, model: "selected-model" });
   expect(calls[3].signal.aborted).toBe(false);
-  expect(el.querySelectorAll(".model-option")).toHaveLength(0);
-  expect(el.querySelector(".model-options")?.textContent).toContain("Fetching models");
   expect(el.querySelector(".model-effort")?.textContent).not.toContain("old-effort");
   expect(el.querySelector(".model-effort")?.textContent).not.toContain("11K context");
   expect(button("Use model").disabled).toBe(true);
@@ -263,8 +292,8 @@ it.each([
     defaultModel: "selected-model", models: ["selected-model", "selected-alternative"], efforts: ["selected-effort"], contextWindow: 99000n,
   })));
   await act(async () => button("selected-effort").click());
-  const expectSelectedCatalog = () => {
-    expect([...el.querySelectorAll(".model-option")].map(option => option.textContent)).toEqual(["selected-model", "selected-alternative"]);
+  const expectSelected = () => {
+    expect(checked()).toEqual([[providerKey(selected), "selected-model"]]);
     expect(el.querySelector(".model-effort")?.textContent).toContain("selected-effort");
     expect(el.querySelector(".model-effort")?.textContent).toContain("99K context");
     expect(el.textContent).not.toContain("old-effort");
@@ -272,45 +301,31 @@ it.each([
     expect(el.querySelector('[role="alert"]')).toBeNull();
     expect(button("Use model").disabled).toBe(false);
   };
-  expectSelectedCatalog();
+  expectSelected();
   await act(async () => calls[1].resolve(create(GetModelInfoResponseSchema, {
     defaultModel: "superseded-model", models: ["superseded-model"], efforts: ["superseded-effort"], contextWindow: 55000n,
   })));
-  expectSelectedCatalog();
+  expectSelected();
   await act(async () => calls[2].reject(new Error("superseded catalog failure")));
-  expectSelectedCatalog();
+  expectSelected();
   await act(async () => button("Use model").click());
   expect(apply).toHaveBeenCalledExactlyOnceWith({ provider: expect.objectContaining(selected), model: "selected-model", effort: "selected-effort" });
 });
 
-it("retains the full current identity placeholder when it is absent from a nonempty provider list", async () => {
+it("names a current instance that is no longer configured and will not apply it", async () => {
   const missing = { type: "customfutureprovider", name: "removed" };
-  const sameName = { type: "anotherprovider", name: "removed" };
   vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema, { providers: [
     { id: secondProvider, available: true },
-    { id: sameName, available: true },
   ] }));
   const apply = vi.fn();
-  await act(async () => root.render(<ModelSelector provider={missing} model="model-a" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={apply} />));
-  const select = document.querySelector('select[aria-label="Provider"]') as HTMLSelectElement;
-  expect([...select.options].map(option => option.textContent)).toEqual([
-    "customfutureprovider/removed", "customfutureprovider/second", "anotherprovider/removed",
-  ]);
-  expect(select.disabled).toBe(false);
-  expect(select.value).toBe(providerKey(missing));
-  expect(select.selectedOptions[0].textContent).toBe("customfutureprovider/removed");
+  await act(async () => root.render(picker({ provider: missing, onApply: apply })));
+  expect(el.querySelector(".model-group-heading")?.textContent).toBe("customfutureprovider/removedno longer configured");
   expect(button("Use model").disabled).toBe(true);
   await act(async () => button("Use model").click());
   expect(apply).not.toHaveBeenCalled();
-
-  await act(async () => { select.value = providerKey(secondProvider); select.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(select.value).toBe(providerKey(secondProvider));
-  expect(select.selectedOptions[0].textContent).toBe("customfutureprovider/second");
-  expect([...select.options].map(option => option.textContent)).not.toContain("customfutureprovider/removed");
-  expect(client.getModelInfo).toHaveBeenLastCalledWith({ provider: expect.objectContaining(secondProvider), model: "" }, expect.anything());
-  expect(button("Use model").disabled).toBe(false);
+  await choose(secondProvider, "model-b");
   await act(async () => button("Use model").click());
-  expect(apply).toHaveBeenCalledExactlyOnceWith({ provider: expect.objectContaining(secondProvider), model: "model-a", effort: null });
+  expect(apply).toHaveBeenCalledExactlyOnceWith({ provider: expect.objectContaining(secondProvider), model: "model-b", effort: null });
 });
 
 const typeInto = (input: HTMLInputElement, value: string) => {
@@ -318,30 +333,38 @@ const typeInto = (input: HTMLInputElement, value: string) => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
-it("counts the models, filters them, and says why a list is empty", async () => {
-  const render = () => act(async () => root.render(<ModelSelector provider={{ ...firstProvider }} model="model-a" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} />));
-  await render();
-  expect(el.querySelector(".model-popover-heading")?.textContent).toBe("Model settings");
-  expect(el.querySelector(".model-list-heading .model-meta")?.textContent).toBe("2 models");
+it("filters across providers by model or provider name and says when nothing matches", async () => {
+  vi.mocked(client.getModelInfo).mockImplementation(async (request) => create(GetModelInfoResponseSchema, request.provider?.name === "second"
+    ? { defaultModel: "beta-1", models: ["beta-1", "beta-2"], contextWindow: 10000n, efforts: [] }
+    : { defaultModel: "model-a", models: ["model-a", "model-b"], contextWindow: 10000n, efforts: [] }));
+  await act(async () => root.render(picker()));
   const search = el.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
-  await act(async () => typeInto(search, "b"));
-  expect(el.querySelector(".model-list-heading .model-meta")?.textContent).toBe("1 of 2");
-  expect([...el.querySelectorAll(".model-option")].map(option => option.textContent)).toEqual(["model-b"]);
+  const visible = () => [...el.querySelectorAll<HTMLElement>(".model-option")].filter(r => !r.closest("[hidden]")).map(r => r.textContent);
+  await act(async () => typeInto(search, "beta-2"));
+  expect(visible()).toEqual(["beta-2"]);
   await act(async () => typeInto(search, "zzz"));
-  expect(el.querySelector(".model-options")?.textContent).toContain("No matching models. Try another name.");
-  expect(el.querySelector(".model-skeleton")).toBeNull();
+  expect(visible()).toEqual([]);
+  expect(el.textContent).toContain("No matching models.");
 });
 
-it("holds the list's place with rows and a status while the catalogue loads", async () => {
+it("shows a placeholder until the providers are known and a note while a list loads", async () => {
   let resolve!: (info: GetModelInfoResponse) => void;
   vi.mocked(client.getModelInfo).mockImplementation(() => new Promise<GetModelInfoResponse>(done => { resolve = done; }));
-  await act(async () => root.render(<ModelSelector provider={{ ...firstProvider }} model="" effort={null} open onOpenChange={() => {}} disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} />));
+  let providers!: () => void;
+  vi.mocked(client.listProviders).mockImplementationOnce(() => new Promise(done => {
+    providers = () => done(create(ListProvidersResponseSchema, { providers: [{ id: firstProvider, available: true }] }));
+  }));
+  await act(async () => root.render(picker({ model: "" })));
   expect(el.querySelectorAll(".model-skeleton i")).toHaveLength(4);
-  expect(el.querySelector(".model-skeleton")?.getAttribute("aria-hidden")).toBe("true");
-  expect(el.querySelector('.model-options [role="status"]')?.textContent).toBe("Fetching models…");
-  expect(el.querySelectorAll(".model-option")).toHaveLength(0);
-  await act(async () => resolve(create(GetModelInfoResponseSchema, { defaultModel: "model-a", models: ["model-a"], contextWindow: 10000n, efforts: [] })));
+  await act(async () => providers());
   expect(el.querySelector(".model-skeleton")).toBeNull();
-  expect(el.querySelector(".model-list-heading .model-meta")?.textContent).toBe("1 model");
-  expect(el.querySelector(".model-effort")?.textContent).toContain("This model manages its own reasoning effort.");
+  expect(group(firstProvider).querySelector('[role="status"]')?.textContent).toContain("Fetching models…");
+  await act(async () => resolve(create(GetModelInfoResponseSchema, { defaultModel: "model-a", models: ["model-a"], contextWindow: 10000n, efforts: [] })));
+  expect(models(firstProvider)).toEqual(["model-a"]);
+  expect(checked()).toEqual([[providerKey(firstProvider), "model-a"]]);
+});
+
+it("wears the vendor's logo for each provider type that serves its models", () => {
+  expect(["anthropic", "claude-subscription", "claude-code-sdk", "codex", "gemini", "google-ai-ultra", "antigravity", "deepseek", "kimi-code", "grok-build", "openai-compat"].map(providerLogo))
+    .toEqual(["anthropic", "anthropic", "anthropic", "openai", "google", "google", "google", "deepseek", "moonshotai", "xai", "openai-compat"]);
 });

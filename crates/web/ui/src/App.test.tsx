@@ -338,13 +338,10 @@ it("applies a non-default same-type provider from Watch through the picker into 
   await snapshot([{ status: status("root", { provider: current, effort: "low" }) }]);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Choose model: mock-1"]')!.click());
   const picker = document.querySelector<HTMLDivElement>('[aria-label="Model settings"]')!;
-  const providers = picker.querySelector<HTMLSelectElement>('select[aria-label="Provider"]')!;
-  expect(providers.value).toBe(providerKey(current));
-  await act(async () => {
-    providers.value = providerKey(work);
-    providers.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await act(async () => picker.querySelector<HTMLButtonElement>('button[title="work-selected"]')!.click());
+  const groups = () => [...picker.querySelectorAll("[data-provider]")].map(group => group.getAttribute("data-provider"));
+  expect(groups()).toEqual([providerKey(current), providerKey(work)]);
+  const row = picker.querySelector(`[data-provider='${providerKey(work)}'] [title="work-selected"]`)!;
+  await act(async () => (row as HTMLElement).click());
   const effort = [...picker.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(option => option.textContent === "high")!;
   await act(async () => effort.click());
   const apply = [...picker.querySelectorAll<HTMLButtonElement>("button")].find(option => option.textContent?.trim() === "Use model")!;

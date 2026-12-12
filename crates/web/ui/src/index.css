@@ -1318,6 +1318,15 @@ button.history-heading:hover {
 .topbar-meta > .model-picker:has(.model-pending) {
   min-width: 128px;
 }
+/* The logo is a nicety: the name and a pending change need the room more. */
+.model-picker:has(.model-pending) .model-picker-logo {
+  display: none;
+}
+@container topbar (width < 640px) {
+  .model-picker-logo {
+    display: none;
+  }
+}
 .model-picker:hover:not(:disabled),
 .model-picker[data-state="open"] {
   background: var(--accent);
@@ -1706,6 +1715,118 @@ button.history-heading:hover {
     min-height: 0;
     max-height: none;
   }
+}
+/* AI Elements' ModelSelector: a centred dialog. Search, then every provider's
+   models in one list that scrolls, then the chosen model's settings. */
+.model-popover.model-selector {
+  width: min(520px, calc(100vw - 24px));
+  max-width: none;
+  /* A fixed height: filtering must not resize and re-centre the dialog. */
+  height: min(640px, calc(100dvh - 32px));
+  max-height: none;
+  gap: 0;
+  padding: 0;
+  animation: none;
+}
+.model-selector [data-slot="command"] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: transparent;
+}
+.model-selector [data-slot="command-input-wrapper"] {
+  flex: none;
+  padding: 0 14px;
+}
+.model-selector [data-slot="command-input"] {
+  font-size: 14px;
+}
+.model-selector-list.model-selector-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  max-height: none;
+  padding: 4px 6px;
+  overscroll-behavior: contain;
+}
+.model-selector [cmdk-group-heading] {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--popover);
+}
+.model-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 550;
+}
+.model-group-heading em {
+  font-style: normal;
+  font-weight: 450;
+  opacity: 0.8;
+}
+.model-group-heading em::before {
+  content: "· ";
+}
+.model-selector .model-option {
+  gap: 8px;
+  min-height: 34px;
+  padding-left: 26px;
+  border-radius: 8px;
+  font-size: 13.5px;
+}
+.model-selector .model-option[data-checked] {
+  font-weight: 600;
+}
+.model-selector .model-option svg {
+  color: var(--primary);
+}
+.model-group-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 26px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+.model-group-error {
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+.model-selector [cmdk-group] .provider-sign-in {
+  margin: 4px 6px 6px 26px;
+}
+.model-selector [data-slot="command-empty"] {
+  color: var(--muted-foreground);
+}
+.model-selector-details {
+  flex: none;
+  max-height: 40%;
+  padding: 12px 16px 4px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+.model-selector-details .model-effort {
+  margin: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.model-selector-logo {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  background: currentColor;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+}
+.model-picker .model-selector-logo {
+  flex: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .model-popover {

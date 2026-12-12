@@ -12,6 +12,11 @@ Installed from the live Vercel AI Elements registry with `shadcn@latest` on
 - React **19.3.0**, AI SDK **6.0.283**, Streamdown **2.6.0**, Vite **8.3.0**,
   Tailwind **4.3.3**. Exact dependency graph is in `package-lock.json`.
 
+`model-selector` was added later by hand from upstream main `6a8870c5b99e77bcf812ffe0bba6c3fba8fbdb12`
+(`packages/elements/src/model-selector.tsx`), adapted as its header says:
+logos are bundled from models.dev (`licenses/MODELS-DEV-LOGOS.txt`) instead of
+fetched at run time.
+
 AI Elements source is **Apache-2.0**, not MIT. Its license was verified against
 `https://raw.githubusercontent.com/vercel/ai-elements/6a9d5b1822ffb10bba4bd97175f01edd7d8651cd/LICENSE`.
 `AI-ELEMENTS-LICENSE` preserves that revision's Vercel copyright/license notice

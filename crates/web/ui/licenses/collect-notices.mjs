@@ -119,6 +119,7 @@ for (const [name, license, file] of [
   ["Geist font 5.3.0", "OFL-1.1", "crates/web/ui/licenses/GEIST.txt"],
   ["Newsreader font 5.3.0", "OFL-1.1", "crates/web/ui/licenses/NEWSREADER.txt"],
   ["KaTeX 0.16.47 fonts", "OFL-1.1", "crates/web/ui/licenses/KATEX-FONTS.txt"],
+  ["models.dev provider logos 47bca0693e957d595bd28feae9bf70edc19d1896", "MIT", "crates/web/ui/licenses/MODELS-DEV-LOGOS.txt"],
   ["Substrate protobuf projections f69f41d36fccd9ac5535b320696381ac83b9089e, Copyright 2026 Google LLC", "Apache-2.0", "crates/compute-substrate/fixtures/LICENSE-APACHE-2.0"],
 ]) addComponent(`Vendored/adapted: ${name}`, license, [{ file: join(root, file), provenance: file }]);
 
