@@ -3472,11 +3472,6 @@ html {
   color: var(--muted-foreground);
   font-size: 13.5px;
 }
-.thinking-status .brand-mark {
-  width: 17px;
-  color: var(--brand);
-  font-size: 17px;
-}
 .thinking-dots {
   display: flex;
   gap: 4px;

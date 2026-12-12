@@ -65,7 +65,7 @@ import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets"
 import { TasksPill } from "./components/tasks";
 import { ComputerPill } from "./components/computer-pill";
 import { Composer, formatBytes } from "./components/composer";
-import { BrandMark, Wordmark } from "./components/brand";
+import { Wordmark } from "./components/brand";
 import { Login } from "./components/login";
 import { DiagnosticMessage } from "./components/diagnostic-message";
 import {
@@ -1636,19 +1636,19 @@ export default function App() {
                       </div>
                     )}
                     {busy && !last?.streaming && (
-                      <div className="thinking-status" role="status">
-                        <BrandMark small />
+                      <div className="thinking-status" role="status" aria-label="Working">
                         <span className="thinking-dots">
                           <i />
                           <i />
                           <i />
                         </span>
+                        {/* Only the dots: the Reasoning block says "Thinking". */}
                         <span>
                           {agent.status.phase === Phase.RUNNING_TOOLS
                             ? agent.status.activity
                               ? `Working on it · ${summarizeCall(agent.status.activity)}`
                               : "Working on it"
-                            : summarizeAgentActivity(agent.status) || "Thinking"}
+                            : summarizeAgentActivity(agent.status)}
                         </span>
                       </div>
                     )}
