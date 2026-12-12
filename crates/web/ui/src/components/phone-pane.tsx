@@ -3,6 +3,7 @@ import { ArrowLeft, Circle, Hand, RefreshCw, Smartphone, Square, X } from "lucid
 import { PaneShell } from "./browser-shell";
 import {
   PHONE_KEYS,
+  fittedWidth,
   avcCodec,
   concat,
   listPhones,
@@ -40,6 +41,20 @@ export default function PhonePane({
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState("");
   const canvas = useRef<HTMLCanvasElement | null>(null);
+  /** The height the screen gets, measured: the pane's width follows from it. */
+  const [screenHeight, setScreenHeight] = useState(0);
+  const observed = useRef<ResizeObserver | null>(null);
+  const screenRef = useCallback((el: HTMLDivElement | null) => {
+    observed.current?.disconnect();
+    observed.current = null;
+    if (!el) return;
+    const measure = () => setScreenHeight(el.clientHeight);
+    measure();
+    if (typeof ResizeObserver !== "undefined") {
+      observed.current = new ResizeObserver(measure);
+      observed.current.observe(el);
+    }
+  }, []);
   const socket = useRef<WebSocket | null>(null);
   const pressed = useRef(false);
   const [mode, setMode] = useState<"video" | "frames">("video");
@@ -352,7 +367,7 @@ export default function PhonePane({
   } else {
     body = (
       <>
-        <div className="phone-screen">
+        <div className="phone-screen" ref={screenRef}>
           <canvas
             ref={canvas}
             className={`phone-canvas ${mine ? "is-mine" : ""}`}
@@ -429,7 +444,7 @@ export default function PhonePane({
   }
 
   return (
-    <PaneShell label="Phone" mobile={mobile} width={width}>
+    <PaneShell label="Phone" mobile={mobile} width={fittedWidth(width, size, screenHeight)}>
       <div className="phone-header">
         <Smartphone size={16} />
         <span className="phone-title">

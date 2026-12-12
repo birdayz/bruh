@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { avcCodec, parsePacket, streamUrl, toVideo } from "./phone";
+import { MIN_PANE_WIDTH, avcCodec, fittedWidth, parsePacket, streamUrl, toVideo } from "./phone";
 
 describe("phone wire format", () => {
   it("parses a packet's flags, time and payload", () => {
@@ -35,5 +35,18 @@ describe("phone wire format", () => {
       "wss://h:7777/api/phone/stream?serial=A%3A5555",
     );
     expect(streamUrl("X", { protocol: "http:", host: "h" })).toBe("ws://h/api/phone/stream?serial=X");
+  });
+
+  it("is only as wide as the phone's picture, within the room there is", () => {
+    const video = { width: 640, height: 1280 };
+    // 1050 px of height shows a 525 px wide picture, plus the border.
+    expect(fittedWidth(1400, video, 1050)).toBe(527);
+    // Never narrower than the bar needs, never wider than the room.
+    expect(fittedWidth(1400, video, 300)).toBe(MIN_PANE_WIDTH);
+    expect(fittedWidth(400, video, 1050)).toBe(400);
+    // Before the first frame it takes what it is given.
+    expect(fittedWidth(900, null, 1050)).toBe(900);
+    // A landscape phone is wide.
+    expect(fittedWidth(2000, { width: 1280, height: 640 }, 600)).toBe(1202);
   });
 });

@@ -79,6 +79,24 @@ export function toVideo(
   return { x, y };
 }
 
+/** The narrowest the pane gets: its bar (Back, Home, Recents, typing, Hand back) needs that. */
+export const MIN_PANE_WIDTH = 340;
+
+/**
+ * How wide the phone pane should be: as wide as the screen's picture at the
+ * height it gets, plus its border, and no wider than the room `available` —
+ * a tall phone in a wide pane is black bars, not phone.
+ */
+export function fittedWidth(
+  available: number,
+  video: { width: number; height: number } | null,
+  screenHeight: number,
+): number {
+  if (!video || video.height <= 0 || screenHeight <= 0) return available;
+  const picture = Math.ceil((screenHeight * video.width) / video.height) + 2;
+  return Math.min(available, Math.max(MIN_PANE_WIDTH, picture));
+}
+
 /** Keys the pane forwards as keys rather than text. */
 export const PHONE_KEYS = new Set([
   "Enter",
