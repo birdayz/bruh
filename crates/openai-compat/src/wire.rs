@@ -2,7 +2,9 @@ use anyhow::{Context, Result};
 use bruh_chat_completions::{ToolCallAccumulator, ToolResultImages};
 use bruh_core::event::{Event, EventTx};
 use bruh_core::item::{Item, Role, Usage};
-use bruh_core::provider::{Request, Response, ResponseFailure, tool_names, wire_tool_name};
+use bruh_core::provider::{
+    Interrupted, Request, Response, ResponseFailure, tool_names, wire_tool_name,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -123,6 +125,20 @@ pub struct Accumulator {
     pub ttft: Option<Duration>,
 }
 
+fn is_retryable_stream_error(error: &Value) -> bool {
+    let transient_type = matches!(
+        error["type"].as_str(),
+        Some("server_error" | "rate_limit_error")
+    );
+    let transient_code = matches!(
+        error["code"].as_str(),
+        Some("internal_server_error" | "rate_limit_exceeded")
+    ) || error["code"]
+        .as_u64()
+        .is_some_and(|status| status == 429 || status >= 500);
+    transient_type || transient_code
+}
+
 impl Accumulator {
     pub fn new(_model: &str, started: Instant) -> Self {
         Self {
@@ -163,9 +179,22 @@ impl Accumulator {
         }
     }
 
+    fn stream_error(&self, error: &Value) -> anyhow::Error {
+        let message = format!("openai-compat: provider error: {error}");
+        if !self.measured_usage && is_retryable_stream_error(error) {
+            return Interrupted::new(
+                "openai-compat: stream interrupted",
+                anyhow::anyhow!(message),
+                true,
+            )
+            .into();
+        }
+        self.failure(message)
+    }
+
     pub fn event(&mut self, value: &Value, tx: &EventTx) -> Result<()> {
-        if let Some(error) = value.get("error") {
-            return Err(self.failure(format!("openai-compat: provider error: {error}")));
+        if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
+            return Err(self.stream_error(error));
         }
         if let Some(usage) = value
             .get("usage")

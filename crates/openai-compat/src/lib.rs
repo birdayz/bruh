@@ -14,7 +14,8 @@ use async_trait::async_trait;
 use bruh_core::event::EventTx;
 use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
-    EffortOptions, Interrupted, Provider, Request, Response, is_retryable_interrupted, sse,
+    EffortOptions, Interrupted, Provider, Request, RequestLimits, Response,
+    is_retryable_interrupted, sse,
 };
 use futures_util::StreamExt;
 
@@ -49,6 +50,11 @@ pub struct Settings {
     /// The reasoning efforts every model of this instance accepts. Unset
     /// offers none: `/models` does not list them.
     pub efforts: Option<EffortSettings>,
+    /// Explicit context window in tokens for every model of this instance.
+    /// Overrides any window advertised by `/models`.
+    pub context_window: Option<u64>,
+    /// Encoded request byte limit for compaction and image fitting.
+    pub max_request_bytes: Option<u64>,
 }
 
 /// Configured reasoning efforts, sent as `reasoning_effort`.
@@ -61,6 +67,12 @@ pub struct EffortSettings {
     pub default: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ModelEntry {
+    id: String,
+    context_window: Option<u64>,
+}
+
 pub struct OpenAiCompat {
     http: reqwest::Client,
     base_url: String,
@@ -68,7 +80,9 @@ pub struct OpenAiCompat {
     default_model: String,
     extra_headers: HeaderTemplates,
     efforts: EffortOptions,
-    models: tokio::sync::Mutex<Option<Vec<String>>>,
+    context_window: Option<u64>,
+    max_request_bytes: Option<u64>,
+    models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
     catalog_timeout: Duration,
     /// Why the last `/models` load failed; see [`Provider::catalog_error`].
     catalog_error: std::sync::Mutex<Option<String>>,
@@ -123,6 +137,8 @@ impl OpenAiCompat {
             default_model: std::env::var("OPENAI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
             extra_headers: HeaderTemplates::default(),
             efforts: EffortOptions::default(),
+            context_window: None,
+            max_request_bytes: None,
             models: tokio::sync::Mutex::new(None),
             catalog_timeout: CATALOG_TIMEOUT,
             catalog_error: std::sync::Mutex::new(None),
@@ -156,9 +172,17 @@ impl OpenAiCompat {
             Some(efforts) => efforts.validate()?,
             None => EffortOptions::default(),
         };
+        if settings.context_window == Some(0) {
+            bail!("openai-compat: `context_window` must be greater than 0");
+        }
+        if settings.max_request_bytes == Some(0) {
+            bail!("openai-compat: `max_request_bytes` must be greater than 0");
+        }
         let mut provider = Self::new();
         provider.extra_headers = extra_headers;
         provider.efforts = efforts;
+        provider.context_window = settings.context_window;
+        provider.max_request_bytes = settings.max_request_bytes;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -193,7 +217,7 @@ impl OpenAiCompat {
         }
     }
 
-    async fn fetch_models(&self) -> Result<Vec<String>> {
+    async fn fetch_models(&self) -> Result<Vec<ModelEntry>> {
         let timeout = self.catalog_timeout;
         tokio::time::timeout(timeout, async {
             let response = self
@@ -232,11 +256,43 @@ impl OpenAiCompat {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|model| model["id"].as_str().map(str::to_owned))
+                .filter_map(|model| {
+                    let id = model["id"].as_str()?.to_owned();
+                    Some(ModelEntry {
+                        id,
+                        context_window: parse_context_window(model),
+                    })
+                })
                 .collect())
         })
         .await
         .context("openai-compat: model catalog request timed out")?
+    }
+
+    async fn catalog(&self) -> Option<Vec<ModelEntry>> {
+        if let Some(models) = self.models.lock().await.as_ref() {
+            return Some(models.clone());
+        }
+        let models = match self.fetch_models().await {
+            Ok(models) => models,
+            Err(error) => {
+                // The list is advisory: the configured default stands in. The
+                // failure is remembered under the catalog's lock, and only
+                // when no concurrent load has succeeded.
+                let cached = self.models.lock().await;
+                if cached.is_none() {
+                    self.remember_catalog_error(Some(format!("{error:#}")));
+                }
+                return None;
+            }
+        };
+        let mut cached = self.models.lock().await;
+        self.remember_catalog_error(None);
+        if let Some(existing) = cached.as_ref() {
+            return Some(existing.clone());
+        }
+        *cached = Some(models.clone());
+        Some(models)
     }
 
     fn remember_catalog_error(&self, error: Option<String>) {
@@ -245,6 +301,28 @@ impl OpenAiCompat {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
     }
+}
+
+fn positive_u64(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().filter(|n| *n > 0)
+}
+
+fn parse_context_window(model: &serde_json::Value) -> Option<u64> {
+    [
+        "context_window",
+        "context_length",
+        "max_context_length",
+        "max_input_tokens",
+        "max_model_len",
+    ]
+    .into_iter()
+    .find_map(|key| model.get(key).and_then(positive_u64))
+    .or_else(|| {
+        let limits = model.get("limits")?;
+        ["context_window", "max_input_tokens"]
+            .into_iter()
+            .find_map(|key| limits.get(key).and_then(positive_u64))
+    })
 }
 
 /// At most `limit` bytes of a response body; a read error ends it early.
@@ -276,32 +354,36 @@ impl Provider for OpenAiCompat {
     }
 
     async fn models(&self) -> Vec<String> {
-        if let Some(models) = self.models.lock().await.as_ref() {
-            return models.clone();
-        }
-        let mut models = match self.fetch_models().await {
-            Ok(models) => models,
-            Err(error) => {
-                // The list is advisory: the configured default stands in. The
-                // failure is remembered under the catalog's lock, and only
-                // when no concurrent load has succeeded.
-                let cached = self.models.lock().await;
-                if cached.is_none() {
-                    self.remember_catalog_error(Some(format!("{error:#}")));
-                }
-                return vec![self.default_model.clone()];
-            }
-        };
+        let models: Vec<String> = self
+            .catalog()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
         if models.is_empty() {
-            models.push(self.default_model.clone());
+            vec![self.default_model.clone()]
+        } else {
+            models
         }
-        let mut cached = self.models.lock().await;
-        self.remember_catalog_error(None);
-        if let Some(existing) = cached.as_ref() {
-            return existing.clone();
+    }
+
+    async fn context_window(&self, model: &str) -> Option<u64> {
+        if let Some(window) = self.context_window {
+            return Some(window);
         }
-        *cached = Some(models.clone());
-        models
+        self.catalog()
+            .await?
+            .into_iter()
+            .find(|entry| entry.id == model)
+            .and_then(|entry| entry.context_window)
+    }
+
+    async fn request_limits(&self, _model: &str) -> RequestLimits {
+        RequestLimits {
+            bytes: self.max_request_bytes,
+            ..Default::default()
+        }
     }
 
     /// Set when `/models` fails, with the status, the server's message and,

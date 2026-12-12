@@ -7,6 +7,8 @@ fn omitted_settings_preserve_ambient_defaults() {
     assert!(settings.base_url.is_none());
     assert!(settings.api_key.is_none());
     assert!(settings.model.is_none());
+    assert!(settings.context_window.is_none());
+    assert!(settings.max_request_bytes.is_none());
 
     let ambient = OpenAiCompat::new();
     for provider in [
@@ -124,7 +126,10 @@ fn explicit_settings_keep_instances_independent_without_network() {
         );
     }
 
-    *first.models.try_lock().unwrap() = Some(vec!["first-cached-model".into()]);
+    *first.models.try_lock().unwrap() = Some(vec![ModelEntry {
+        id: "first-cached-model".into(),
+        context_window: None,
+    }]);
     assert!(second.models.try_lock().unwrap().is_none());
 }
 
@@ -262,4 +267,55 @@ fn invalid_efforts_are_rejected_at_startup() {
             "{value}"
         );
     }
+}
+
+#[test]
+fn invalid_limits_are_rejected_at_startup() {
+    for field in ["context_window", "max_request_bytes"] {
+        let settings: Settings = serde_json::from_value(json!({ (field): 0 })).unwrap();
+        let error = OpenAiCompat::from_settings(settings)
+            .err()
+            .unwrap_or_else(|| panic!("{field}=0 must fail"));
+        assert!(error.to_string().contains(field), "{error:#}");
+
+        for bad in [json!(-1), json!("1024"), json!(false), json!(1.5)] {
+            assert!(
+                serde_json::from_value::<Settings>(json!({ (field): bad })).is_err(),
+                "{field}={bad}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn configured_context_window_and_request_limits_apply_without_network() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let provider = OpenAiCompat::from_settings(
+        serde_json::from_value(json!({
+            "base_url": format!("http://{addr}/v1"),
+            "context_window": 1_048_576,
+            "max_request_bytes": 9_437_184
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        provider.context_window("us.amazon.ergo-1.0").await,
+        Some(1_048_576)
+    );
+    assert_eq!(provider.context_window("other").await, Some(1_048_576));
+    assert_eq!(
+        provider.request_limits("us.amazon.ergo-1.0").await,
+        RequestLimits {
+            bytes: Some(9_437_184),
+            ..Default::default()
+        }
+    );
+
+    let unset = OpenAiCompat::from_settings(Settings::default()).unwrap();
+    assert_eq!(unset.request_limits("m").await, RequestLimits::default());
 }

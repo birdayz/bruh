@@ -7,7 +7,10 @@ file and the doc comments in `src/` specify what is particular to this provider.
 ## Instance settings
 
 `Settings` is a public, deserializable configuration with optional `base_url`,
-`api_key`, and `model` string fields; unknown fields are rejected.
+`api_key`, and `model` string fields, plus optional `extra_headers`,
+`efforts`, `context_window`, and `max_request_bytes`; unknown fields are
+rejected. Explicit `context_window` and `max_request_bytes` must be positive
+integers.
 `OpenAiCompat::from_settings(settings)` applies those explicit values using the
 existing builders. Explicit values must not be blank (including whitespace-only
 strings), and `base_url` must be an absolute HTTP or HTTPS URL. Validation is
@@ -70,10 +73,19 @@ Tool declarations, history calls, and response decoding use
 `[A-Za-z0-9_-]{1,64}` and restore exact neutral tool names from the request's
 advertised tools and `ToolCall` history.
 
-## Request limits
+## Context window and request limits
 
-None are declared: the servers behind this protocol differ, and none has been
-measured. Only the token window triggers compaction.
+- **Context window:** When `context_window` is set on the instance, it applies
+  to every model of the instance and overrides `GET /models` without contacting
+  the server. When unset, `GET /models` inspects each model entry for a
+  positive integer in `context_window`, `context_length`,
+  `max_context_length`, `max_input_tokens`, `max_model_len`, or nested
+  `limits.context_window` / `limits.max_input_tokens`. If neither supplies a
+  window, `context_window` returns `None`.
+- **Request limits:** None are declared by default because the servers behind
+  this protocol differ. Setting `max_request_bytes` declares
+  `RequestLimits { bytes: Some(max_request_bytes), ..Default::default() }` so
+  compaction and image fitting stay under gateway payload limits.
 
 ## Timeouts, SSE framing, and retries
 
@@ -87,12 +99,16 @@ measured. Only the token window triggers compaction.
   lines; strict UTF-8 decoding across chunk boundaries; stops immediately on
   `[DONE]` without waiting for EOF or inspecting trailing bytes.
 - **Retries (`is_retryable`):** connect, timeout, and request send errors; HTTP
-  `408`, `429`, and `5xx` responses; and interrupted streams (read errors, idle
-  timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON) are
-  classified as retryable. Other `4xx` responses, invalid UTF-8 inside an event,
-  oversized SSE events, malformed payloads/usage/tool calls, provider `"error"`
-  objects, incomplete `finish_reason` values, missing `finish_reason` at
-  `[DONE]`, and empty completions are not retryable.
+  `408`, `429`, and `5xx` responses; interrupted streams (read errors, idle
+  timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON); and
+  transient SSE `"error"` frames received before usage is measured (`type` of
+  `"server_error"` or `"rate_limit_error"`, `code` of
+  `"internal_server_error"` or `"rate_limit_exceeded"`, or numeric `code`
+  `429` or `>= 500`) are classified as retryable. Other `4xx` responses, invalid
+  UTF-8 inside an event, oversized SSE events, malformed payloads/usage/tool
+  calls, non-transient provider `"error"` objects, any error after usage has
+  been measured (`ResponseFailure`), incomplete `finish_reason` values, missing
+  `finish_reason` at `[DONE]`, and empty completions are not retryable.
 
 ## Structured output
 
