@@ -47,6 +47,8 @@ def phone_stream(ws):
 
 
 def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=False):
+    page_inset = 12 if width <= 540 else 16
+
     def visit(path, ready):
         page.goto(url + path, wait_until="networkidle")
         expect(page.locator('script[src="/src/demo.ts"]')).to_have_count(1)
@@ -80,7 +82,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
         scrollbar = scroller.evaluate("el => (el.offsetWidth - el.clientWidth) / 2")
         if wide_scrollbars:
             assert scrollbar == 18, scrollbar
-        gutter = max(12 if width <= 540 else 16, scrollbar, (main["width"] - cap) / 2)
+        gutter = max(page_inset, scrollbar, (main["width"] - cap) / 2)
         for selector in selectors:
             rect = box(selector)
             edges = rect["left"] - main["left"], main["right"] - rect["right"]
@@ -97,14 +99,27 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     visit("/", ".board-head")
     column(".welcome", cap=1000)
     if width <= 850:
+        # With room to spare, Home should still sit beside the sidebar button.
+        title_left = box(".topbar-title")["left"]
+        assert abs(title_left - box('.topbar [aria-label="Open sidebar"]')["right"] - 8) < 1, title_left
+        # The selected project's name can be much wider than the screen.
+        page.locator(".home-new-chat span").evaluate('el => el.textContent += " in " + "long-project-".repeat(10)')
+        title, new_chat = box(".topbar-title"), box(".home-new-chat")
+        assert title["left"] == title_left, title
+        assert title["right"] < new_chat["left"] and new_chat["top"] <= title["top"] < new_chat["bottom"], title
+        assert page.locator(".topbar-title").evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert abs(width - new_chat["right"] - page_inset) < 1, new_chat
         page.get_by_label("Open sidebar", exact=True).click()
         drawer, search = box(".sidebar"), box(".search-box")
         assert search["left"] >= 9 and drawer["right"] - search["right"] >= 9, search
-    for trigger in (page.get_by_label("Workspace menu", exact=True), page.locator(".chat-menu").first):
-        trigger.click()
-        inset('[role="menu"]')
-        page.keyboard.press("Escape")
-        page.get_by_role("menu").wait_for(state="hidden")
+    page.get_by_label("Workspace menu", exact=True).click()
+    inset('[role="menu"]')
+    page.get_by_role("menuitem", name="Switch to dark theme").click()
+    expect(page.locator("html")).to_contain_class("dark")
+    page.locator(".chat-menu").first.click()
+    inset('[role="menu"]')
+    page.keyboard.press("Escape")
+    page.get_by_role("menu").wait_for(state="hidden")
     if width <= 850:
         page.get_by_label("Collapse sidebar", exact=True).click()
     page.locator(".board-head").first.click()
@@ -115,6 +130,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     column(".conversation-date", ".composer")
 
     visit("/c/long", "table")
+    expect(page.locator("html")).to_contain_class("dark")
     assert page.locator(".transcript-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
     error = '.tool-card[data-status="output-error"]'
     page.locator(error + " button").first.click()
@@ -145,6 +161,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     if width <= 540:
         page.locator(".topbar-more").click()
         inset('[role="menu"]')
+        expect(page.get_by_role("menuitem")).to_have_text(["Fork conversation", "Download conversation"])
         page.keyboard.press("Escape")
     page.get_by_role("button", name="Show browser").click()
     expect(page.get_by_label("Close browser", exact=True)).to_be_in_viewport(ratio=1)

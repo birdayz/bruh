@@ -138,6 +138,8 @@
 
 /* The top bar's own action while the sidebar is hidden. */
 .home-new-chat {
+  /* On phones the sidebar button and Home are separate flex items. */
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;

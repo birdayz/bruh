@@ -1855,8 +1855,6 @@ export default function App() {
               inert={pageInert}
               sidebar={sidebar}
               onOpenSidebar={openSidebar}
-              theme={theme}
-              onToggleTheme={toggleTheme}
               cwd={account.cwd}
               mcp={hostMcp}
               projects={projects}
@@ -1984,15 +1982,8 @@ export default function App() {
                       <Download size={16} />
                     </button>
                   )}
-                  <button
-                    className="icon-button"
-                    onClick={toggleTheme}
-                    aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
-                  >
-                    {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-                  </button>
                 </div>
-                {/* The same three actions, where the header is too narrow for them. */}
+                {/* The same actions, where the header is too narrow for them. */}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -2014,10 +2005,6 @@ export default function App() {
                         Download conversation
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onClick={toggleTheme}>
-                      {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-                      Switch to {theme === "dark" ? "light" : "dark"} theme
-                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>

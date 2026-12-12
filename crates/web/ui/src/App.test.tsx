@@ -1641,7 +1641,8 @@ it("leaves the level-one heading to a new conversation's start page, and names i
   expect(container.querySelector("h1")?.closest(".project-hero")).not.toBeNull();
 });
 
-it("keeps fork, download and the theme in the header's menu for when it is too narrow for them", async () => {
+it("keeps fork and download in the narrow header menu and the theme in the workspace menu", async () => {
+  localStorage.setItem("bruh-theme", "light");
   window.history.replaceState(null, "", "/c/saved");
   await act(async () => root.render(<App />));
   await settle();
@@ -1651,8 +1652,13 @@ it("keeps fork, download and the theme in the header's menu for when it is too n
   expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual([
     "Fork conversation",
     "Download conversation",
-    expect.stringMatching(/^Switch to (dark|light) theme$/),
   ]);
+  expect(menu.querySelector('[aria-label*="theme"]')).toBeNull();
+  const toggle = button("Switch to dark theme");
+  expect(toggle.closest(".workspace-row")).not.toBeNull();
+  await act(async () => toggle.click());
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+  expect(localStorage.getItem("bruh-theme")).toBe("dark");
   await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Fork and open");
 });

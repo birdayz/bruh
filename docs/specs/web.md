@@ -27,9 +27,10 @@ Responsive light/dark UI: searchable saved chats, new chat, rename, Markdown/cod
 rendering and copy, streaming text and reasoning, tool status/results, stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.
-The saved theme applies to the whole client, including sign-in and standalone
-widget previews. A preview uses it without opening a conversation, contacting
-the chat service or changing the widget's own styles.
+Switch themes in the sidebar's **Workspace menu**, not in the home or
+conversation header. The saved theme applies to the whole client, including
+sign-in and standalone widget previews. A preview uses it without opening a
+conversation, contacting the chat service or changing the widget's own styles.
 
 Keep the main content on a common inset: 12 CSS pixels on phones (up to
 540px wide), 16 on larger screens, before centering a capped column. If
@@ -82,8 +83,8 @@ goes home.
 
 The conversation header identifies the chat, project, model and, when there
 are several agents, the one receiving input. At narrow widths (including the
-browser split view), **More actions** groups Fork, Download and the theme
-switch. These actions must remain reachable without widening the chat.
+browser split view), **More actions** groups Fork and Download. These
+actions must remain reachable without widening the chat.
 
 Pending tool cards show an increasing elapsed time in their headings after one
 second, using the same duration format as completed calls. Each call counts from

@@ -858,7 +858,13 @@ button.history-heading:hover {
   min-width: 0;
 }
 .home-panel .topbar {
+  flex-wrap: nowrap;
   padding-block: 4px;
+}
+/* Truncate the chosen project in New conversation, not the Home title. */
+.home-panel .topbar-left,
+.home-panel .topbar-title {
+  flex: none;
 }
 /* Align the outer glyphs, not the invisible padding of their tap targets. */
 .topbar-left > .icon-button {
@@ -1200,7 +1206,7 @@ button.history-heading:hover {
   }
 }
 /* Two rows: the name with the pills that carry state, then the meta line across.
-   Fork, download and theme move into the menu. */
+   Fork and download move into the menu. */
 @container topbar (width < 560px) {
   .topbar-left,
   .topbar-heading {

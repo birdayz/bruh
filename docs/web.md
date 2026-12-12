@@ -93,7 +93,9 @@ still frames over the same HTTP connection instead.
   name** makes the name your choice and disables further automatic changes for
   that conversation, including after reopening.
 - In narrow windows, **More actions** (the three dots in the conversation
-  header) holds **Fork**, **Download conversation** and the theme switch.
+  header) holds **Fork** and **Download conversation**.
+- To switch between light and dark themes, open the **Workspace menu**
+  at the bottom of the sidebar.
 - **Fork** opens an independent conversation from the root's committed history,
   even while a response or tool is running. The source keeps working. Unfinished
   streamed output, queued messages, unsent drafts and later results are not copied.

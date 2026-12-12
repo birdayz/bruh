@@ -39,8 +39,6 @@ function props(overrides: Partial<Parameters<typeof HomePage>[0]> = {}): Paramet
     inert: false,
     sidebar: true,
     onOpenSidebar: vi.fn(),
-    theme: "light",
-    onToggleTheme: vi.fn(),
     cwd: "/home/demo/projects/bruh",
     mcp: [],
     projects: toProjects(chats, "/home/demo/projects/bruh"),
@@ -167,11 +165,10 @@ it("says which project the new conversation starts in, and can be disabled", asy
   expect(button.disabled).toBe(true);
 });
 
-it("switches the theme from the top bar", async () => {
-  const p = await render(props({ theme: "dark" }));
-  const toggle = q<HTMLButtonElement>('[aria-label="Use light theme"]')!;
-  await act(async () => toggle.click());
-  expect(p.onToggleTheme).toHaveBeenCalledOnce();
+it.each([true, false])("keeps theme controls out of the home header (sidebar: %s)", async (sidebar) => {
+  await render(props({ sidebar }));
+  expect(q(".topbar")).not.toBeNull();
+  expect(q('.topbar [aria-label*="theme"]')).toBeNull();
 });
 
 it("shows why the last thing failed, and lets it go", async () => {

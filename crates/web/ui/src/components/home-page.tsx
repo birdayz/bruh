@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Moon, PanelLeft, Plus, Sun, X } from "lucide-react";
+import { PanelLeft, Plus, X } from "lucide-react";
 import type { McpServer } from "@/gen/bruh/web/v1/web_pb";
 import { colorStyle, type Project } from "@/lib/projects";
 import { DiagnosticMessage } from "./diagnostic-message";
@@ -19,8 +19,6 @@ export function HomePage({
   inert,
   sidebar,
   onOpenSidebar,
-  theme,
-  onToggleTheme,
   cwd,
   mcp,
   projects,
@@ -36,8 +34,6 @@ export function HomePage({
   /** Whether the sidebar shows; if not, the top bar offers to open it. */
   sidebar: boolean;
   onOpenSidebar: () => void;
-  theme: string;
-  onToggleTheme: () => void;
   /** Where the server works. */
   cwd: string;
   mcp: McpServer[] | null;
@@ -65,24 +61,15 @@ export function HomePage({
           )}
           <span className="topbar-title">Home</span>
         </div>
-        <div className="topbar-actions">
-          {!sidebar && (
-            <button className="home-new-chat" onClick={onNewChat} disabled={disabled}>
-              <Plus size={15} aria-hidden="true" />
-              <span>
-                New conversation
-                {chosen && <em> in {chosen.name}</em>}
-              </span>
-            </button>
-          )}
-          <button
-            className="icon-button"
-            onClick={onToggleTheme}
-            aria-label={`Use ${theme === "dark" ? "light" : "dark"} theme`}
-          >
-            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+        {!sidebar && (
+          <button className="home-new-chat" onClick={onNewChat} disabled={disabled}>
+            <Plus size={15} aria-hidden="true" />
+            <span>
+              New conversation
+              {chosen && <em> in {chosen.name}</em>}
+            </span>
           </button>
-        </div>
+        )}
       </header>
       <div className="welcome-scroll">
         <section className="welcome home-page">
