@@ -45,7 +45,26 @@ async fn streams_video_and_types_through_the_mirror() {
         Frame::Session { width, height } => Some((*width, *height)),
         _ => None,
     });
-    let mut config = first.iter().any(|f| matches!(f, Frame::Packet { config: true, .. }));
+    let mut config = first
+        .iter()
+        .any(|f| matches!(f, Frame::Packet { config: true, .. }));
+    // The SPS says which profile the encoder agreed to: 0x64 is High.
+    let profile = first.iter().find_map(|f| match f {
+        Frame::Packet {
+            config: true, data, ..
+        } => data
+            .windows(5)
+            .find(|w| w[..4] == [0, 0, 1, 0x67] || w[..4] == [0, 0, 0, 1])
+            .and_then(|_| data.windows(4).position(|w| w == [0, 0, 1, 0x67]))
+            .map(|i| data[i + 4]),
+        _ => None,
+    });
+    println!("profile_idc {profile:?}");
+    assert_eq!(
+        profile,
+        Some(100),
+        "the encoder was asked for High; a phone that refuses it falls back to its defaults"
+    );
     let mut key = None;
     let mut packets = 0;
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -53,7 +72,9 @@ async fn streams_video_and_types_through_the_mirror() {
         match tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
             Ok(Ok(Frame::Session { width, height })) => session = Some((width, height)),
             Ok(Ok(Frame::Packet { config: true, .. })) => config = true,
-            Ok(Ok(Frame::Packet { key: true, data, .. })) => {
+            Ok(Ok(Frame::Packet {
+                key: true, data, ..
+            })) => {
                 packets += 1;
                 key = Some(data.len());
             }
@@ -69,9 +90,21 @@ async fn streams_video_and_types_through_the_mirror() {
     assert!(size.0.max(size.1) <= 1280);
 
     // Into Settings' search field, through the tool; then text through the mirror.
-    run(&phone, json!({"action": "stop", "app": "com.android.settings"})).await;
-    run(&phone, json!({"action": "launch", "app": "com.android.settings"})).await;
-    let read = run(&phone, json!({"action": "wait_for", "text": "Search settings"})).await;
+    run(
+        &phone,
+        json!({"action": "stop", "app": "com.android.settings"}),
+    )
+    .await;
+    run(
+        &phone,
+        json!({"action": "launch", "app": "com.android.settings"}),
+    )
+    .await;
+    let read = run(
+        &phone,
+        json!({"action": "wait_for", "text": "Search settings"}),
+    )
+    .await;
     let search = ref_of(&read.text, "\"Search settings\"").unwrap();
     run(&phone, json!({"action": "tap", "ref": search})).await;
     run(&phone, json!({"action": "wait_for", "text": "Search"})).await;
@@ -80,7 +113,12 @@ async fn streams_video_and_types_through_the_mirror() {
     mirror.send(msg::paste(1, "Grüße ✓")).await.unwrap();
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let after = run(&phone, json!({"action": "read"})).await;
-    let field = after.text.lines().find(|l| l.contains("EditText")).unwrap().to_string();
+    let field = after
+        .text
+        .lines()
+        .find(|l| l.contains("EditText"))
+        .unwrap()
+        .to_string();
     println!("field: {field}");
     assert!(field.contains("hello mirror Grüße ✓"), "{field}");
 
@@ -93,24 +131,42 @@ async fn streams_video_and_types_through_the_mirror() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     let home = run(&phone, json!({"action": "screenshot"})).await;
     println!("{}", home.text);
-    assert!(home.text.contains("launcher"), "home through the mirror: {}", home.text);
+    assert!(
+        home.text.contains("launcher"),
+        "home through the mirror: {}",
+        home.text
+    );
 
     // A tap in video space on the launcher's search/home area would need a
     // layout; a swipe up from the bottom opens the app drawer on Pixel
     // launchers, which read can confirm.
     let (w, h) = size;
     let (x, y0, y1) = (w as i32 / 2, h as i32 * 85 / 100, h as i32 * 35 / 100);
-    mirror.send(msg::touch(msg::DOWN, x, y0, size)).await.unwrap();
+    mirror
+        .send(msg::touch(msg::DOWN, x, y0, size))
+        .await
+        .unwrap();
     for i in 1..=10 {
-        mirror.send(msg::touch(msg::MOVE, x, y0 + (y1 - y0) * i / 10, size)).await.unwrap();
+        mirror
+            .send(msg::touch(msg::MOVE, x, y0 + (y1 - y0) * i / 10, size))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(16)).await;
     }
     mirror.send(msg::touch(msg::UP, x, y1, size)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(1000)).await;
     let drawer = run(&phone, json!({"action": "read"})).await;
-    let apps = drawer.text.lines().filter(|l| l.contains("TextView")).count();
+    let apps = drawer
+        .text
+        .lines()
+        .filter(|l| l.contains("TextView"))
+        .count();
     println!("after swipe: {} text views", apps);
-    assert!(drawer.text.contains("Settings") && apps > 8, "the app drawer opened: {}", drawer.text);
+    assert!(
+        drawer.text.contains("Settings") && apps > 8,
+        "the app drawer opened: {}",
+        drawer.text
+    );
     mirror.send(msg::key(true, 3)).await.unwrap();
     mirror.send(msg::key(false, 3)).await.unwrap();
     drop(mirror);

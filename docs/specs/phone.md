@@ -112,6 +112,32 @@ Measured on the Pixel: the server is up in ≈1.1 s, the first key frame follows
 the subscription, ≈23 fps on a changing screen. `GET /api/phone/devices` lists
 phones and whether a person holds each.
 
+### Choosing the encoding
+
+**implemented.** Measured on this machine (2026-12-12) with every encoder the
+Pixel 2 XL offers and every WebCodecs `hardwareAcceleration` preference, in
+Firefox 159 on Linux with a Radeon (VA-API) and in the same Firefox headless:
+
+| encoder | stream | hardware decode | software decode | size per 4 s |
+|---|---|---|---|---|
+| Qualcomm H.264, default | Baseline `avc1.428020` | **fails** ("The given encoding is not supported") | ok | 3.2 MB |
+| Qualcomm H.264, High 4.0 | `avc1.640020` | ok, fastest | ok | **2.3 MB** |
+| Qualcomm H.264, Main 4.0 | `avc1.4d0020` | ok | ok | 2.6 MB |
+| Qualcomm H.264, Constrained Baseline | `avc1.42c020` | ok | ok | 5.5 MB (every frame a key frame) |
+| Android software H.264 | `avc1.42c029` | ok | ok | 2.6 MB |
+| H.265 (either) | | not supported by Firefox | | |
+| VP8 (either) | | ok (software either way) | ok | 2.7 MB |
+| VP9 software | ~20 fps | ok | ok | 2.0 MB |
+
+VA-API decodes Constrained Baseline, Main and High, not plain Baseline, which
+is what the Qualcomm encoder produces unasked. So the server is started with
+`video_codec_options=profile=8,level=2048` (High, level 4.0; Qualcomm's encoder
+refuses a profile without a level), and a phone whose encoder refuses that
+within 10 s — no configuration packet — is started again with its defaults.
+The pane still retries a decoder error with `prefer-software`, then falls back
+to stills. Firefox for Android has no `VideoDecoder` at all and always uses
+stills.
+
 ### Control is ownership
 
 Like the browser ([browser](browser.md#live-viewing-human-takeover-and-repro-recording)):

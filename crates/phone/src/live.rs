@@ -32,7 +32,9 @@ pub enum Holder {
     Agent,
     /// A person, through a viewer. `viewer` is the socket that took it; any
     /// viewer may hand it back.
-    Human { viewer: u64 },
+    Human {
+        viewer: u64,
+    },
 }
 
 /// What a viewer receives.
@@ -254,15 +256,35 @@ async fn adb(adb: &PathBuf, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// What the encoder is asked for first: H.264 High, level 4.0.
+///
+/// Measured (docs/specs/phone.md#choosing-the-encoding): a Pixel 2 XL's
+/// Qualcomm encoder defaults to plain Baseline (`avc1.428020`), which VA-API
+/// hardware decoders refuse — Firefox on a Radeon failed every frame with
+/// "The given encoding is not supported" — while High from the same encoder
+/// decodes in hardware there and is the smallest of the options. Qualcomm's
+/// encoder fails to configure with a profile but no level, hence both.
+/// MediaFormat constants: AVCProfileHigh = 8, AVCLevel4 = 0x800.
+const PREFERRED_OPTIONS: &str = "profile=8,level=2048";
+
 impl Mirror {
+    /// Start a mirror, asking for [`PREFERRED_OPTIONS`] and, if this phone's
+    /// encoder refuses them, its defaults.
     async fn start(adb_path: &PathBuf, serial: &str) -> Result<Mirror> {
+        match Mirror::start_with(adb_path, serial, Some(PREFERRED_OPTIONS)).await {
+            Ok(m) => Ok(m),
+            Err(e) => {
+                eprintln!(
+                    "phone: {serial}: the encoder refused {PREFERRED_OPTIONS} ({e:#}); using its defaults"
+                );
+                Mirror::start_with(adb_path, serial, None).await
+            }
+        }
+    }
+
+    async fn start_with(adb_path: &PathBuf, serial: &str, options: Option<&str>) -> Result<Mirror> {
         let jar = server_jar()?;
         let version = server_version().await?;
-        let remote = "/data/local/tmp/bruh-scrcpy-server.jar";
-        let jar_str = jar
-            .to_str()
-            .ok_or_else(|| anyhow!("the scrcpy server path is not UTF-8"))?;
-        adb(adb_path, &["-s", serial, "push", jar_str, remote]).await?;
         // 31 bits, from the clock and the process: two mirrors of one phone
         // from two processes must not share a socket name.
         let scid = ((std::time::SystemTime::now()
@@ -270,6 +292,13 @@ impl Mirror {
             .map_or(0, |d| d.subsec_nanos() as u64)
             ^ u64::from(std::process::id()) << 7)
             & 0x7fff_ffff) as u32;
+        // Per server, because `cleanup=true` deletes the jar when that
+        // server stops — a shared path would be pulled from under another.
+        let remote = format!("/data/local/tmp/bruh-scrcpy-{scid:08x}.jar");
+        let jar_str = jar
+            .to_str()
+            .ok_or_else(|| anyhow!("the scrcpy server path is not UTF-8"))?;
+        adb(adb_path, &["-s", serial, "push", jar_str, &remote]).await?;
         let socket = format!("localabstract:scrcpy_{scid:08x}");
         let port: u16 = adb(adb_path, &["-s", serial, "forward", "tcp:0", &socket])
             .await?
@@ -282,7 +311,8 @@ impl Mirror {
                 "CLASSPATH={remote} app_process / com.genymobile.scrcpy.Server {version} \
                  scid={scid:08x} log_level=warn tunnel_forward=true audio=false control=true \
                  cleanup=true max_size={MAX_SIZE} video_codec=h264 send_device_meta=false \
-                 clipboard_autosync=false power_on=true"
+                 clipboard_autosync=false power_on=true{}",
+                options.map_or(String::new(), |o| format!(" video_codec_options={o}"))
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -298,7 +328,8 @@ impl Mirror {
                 if let Ok(mut v) = TcpStream::connect(("127.0.0.1", port)).await {
                     let mut b = [0u8; 1];
                     if matches!(
-                        tokio::time::timeout(Duration::from_millis(500), v.read_exact(&mut b)).await,
+                        tokio::time::timeout(Duration::from_millis(500), v.read_exact(&mut b))
+                            .await,
                         Ok(Ok(_))
                     ) {
                         let c = TcpStream::connect(("127.0.0.1", port)).await?;
@@ -317,24 +348,49 @@ impl Mirror {
                 let _ = child.start_kill();
                 let mut why = String::new();
                 if let Some(mut err) = child.stderr.take() {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(1),
-                        err.read_to_string(&mut why),
-                    )
-                    .await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(1), err.read_to_string(&mut why))
+                            .await;
                 }
-                let _ = adb(adb_path, &["-s", serial, "forward", "--remove", &format!("tcp:{port}")]).await;
+                let _ = adb(
+                    adb_path,
+                    &["-s", serial, "forward", "--remove", &format!("tcp:{port}")],
+                )
+                .await;
                 return Err(e.context(format!("scrcpy server: {}", why.trim())));
             }
         };
-        let mut codec = [0u8; 4];
-        video.read_exact(&mut codec).await.context("reading the codec")?;
-        if &codec != b"h264" {
-            bail!("the scrcpy server sent {codec:?}, not H.264");
+        // An encoder that refuses the options fails only once it is
+        // configured, after the sockets are up: wait for its configuration
+        // packet before calling this a mirror.
+        let head: Head = Arc::new(Mutex::new((None, None)));
+        let first =
+            tokio::time::timeout(Duration::from_secs(10), first_packets(&mut video, &head)).await;
+        if let Err(e) = first
+            .map_err(|_| anyhow!("no video within 10 s"))
+            .and_then(|r| r)
+        {
+            let _ = child.start_kill();
+            let mut why = String::new();
+            if let Some(mut err) = child.stderr.take() {
+                let _ = tokio::time::timeout(Duration::from_secs(1), err.read_to_string(&mut why))
+                    .await;
+            }
+            let _ = adb(
+                adb_path,
+                &["-s", serial, "forward", "--remove", &format!("tcp:{port}")],
+            )
+            .await;
+            let last = why
+                .lines()
+                .rfind(|l| l.contains("ERROR"))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            return Err(e.context(format!("scrcpy server: {last}")));
         }
 
         let (frames, _) = broadcast::channel(256);
-        let head = Arc::new(Mutex::new((None, None)));
         let ended = Arc::new(Mutex::new(None));
         let reader = tokio::spawn(read_video(
             video,
@@ -406,11 +462,65 @@ impl Drop for Mirror {
         }
         // The forward is the adb server's, not ours to leave behind.
         let _ = std::process::Command::new(&self.adb)
-            .args(["-s", &self.serial, "forward", "--remove", &format!("tcp:{}", self.port)])
+            .args([
+                "-s",
+                &self.serial,
+                "forward",
+                "--remove",
+                &format!("tcp:{}", self.port),
+            ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map(|mut c| std::thread::spawn(move || c.wait()));
+    }
+}
+
+/// The codec id, the session and the codec configuration, into `head`.
+async fn first_packets(video: &mut TcpStream, head: &Head) -> Result<()> {
+    let mut codec = [0u8; 4];
+    video
+        .read_exact(&mut codec)
+        .await
+        .context("reading the codec")?;
+    if &codec != b"h264" {
+        bail!("the scrcpy server sent {codec:?}, not H.264");
+    }
+    loop {
+        let mut header = [0u8; 12];
+        video
+            .read_exact(&mut header)
+            .await
+            .context("the encoder stopped before its first packet")?;
+        match parse_header(&header) {
+            Header::Session { width, height } => {
+                head.lock().unwrap_or_else(|e| e.into_inner()).0 = Some((width, height));
+            }
+            Header::Packet {
+                config,
+                key,
+                pts,
+                size,
+            } => {
+                if size > 64 << 20 {
+                    bail!("a {size}-byte video packet is not believable");
+                }
+                let mut data = vec![0u8; size as usize];
+                video
+                    .read_exact(&mut data)
+                    .await
+                    .context("reading the first packet")?;
+                if config {
+                    head.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(Frame::Packet {
+                        config,
+                        key,
+                        pts,
+                        data: data.into(),
+                    });
+                    return Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -491,8 +601,16 @@ async fn write_control(
 
 #[derive(Debug, PartialEq, Eq)]
 enum Header {
-    Session { width: u32, height: u32 },
-    Packet { config: bool, key: bool, pts: u64, size: u32 },
+    Session {
+        width: u32,
+        height: u32,
+    },
+    Packet {
+        config: bool,
+        key: bool,
+        pts: u64,
+        size: u32,
+    },
 }
 
 /// scrcpy's 12-byte header: a session packet when the top bit is set,
@@ -661,12 +779,19 @@ mod tests {
         assert_eq!(&t[10..14], &100i32.to_be_bytes());
         assert_eq!(&t[18..20], &640u16.to_be_bytes());
         assert_eq!(&t[22..24], &[0xff, 0xff], "pressed");
-        assert_eq!(msg::key(true, 4), [0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            msg::key(true, 4),
+            [0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
         assert_eq!(msg::text("hi"), [1, 0, 0, 0, 2, b'h', b'i']);
         let p = msg::paste(7, "ü");
         assert_eq!(p[0], 9);
         assert_eq!(p[9], 1, "paste");
-        assert_eq!(&p[10..14], &2u32.to_be_bytes(), "length in bytes, not chars");
+        assert_eq!(
+            &p[10..14],
+            &2u32.to_be_bytes(),
+            "length in bytes, not chars"
+        );
         let s = msg::scroll(1, 2, (640, 1280), 0.0, -1.0);
         assert_eq!(s.len(), 1 + 12 + 2 + 2 + 4);
     }

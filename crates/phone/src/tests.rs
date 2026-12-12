@@ -52,7 +52,10 @@ impl Bridge for Fake {
         Ok(self.reply(command, None))
     }
     async fn install(&self, _: &str, apk: &std::path::Path) -> Result<String> {
-        Ok(self.reply(&format!("install {}", apk.display()), None).len().to_string())
+        Ok(self
+            .reply(&format!("install {}", apk.display()), None)
+            .len()
+            .to_string())
     }
 }
 
@@ -100,7 +103,10 @@ fn parses_the_dump_into_elements_worth_naming() {
         text.contains(r#"p7_3 EditText "Email or phone" [editable, long-pressable, focused]"#),
         "{text}"
     );
-    assert!(text.contains(r#"p7_7 TextView "Tom & Jerry's 😀" [disabled]"#), "{text}");
+    assert!(
+        text.contains(r#"p7_7 TextView "Tom & Jerry's 😀" [disabled]"#),
+        "{text}"
+    );
     assert_eq!(ui::foreground(&nodes), Some("com.google.android.gms"));
 }
 
@@ -128,10 +134,7 @@ fn devices_and_their_states() {
 #[test]
 fn text_becomes_input_text_arguments() {
     use keys::Chunk::{Enter, Text};
-    assert_eq!(
-        keys::chunks("a b").unwrap(),
-        [Text("a%sb".into())]
-    );
+    assert_eq!(keys::chunks("a b").unwrap(), [Text("a%sb".into())]);
     // `%s` would be read as a space, so the pair is split across two calls.
     assert_eq!(
         keys::chunks("100%sure").unwrap(),
@@ -141,7 +144,10 @@ fn text_becomes_input_text_arguments() {
         keys::chunks("one\ntwo").unwrap(),
         [Text("one".into()), Enter, Text("two".into())]
     );
-    assert_eq!(keys::chunks("'$(rm -rf /)\"").unwrap(), [Text("'$(rm%s-rf%s/)\"".into())]);
+    assert_eq!(
+        keys::chunks("'$(rm -rf /)\"").unwrap(),
+        [Text("'$(rm%s-rf%s/)\"".into())]
+    );
     let err = keys::chunks("Grüße").unwrap_err().to_string();
     assert!(err.contains("ASCII") && err.contains("'ü'"), "{err}");
 }
@@ -181,7 +187,12 @@ fn a_screenshot_is_scaled_and_its_mapping_measured() {
 
 #[test]
 fn scrolling_down_drags_the_finger_up() {
-    let area = Bounds { x0: 0, y0: 100, x1: 1000, y1: 1100 };
+    let area = Bounds {
+        x0: 0,
+        y0: 100,
+        x1: 1000,
+        y1: 1100,
+    };
     let (_, y0, _, y1) = scroll_path(area, "down").unwrap();
     assert!(y0 > y1);
     let (x0, _, x1, _) = scroll_path(area, "right").unwrap();
@@ -192,8 +203,14 @@ fn scrolling_down_drags_the_finger_up() {
 #[test]
 fn package_names_resolve_or_refuse_with_candidates() {
     let pkgs = ["com.whatsapp", "com.whatsapp.w4b", "com.android.vending"];
-    assert_eq!(resolve_package(&pkgs, "com.whatsapp").unwrap(), "com.whatsapp");
-    assert_eq!(resolve_package(&pkgs, "vending").unwrap(), "com.android.vending");
+    assert_eq!(
+        resolve_package(&pkgs, "com.whatsapp").unwrap(),
+        "com.whatsapp"
+    );
+    assert_eq!(
+        resolve_package(&pkgs, "vending").unwrap(),
+        "com.android.vending"
+    );
     let err = resolve_package(&pkgs, "whats").unwrap_err().to_string();
     assert!(err.contains("com.whatsapp.w4b"), "{err}");
     assert!(resolve_package(&pkgs, "signal").is_err());
@@ -204,7 +221,10 @@ fn status_reads_focus_and_wakefulness() {
     let (focus, awake) = parse_status(
         "  mCurrentFocus=Window{c758ae7 u0 com.android.vending/com.google.android.finsky.Main}\n  mWakefulness=Asleep\n",
     );
-    assert_eq!(focus.as_deref(), Some("com.android.vending/com.google.android.finsky.Main"));
+    assert_eq!(
+        focus.as_deref(),
+        Some("com.android.vending/com.google.android.finsky.Main")
+    );
     assert_eq!(awake, Some(false));
     assert_eq!(parse_status("mCurrentFocus=null\n").0, None);
 }
@@ -215,7 +235,11 @@ async fn a_ref_taps_the_centre_of_its_element() {
     let phone = Phone::with(fake.clone());
     let read = run(&phone, json!({"action": "read"})).await;
     assert!(!read.is_error, "{}", read.text);
-    assert!(read.text.contains("com.google.android.gms, 8 elements"), "{}", read.text);
+    assert!(
+        read.text.contains("com.google.android.gms, 8 elements"),
+        "{}",
+        read.text
+    );
     let next = read
         .text
         .lines()
@@ -262,7 +286,11 @@ async fn typed_text_goes_through_stdin_and_is_not_echoed() {
     .await;
     assert!(!done.is_error, "{}", done.text);
     assert!(!done.text.contains("hunter2"), "{}", done.text);
-    assert!(done.text.contains("typed 9 characters into p1_3"), "{}", done.text);
+    assert!(
+        done.text.contains("typed 9 characters into p1_3"),
+        "{}",
+        done.text
+    );
     let calls = fake.calls();
     assert_eq!(calls[calls.len() - 2].0, "input tap 720 1119");
     let (cmd, stdin) = calls.last().unwrap();
@@ -273,7 +301,10 @@ async fn typed_text_goes_through_stdin_and_is_not_echoed() {
 
 #[tokio::test]
 async fn no_phone_and_several_phones_say_what_to_do() {
-    let none = Phone::with(Arc::new(Fake { devices: "List of devices attached\n\n".into(), ..Fake::default() }));
+    let none = Phone::with(Arc::new(Fake {
+        devices: "List of devices attached\n\n".into(),
+        ..Fake::default()
+    }));
     let r = run(&none, json!({"action": "read"})).await;
     assert!(r.text.contains("no phone is connected"), "{}", r.text);
 
@@ -315,21 +346,38 @@ async fn a_person_holding_the_phone_stops_input_and_staleness_is_said() {
     assert!(!fake.calls().iter().any(|(c, _)| c.starts_with("input")));
     let look = run(&phone, json!({"action": "read"})).await;
     assert!(!look.is_error, "looking is still allowed: {}", look.text);
-    assert!(look.text.contains("A person used this phone"), "{}", look.text);
+    assert!(
+        look.text.contains("A person used this phone"),
+        "{}",
+        look.text
+    );
     hub.release("0A1B2C3D4E5F6789");
     let tap = run(&phone, json!({"action": "tap", "ref": "p2_6"})).await;
-    assert!(tap.text.contains("A person used this phone"), "{}", tap.text);
-    assert!(tap.text.contains("no read of this phone yet"), "refs went stale: {}", tap.text);
+    assert!(
+        tap.text.contains("A person used this phone"),
+        "{}",
+        tap.text
+    );
+    assert!(
+        tap.text.contains("no read of this phone yet"),
+        "refs went stale: {}",
+        tap.text
+    );
 }
 
 #[test]
 fn the_definition_lists_every_action_it_accepts() {
     let phone = Phone::with(Arc::new(Fake::one()));
     let def = phone.definition();
-    let actions = def.parameters["properties"]["action"]["enum"].as_array().unwrap();
+    let actions = def.parameters["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap();
     for a in actions {
         let parsed: Result<Action, _> = serde_json::from_value(a.clone());
         assert!(parsed.is_ok(), "{a} does not parse");
-        assert!(def.description.contains(a.as_str().unwrap()), "{a} undocumented");
+        assert!(
+            def.description.contains(a.as_str().unwrap()),
+            "{a} undocumented"
+        );
     }
 }

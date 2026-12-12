@@ -633,11 +633,17 @@ impl Phone {
         let (x, y) = args.xy().ok_or_else(|| {
             anyhow!("needs a ref from read, or x/y in the last screenshot, or screen_x/screen_y")
         })?;
-        let look = self.looks.lock().await.get(&d.serial).copied().ok_or_else(|| {
-            anyhow!(
-                "no screenshot of this phone yet, so ({x}, {y}) is in no image — take one first"
-            )
-        })?;
+        let look = self
+            .looks
+            .lock()
+            .await
+            .get(&d.serial)
+            .copied()
+            .ok_or_else(|| {
+                anyhow!(
+                    "no screenshot of this phone yet, so ({x}, {y}) is in no image — take one first"
+                )
+            })?;
         let (sx, sy) = look.screen_point(x, y)?;
         Ok((
             sx,
@@ -653,9 +659,17 @@ impl Phone {
         let (Some(x), Some(y)) = (args.to_x, args.to_y) else {
             bail!("swipe needs to_x/to_y (in the screenshot) or to_screen_x/to_screen_y");
         };
-        let look = self.looks.lock().await.get(&d.serial).copied().ok_or_else(|| {
-            anyhow!("no screenshot of this phone yet — take one, or use to_screen_x/to_screen_y")
-        })?;
+        let look = self
+            .looks
+            .lock()
+            .await
+            .get(&d.serial)
+            .copied()
+            .ok_or_else(|| {
+                anyhow!(
+                    "no screenshot of this phone yet — take one, or use to_screen_x/to_screen_y"
+                )
+            })?;
         look.screen_point(x, y)
     }
 
@@ -883,7 +897,12 @@ fn resolve_package(pkgs: &[&str], app: &str) -> Result<String> {
         ),
         _ => bail!(
             "{app:?} matches several packages: {} — pass the full name",
-            found.iter().take(15).copied().collect::<Vec<_>>().join(", ")
+            found
+                .iter()
+                .take(15)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
 }

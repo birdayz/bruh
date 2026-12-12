@@ -34,7 +34,9 @@ async fn run(phone: &Phone, args: Value) -> Done {
 fn ref_of<'a>(read: &'a str, needle: &str) -> Option<&'a str> {
     read.lines()
         .map(str::trim_start)
-        .filter(|l| l.starts_with('p') && l.split_whitespace().next().is_some_and(|r| r.contains('_')))
+        .filter(|l| {
+            l.starts_with('p') && l.split_whitespace().next().is_some_and(|r| r.contains('_'))
+        })
         .find(|l| l.contains(needle))
         .and_then(|l| l.split_whitespace().next())
 }
@@ -49,22 +51,42 @@ async fn drives_settings_search_and_reads_back_what_it_typed() {
     let devices = run(&phone, json!({"action": "devices"})).await;
     assert!(devices.text.contains("device"), "{}", devices.text);
     assert!(!run(&phone, json!({"action": "wake"})).await.is_error);
-    run(&phone, json!({"action": "stop", "app": "com.android.settings"})).await;
-    let launched = run(&phone, json!({"action": "launch", "app": "com.android.settings"})).await;
+    run(
+        &phone,
+        json!({"action": "stop", "app": "com.android.settings"}),
+    )
+    .await;
+    let launched = run(
+        &phone,
+        json!({"action": "launch", "app": "com.android.settings"}),
+    )
+    .await;
     assert!(!launched.is_error);
 
-    let read = run(&phone, json!({"action": "wait_for", "text": "Search settings", "duration": 10})).await;
+    let read = run(
+        &phone,
+        json!({"action": "wait_for", "text": "Search settings", "duration": 10}),
+    )
+    .await;
     assert!(!read.is_error, "{}", read.text);
     let search = ref_of(&read.text, "Search settings").expect("a search entry");
     let tapped = run(&phone, json!({"action": "tap", "ref": search})).await;
     assert!(!tapped.is_error);
 
-    let field = run(&phone, json!({"action": "wait_for", "text": "Search", "duration": 10})).await;
+    let field = run(
+        &phone,
+        json!({"action": "wait_for", "text": "Search", "duration": 10}),
+    )
+    .await;
     let input = ref_of(&field.text, "EditText")
         .expect("a search field")
         .to_string();
     let typed = "wifi 100%sure (ok)";
-    let t = run(&phone, json!({"action": "type", "ref": input, "text": typed})).await;
+    let t = run(
+        &phone,
+        json!({"action": "type", "ref": input, "text": typed}),
+    )
+    .await;
     assert!(!t.is_error);
     assert!(!t.text.contains("100%sure"), "typed text is never echoed");
 
@@ -74,15 +96,27 @@ async fn drives_settings_search_and_reads_back_what_it_typed() {
         .lines()
         .find(|l| l.contains("EditText"))
         .expect("the field is still there");
-    assert!(line.contains(&format!("{typed:?}")), "the field holds {line}");
+    assert!(
+        line.contains(&format!("{typed:?}")),
+        "the field holds {line}"
+    );
 
     let shot = run(&phone, json!({"action": "screenshot"})).await;
     assert_eq!(shot.images.len(), 1);
     // Settings' search runs in its own package.
-    assert!(shot.text.contains("foreground: com.google.android.settings"), "{}", shot.text);
+    assert!(
+        shot.text
+            .contains("foreground: com.google.android.settings"),
+        "{}",
+        shot.text
+    );
     // Tap through the screenshot's coordinate space: the field's centre, as
     // the image would show it, must land in the field. Back out, then home.
-    run(&phone, json!({"action": "key", "keys": "back", "repeat": 2})).await;
+    run(
+        &phone,
+        json!({"action": "key", "keys": "back", "repeat": 2}),
+    )
+    .await;
     run(&phone, json!({"action": "scroll", "direction": "down"})).await;
     let home = run(&phone, json!({"action": "key", "keys": "home"})).await;
     assert!(!home.is_error);

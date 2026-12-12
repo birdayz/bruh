@@ -295,7 +295,11 @@ pub fn describe(elements: &[Element]) -> String {
         let label = n.label();
         if !label.is_empty() {
             let shown: String = label.chars().take(120).collect();
-            let more = if label.chars().count() > 120 { "…" } else { "" };
+            let more = if label.chars().count() > 120 {
+                "…"
+            } else {
+                ""
+            };
             let _ = write!(out, " {:?}", format!("{shown}{more}"));
         }
         if n.editable() && !n.hint.is_empty() && n.hint != label {
@@ -340,7 +344,9 @@ pub fn describe(elements: &[Element]) -> String {
 /// The package most of the screen belongs to: the first non-system package
 /// among the top-level windows, else the first package at all.
 pub fn foreground(nodes: &[Node]) -> Option<&str> {
-    let roots = nodes.iter().filter(|n| n.depth == 0 && !n.package.is_empty());
+    let roots = nodes
+        .iter()
+        .filter(|n| n.depth == 0 && !n.package.is_empty());
     let mut first = None;
     for n in roots {
         first.get_or_insert(n.package.as_str());
