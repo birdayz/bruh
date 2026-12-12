@@ -48,6 +48,17 @@ export function summarizeCall(call: Call | undefined): string {
 }
 
 /** Live summary for an agent row or status indicator. */
+/**
+ * What the transcript's working dots say beside them: only a retry or progress
+ * worth waiting for. The running call is already its own block above, and
+ * "Thinking" is the Reasoning block's word.
+ */
+export function waitingNotice(status: AgentStatus): string {
+  const kind = status.liveStep?.kind;
+  if (kind !== AgentLiveStep_Kind.RETRY && kind !== AgentLiveStep_Kind.PROGRESS) return "";
+  return summarizeAgentActivity({ ...status, activity: undefined });
+}
+
 export function summarizeAgentActivity(status: AgentStatus): string {
   if (status.state !== AgentState.RUNNING) {
     return summarizeCall(status.activity);

@@ -49,8 +49,8 @@ import { conversationPath, createdInThisTab, linkedConversation, rememberCreated
 import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./lib/titles";
 import { applyListChange, toChat } from "./lib/conversation-list";
 import { client, Code, errorMessage, isCode, withProgress } from "./lib/rpc";
-import { agentColor, summarizeAgentActivity, summarizeCall } from "./lib/agents";
-import { BrowserControl, BrowserControlAction, Phase, SessionSwitchState, type McpServer, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
+import { agentColor, waitingNotice } from "./lib/agents";
+import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
 import { paneWidth } from "./lib/browser";
 import type { ProviderId } from "./lib/provider";
 import { blurOutside, isMobileLayout, SIDEBAR_WIDTH } from "./lib/layout";
@@ -1642,14 +1642,7 @@ export default function App() {
                           <i />
                           <i />
                         </span>
-                        {/* Only the dots: the Reasoning block says "Thinking". */}
-                        <span>
-                          {agent.status.phase === Phase.RUNNING_TOOLS
-                            ? agent.status.activity
-                              ? `Working on it · ${summarizeCall(agent.status.activity)}`
-                              : "Working on it"
-                            : summarizeAgentActivity(agent.status)}
-                        </span>
+                        <span>{waitingNotice(agent.status)}</span>
                       </div>
                     )}
                     {!busy &&
