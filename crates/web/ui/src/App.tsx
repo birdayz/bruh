@@ -1558,11 +1558,12 @@ export default function App() {
                 </div>
               </>
             ) : empty ? (
+              <>
+              {/* The composer stays at the bottom here too: sending the first
+                  message must not move it. */}
               <div className="welcome-scroll">
                 <section className="welcome">
                   <ProjectHero project={here} />
-                  {secretPrompts}
-                  {composer}
                   <ProjectChats
                     key={here.cwd}
                     project={here}
@@ -1574,6 +1575,11 @@ export default function App() {
                   <ProjectSchedules project={here.cwd} onOpen={openChat} />
                 </section>
               </div>
+              <div key="composer" className="bottom-composer">
+                {secretPrompts}
+                {composer}
+              </div>
+              </>
             ) : (
               <>
                 <AgentsPanel

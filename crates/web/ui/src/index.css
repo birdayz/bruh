@@ -3401,8 +3401,9 @@ html {
   padding-block: 8px calc(10px + env(safe-area-inset-bottom, 0px));
   background: var(--background);
 }
-/* The box is 84px with one line and 96px on a project's start page; Send's 44px
-   target sets the toolbar line, so the rest is kept tight around it. */
+/* The box is 84px with one line, on a project's start page too, so sending the
+   first message does not resize it; Send's 44px target sets the toolbar line,
+   so the rest is kept tight around it. */
 .bottom-composer .composer-textarea {
   min-height: 34px;
   max-height: 180px;

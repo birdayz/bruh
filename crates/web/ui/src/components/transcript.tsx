@@ -308,7 +308,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     return (
       <div className="assistant-reasoning">
         {showIdentity && identity}
-        <Reasoning isStreaming={block.streaming}>
+        <Reasoning isStreaming={block.streaming} defaultOpen={false}>
           <ReasoningTrigger />
           <ReasoningContent tabIndex={0} role="group" aria-label="Reasoning">
             {block.text}

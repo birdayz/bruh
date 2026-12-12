@@ -107,9 +107,12 @@ export const Reasoning = memo(
       }
     }, [isStreaming, isOpen, setIsOpen, isExplicitlyClosed]);
 
-    // Auto-close when streaming ends (once only, and only if it ever streamed)
+    // Auto-close when streaming ends (once only, and only if it ever streamed).
+    // Not when it starts closed: then only the reader opened it, and only the
+    // reader closes it.
     useEffect(() => {
       if (
+        !isExplicitlyClosed &&
         hasEverStreamedRef.current &&
         !isStreaming &&
         isOpen &&
@@ -122,7 +125,7 @@ export const Reasoning = memo(
 
         return () => clearTimeout(timer);
       }
-    }, [isStreaming, isOpen, setIsOpen, hasAutoClosed]);
+    }, [isStreaming, isOpen, setIsOpen, hasAutoClosed, isExplicitlyClosed]);
 
     const handleOpenChange = useCallback(
       (newOpen: boolean) => {
