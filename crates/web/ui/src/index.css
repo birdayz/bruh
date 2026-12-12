@@ -2154,10 +2154,15 @@ button.history-heading:hover {
   gap: 2px !important;
   margin: 0;
 }
-/* Prose and tool calls sit a little apart from one another. */
+/* Prose and tool calls sit a little apart from one another, and so does the
+   reasoning line from whatever follows it. */
 .assistant-tool + .assistant-message,
-.assistant-reasoning + .assistant-message {
+.transcript > .assistant-reasoning + * {
   margin-top: 4px;
+}
+/* A reply starts clearly below the message it answers. */
+.user-message + :not(.user-message) {
+  margin-top: 12px;
 }
 /* The copy row already separates a message from what follows it. */
 .assistant-message + .user-message {
@@ -2167,16 +2172,11 @@ button.history-heading:hover {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin: 12px 0 3px;
+  margin: 0 0 3px;
   color: var(--foreground);
   font-size: 13px;
   font-weight: 650;
   letter-spacing: -0.01em;
-}
-.assistant-identity .brand-mark {
-  width: 17px;
-  color: var(--brand);
-  font-size: 17px;
 }
 .assistant-prose {
   --flow: calc(var(--prose-size) * 0.6);
@@ -2605,6 +2605,7 @@ button.history-heading:hover {
 }
 .assistant-reasoning [data-slot="collapsible-content"] {
   max-height: 24rem;
+  margin-top: 6px;
   overflow: auto;
 }
 .assistant-tool {

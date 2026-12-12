@@ -11,7 +11,6 @@ import {
   ReasoningTrigger,
 } from "./ai-elements/reasoning";
 import { Tool, ToolContent } from "./ai-elements/tool";
-import { BrandMark } from "./brand";
 import { FileDiffView } from "./diff-view";
 import { ScriptSection, ScriptWorkbench, parseScriptResult, prettyJson } from "./script-tool";
 import { ToolImages } from "./tool-images";
@@ -429,12 +428,8 @@ function Identity({ speaker }: { speaker: Speaker }) {
         <span>{speaker.name}</span>
       </div>
     );
-  return (
-    <div className="assistant-identity">
-      <BrandMark small />
-      <span>bruh</span>
-    </div>
-  );
+  // The main agent's turns need no name above them; only other agents do.
+  return null;
 }
 
 /** A request, note, or reply from another agent: not the human's words. */
