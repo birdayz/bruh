@@ -110,6 +110,10 @@ level, `thinking_summaries: auto` is requested.
 
 The `gemini` type lists models from `GET /models` (Gemini models supporting
 `generateContent`); models outside the table above get no thinking level.
+Summaries are off unless asked for, so such a model still asks for them when
+the catalog marks it `thinking: true`; without that, no reasoning would ever
+show. A model the catalog does not mark asks for none: `includeThoughts` is an
+error on a model that does not think.
 
 ## Wire
 
@@ -138,7 +142,8 @@ one role merged, so a step's `functionResponse` parts (`{output}` or
 `{error}`, matched by name and order; images follow as `inlineData` parts)
 travel in one turn. Tools go as one `functionDeclarations` list with the same
 schema projection; `ToolChoice::None` sends `functionCallingConfig.mode: NONE`;
-a thinking level goes as `thinkingConfig { thinkingLevel, includeThoughts }`.
+a thinking level goes as `thinkingConfig { thinkingLevel, includeThoughts }`,
+and a thinking model without one as `thinkingConfig { includeThoughts }`.
 
 A `thoughtSignature` sits on whichever part Gemini chose (thought, text or
 function call); it stays on the item that part became and replays on the same

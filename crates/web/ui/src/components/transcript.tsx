@@ -1,5 +1,5 @@
 import { cloneElement, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, ChevronRight, Copy, Download, FileText, Globe, MapPin } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Download, FileText, Globe, MapPin } from "lucide-react";
 import {
   Message,
   MessageContent,
@@ -309,11 +309,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     return (
       <div className="assistant-reasoning">
         {showIdentity && identity}
-        <Reasoning isStreaming={block.streaming} defaultOpen={false}>
-          <ReasoningTrigger>
-            <ChevronRight className="reasoning-chevron" size={14} aria-hidden />
-            <span className={block.streaming ? "reasoning-live" : undefined}>{block.streaming ? "Thinking…" : "Reasoning"}</span>
-          </ReasoningTrigger>
+        <Reasoning isStreaming={block.streaming}>
+          <ReasoningTrigger />
           <ReasoningContent tabIndex={0} role="group" aria-label="Reasoning">
             {block.text}
           </ReasoningContent>

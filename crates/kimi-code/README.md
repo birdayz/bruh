@@ -20,7 +20,9 @@ The global deployment uses `https://api.kimi.ai/coding/v1`; the mainland-China
 deployment uses `https://api.kimi.com/coding/v1`. The provider speaks Kimi's
 OpenAI-compatible chat protocol, obtains model windows and effort choices from
 its authenticated `/models` catalog, and carries Kimi's preserved thinking only
-back to the exact model that produced it.
+back to the exact model that produced it. With thinking on, every other
+assistant turn gets an empty `reasoning_content`: Kimi answers 400 to a tool-call
+turn without one, which a session moved between models would otherwise hit.
 
 ## Instance settings
 

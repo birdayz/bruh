@@ -103,6 +103,12 @@ on this model".
 
 Effort goes out as `output_config.effort`, without disabling adaptive thinking.
 
+Either shape asks for `display: "summarized"`. Opus 4.7 and later and the
+Claude 5 models default to `"omitted"`: thinking blocks arrive with an empty
+`thinking` field and only the signature, so no reasoning reaches a frontend.
+Seen in journals: every Opus 5.5 reasoning item had empty text. The signature is
+the same under either setting, so replay does not change.
+
 ## Images
 
 An image on a successful tool result rides inside the `tool_result` it belongs

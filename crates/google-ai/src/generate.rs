@@ -24,8 +24,14 @@ pub fn path(model: &str) -> String {
 }
 
 /// The request body for one turn. `thinking_level` is the wire level, already
-/// checked against the model; `None` leaves the server's default.
-pub fn request_body(req: &Request<'_>, provider: &str, thinking_level: Option<&str>) -> Value {
+/// checked against the model; `None` leaves the server's default. `summaries`
+/// sets `includeThoughts`, which Google refuses for a model that does not think.
+pub fn request_body(
+    req: &Request<'_>,
+    provider: &str,
+    thinking_level: Option<&str>,
+    summaries: bool,
+) -> Value {
     let mut body = json!({ "contents": contents(req.items, provider, req.model) });
     if !req.system.trim().is_empty() {
         body["systemInstruction"] = json!({ "parts": [{ "text": req.system }] });
@@ -47,10 +53,15 @@ pub fn request_body(req: &Request<'_>, provider: &str, thinking_level: Option<&s
             body["toolConfig"] = json!({ "functionCallingConfig": { "mode": "NONE" } });
         }
     }
+    let mut thinking = serde_json::Map::new();
     if let Some(level) = thinking_level {
-        body["generationConfig"] = json!({
-            "thinkingConfig": { "thinkingLevel": level, "includeThoughts": true },
-        });
+        thinking.insert("thinkingLevel".into(), json!(level));
+    }
+    if summaries {
+        thinking.insert("includeThoughts".into(), json!(true));
+    }
+    if !thinking.is_empty() {
+        body["generationConfig"] = json!({ "thinkingConfig": thinking });
     }
     body
 }

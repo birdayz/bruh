@@ -123,9 +123,13 @@ pub fn request_body(req: &Request<'_>, thinking: Thinking<'_>, max_tokens: u64) 
             "format": { "type": "json_schema", "schema": format.schema },
         });
     }
+    // `display` is asked for explicitly: Opus 4.7 and later and Claude 5
+    // default to `omitted`, whose thinking blocks carry only the signature, so
+    // the reasoning would never reach a frontend. The signature is the same
+    // either way, so replay is unaffected.
     match thinking {
         Thinking::Adaptive => {
-            body["thinking"] = json!({ "type": "adaptive" });
+            body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
         }
         Thinking::Effort(effort) if max_tokens > 1024 => {
             // Every level is listed, so the catch-all is unreachable for a
@@ -143,6 +147,7 @@ pub fn request_body(req: &Request<'_>, thinking: Thinking<'_>, max_tokens: u64) 
             body["thinking"] = json!({
                 "type": "enabled",
                 "budget_tokens": budget.min(max_tokens - 1),
+                "display": "summarized",
             });
         }
         // Enabled thinking needs at least 1024 tokens, strictly below the ceiling.
@@ -1607,13 +1612,26 @@ mod tests {
             json!({"effort": "low", "format": {"type": "json_schema", "schema": schema}})
         );
         assert_eq!(body["tool_choice"], json!({"type": "none"}));
-        assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+        assert_eq!(body["thinking"], json!({"type": "adaptive", "display": "summarized"}));
         for key in ["messages", "system", "tools"] {
             assert_eq!(body[key], plain[key]);
         }
         let no_effort = request_body_with_effort(&req, Thinking::Adaptive, 20_000, None);
         assert!(no_effort["output_config"].get("effort").is_none());
         assert_eq!(no_effort["output_config"]["format"]["schema"], schema);
+    }
+
+    #[test]
+    fn thinking_asks_for_its_summary_in_both_shapes() {
+        // Opus 4.7 and later default `display` to `omitted`: empty thinking
+        // text, nothing for a frontend to show. Off sends no `thinking` at all,
+        // and `display` is invalid without it.
+        let req = empty_req(&[], &[]);
+        for thinking in [Thinking::Adaptive, Thinking::Effort("high")] {
+            let body = request_body(&req, thinking, 100_000);
+            assert_eq!(body["thinking"]["display"], "summarized", "{thinking:?}");
+        }
+        assert!(request_body(&req, Thinking::Off, 100_000).get("thinking").is_none());
     }
 
     #[test]

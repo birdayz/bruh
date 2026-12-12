@@ -47,8 +47,14 @@ pub(crate) fn signature_of<'a>(item: &'a Item, provider: &str, model: &str) -> O
 }
 
 /// The request body for one turn. `thinking_level` is the wire level, already
-/// checked against the model; `None` leaves the server's default.
-pub fn request_body(req: &Request<'_>, provider: &str, thinking_level: Option<&str>) -> Value {
+/// checked against the model; `None` leaves the server's default. `summaries`
+/// asks for thought summaries, which are off by default.
+pub fn request_body(
+    req: &Request<'_>,
+    provider: &str,
+    thinking_level: Option<&str>,
+    summaries: bool,
+) -> Value {
     let mut body = json!({
         "model": req.model,
         "store": false,
@@ -61,6 +67,8 @@ pub fn request_body(req: &Request<'_>, provider: &str, thinking_level: Option<&s
     let mut config = Map::new();
     if let Some(level) = thinking_level {
         config.insert("thinking_level".into(), json!(level));
+    }
+    if summaries {
         config.insert("thinking_summaries".into(), json!("auto"));
     }
     if !req.tools.is_empty() {

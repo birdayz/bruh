@@ -216,10 +216,12 @@ impl Accumulator {
             self.text.push_str(text);
             let _ = tx.send(Event::TextDelta(text.into()));
         }
-        let thought = delta["reasoning"]
-            .as_str()
-            .or_else(|| delta["reasoning_content"].as_str());
-        if let Some(text) = thought.filter(|s| !s.is_empty()) {
+        // The first nonempty one: a server may send an empty `reasoning` beside
+        // a filled `reasoning_content`.
+        let thought = ["reasoning", "reasoning_content"]
+            .into_iter()
+            .find_map(|key| delta[key].as_str().filter(|s| !s.is_empty()));
+        if let Some(text) = thought {
             self.first_delta();
             self.reasoning.push_str(text);
             let _ = tx.send(Event::ReasoningDelta(text.into()));
@@ -621,6 +623,17 @@ mod tests {
         assert!(
             matches!(&items[1], Item::ToolCall { id, name, args, .. } if id == "call_1" && name == "bash" && args == "{\"command\":\"pwd\"}")
         );
+    }
+
+    #[test]
+    fn an_empty_reasoning_field_does_not_hide_a_filled_reasoning_content() {
+        let (tx, mut rx) = bruh_core::event::channel();
+        let mut acc = Accumulator::new("qwen", Instant::now());
+        acc.event(&json!({"choices":[{"delta":{"reasoning":"","reasoning_content":"think"}}]}), &tx)
+            .unwrap();
+        drop(tx);
+        assert!(matches!(rx.try_recv(), Ok(Event::ReasoningDelta(text)) if text == "think"));
+        assert_eq!(acc.reasoning, "think");
     }
 
     #[test]

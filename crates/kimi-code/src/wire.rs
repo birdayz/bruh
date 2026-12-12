@@ -131,6 +131,20 @@ fn messages(system: &str, items: &[Item], model: &str, thinking: bool) -> Vec<Va
         }
     }
     pending_images.flush_into(&mut out);
+
+    // With thinking on, an assistant tool-call turn without `reasoning_content`
+    // is a 400 ("thinking is enabled but reasoning_content is missing in
+    // assistant tool call message"). Turns minted by another model or provider,
+    // or whose reasoning came back empty, have none to give; an empty one is
+    // what kimi-cli sends for "reasoned, but empty".
+    if thinking {
+        for message in out.iter_mut().filter(|m| m["role"] == "assistant") {
+            let object = message.as_object().expect("assistant messages are objects");
+            if reasoning_field(object).is_none() {
+                message["reasoning_content"] = json!("");
+            }
+        }
+    }
     out
 }
 
@@ -406,6 +420,24 @@ mod tests {
 
         assert_eq!(body["messages"][1]["reasoning_content"], "thought");
         assert!(!body.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn every_assistant_turn_carries_reasoning_while_thinking() {
+        // A session moved from k3 to another model replays tool calls whose
+        // reasoning belongs to k3; without the field Kimi answers 400.
+        let call = Item::ToolCall {
+            id: "call_1".into(),
+            name: "read".into(),
+            args: "{}".into(),
+            opaque: None,
+        };
+        let items = [call];
+        let body = request_body(&request(&items, &[]), true);
+        assert_eq!(body["messages"][1]["role"], "assistant");
+        assert_eq!(body["messages"][1]["reasoning_content"], "");
+        let off = request_body(&request(&items, &[]), false);
+        assert!(off["messages"][1].get("reasoning_content").is_none());
     }
 
     #[test]

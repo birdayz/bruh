@@ -107,6 +107,19 @@ fn request<'a>(
     }
 }
 
+#[test]
+fn summaries_go_out_with_or_without_a_level_and_never_alone_as_an_empty_config() {
+    let items = [Item::user("hi")];
+    let body = |level, summaries| {
+        crate::generate::request_body(&request("gemini-2.5-pro", &items, &[], None), "gemini", level, summaries)
+    };
+    assert_eq!(
+        body(None, true)["generationConfig"],
+        json!({ "thinkingConfig": { "includeThoughts": true } })
+    );
+    assert!(body(None, false).get("generationConfig").is_none());
+}
+
 async fn generating(reply: impl Fn() -> Reply + Send + Sync + 'static) -> (GoogleAi, Requests) {
     let (origin, requests) = serve(move |_, _| reply()).await;
     let provider = GoogleAi::api_key_for_test("AIza-test", &origin).with_api(Api::GenerateContent);
@@ -277,7 +290,13 @@ async fn a_model_outside_the_plan_table_sends_no_thinking_config() {
         .await
         .0
         .unwrap();
-    let body = requests.lock().unwrap()[0].json();
+    // The model is not in the catalog either, so nothing says it thinks.
+    let requests = requests.lock().unwrap();
+    let body = requests
+        .iter()
+        .find(|r| r.path.contains(":streamGenerateContent"))
+        .unwrap()
+        .json();
     assert!(body.get("generationConfig").is_none());
     assert!(body.get("tools").is_none());
     assert!(body.get("toolConfig").is_none());

@@ -958,6 +958,37 @@ async fn an_api_key_uses_the_standard_method_and_its_own_header() {
     );
 }
 
+#[tokio::test]
+async fn a_thinking_catalog_model_without_a_level_still_asks_for_summaries() {
+    // Summaries are off unless asked for. A model outside the plan table gets
+    // no level, and once got no summaries either: no reasoning ever showed.
+    let (origin, requests) = serve(|request, _| {
+        if request.path.starts_with("/models") {
+            Reply::json(200, json!({ "models": [
+                { "name": "models/gemini-4-argon", "thinking": true, "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.0-flash", "thinking": false, "supportedGenerationMethods": ["generateContent"] },
+            ] }))
+        } else {
+            Reply::sse(summary_turn("completed"))
+        }
+    })
+    .await;
+    let provider = GoogleAi::api_key_for_test("AIza-test", &origin);
+    let items = [user("hi")];
+    for model in ["gemini-4-argon", "gemini-2.0-flash"] {
+        let (tx, _rx) = bruh_core::event::channel();
+        provider.stream(request(model, &items, &[], None), &tx).await.unwrap();
+    }
+    let requests = requests.lock().unwrap();
+    let sent: Vec<Value> = requests
+        .iter()
+        .filter(|r| r.path == "/interactions")
+        .map(|r| r.json())
+        .collect();
+    assert_eq!(sent[0]["generation_config"], json!({ "thinking_summaries": "auto" }));
+    assert!(sent[1]["generation_config"].get("thinking_summaries").is_none(), "{}", sent[1]);
+}
+
 #[test]
 fn settings_validate_locally() {
     assert!(GoogleAi::plan_from_settings(crate::Settings::default()).is_ok());

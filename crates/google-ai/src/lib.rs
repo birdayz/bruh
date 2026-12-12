@@ -149,6 +149,8 @@ struct ApiModel {
     id: String,
     name: Option<String>,
     window: Option<u64>,
+    /// `thinking` in `GET /models`: whether thought summaries can be asked for.
+    thinking: bool,
 }
 
 /// A daily cap Google reported for one pool.
@@ -474,11 +476,22 @@ impl GoogleAi {
                     id: id.into(),
                     name: model["displayName"].as_str().map(str::to_string),
                     window: model["inputTokenLimit"].as_u64(),
+                    thinking: model["thinking"].as_bool() == Some(true),
                 })
             })
             .collect::<Vec<_>>();
         anyhow::ensure!(!models.is_empty(), "gemini: model list was empty");
         Ok(models)
+    }
+
+    /// Whether the API-key catalog says this model thinks. Thought summaries are
+    /// off unless asked for, and `includeThoughts` is an error on a model that
+    /// does not think, so a model outside the plan table asks only on this word.
+    async fn thinks(&self, model: &str) -> bool {
+        self.api_catalog()
+            .await
+            .iter()
+            .any(|m| m.id == model && m.thinking)
     }
 
     /// The wire thinking level for this turn, checked against the model.
@@ -757,17 +770,18 @@ impl Provider for GoogleAi {
         self.validate_output(&req.output)?;
         let started = Instant::now();
         let level = self.thinking_level(&req)?;
+        let summaries = level.is_some() || self.thinks(req.model).await;
         let (body, path) = match self.api {
             Api::Interactions if self.is_plan() => (
-                wire::request_body(&req, self.name(), level),
+                wire::request_body(&req, self.name(), level, summaries),
                 wire::PLAN_PATH.to_string(),
             ),
             Api::Interactions => (
-                wire::request_body(&req, self.name(), level),
+                wire::request_body(&req, self.name(), level, summaries),
                 wire::API_KEY_PATH.to_string(),
             ),
             Api::GenerateContent => (
-                generate::request_body(&req, self.name(), level),
+                generate::request_body(&req, self.name(), level, summaries),
                 generate::path(req.model),
             ),
         };

@@ -2598,47 +2598,14 @@ button.history-heading:hover {
     margin-block: -3px;
   }
 }
-/* Reasoning is a quiet line that opens into the model's notes. */
+/* AI Elements' own Reasoning look: brain, "Thinking…" shimmer, "Thought for N
+   seconds", open while streaming. Only very long notes scroll. */
 .assistant-reasoning > [data-slot="collapsible"] {
   margin-bottom: 0;
 }
-.assistant-reasoning [data-slot="collapsible-trigger"] {
-  display: inline-flex;
-  width: auto;
-  margin-left: -4px;
-  padding: 3px 8px 3px 4px;
-  border-radius: 8px;
-  color: var(--muted-foreground);
-  font-size: 13px;
-}
-.assistant-reasoning [data-slot="collapsible-trigger"]:hover {
-  background: var(--accent);
-  color: var(--foreground);
-}
-.reasoning-chevron {
-  flex: none;
-  transition: transform 0.14s;
-}
-.assistant-reasoning [data-state="open"] > .reasoning-chevron {
-  transform: rotate(90deg);
-}
-.reasoning-live {
-  animation: reasoning-pulse 1.6s ease-in-out infinite;
-}
-@keyframes reasoning-pulse {
-  50% {
-    opacity: 0.5;
-  }
-}
 .assistant-reasoning [data-slot="collapsible-content"] {
-  max-height: 18rem;
-  margin-top: 2px !important;
-  padding: 2px 0 2px 14px;
+  max-height: 24rem;
   overflow: auto;
-  border-left: 2px solid var(--border-strong);
-  color: var(--secondary-foreground);
-  font-size: 14px;
-  line-height: 1.6;
 }
 .assistant-tool {
   max-width: 100%;

@@ -24,7 +24,10 @@ with phone, tablet and desktop presets and links to the sample states. Neither
 the fixtures nor the preview page ship in the embedded client.
 
 Responsive light/dark UI: searchable saved chats, new chat, rename, Markdown/code
-rendering and copy, streaming text and reasoning, tool status/results, stop,
+rendering and copy, streaming text and reasoning (AI Elements' Reasoning as
+designed: brain icon, a "Thinking…" shimmer, open while it streams, closed with
+"Thought for N seconds" after; reasoning loaded from history reads "Thought for a
+few seconds"), tool status/results, stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.
 Switch themes in the sidebar's **Workspace menu**, not in the home or
