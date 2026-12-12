@@ -112,6 +112,11 @@ it("shows tool calls, a long page and a busy agent tree", async () => {
   expect((await snapshot(client, "new")).agents[0].transcript).toHaveLength(0);
   const long = (await snapshot(client, "long")).agents[0].transcript;
   expect(long.some((entry) => entry.kind.case === "toolResult" && entry.kind.value.isError)).toBe(true);
+  const fix = long.find((entry) => entry.kind.case === "toolResult" && entry.kind.value.id === "fix");
+  const { parsePresentation } = await import("@/lib/chat");
+  const script = parsePresentation(fix?.kind.case === "toolResult" ? fix.kind.value.presentationJson : undefined);
+  expect(script?.files?.[0].added).toBe(1);
+  expect(script?.calls[0].name).toBe("read");
   const busy = await snapshot(client, "agents");
   expect(busy.agents.map((agent) => agent.status?.name)).toEqual(["root", "visuals", "tests", "navigation"]);
   expect(busy.agents[0].status?.state).toBe(AgentState.RUNNING);

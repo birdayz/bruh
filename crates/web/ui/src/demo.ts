@@ -3,8 +3,10 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long` and `/c/agents`. Flags are read once,
- * at load. Sending gets a canned streamed reply that Stop ends; state resets on reload.
+ * (Markdown, reasoning, tool calls), `/c/long` and `/c/agents`. Layout checks use
+ * `?phones` for device names, `?pending` for a queued change and `?noEffort` for
+ * a model without reasoning settings. Flags are read once at load. Sending
+ * gets a canned streamed reply that Stop ends; state resets on reload.
  */
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
@@ -24,14 +26,21 @@ type Watch = MessageInitShape<typeof WatchResponseSchema>;
 type Change = NonNullable<MessageInitShape<typeof AgentUpdateSchema>["change"]>;
 
 const search = new URLSearchParams(location.search);
-const [many, empty, login] = ["many", "empty", "login"].map((flag) => search.has(flag));
+const [many, empty, login, showPhones, pending, noEffort] = [
+  "many", "empty", "login", "phones", "pending", "noEffort",
+].map((flag) => search.has(flag));
 const at = (minutes: number) => Date.now() + minutes * 60_000;
+
+// The layout check supplies the stream and controls for these fictional phones.
+const phones = showPhones ? ["Small", "Large"].map((size) => ({
+  name: `Demo phone with a long name (${size})`, serial: size, state: "device", human: false,
+})) : [];
 
 // These host reads use HTTP directly rather than the RPC clients below.
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const path = typeof input === "string" ? input.split("?", 1)[0] : undefined;
-  if (path === "/api/phone/devices") return Response.json({ available: true, devices: [] });
+  if (path === "/api/phone/devices") return Response.json({ available: true, devices: phones });
   if (path === "/api/schedules") return Response.json({ schedules: [], nextOffset: null });
   if (path === "/api/schedule-runs") return Response.json({ runs: [], nextOffset: null });
   return originalFetch(input, init);
@@ -55,7 +64,7 @@ const titles = [
   "Working on accessibility", "Clean up unused dependencies",
 ];
 const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", agents: "Polish the settings panel" };
-const picked = { provider: { type: "aurora-plan", name: "default" }, model: "aurora-2-pro", effort: "high" };
+const picked = { provider: { type: "aurora-plan", name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
   activity: BigInt(at(-(i < 2 ? 2 + i * 14 : i < 4 ? i * 60 : i * 280))), revision: 1n,
@@ -123,11 +132,28 @@ ${fence}
 
 For a portaled dropdown, use the dialog’s **outside interaction** handler instead. The menu lives outside the form in the DOM.`),
 ];
+const path = "src/components/settings.tsx";
+const before = "<form onBlur={onClose}>";
+const after = "<form onBlur={onBlur}>";
+const source = `const path = "${path}";
+await read(path);
+await edit(path, "${before}", "${after}");`;
 const longTurn: Entry[] = [
   ...turn,
   user("Add a regression test and run it."),
   call("2", "bash", { command: "npm test -- --run settings" }),
   result("2", 'FAIL  src/components/settings.test.tsx > keeps the panel open\nAssertionError: expected "onClose" not to be called\n  at src/components/settings.test.tsx:42:30', 6320n, true),
+  call("fix", "script", { source }),
+  { kind: { case: "toolResult", value: {
+    id: "fix", elapsedMs: 180n, presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source, logs: [],
+      calls: [{ name: "read", arguments: JSON.stringify({ path }), result: before, is_error: false }],
+      files: [{ path, added: 1, removed: 1, lines: [
+        { kind: "removed", line: 24, text: before },
+        { kind: "added", line: 24, text: after },
+      ] }],
+    }),
+  } } },
   call("3", "bash", { command: "npm test -- --run settings" }),
   result("3", " ✓ src/components/settings.test.tsx (4 tests) 212ms\n\n Test Files  1 passed (1)\n      Tests  4 passed (4)", 2110n),
   bot(`## Regression coverage
@@ -171,7 +197,7 @@ function statusOf(id: string, over: Status = {}): Status {
     name: "root", ...picked, cwd: started.get(id) ?? chats.find((c) => c.id === id)?.cwd ?? workspace,
     contextTokens: 35_000n, contextWindow: 200_000n, state: busy ? AgentState.RUNNING : AgentState.IDLE,
     ...(busy && {
-      phase: Phase.RUNNING_TOOLS, activity: { tool: "bash", args: JSON.stringify({ command: "npm run build" }) },
+      phase: Phase.RUNNING_TOOLS, pendingActions: pending ? 1 : 0, activity: { tool: "bash", args: JSON.stringify({ command: "npm run build" }) },
       cost: { steps: 23, freshInput: 64_000n, cachedInput: 310_000n, output: 12_000n },
       execution: { computer: "build-machine", connection: ExecutionTarget_Connection.CONNECTED },
     }),

@@ -353,7 +353,7 @@ function RowMenu({
   return (
     <DropdownMenu defaultOpen>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" collisionPadding={12}>
         <DropdownMenuItem onClick={() => onRename(chat)}>
           <PenLine size={15} />
           Rename conversation

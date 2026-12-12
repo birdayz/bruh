@@ -1,0 +1,233 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["playwright==1.65.2"]
+# ///
+"""Run the fictional demo in a browser and check its layout. See docs/web.md."""
+import argparse
+import json
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+from playwright.sync_api import Page, expect, sync_playwright
+
+UI = Path(__file__).resolve().parents[2] / "crates/web/ui"
+# The last two widths exercise an uncapped and a capped desktop column.
+SIZES = [(320, 568), (390, 844), (540, 720), (600, 360), (844, 390), (768, 1024), (1000, 700), (1366, 768)]
+
+
+@contextmanager
+def demo():
+    # Let Vite choose a port and report it only after the server is listening.
+    start = """
+        import { createServer } from 'vite';
+        const server = await createServer({mode: 'demo', logLevel: 'error', server: {host: '127.0.0.1', port: 0}});
+        await server.listen();
+        console.log(server.resolvedUrls.local[0]);
+    """
+    args = ["node", "--input-type=module", "-e", start]
+    with subprocess.Popen(args, cwd=UI, stdout=subprocess.PIPE, text=True) as server:
+        try:
+            url = server.stdout.readline().strip()
+            if not url.startswith("http://127.0.0.1:"):
+                raise RuntimeError("Could not start the demo. Check Vite's output above.")
+            yield url.rstrip("/")
+        finally:
+            server.terminate()
+
+
+def phone_stream(ws):
+    def message(text):
+        if json.loads(text)["type"] == "take":
+            ws.send(json.dumps({"type": "control", "holder": "human", "you": True}))
+
+    ws.on_message(message)
+
+
+def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=False):
+    def visit(path, ready):
+        page.goto(url + path, wait_until="networkidle")
+        expect(page.locator('script[src="/src/demo.ts"]')).to_have_count(1)
+        page.locator(ready).first.wait_for()
+        page.evaluate("document.fonts.ready")
+        if wide_scrollbars:
+            # Chromium desktop only: ensure a real 18px gutter even on a system
+            # that normally uses thin or overlay scrollbars.
+            page.add_style_tag(content="""
+                .main-panel * { scrollbar-width: auto; scrollbar-color: auto }
+                .main-panel *::-webkit-scrollbar { width: 18px }
+            """)
+
+    def box(selector):
+        element = page.locator(selector).first
+        element.wait_for()
+        return element.evaluate("el => el.getBoundingClientRect().toJSON()")
+
+    def inset(selector):
+        expect(page.locator(selector)).to_be_in_viewport(ratio=1)
+        card = box(selector)
+        assert min(card["left"], card["top"], width - card["right"], height - card["bottom"]) >= 11, card
+
+    def column(*selectors, cap=888):
+        page.locator(selectors[0]).first.wait_for()
+        main = box(".main-panel")
+        scroller = page.locator(".welcome-scroll, .transcript-scroll")
+        # Overlay scrollbars take no space, but a wide system scrollbar can
+        # set the minimum inset even when the composer itself doesn't scroll.
+        expect(scroller).to_have_css("scrollbar-gutter", "stable both-edges")
+        scrollbar = scroller.evaluate("el => (el.offsetWidth - el.clientWidth) / 2")
+        if wide_scrollbars:
+            assert scrollbar == 18, scrollbar
+        gutter = max(12 if width <= 540 else 16, scrollbar, (main["width"] - cap) / 2)
+        for selector in selectors:
+            rect = box(selector)
+            edges = rect["left"] - main["left"], main["right"] - rect["right"]
+            assert all(abs(n - gutter) < 1 for n in edges), (selector, edges, gutter)
+        # Code, tables and attachment strips may scroll; their parents must not.
+        for selector in (".main-panel", ".welcome-scroll", ".transcript-scroll", ".composer-footer"):
+            for element in page.locator(selector).all():
+                assert element.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), selector
+
+    # The demo supplies the device names. Keep the stream entirely in Playwright.
+    page.add_init_script("delete window.VideoDecoder")
+    page.route_web_socket("**/api/phone/stream*", phone_stream)
+    page.route("**/api/phone/frame*", lambda route: route.fulfill(status=423, body="No frame"))
+    visit("/", ".board-head")
+    column(".welcome", cap=1000)
+    if width <= 850:
+        page.get_by_label("Open sidebar", exact=True).click()
+        drawer, search = box(".sidebar"), box(".search-box")
+        assert search["left"] >= 9 and drawer["right"] - search["right"] >= 9, search
+    for trigger in (page.get_by_label("Workspace menu", exact=True), page.locator(".chat-menu").first):
+        trigger.click()
+        inset('[role="menu"]')
+        page.keyboard.press("Escape")
+        page.get_by_role("menu").wait_for(state="hidden")
+    if width <= 850:
+        page.get_by_label("Collapse sidebar", exact=True).click()
+    page.locator(".board-head").first.click()
+    expect(page.locator(".model-picker")).to_be_enabled()
+    column(".welcome:not(.home-page)", ".composer", ".project-schedules")
+    page.locator(".composer-textarea").fill("Check the settings panel.")
+    page.locator(".send-button").click()
+    column(".conversation-date", ".composer")
+
+    visit("/c/long", "table")
+    assert page.locator(".transcript-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
+    error = '.tool-card[data-status="output-error"]'
+    page.locator(error + " button").first.click()
+    page.locator(error + " .script-section").first.wait_for()
+    column(error, ".script-workbench", ".assistant-prose", ".composer")
+    if width <= 540:
+        # Measure inside the nested cards: a full-width card can waste most of
+        # its space on padding, line numbers and a repeated filename.
+        section = box(error + " .script-section")
+        assert section["width"] >= box(error)["width"] - 18, section
+        expect(page.locator(error + " pre").first).to_have_css("padding-left", "10px")
+        expect(page.locator(".script-tab-edits .script-tab-target")).to_have_css("display", "none")
+        edits = box(".script-workbench")
+        code = box(".diff-code")
+        # 8px frame and 64px line numbers/sign on the left, 16px on the right.
+        assert code["left"] - edits["left"] <= 73 and code["width"] >= edits["width"] - 89, code
+    page.locator(".script-tab").last.click()
+    page.locator(".script-call-panel").wait_for()
+    column(".script-workbench")
+
+    visit("/c/agents?phones&pending&noEffort", ".agents-heading")
+    expect(page.locator(".effort-button")).to_have_accessible_name("Model settings")
+    if 280 <= box(".composer")["width"] < 460:
+        assert box(".effort-value > span")["width"] <= 1
+    expect(page.locator(".model-pending")).to_be_visible()
+    if width == 600:
+        assert box(".model-pending")["width"] <= 8
+    if width <= 540:
+        page.locator(".topbar-more").click()
+        inset('[role="menu"]')
+        page.keyboard.press("Escape")
+    page.get_by_role("button", name="Show browser").click()
+    expect(page.get_by_label("Close browser", exact=True)).to_be_in_viewport(ratio=1)
+    page.get_by_label("Close browser", exact=True).click()
+    page.locator(".browser-pane").wait_for(state="detached")
+    header_height = box(".topbar")["height"]
+    page.get_by_label("Show phone", exact=True).click()
+    page.get_by_role("button", name="Take control").click()
+    field = page.locator(".phone-type input")
+    expect(field).to_have_attribute("placeholder", "Type…")
+    assert box(".phone-type input")["width"] >= 72
+    assert box(".phone-header select")["width"] < box(".phone-header")["width"] / 2
+    if width <= 850:
+        assert field.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") >= 16
+    else:
+        # Opening a pane may put the conversation header on two rows.
+        assert box(".phone-header")["height"] == header_height
+    expect(page.locator(".phone-control")).to_be_in_viewport(ratio=1)
+    page.get_by_label("Close phone", exact=True).click()
+    page.locator(".browser-pane").wait_for(state="detached")
+    heading = page.locator(".agents-heading")
+    if heading.get_attribute("aria-expanded") == "false":
+        heading.click()
+    column(".agents-list", ".composer")
+    assert box(".agents-list")["bottom"] + 4 <= box(".transcript-scroll")["top"]
+    page.locator(".context-trigger").click()
+    inset(".context-popover")
+    page.locator(".context-close").click()
+
+    # Stress the header between breakpoints without changing the saved conversations.
+    page.locator(".project-pill span, .talking-to strong, .computer-pill-name").evaluate_all(
+        'items => items.forEach(el => el.textContent = "long-name-".repeat(8))'
+    )
+    page.locator(".agent-name").nth(1).evaluate('el => el.textContent = "investigate-mobile-navigation"')
+    assert page.locator(".agent-select").nth(1).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert box(".model-picker span")["width"] >= 12
+    meta, actions = box(".topbar-meta"), box(".topbar-actions")
+    assert meta["top"] >= actions["bottom"] or meta["right"] <= actions["left"], (meta, actions)
+    assert page.locator(".topbar-meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
+    # Simulate the smaller layout viewport with a soft keyboard open.
+    if width <= 850:
+        page.locator(".composer-textarea").fill("A line of text\n" * 6)
+        page.locator('input[type="file"]').first.set_input_files([
+            {"name": f"note-{i}.txt", "mimeType": "text/plain", "buffer": b"demo"} for i in range(2)
+        ])
+        expect(page.locator(".draft-file")).to_have_count(2)
+        height = min(330 if width == 320 else 360, height)
+        page.set_viewport_size({"width": width, "height": height})
+        column(".agents-list", ".composer")
+        transcript, composer = box(".transcript-scroll"), box(".composer")
+        assert transcript["height"] >= 24 and transcript["bottom"] + 4 <= composer["top"], transcript
+        assert composer["bottom"] <= height - 5, composer
+        assert box(".composer-textarea")["width"] >= 120
+        expect(page.locator(".send-button")).to_be_in_viewport(ratio=1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("engine", nargs="?", default="chromium", choices=["chromium", "firefox", "webkit"])
+    parser.add_argument("--install", action="store_true", help="Install the matching browser instead of running checks")
+    args = parser.parse_args()
+    engine = args.engine
+    if args.install:
+        subprocess.run([sys.executable, "-m", "playwright", "install", engine], check=True)
+        sys.exit()
+    with sync_playwright() as pw, demo() as url:
+        # Headless Chromium hides scrollbars by default, even on a desktop.
+        options = {"ignore_default_args": ["--hide-scrollbars"]} if engine == "chromium" else {}
+        browser = getattr(pw, engine).launch(**options)
+        for w, h in SIZES:
+            print(f"{engine} {w}×{h}", flush=True)
+            page = browser.new_page(
+                viewport={"width": w, "height": h}, reduced_motion="reduce",
+                has_touch=w <= 850, is_mobile=w <= 850 and engine != "firefox",
+            )
+            page.set_default_timeout(8000)
+            check(page, url, w, h)
+            page.close()
+        if engine == "chromium":
+            print("chromium 480×720 (wide scrollbars)", flush=True)
+            page = browser.new_page(viewport={"width": 480, "height": 720}, reduced_motion="reduce")
+            page.set_default_timeout(8000)
+            check(page, url, 480, 720, wide_scrollbars=True)
+            page.close()
+        browser.close()

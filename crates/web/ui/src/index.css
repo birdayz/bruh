@@ -42,9 +42,15 @@
   --destructive: #b42318;
   --destructive-soft: #fceae7;
   --font-display: "Newsreader Variable", Georgia, serif;
-  --chat-column: 920px;
+  --chat-column: 888px;
+  --page-gutter: 16px;
   --radius: 0.5rem;
   --shadow: 0 1px 2px rgb(36 35 31 / 0.06), 0 6px 20px rgb(36 35 31 / 0.06);
+}
+@media (max-width: 540px) {
+  :root {
+    --page-gutter: 12px;
+  }
 }
 /* Warm graphite, not blue-black. Defined on the root element, so portalled Radix content follows it too. */
 .dark {
@@ -627,7 +633,14 @@ button.history-heading:hover {
     opacity: 1;
   }
   .chat-select {
-    padding-right: 40px;
+    padding-right: 37px;
+  }
+  /* The age sits against the button, so a short title is not cut for a column. */
+  .chat-age {
+    min-width: 28px;
+  }
+  .chat-menu {
+    right: 1px;
   }
   .chat-row:hover .chat-age,
   .chat-row:focus-within .chat-age {
@@ -780,6 +793,12 @@ button.history-heading:hover {
     height: 22px;
     margin-top: 2px;
   }
+  @media (pointer: coarse) {
+    .only-project {
+      height: 26px;
+      margin-top: 0;
+    }
+  }
   .chat-list {
     min-height: 80px;
     margin-top: 0;
@@ -796,6 +815,12 @@ button.history-heading:hover {
   }
 }
 .main-panel {
+  /* Measure before the scrollbars. Both-edges gutters take their space out
+     of the page inset, not out of the conversation's width. */
+  container-type: inline-size;
+  --content-width: min(100%, 100cqi - 2 * var(--page-gutter));
+  /* At extreme zoom or with several banners, keep Send reachable. */
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -807,11 +832,12 @@ button.history-heading:hover {
    conversation can be as narrow as 267px at any window size. */
 .main-panel,
 .browser-pane {
-  --topbar-height: 54px;
+  --topbar-height: 60px;
 }
 .topbar {
   container-type: inline-size;
   container-name: topbar;
+  --icon-outset: -5px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -820,7 +846,8 @@ button.history-heading:hover {
   column-gap: 8px;
   flex-shrink: 0;
   min-height: var(--topbar-height);
-  padding: 2px 10px;
+  /* The project's colour stripe occupies the first 2px. */
+  padding: 6px var(--page-gutter) 4px;
   border-bottom: 1px solid var(--border);
 }
 .topbar-left {
@@ -829,7 +856,13 @@ button.history-heading:hover {
   flex: 1 1 0;
   gap: 8px;
   min-width: 0;
-  padding-left: 6px;
+}
+.home-panel .topbar {
+  padding-block: 4px;
+}
+/* Align the outer glyphs, not the invisible padding of their tap targets. */
+.topbar-left > .icon-button {
+  margin-left: var(--icon-outset);
 }
 .topbar-heading {
   display: flex;
@@ -864,11 +897,11 @@ button.history-heading:hover {
   min-width: 64px;
 }
 .topbar-actions {
+  margin-right: var(--icon-outset);
   display: flex;
   align-items: center;
   flex-shrink: 0;
   gap: 8px;
-  padding-right: 6px;
 }
 .topbar-pills,
 .topbar-utility {
@@ -896,7 +929,8 @@ button.history-heading:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 28px;
   max-width: 180px;
   height: 24px;
   padding: 0 8px 0 6px;
@@ -922,7 +956,8 @@ button.history-heading:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 56px;
   max-width: 240px;
   height: 24px;
   padding: 0 8px;
@@ -943,6 +978,12 @@ button.history-heading:hover {
   text-overflow: ellipsis;
   color: var(--foreground);
   font-weight: 600;
+}
+.talking-to-parent,
+.talking-to-error {
+  flex-shrink: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .talking-to-error {
   color: var(--destructive);
@@ -1092,6 +1133,13 @@ button.history-heading:hover {
   .talking-to-parent {
     display: none;
   }
+  .talking-to-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
   .fork-button {
     min-width: 28px;
     padding: 0;
@@ -1128,23 +1176,17 @@ button.history-heading:hover {
   }
 }
 @media (pointer: coarse) {
+  .topbar {
+    --icon-outset: -8px;
+  }
   .fork-button {
     min-width: 36px;
     height: 36px;
   }
 }
 
-/* The meta line keeps one row, and the header its height, by shortening the model and
-   the computer. Too narrow for that, it wraps. */
-@container topbar (width < 560px) {
-  .topbar-meta {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-}
 /* Said once above, now only as a name and a dot. */
 @container topbar (width < 640px) {
-  .talking-to-label,
   .connection-status:not(.online) .connection-label {
     position: absolute;
     width: 1px;
@@ -1159,7 +1201,7 @@ button.history-heading:hover {
 }
 /* Two rows: the name with the pills that carry state, then the meta line across.
    Fork, download and theme move into the menu. */
-@container topbar (width < 480px) {
+@container topbar (width < 560px) {
   .topbar-left,
   .topbar-heading {
     display: contents;
@@ -1171,7 +1213,6 @@ button.history-heading:hover {
     order: 2;
     gap: 4px;
     min-height: 30px;
-    padding-right: 0;
   }
   .pill-count {
     top: 0;
@@ -1180,8 +1221,6 @@ button.history-heading:hover {
   .topbar-meta {
     order: 3;
     flex: 0 0 100%;
-    flex-wrap: nowrap;
-    padding-bottom: 2px;
   }
   .project-pill {
     max-width: 42%;
@@ -1270,6 +1309,9 @@ button.history-heading:hover {
   font-weight: 500;
   white-space: nowrap;
 }
+.topbar-meta > .model-picker:has(.model-pending) {
+  min-width: 128px;
+}
 .model-picker:hover:not(:disabled),
 .model-picker[data-state="open"] {
   background: var(--accent);
@@ -1304,6 +1346,20 @@ button.history-heading:hover {
   font-size: 11.5px;
   font-style: normal;
   font-weight: 550;
+}
+/* A narrow split, or just enough width for the full header actions:
+   keep the model readable and mark a pending change with a dot. */
+@container topbar (width < 285px) or (560px <= width < 640px) {
+  .topbar-meta > .model-picker:has(.model-pending) {
+    min-width: 78px;
+  }
+  .model-pending {
+    width: 7px;
+    height: 7px;
+    padding: 0;
+    background: var(--warning);
+    font-size: 0;
+  }
 }
 .model-popover {
   z-index: 60;
@@ -1655,7 +1711,7 @@ button.history-heading:hover {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  width: min(100% - 32px, 440px);
+  width: min(var(--content-width), 440px);
   margin: clamp(32px, 12vh, 120px) auto 36px;
   text-align: center;
   color: var(--muted-foreground);
@@ -1851,10 +1907,9 @@ button.history-heading:hover {
     min-width: 40px;
   }
 }
-/* Narrower composers give things up in this order, so the reasoning setting
-   stays readable beside Stop and Send: the upload note, Stop's label, the divider
-   and the word "Reasoning", the context percentage. Below 300px, as in a browser
-   split, the actions take a line of their own and the word comes back. */
+/* Drop labels before shrinking the reasoning value. Below 280px, as in a
+   browser split, the actions take their own line and “Reasoning” and
+   “settings” fit again. */
 @container composer (max-width: 459px) {
   .upload-label {
     display: none;
@@ -1869,9 +1924,10 @@ button.history-heading:hover {
     display: none;
   }
 }
-@container composer (min-width: 301px) and (max-width: 399px) {
+@container composer (280px <= width < 460px) {
   /* Clipped, not removed: the button's name still says what it is. */
-  .effort-key {
+  .effort-key,
+  .composer:has(.stop-button) .effort-value > span {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1891,7 +1947,7 @@ button.history-heading:hover {
     clip-path: inset(50%);
   }
 }
-@container composer (max-width: 300px) {
+@container composer (width < 280px) {
   .composer-footer {
     flex-wrap: wrap;
     row-gap: 2px;
@@ -1905,6 +1961,9 @@ button.history-heading:hover {
 }
 .context-popover {
   width: min(288px, calc(100vw - 24px));
+  max-height: var(--radix-hover-card-content-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 12px;
   font-size: 12.5px;
   box-shadow:
@@ -1991,22 +2050,26 @@ button.history-heading:hover {
 /* The transcript: one column as wide as the composer's. Type, the code surface
    and the spacing between turns are set here once and inherited below. */
 .conversation {
-  min-height: 0;
+  /* When the keyboard opens, shrink the agent list alongside the transcript. */
+  flex-basis: 80px;
+  min-height: 24px;
   --prose-size: 15px;
   --prose-leading: 1.5;
   --code-size: 12.5px;
   --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
 .transcript-scroll {
+  /* Match .welcome-scroll even if StickToBottom stops setting this inline. */
+  scrollbar-gutter: stable both-edges;
   overflow-x: hidden;
   overflow-y: auto;
 }
 .transcript {
+  width: var(--content-width);
   max-width: var(--chat-column);
-  width: 100%;
-  margin: auto;
-  padding: 8px 16px 16px !important;
-  gap: 4px !important;
+  margin-inline: auto;
+  padding: 10px 0 8px;
+  gap: 4px;
 }
 .text-shimmer {
   animation: text-shimmer var(--shimmer-duration, 2s) linear infinite;
@@ -3013,7 +3076,7 @@ html {
   align-items: center;
   gap: 6px;
   flex: none;
-  max-width: 260px;
+  max-width: min(260px, 100%);
   height: 26px;
   padding: 0 8px;
   border: 1px solid transparent;
@@ -3285,14 +3348,84 @@ html {
   color: var(--muted-foreground);
   font-size: 0.9em;
 }
-.bottom-composer {
-  flex-shrink: 0;
-  padding: 2px 16px 8px;
-  background: var(--background);
+/* Phones: transcript interiors give width back to the text. Cards nest three
+   deep (tool card, code card, code), so each level's padding is trimmed. */
+@media (max-width: 540px) {
+  .assistant-prose ol {
+    padding-left: 1.75em;
+  }
+  .assistant-prose [data-streamdown="code-block-body"] {
+    padding: 8px 10px;
+  }
+  .assistant-prose [data-streamdown="code-block-body"] code > span::before {
+    margin-right: 0.7rem;
+  }
+  .assistant-prose th,
+  .assistant-prose td {
+    padding: 5px 10px;
+  }
+  .tool-card [data-slot="collapsible-content"] {
+    padding: 8px !important;
+  }
+  .tool-card [data-slot="collapsible-content"] > :not(:last-child) {
+    margin-block-end: 8px;
+  }
+  .script-tabbar {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  .script-tab {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+  .script-tab-edits .script-tab-target {
+    display: none;
+  }
+  .script-tool,
+  .script-tab-panel,
+  .script-call-panel,
+  .script-call-detail {
+    gap: 8px;
+  }
+  .script-tab-panel,
+  .script-call-detail {
+    padding: 8px;
+  }
+  .script-tab-panel.is-edits {
+    padding: 6px;
+  }
+  .script-section-header {
+    padding-left: 10px;
+  }
+  .script-code-viewport > pre,
+  .script-code-viewport pre.p-4 {
+    padding: 8px 10px;
+  }
+  .diff-row {
+    grid-template-columns: 2.9rem 1.1rem minmax(0, 1fr);
+    padding-right: 8px;
+  }
+  .diff-gutter-num {
+    padding: 0 5px 0 6px;
+  }
+  .chart-canvas {
+    margin-inline: 8px;
+  }
 }
-.bottom-composer .composer-shell {
-  max-width: calc(var(--chat-column) - 32px);
-  margin: auto;
+/* Reserve the same two gutters as the transcript, even if a system scrollbar
+   is wider than the page inset. Hidden reserves the space without a scroll UI. */
+.agents-panel,
+.bottom-composer {
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+  display: grid;
+  grid-template-columns: min(var(--content-width), var(--chat-column));
+  justify-content: center;
+  flex-shrink: 0;
+}
+.bottom-composer {
+  padding-block: 8px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--background);
 }
 /* The box is 84px with one line and 96px on a project's start page; Send's 44px
    target sets the toolbar line, so the rest is kept tight around it. */
@@ -3301,8 +3434,10 @@ html {
   max-height: 180px;
   padding: 8px 16px 4px;
 }
-/* 16px keeps iOS from zooming the page when the box takes focus. */
+/* iOS zooms into smaller controls, moving the page as the keyboard opens. */
 @media (max-width: 540px), (pointer: coarse) {
+  .model-search input,
+  .provider-select select,
   .composer-textarea {
     font-size: 16px;
     line-height: 1.5;
@@ -3310,10 +3445,7 @@ html {
 }
 @media (max-width: 540px) {
   .composer-textarea {
-    padding: 12px 14px 4px;
-  }
-  .bottom-composer {
-    padding: 2px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 12px 4px;
   }
   .bottom-composer .composer-textarea {
     min-height: 36px;
@@ -3322,35 +3454,39 @@ html {
   }
 }
 @media (max-height: 520px) {
+  .bottom-composer {
+    padding-block: 5px calc(6px + env(safe-area-inset-bottom, 0px));
+  }
   .composer-textarea {
     max-height: 88px;
   }
   .bottom-composer .composer-textarea {
-    max-height: 72px;
+    /* Reserve the header, one agent, a line of transcript and the toolbar. */
+    max-height: clamp(36px, 100dvh - 270px - var(--draft-height, 0px), 72px);
   }
 }
 /* Short and wide, a phone on its side: the toolbar sits beside the box, not under
    it, which leaves the transcript its room. */
-@media (max-height: 500px) and (min-width: 560px) {
-  .composer > [data-slot="input-group"] {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: flex-end;
-  }
-  .composer-textarea,
-  .bottom-composer .composer-textarea {
-    flex: 1 1 0;
-    min-width: 0;
-    min-height: 44px;
-    padding: 12px 12px 4px;
-  }
-  .composer-footer {
-    flex: none;
-    width: auto;
-    padding: 0 8px 0 0;
-  }
-  .bottom-composer {
-    padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+@media (max-height: 500px) {
+  @container composer (min-width: 600px) {
+    .composer > [data-slot="input-group"] {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: flex-end;
+    }
+    .composer-textarea,
+    .bottom-composer .composer-textarea {
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: 44px;
+      padding: 10px 12px;
+    }
+    .composer-footer {
+      flex: none;
+      width: auto;
+      max-width: calc(100% - 140px);
+      padding: 0 8px 0 0;
+    }
   }
 }
 /* What the agent is doing, and what the transcript has to say that is not a message. */
@@ -3518,6 +3654,30 @@ html {
   font-size: 11.5px;
   font-weight: 400;
 }
+/* A short screen with files attached still needs room to type and send. */
+@media (max-height: 420px) {
+  .bottom-composer .attachment-drafts {
+    padding: 4px 8px 0;
+    scrollbar-width: none;
+  }
+  .bottom-composer .draft-file {
+    padding: 0 2px 0 6px;
+  }
+  .bottom-composer .draft-file :is(img, .draft-file-icon) {
+    width: 24px;
+    height: 24px;
+  }
+  .bottom-composer .draft-file-name small {
+    display: none;
+  }
+  .bottom-composer .draft-file .icon-button {
+    width: 32px;
+    height: 32px;
+  }
+  .bottom-composer:has(.draft-file) {
+    --draft-height: 38px;
+  }
+}
 .message-attachments {
   display: flex;
   align-items: flex-start;
@@ -3651,7 +3811,7 @@ html {
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 32px);
+  width: var(--content-width);
   max-width: 650px;
   padding: 11px 8px 11px 16px;
   border: 1px solid var(--border-strong);
@@ -3673,7 +3833,7 @@ html {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 16px;
+  padding: 8px var(--page-gutter);
   font-size: 12.5px;
   line-height: 1.4;
   background: var(--soft);
@@ -4282,9 +4442,6 @@ html {
     --prose-size: 14px;
     --code-size: 12px;
   }
-  .transcript {
-    padding: 4px 12px 14px !important;
-  }
   .user-message {
     max-width: 94% !important;
   }
@@ -4300,7 +4457,7 @@ html {
   .connection-banner {
     font-size: 10px;
     justify-content: space-between;
-    padding: 5px 10px;
+    padding-block: 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -4325,13 +4482,15 @@ html {
 .agents-panel {
   container-type: inline-size;
   container-name: agents;
-  flex-shrink: 0;
-  width: 100%;
-  max-width: var(--chat-column);
-  margin: 0 auto;
-  padding: 2px 16px 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  padding-block: 4px;
+}
+.agents-panel:has(.agents-list) {
+  flex-shrink: 1;
+  min-height: 84px; /* The heading and one complete touch row. */
 }
 .agents-heading {
+  justify-self: start;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4364,7 +4523,7 @@ html {
   --agent-row-height: 26px;
   --agent-list-limit: 19dvh;
   list-style: none;
-  margin: 2px 0 0;
+  margin: 4px 0 2px;
   padding: 3px;
   /* Four complete rows plus padding and borders, unless space is tight. */
   max-height: min(calc(4 * var(--agent-row-height) + 8px), var(--agent-list-limit));
@@ -4425,6 +4584,9 @@ i.agent-state.idle {
 }
 /* The name is the agent's colour, deepened until it reads as text. */
 .agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
   color: color-mix(in oklab, var(--agent-color) 60%, var(--foreground));
   white-space: nowrap;
@@ -4452,6 +4614,7 @@ i.agent-state.idle {
 }
 .agent-spend {
   flex-shrink: 0;
+  white-space: nowrap;
   font-size: 11.5px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -4476,7 +4639,7 @@ i.agent-state.idle {
   }
   .agent-select {
     display: grid;
-    grid-template-columns: 14px auto minmax(0, 1fr) auto;
+    grid-template-columns: 14px fit-content(50%) minmax(0, 1fr) auto;
     grid-template-areas:
       "state name model spend"
       ". activity activity activity";
@@ -4707,8 +4870,8 @@ i.agent-state.idle {
   color: var(--destructive);
   pointer-events: none;
 }
-/* Two short lines, so the hint fits in the empty half of the actions' line. */
-@container composer (max-width: 300px) {
+/* With actions on their own row, the hint has only half a line. */
+@container composer (width < 280px) {
   .mic-hint {
     width: max-content;
     max-width: 84px;
@@ -4800,11 +4963,6 @@ i.agent-state.idle {
 }
 .home-panel::before {
   display: none;
-}
-@media (max-width: 540px) {
-  .agents-panel {
-    padding-inline: 10px;
-  }
 }
 
 /* The live browser pane: beside the conversation, or a sheet over it. */
@@ -5543,7 +5701,8 @@ i.agent-state.idle {
 }
 
 .secret-prompts {
-  max-width: calc(var(--chat-column) - 32px);
+  width: 100%;
+  max-width: var(--chat-column);
   margin: 0 auto 8px;
   display: flex;
   flex-direction: column;
@@ -6008,6 +6167,9 @@ i.agent-state.idle {
 
 
 /* The live phone pane (components/phone-pane.tsx), inside .browser-pane. */
+.browser-pane:not(.is-sheet) .phone-header {
+  min-height: var(--topbar-height);
+}
 .is-sheet .phone-header {
   order: 3;
   border-bottom: 0;
@@ -6022,9 +6184,12 @@ i.agent-state.idle {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 8px var(--page-gutter);
   border-bottom: 1px solid var(--border);
   font-size: 13px;
+}
+.phone-header select {
+  max-width: 45%;
 }
 .phone-title {
   flex: 1;
@@ -6085,7 +6250,7 @@ i.agent-state.idle {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 8px var(--page-gutter);
   border-top: 1px solid var(--border);
 }
 .phone-type {
@@ -6103,6 +6268,19 @@ i.agent-state.idle {
 }
 .phone-control {
   margin-left: auto;
+}
+.is-sheet .phone-type input {
+  font-size: 16px;
+}
+/* Keep the text field usable between the navigation keys and Hand back. */
+@container browser (width < 380px) {
+  .phone-bar {
+    gap: 3px;
+    padding-inline: 8px;
+  }
+  .phone-bar .phone-control {
+    padding-inline: 10px;
+  }
 }
 .phone-control.is-human {
   background: var(--destructive, #c33);

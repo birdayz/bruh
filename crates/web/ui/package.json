@@ -7,7 +7,9 @@
     "dev": "vite --host 127.0.0.1",
     "demo": "vite --mode demo --host 127.0.0.1 --port 5387 --strictPort",
     "build": "tsc -b && vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:layout": "uv run ../../../evals/web/layout.py",
+    "check": "npm test && npm run test:layout"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.16.0",

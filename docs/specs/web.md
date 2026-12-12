@@ -31,6 +31,19 @@ The saved theme applies to the whole client, including sign-in and standalone
 widget previews. A preview uses it without opening a conversation, contacting
 the chat service or changing the widget's own styles.
 
+Keep the main content on a common inset: 12 CSS pixels on phones (up to
+540px wide), 16 on larger screens, before centering a capped column. If
+system scrollbars take more room, use their width as the inset on both sides.
+The project composer, conversation, agent list and reply box share their left
+and right edges. Neither a scrollable transcript nor sending the first message
+should add another gutter. Leave space between the header, content and
+composer even in compact layouts. When a keyboard reduces the available
+height, the agent list should scroll before a draft pushes Send offscreen.
+Long agent names give way to the row controls and a queued model change
+must not push the picker into its neighbours. The drawer, popovers and
+sheets must keep their controls clear of the screen edges on short and
+narrow displays.
+
 On phones the sidebar is a drawer over the page. Keyboard focus stays out of
 the page behind the open drawer and out of the drawer when it is closed.
 When the browser or phone pane becomes a full-screen sheet, the drawer

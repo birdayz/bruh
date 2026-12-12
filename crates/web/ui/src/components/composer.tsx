@@ -255,7 +255,7 @@ function ComposerInner({
                   <span className="effort-value">{effort}</span>
                 </>
               ) : (
-                <span className="effort-value">Model settings</span>
+                <span className="effort-value">Model<span> settings</span></span>
               )}
             </button>
             <ContextMeter status={status} />

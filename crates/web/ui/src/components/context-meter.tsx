@@ -73,6 +73,7 @@ export function ContextMeter({ status }: { status: AgentStatus | undefined }) {
       <ContextContent
         side="top"
         align="end"
+        collisionPadding={12}
         className="context-popover"
         data-level={tone}
       >

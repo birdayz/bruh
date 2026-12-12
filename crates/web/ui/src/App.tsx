@@ -2003,7 +2003,7 @@ export default function App() {
                       <Ellipsis size={18} />
                     </button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
+                  <DropdownMenuContent align="end" collisionPadding={12}>
                     <DropdownMenuItem disabled={forkDisabled} onClick={startFork}>
                       <GitFork size={15} />
                       Fork conversation
@@ -2430,6 +2430,7 @@ const Sidebar = memo(function Sidebar({
             <DropdownMenuContent
               align="end"
               side="top"
+              collisionPadding={12}
               onCloseAutoFocus={(e) => {
                 // Back on its button, focus would dismiss the picker just opened.
                 if (!settingsChosen.current) return;

@@ -362,12 +362,28 @@ The demo uses fictional data, needs no access key and never proxies to a bruh
 host. To try it directly, start at [Home](http://127.0.0.1:5387/).
 Use [a new chat](http://127.0.0.1:5387/c/new),
 [a conversation with code](http://127.0.0.1:5387/c/chat0),
+[a long thread with a diff](http://127.0.0.1:5387/c/long),
 [multiple agents](http://127.0.0.1:5387/c/agents) or
 [many projects](http://127.0.0.1:5387/?many) to check different layouts.
 Try switching between projects with the sidebar expanded, then narrow the
 window to phone width and check both themes. Reload to reset the sample data.
 The demo does not run tools, upload files or sign in. For live requests
 instead, `npm run dev` proxies to a host on port 7777.
+
+Before merging web UI changes, run the unit tests and browser layout checks
+from `crates/web/ui`. Install the matching browser once:
+
+```sh
+npm run test:layout -- --install chromium
+npm run check
+```
+
+`npm run test:layout` runs just the browser check. It starts and stops its
+own demo, compares both edges before and after the first message, opens
+the drawer, panes, tool results and agent list, and shrinks the viewport
+with a draft and files attached. To check another engine, replace `chromium`
+with `firefox` or `webkit` in the install command, then run e.g.
+`npm run test:layout -- firefox`.
 
 ### Embedded client
 
@@ -387,7 +403,7 @@ recommended):
 ```sh
 cd crates/web/ui
 npm ci
-npm test
+npm run check
 npm run build
 cd ../../..
 cargo build

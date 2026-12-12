@@ -1,5 +1,6 @@
 .project-schedules {
-  margin-top: 16px;
+  /* On top of the page's own gap. */
+  margin-top: 4px;
   border-block: 1px solid var(--border);
   font-size: 13px;
 }
@@ -7,6 +8,11 @@
   padding: 10px 0;
   cursor: pointer;
   font-weight: 650;
+}
+@media (pointer: coarse) {
+  .project-schedules summary {
+    padding-block: 12px;
+  }
 }
 .schedule-panel {
   padding: 0 0 12px;

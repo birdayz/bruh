@@ -3,6 +3,7 @@
 
 .welcome-scroll {
   overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
   flex: 1;
 }
 .welcome {
@@ -11,12 +12,12 @@
   gap: 14px;
   /* The conversation's own column: the composer keeps its width when the
      first message is sent. */
-  width: min(100% - 32px, var(--chat-column) - 32px);
+  width: min(var(--content-width), var(--chat-column));
   margin: clamp(10px, 2.5vh, 20px) auto 32px;
 }
 .welcome.home-page {
   gap: 16px;
-  width: min(100% - 32px, 1000px);
+  width: min(var(--content-width), 1000px);
   margin-top: 0;
 }
 
@@ -402,13 +403,11 @@
 @media (max-width: 540px) {
   .welcome {
     gap: 12px;
-    width: calc(100% - 16px);
-    margin-top: 8px;
+    margin-top: 12px;
     margin-bottom: 24px;
   }
   .welcome.home-page {
     gap: 14px;
-    width: calc(100% - 24px);
   }
   .home-hero {
     min-height: 76px;

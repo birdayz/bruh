@@ -424,7 +424,7 @@ export default function PhonePane({
               <input
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="Type on the phone…"
+                placeholder="Type…"
                 aria-label="Text to type on the phone"
                 autoComplete="off"
               />
