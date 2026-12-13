@@ -38,8 +38,9 @@ export function CommitCard({ commit }: { commit: Commit }) {
   const [open, setOpen] = useState(false);
   const files = commit.files ?? [];
   const date = commit.date ? new Date(commit.date) : null;
-  const added = files.reduce((sum, f) => sum + (f.added ?? 0), 0);
-  const removed = files.reduce((sum, f) => sum + (f.removed ?? 0), 0);
+  // The whole commit's, when core counted them; else what is listed.
+  const added = commit.added ?? files.reduce((sum, f) => sum + (f.added ?? 0), 0);
+  const removed = commit.removed ?? files.reduce((sum, f) => sum + (f.removed ?? 0), 0);
   return (
     <CommitRoot className="commit-card" open={open} onOpenChange={setOpen}>
       <CommitHeader aria-label={`Commit ${commit.hash.slice(0, 7)}: ${commit.subject}`}>

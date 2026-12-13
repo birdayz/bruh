@@ -544,7 +544,7 @@ impl Tool for Bash {
                     _ => None,
                 };
             }
-            let commits = super::commit::describe(&command, &done.text, |script| {
+            let commits = super::commit::describe(&command, &done.text, |script, _left| {
                 describe_commit(script, &cwd)
             })
             .await;
@@ -567,11 +567,11 @@ impl Tool for Bash {
     }
 }
 
-/// What a describing script printed in `cwd`, for [`super::commit::describe`]:
-/// `None` when it failed, took longer than [`super::commit::SHOW_TIMEOUT`] or
-/// printed more than [`super::commit::MAX_SHOW_BYTES`].
+/// What a describing script printed in `cwd`, for [`super::commit::describe`]
+/// (which bounds its time): `None` when it failed or printed more than
+/// [`super::commit::MAX_SHOW_BYTES`]. Dropped, it is killed.
 async fn describe_commit(script: String, cwd: &Path) -> Option<String> {
-    use super::commit::{MAX_SHOW_BYTES, SHOW_TIMEOUT};
+    use super::commit::MAX_SHOW_BYTES;
     let mut cmd = tokio::process::Command::new("bash");
     cmd.arg("-c")
         .arg(script)
@@ -590,7 +590,7 @@ async fn describe_commit(script: String, cwd: &Path) -> Option<String> {
         }
         child.wait().await.ok()?.success().then(|| String::from_utf8_lossy(&bytes).into_owned())
     };
-    tokio::time::timeout(SHOW_TIMEOUT, read).await.ok().flatten()
+    read.await
 }
 
 /// An explicit detached launch owns no process or output pipes after spawn.
@@ -1371,6 +1371,12 @@ mod tests {
             panic!("one commit: {:?}", fallback.commits());
         };
         assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Summary only", ""));
+        // No leading cd and no exploration: presented because it committed.
+        let args = json!({ "command": "echo '[main 1a2b3c4] Summary only'; true git commit" });
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback) else {
+            panic!("a commit alone is presented");
+        };
+        assert_eq!(shown.commits, fallback.commits());
     }
 
     #[tokio::test]

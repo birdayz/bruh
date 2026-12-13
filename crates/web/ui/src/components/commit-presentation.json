@@ -1,0 +1,47 @@
+{
+  "kind": "command",
+  "shell": {
+    "command": "git commit -am 'Add the parser'"
+  },
+  "output_lines": 2,
+  "commits": [
+    {
+      "hash": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      "branch": "main",
+      "subject": "Add the parser",
+      "body": "It reads tokens.",
+      "author": "Ada Lovelace",
+      "email": "ada@example.com",
+      "date": "2026-12-13T02:30:00+01:00",
+      "files": [
+        {
+          "path": "src/lib.rs",
+          "status": "modified",
+          "added": 7,
+          "removed": 2
+        },
+        {
+          "path": "moved.rs",
+          "status": "renamed",
+          "from": "old.rs",
+          "added": 1,
+          "removed": 1
+        },
+        {
+          "path": "logo.png",
+          "status": "added"
+        }
+      ],
+      "files_omitted": 2,
+      "added": 30,
+      "removed": 5
+    },
+    {
+      "hash": "5e6f7a8",
+      "branch": "main",
+      "subject": "Summary only",
+      "author": "",
+      "date": ""
+    }
+  ]
+}

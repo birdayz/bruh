@@ -411,7 +411,8 @@ cargo build
 ```
 
 The UI uses the current Vercel AI Elements registry, installed with shadcn, including
-Context, Conversation, Message, Reasoning, Tool and PromptInput. Exact versions,
+Context, Conversation, Message, Reasoning, Tool, PromptInput, ModelSelector and
+Commit. Exact versions,
 registry provenance and the bundling policy are in
 [`crates/web/ui/UPSTREAM.md`](../crates/web/ui/UPSTREAM.md). Builds are locked and
 never fetch "latest" implicitly. The browser's private streaming protocol does

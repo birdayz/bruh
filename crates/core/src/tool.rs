@@ -56,6 +56,9 @@ pub const PRESENTATION_LINE_BYTES: usize = 1024;
 /// transcript page and snapshot has to carry a whole result, so this bounds
 /// what a frontend is sent, whatever a tool wrote.
 pub const PRESENTATION_DIFF_BYTES: usize = 256 * 1024;
+/// Commit text (messages, paths) one presentation carries at most, over all
+/// its commits; files past it are counted in `files_omitted`.
+pub const PRESENTATION_COMMIT_BYTES: usize = 128 * 1024;
 
 impl ToolPresentation {
     pub fn diff(&self) -> Option<&Diff> {
@@ -65,8 +68,9 @@ impl ToolPresentation {
         }
     }
 
-    /// Within [`PRESENTATION_LINE_BYTES`] per line and
-    /// [`PRESENTATION_DIFF_BYTES`] of diff text; counts stay whole.
+    /// Within [`PRESENTATION_LINE_BYTES`] per line, [`PRESENTATION_DIFF_BYTES`]
+    /// of diff text and [`PRESENTATION_COMMIT_BYTES`] of commits; counts stay
+    /// whole.
     pub fn bounded(mut self) -> Self {
         let mut budget = PRESENTATION_DIFF_BYTES;
         match &mut self {
@@ -75,10 +79,50 @@ impl ToolPresentation {
                 for diff in &mut execution.files {
                     diff.bound(&mut budget);
                 }
+                bound_commits(&mut execution.commits);
             }
-            ToolPresentation::Command(_) => {}
+            ToolPresentation::Command(command) => bound_commits(&mut command.commits),
         }
         self
+    }
+}
+
+/// Each commit keeps its header (its body clipped to what is left), then as
+/// many files as fit, each path at most [`PRESENTATION_LINE_BYTES`]; the rest
+/// are counted. Totals stay whole.
+fn bound_commits(commits: &mut [Commit]) {
+    let mut budget = PRESENTATION_COMMIT_BYTES;
+    for commit in commits {
+        let header = commit.subject.len() + commit.author.len() + commit.email.len() + commit.date.len() + 128;
+        budget = budget.saturating_sub(header);
+        clip_to(&mut commit.body, budget);
+        budget -= commit.body.len();
+        let mut kept = 0;
+        for file in &mut commit.files {
+            clip_to(&mut file.path, PRESENTATION_LINE_BYTES);
+            if let Some(from) = &mut file.from {
+                clip_to(from, PRESENTATION_LINE_BYTES);
+            }
+            let cost = file.path.len() + file.from.as_ref().map_or(0, String::len) + 48;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            kept += 1;
+        }
+        commit.files_omitted += commit.files.len() - kept;
+        commit.files.truncate(kept);
+    }
+}
+
+/// `text` cut to at most `max` bytes, on a character boundary.
+fn clip_to(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
     }
 }
 
@@ -226,6 +270,12 @@ pub struct Commit {
     /// Files past the listed ones; their counts are not in `files`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub files_omitted: usize,
+    /// Lines added and removed over all its files, listed or not (binaries
+    /// count none).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub removed: usize,
 }
 
 /// One file a commit changed.
@@ -1753,6 +1803,108 @@ mod tests {
                 .collect(),
             path: Some("part".into()),
         }
+    }
+
+/// The JSON the web reads commits from (`parseCommits`, the commit card),
+    /// pinned by one fixture both sides test against.
+    #[test]
+    fn commits_serialize_as_the_web_reads_them() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../web/ui/src/components/commit-presentation.json"
+        ))
+        .unwrap();
+        let file = |path: &str, status, from: Option<&str>, counts: Option<(usize, usize)>| CommitFile {
+            path: path.into(),
+            status,
+            from: from.map(Into::into),
+            added: counts.map(|c| c.0),
+            removed: counts.map(|c| c.1),
+        };
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("git commit -am 'Add the parser'"),
+            output_lines: 2,
+            exit: None,
+            commits: vec![
+                Commit {
+                    hash: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into(),
+                    branch: Some("main".into()),
+                    subject: "Add the parser".into(),
+                    body: "It reads tokens.".into(),
+                    author: "Ada Lovelace".into(),
+                    email: "ada@example.com".into(),
+                    date: "2026-12-13T02:30:00+01:00".into(),
+                    files: vec![
+                        file("src/lib.rs", CommitFileStatus::Modified, None, Some((7, 2))),
+                        file("moved.rs", CommitFileStatus::Renamed, Some("old.rs"), Some((1, 1))),
+                        file("logo.png", CommitFileStatus::Added, None, None),
+                    ],
+                    files_omitted: 2,
+                    added: 30,
+                    removed: 5,
+                },
+                Commit {
+                    hash: "5e6f7a8".into(),
+                    branch: Some("main".into()),
+                    subject: "Summary only".into(),
+                    body: String::new(),
+                    author: String::new(),
+                    email: String::new(),
+                    date: String::new(),
+                    files: Vec::new(),
+                    files_omitted: 0,
+                    added: 0,
+                    removed: 0,
+                },
+            ],
+        });
+        let json = serde_json::to_value(&presentation).unwrap();
+        assert_eq!(json["commits"], fixture["commits"]);
+        assert_eq!(json["kind"], fixture["kind"]);
+        // And back, as a journal reads it.
+        let back: ToolPresentation = serde_json::from_value(json).unwrap();
+        assert_eq!(back, presentation);
+    }
+
+    #[test]
+    fn commits_are_bounded_files_counted_and_totals_kept() {
+        let commit = |n: usize| Commit {
+            hash: format!("{n:040x}"),
+            branch: None,
+            subject: "s".into(),
+            body: "b".repeat(8 * 1024),
+            author: "a".into(),
+            email: String::new(),
+            date: String::new(),
+            files: (0..300)
+                .map(|i| CommitFile {
+                    path: format!("{}/{i}", "p".repeat(2000)),
+                    status: CommitFileStatus::Renamed,
+                    from: Some("f".repeat(2000)),
+                    added: Some(1),
+                    removed: Some(1),
+                })
+                .collect(),
+            files_omitted: 5,
+            added: 999,
+            removed: 7,
+        };
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("git cherry-pick a..b"),
+            output_lines: 0,
+            exit: None,
+            commits: (0..MAX_COMMITS).map(commit).collect(),
+        })
+        .bounded();
+        let ToolPresentation::Command(command) = &presentation else { unreachable!() };
+        assert!(serde_json::to_string(&presentation).unwrap().len() < PRESENTATION_COMMIT_BYTES + 16 * 1024);
+        let first = &command.commits[0];
+        assert!(first.files.iter().all(|f| f.path.len() <= PRESENTATION_LINE_BYTES));
+        assert_eq!(first.files.len() + first.files_omitted, 305);
+        assert_eq!((first.added, first.removed), (999, 7));
+        // Every commit keeps its header, past the budget too.
+        assert_eq!(command.commits.len(), MAX_COMMITS);
+        assert_eq!(command.commits[15].files.len(), 0);
+        assert_eq!(command.commits[15].files_omitted, 305);
     }
 
     #[test]

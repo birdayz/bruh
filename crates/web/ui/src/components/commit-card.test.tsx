@@ -6,6 +6,8 @@ import { create } from "@bufbuild/protobuf";
 import { EntrySchema } from "@/gen/bruh/web/v1/web_pb";
 import { blocksOf, parseCommits, type Commit } from "@/lib/chat";
 import { TranscriptBlock } from "./transcript";
+// The JSON core writes; tool.rs pins its own serialization to the same file.
+import presentation from "./commit-presentation.json";
 
 let root: Root;
 let el: HTMLDivElement;
@@ -74,4 +76,22 @@ it("shows a script's commits under the script, from its presentation", async () 
   ));
   expect(el.querySelector(".script-workbench")).not.toBeNull();
   expect(el.querySelector('.tool-commits [aria-label^="Commit 4f1c2ab"]')?.textContent).toContain("Keep the panel open");
+});
+
+it("reads core's own JSON: totals over every file, omitted files counted, a summary-only commit", async () => {
+  const commits = parseCommits(JSON.stringify(presentation))!;
+  expect(commits.map((c) => c.subject)).toEqual(["Add the parser", "Summary only"]);
+  await act(async () => root.render(
+    <TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "bash", args: '{"command":"git commit"}', output: "", commits }}
+      onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+  ));
+  const [full, bare] = [...el.querySelectorAll(".tool-commits .commit-card")];
+  const header = full.querySelector('[aria-label^="Commit 1a2b3c4"]')!;
+  expect(header.textContent).toContain("5 files");
+  expect(header.querySelector(".text-green-600")?.textContent).toBe("30");
+  expect(header.querySelector(".text-red-600")?.textContent).toBe("5");
+  await act(async () => (header as HTMLElement).click());
+  expect(full.textContent).toContain("2 more files");
+  expect(bare.querySelector('[aria-label^="Commit 5e6f7a8"]')?.textContent).toContain("Summary only");
+  expect(bare.querySelector("[data-slot='avatar']")).toBeNull();
 });

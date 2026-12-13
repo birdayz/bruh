@@ -214,31 +214,42 @@ and keeps its line breaks, as [markdown.md](markdown.md) specifies for tool rows
 
 ### Commits
 
-**implemented.** A command that commits (`git commit`, `cherry-pick`, `revert`,
-`merge`, `am`, `pull`, `rebase`) and whose output carries git's summary line,
-`[branch abc1234] subject` (with `(root-commit)` before a first commit's hash,
-`detached HEAD` as the branch), made that commit. The summary line alone is not
+**implemented.** A command that commits and whose output carries git's summary
+line, `[branch abc1234] subject` (with `(root-commit)` before a first commit's
+hash, `detached HEAD` as the branch), made that commit. `git commit`,
+`cherry-pick` and `revert` print one per commit; `merge`, `am`, `pull` and
+`rebase` print one only on a path that runs `git commit` (`--continue` after a
+conflict), so a plain merge, rebase, `am` or `pull` is not seen. The summary line alone is not
 proof — `git log` with a custom format or a printed file can contain one — so
 the command must also run `git` with one of those subcommands, after any of
 git's own options (`git -c k=v -C repo cherry-pick …`); words are split with
 quotes kept together, and a subcommand's name inside an argument does not count.
-`bash` then runs one read-only `git show` per commit (no pager, colour or
-external diff; git's stderr discarded; 10 s, 4 MiB), on the same computer and
-from where the command ran, first changing into the directory the command
-`cd`-ed into first: local shells run it themselves, remote ones through their
-transport, with the same script and parser (`bruh_core::tools::commit`), so
-each computer's own shell expands `~`. Text a login shell prints first is
+`bash` then runs one read-only describing script per commit (three `git show`
+calls: header, statuses, counts; no pager, colour or external diff; git's stderr
+discarded; at most 4 MiB, and 10 s for all of a call's commits together), on the
+same computer and from where the command ran, first changing into the directory
+the command `cd`-ed into first and then the one its committing `git -C` named:
+local shells run it themselves, remote ones through their transport, with the
+same script and parser (`bruh_core::tools::commit`), so each computer's own
+shell expands `~`. A commit made after a later `cd` in the same command is
+looked for in the first directory and, not found there, keeps its summary line. Text a login shell prints first is
 skipped. It yields the full hash, author, email, author date, the whole message
-(8 KiB) and each file's status (added, modified, deleted, renamed or copied,
-with the old path) and line counts (none for a binary), up to 300 files and the
-rest counted; at most 16 commits per call. Output that stops short of the
+(8 KiB), each file's status (added, modified, deleted, renamed or copied, with
+the old path) and line counts (none for a binary), up to 300 files and the rest
+counted, and the lines added and removed over all of them; at most 16 commits
+per call. Output that stops short of the
 counts lists no files rather than files that would read as binary. When git
 cannot say more (it failed, ran out of time or bytes, or a transport cut its
 output off), the summary line's branch, abbreviated hash and subject stand
 alone. `git commit -q` prints no summary line and is not seen.
 
 The commits ride on the tool result and its presentation (`Command::commits`),
-so a command that is not exploration is still presented when it committed. A
+so a command that is not exploration is still presented when it committed.
+That presentation cannot be rebuilt from the call and its result, so it is
+journaled with them (an execution record with no nested calls) and restored on
+resume, as a script's is. A presentation carries at most 128 KiB of commit text:
+each commit keeps its header, its body clipped to what is left, then the files
+that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. A
 script's nested calls' commits gather on its `CodeExecution::commits`, in call
 order. The web transcript shows each as AI Elements' Commit card under the tool
 call (a command's or a script's): author initials, subject, short hash, branch, author, relative date and

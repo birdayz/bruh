@@ -1644,6 +1644,10 @@ impl Agent {
                     // failure.
                     let mut out = out.expect("a tool call produced no result");
                     let trace_presentation = out.presentation.clone();
+                    // A presentation built from what the call did (the commits
+                    // it made) cannot be rebuilt from its call and result on
+                    // resume, so it is kept, as a script's is.
+                    let unrebuildable = !out.commits().is_empty();
                     let trace = std::mem::take(&mut out.execution_trace);
                     let omitted = std::mem::take(&mut out.execution_omitted);
                     let facts = std::mem::take(&mut out.records);
@@ -1655,7 +1659,7 @@ impl Agent {
                         .cloned()
                         .map(SessionRecord::Item)
                         .collect();
-                    if !trace.is_empty() || !omitted.is_empty() {
+                    if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
                         records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
                             call_id: c.id.clone(),
                             calls: trace,

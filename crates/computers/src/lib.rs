@@ -1657,11 +1657,11 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
         // local shell runs, through this computer's transport and shell (which
         // expands its own `~`). Cut-off output is no description.
         use bruh_core::tools::commit;
-        let commits = commit::describe(&command, &done.text, |script| {
+        let commits = commit::describe(&command, &done.text, |script, left| {
             let computer = computer.clone();
             let cwd = cwd.clone();
             async move {
-                let request = ExecRequest { command: script, cwd, timeout: commit::SHOW_TIMEOUT };
+                let request = ExecRequest { command: script, cwd, timeout: left };
                 match computer.exec(request).await {
                     Ok(out) if out.exit_code == 0 && !out.truncated => {
                         Some(String::from_utf8_lossy(&out.output).into_owned())

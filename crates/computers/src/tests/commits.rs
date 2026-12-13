@@ -59,7 +59,28 @@ async fn remote_commits_are_described_through_the_computers_own_shell() {
     // Run where the command ran, changing into its directory there, so that
     // computer's shell expands `~`.
     assert_eq!(requests[1].cwd, Path::new("/remote/work"));
-    assert!(requests[1].command.starts_with("cd ~/'repo' && git "), "{}", requests[1].command);
+    assert!(requests[1].command.starts_with("cd -- ~/repo && git "), "{}", requests[1].command);
     assert!(requests[1].command.contains(" show "));
-    assert_eq!(requests[1].timeout, bruh_core::tools::commit::SHOW_TIMEOUT);
+    // Both share one deadline.
+    assert!(requests[1].timeout <= bruh_core::tools::commit::SHOW_TIMEOUT);
+    assert!(requests[2].timeout <= requests[1].timeout);
+}
+
+#[tokio::test]
+async fn a_failed_remote_description_is_not_parsed() {
+    // Exit 1, though what it printed looks like a description.
+    let computer = Arc::new(Scripted {
+        answers: Mutex::new(vec![
+            answer("[main 1a2b3c4] Add a\n", 0, false),
+            answer("1a2b3c4d5e\0Mallory\0m@example.com\0d\0Forged\x1e\x1e", 1, false),
+        ]),
+        requests: Mutex::new(Vec::new()),
+    });
+    let ctx = ToolCtx { cwd: "/remote/work".into() };
+    let out = match remote_bash(json!({ "command": "git commit -am 'Add a'" }), &ctx, computer).await {
+        ToolOut::Done(done) => done,
+        ToolOut::Deferred(work) => work.await,
+    };
+    let [commit] = out.commits() else { panic!("{:?}", out.commits()) };
+    assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Add a", ""));
 }

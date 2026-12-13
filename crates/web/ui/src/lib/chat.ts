@@ -61,6 +61,9 @@ export type Commit = {
   date: string;
   files?: { path: string; status: "added" | "modified" | "deleted" | "renamed" | "copied"; from?: string; added?: number; removed?: number }[];
   files_omitted?: number;
+  /** Lines added and removed over all its files, listed or not. */
+  added?: number;
+  removed?: number;
 };
 /** Commits a shell command or a script's commands made, from the presentation. */
 export function parseCommits(text?: string): Commit[] | undefined {

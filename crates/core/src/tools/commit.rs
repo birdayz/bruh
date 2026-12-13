@@ -3,33 +3,33 @@
 //! Git prints one summary line per commit it makes (`git commit`, `cherry-pick`,
 //! `revert`, a merge commit made by `commit`): `[branch abc1234] subject`, with
 //! `(root-commit)` before the hash for a repository's first. That line names
-//! the commit; one read-only `git show` in the same directory then says the rest
-//! (author, date, the whole message, each file's status and counts). The
-//! command that asks is the same for every computer, `cd` and all, so a remote
-//! shell tool runs it through its own transport and its own shell expands `~`
-//! ([`describe`]).
+//! the commit; one read-only describing script in the same directory (three
+//! `git show` calls) then says the rest (author, date, the whole message, each
+//! file's status and counts). The script is the same for every computer, `cd`
+//! and all, so a remote shell tool runs it through its own transport and its own
+//! shell expands `~` ([`describe`]).
 
 use crate::tool::{Commit, CommitFile, CommitFileStatus, MAX_COMMITS};
 
 /// Files one commit lists at most; the rest are counted.
-pub const MAX_COMMIT_FILES: usize = 300;
+pub(crate) const MAX_COMMIT_FILES: usize = 300;
 /// Message text kept per commit, in bytes.
 const MAX_MESSAGE_BYTES: usize = 8 * 1024;
 
 /// One commit as git's summary line names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Made {
-    pub branch: String,
-    pub short: String,
-    pub subject: String,
+pub(crate) struct Made {
+    pub(crate) branch: String,
+    pub(crate) short: String,
+    pub(crate) subject: String,
 }
 
 /// The commits a command's output says it made, in order. Output that merely
 /// contains such a line (a `git log` with a custom format, a file being
 /// printed) is not proof, so the command must also run a git subcommand that
-/// commits ([`runs_committing_git`]).
-pub fn made(command: &str, output: &str) -> Vec<Made> {
-    if !runs_committing_git(command) {
+/// commits ([`committing_git`]).
+pub(crate) fn made(command: &str, output: &str) -> Vec<Made> {
+    if committing_git(command).is_none() {
         return Vec::new();
     }
     let mut found: Vec<Made> = Vec::new();
@@ -46,13 +46,18 @@ pub fn made(command: &str, output: &str) -> Vec<Made> {
     found
 }
 
-/// Git's subcommands that make commits and print a summary line for each.
+/// Git's subcommands that can make a commit and print its summary line.
+/// `commit`, `cherry-pick` and `revert` print one per commit. The others print
+/// one only on a path that runs `git commit` (`merge --continue`, `rebase
+/// --continue` after a conflict); a plain merge, rebase, `am` or `pull` prints
+/// none, and its commits are not seen.
 const COMMITTING: [&str; 7] = ["commit", "cherry-pick", "revert", "merge", "am", "pull", "rebase"];
 
-/// Whether `command` runs `git <subcommand>` for one of [`COMMITTING`], after
-/// any of git's own options (`git -c user.name=x -C repo cherry-pick …`).
-/// Words are split as a shell would, quotes kept together.
-pub fn runs_committing_git(command: &str) -> bool {
+/// When `command` runs `git <subcommand>` for one of [`COMMITTING`], after any
+/// of git's own options (`git -c user.name=x -C repo cherry-pick …`): the
+/// directory its `-C` options name together, if any. Words are split as a
+/// shell would, quotes kept together.
+fn committing_git(command: &str) -> Option<Option<String>> {
     // Options of git itself that take the next word as their value.
     const VALUED: [&str; 6] = ["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
     let words = words(command);
@@ -63,14 +68,24 @@ pub fn runs_committing_git(command: &str) -> bool {
             continue;
         }
         i += 1;
+        let mut dir: Option<String> = None;
         while i < words.len() && words[i].starts_with('-') {
+            if words[i] == "-C"
+                && let Some(next) = words.get(i + 1)
+            {
+                // `git -C a -C b` is `a/b`, as git reads it.
+                dir = Some(match dir {
+                    Some(dir) if !next.starts_with('/') => format!("{dir}/{next}"),
+                    _ => next.clone(),
+                });
+            }
             i += if VALUED.contains(&words[i].as_str()) { 2 } else { 1 };
         }
         if words.get(i).is_some_and(|word| COMMITTING.contains(&word.as_str())) {
-            return true;
+            return Some(dir);
         }
     }
-    false
+    None
 }
 
 /// A command's words, unquoted, with `;`, `&`, `|`, `(` and `)` as
@@ -131,12 +146,13 @@ fn summary(line: &str) -> Option<Made> {
 }
 
 /// The commits `command` made, each described by `run`: it runs a shell script
-/// in the command's working directory on the same computer and gives back
-/// what it printed when it exited 0 with all of its output, else `None`. A
-/// commit git cannot describe in time keeps what its summary line says.
+/// in the command's working directory on the same computer within the time
+/// it is given, and gives back what it printed when it exited 0 with all of
+/// its output, else `None`. All of them share one [`SHOW_TIMEOUT`]; a commit
+/// not described by then keeps what its summary line says.
 pub async fn describe<F, Fut>(command: &str, output: &str, run: F) -> Vec<Commit>
 where
-    F: Fn(String) -> Fut,
+    F: Fn(String, std::time::Duration) -> Fut,
     Fut: std::future::Future<Output = Option<String>>,
 {
     let made = made(command, output);
@@ -144,9 +160,19 @@ where
         return Vec::new();
     }
     let cd = bruh_shell::describe(command).cd;
+    let git_dir = committing_git(command).flatten();
+    let deadline = std::time::Instant::now() + SHOW_TIMEOUT;
     let mut commits = Vec::with_capacity(made.len());
     for made in &made {
-        let described = run(show_in(cd.as_deref(), &made.short)).await;
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let described = if left.is_zero() {
+            None
+        } else {
+            tokio::time::timeout(left, run(show_in(cd.as_deref(), git_dir.as_deref(), &made.short), left))
+                .await
+                .ok()
+                .flatten()
+        };
         commits.push(
             described
                 .and_then(|out| parse(made, &out))
@@ -156,18 +182,20 @@ where
     commits
 }
 
-/// [`show_command`] in the directory the command changed into first: a
-/// relative one from where it ran, and `~` as that computer's shell expands it.
-pub fn show_in(cd: Option<&str>, hash: &str) -> String {
-    match cd {
-        Some(dir) => format!("cd {} && {}", shell_dir(dir), show_command(hash)),
-        None => show_command(hash),
+/// [`show_command`] in the directory the command changed into first (a
+/// relative one from where it ran, `~` as that computer's shell expands it),
+/// then the one its committing `git -C` named.
+pub(crate) fn show_in(cd: Option<&str>, git_dir: Option<&str>, hash: &str) -> String {
+    let mut script = String::new();
+    for dir in [cd, git_dir].into_iter().flatten() {
+        script.push_str(&format!("cd -- {} && ", shell_dir(dir)));
     }
+    script + &show_command(hash)
 }
 
-/// `dir` for a shell: quoted, with a leading `~` left for it to expand.
+/// `dir` as one shell word, with a leading `~` left for the shell to expand.
 fn shell_dir(dir: &str) -> String {
-    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    use crate::process_run::quote;
     if dir == "~" {
         "~".into()
     } else if let Some(rest) = dir.strip_prefix("~/") {
@@ -177,11 +205,11 @@ fn shell_dir(dir: &str) -> String {
     }
 }
 
-/// How long the describing `git show` may take before the summary line alone
-/// is shown.
+/// How long describing all of one call's commits may take before the rest
+/// keep their summary lines alone.
 pub const SHOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What a describing `git show` may print before the summary line alone is
+/// What one describing script may print before the summary line alone is
 /// shown instead: enough for [`MAX_COMMIT_FILES`] files' worth many times over.
 pub const MAX_SHOW_BYTES: usize = 4 * 1024 * 1024;
 
@@ -192,7 +220,7 @@ const PART: char = '\u{1e}';
 /// each file's status, then each file's counts, NUL-separated so any path
 /// survives. Read-only, with no pager, colour or external diff; git's own
 /// complaints are discarded, since a transport may mix them into the output.
-pub fn show_command(hash: &str) -> String {
+pub(crate) fn show_command(hash: &str) -> String {
     debug_assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
     let git = "git -c core.quotepath=off -c color.ui=false --no-pager";
     format!(
@@ -206,7 +234,7 @@ pub fn show_command(hash: &str) -> String {
 /// that output (git failed, the hash was not found there). Text a login shell
 /// printed first is skipped. Output that stops short of its file counts gives
 /// the commit without files rather than files that would read as binary.
-pub fn parse(made: &Made, output: &str) -> Option<Commit> {
+pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     let start = output
         .match_indices(&made.short)
         .map(|(at, _)| at)
@@ -235,7 +263,10 @@ pub fn parse(made: &Made, output: &str) -> Option<Commit> {
     files.truncate(MAX_COMMIT_FILES);
     let index: std::collections::HashMap<String, usize> =
         files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+    let (mut total_added, mut total_removed) = (0, 0);
     for (path, added, removed) in counts_of(counts) {
+        total_added += added.unwrap_or(0);
+        total_removed += removed.unwrap_or(0);
         if let Some(&i) = index.get(&path) {
             files[i].added = added;
             files[i].removed = removed;
@@ -251,12 +282,14 @@ pub fn parse(made: &Made, output: &str) -> Option<Commit> {
         date,
         files,
         files_omitted,
+        added: total_added,
+        removed: total_removed,
     })
 }
 
 /// What the summary line alone says, when `git show` could not be asked; its
 /// hash is the line's abbreviation.
-pub fn summary_only(made: &Made) -> Commit {
+pub(crate) fn summary_only(made: &Made) -> Commit {
     Commit {
         hash: made.short.clone(),
         branch: Some(made.branch.clone()),
@@ -267,6 +300,8 @@ pub fn summary_only(made: &Made) -> Commit {
         date: String::new(),
         files: Vec::new(),
         files_omitted: 0,
+        added: 0,
+        removed: 0,
     }
 }
 
@@ -364,10 +399,13 @@ mod tests {
             "GIT_CONFIG_GLOBAL=/dev/null git --git-dir .git commit -m x",
             "cd a && (git am < p.mbox)",
         ] {
-            assert!(runs_committing_git(command), "{command}");
+            assert!(committing_git(command).is_some(), "{command}");
         }
-        assert!(!runs_committing_git("git -C repo log"));
-        assert!(!runs_committing_git("git -c commit.gpgsign=false status"));
+        assert!(committing_git("git -C repo log").is_none());
+        assert!(committing_git("git -c commit.gpgsign=false status").is_none());
+        // Where the commit is: `-C`s as git composes them.
+        assert_eq!(committing_git("git -C a -C b commit -m x"), Some(Some("a/b".into())));
+        assert_eq!(committing_git("git commit -m x"), Some(None));
     }
 
     #[test]
@@ -402,10 +440,11 @@ mod tests {
 
     #[test]
     fn the_describing_script_changes_into_the_commands_directory() {
-        assert!(show_in(None, "abc1234").starts_with("git "));
-        assert!(show_in(Some("repo"), "abc1234").starts_with("cd 'repo' && git "));
-        assert!(show_in(Some("~/my repo"), "abc1234").starts_with("cd ~/'my repo' && git "));
-        assert!(show_in(Some("it's"), "abc1234").starts_with(r"cd 'it'\''s' && git "));
+        assert!(show_in(None, None, "abc1234").starts_with("git "));
+        assert!(show_in(Some("repo"), None, "abc1234").starts_with("cd -- repo && git "));
+        assert!(show_in(Some("~/my repo"), None, "abc1234").starts_with("cd -- ~/'my repo' && git "));
+        assert!(show_in(Some("it's"), None, "abc1234").starts_with(r"cd -- 'it'\''s' && git "));
+        assert!(show_in(Some("a"), Some("sub/repo"), "abc1234").starts_with("cd -- a && cd -- sub/repo && git "));
     }
 
     #[test]
