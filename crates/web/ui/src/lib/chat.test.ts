@@ -615,7 +615,7 @@ describe("notices and turn endings", () => {
     );
     expect(ended.agents[0].retryNotice).toBeNull();
   });
-  it("says when the human stopped a turn and settles its output", () => {
+  it("settles a stopped turn's output without a notice: the human pressed Stop", () => {
     const state = reduceBatch(opened(), [
       delta("root", "partial"),
       update("root", {
@@ -623,7 +623,7 @@ describe("notices and turn endings", () => {
         value: { reason: TurnEnded_Reason.STOPPED },
       }),
     ]);
-    expect(state.agents[0].notice).toBe("You stopped this response.");
+    expect(state.agents[0].notice).toBeNull();
     expect(blocks(state)[0].streaming).toBe(false);
   });
   it("discards uncommitted streaming drafts when a turn completes silently", () => {

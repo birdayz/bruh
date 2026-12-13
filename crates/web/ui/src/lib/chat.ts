@@ -577,10 +577,7 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
             ? a.blocks.filter((b) => !b.streaming)
             : settle(a.blocks),
         retryNotice: null,
-        notice:
-          reason === TurnEnded_Reason.STOPPED
-            ? "You stopped this response."
-            : a.notice,
+        // A stop says nothing: the human pressed it, and its output settles.
         error:
           reason === TurnEnded_Reason.FAILED
             ? error || "The response failed."
