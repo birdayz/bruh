@@ -28,7 +28,7 @@ async fn run(home: &Path, source: &str, extra: &[&str]) -> (String, Loaded) {
             "sqlite-jsonl",
         ])
         .args(extra)
-        .arg("exercise TypeScript")
+        .args(["-p", "exercise TypeScript"])
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env(bruh_core::mock::SCRIPT_ENV, &fixture)
@@ -542,6 +542,7 @@ async fn run_with_demo_mcp(
             "--no-skills",
             "--storage",
             "sqlite-jsonl",
+            "-p",
             "call the demo server",
         ])
         .env("HOME", home)

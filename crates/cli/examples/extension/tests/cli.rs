@@ -72,7 +72,7 @@ fn ask_for(config: &str, provider: &str, prompt: &str, flags: &[&str]) -> Output
         "--no-secrets",
     ];
     args.extend_from_slice(flags);
-    args.push(prompt);
+    args.extend(["-p", prompt]);
     run(config, &args)
 }
 

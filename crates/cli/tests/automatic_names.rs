@@ -25,7 +25,7 @@ async fn run(home: &Path, flags: &[&str]) -> std::process::Output {
             "--no-skills",
         ])
         .args(flags)
-        .arg("Implement useful automatic session titles")
+        .args(["-p", "Implement useful automatic session titles"])
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env(bruh_core::mock::SCRIPT_ENV, script)

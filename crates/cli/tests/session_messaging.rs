@@ -547,7 +547,7 @@ async fn finite_prompt_runs_are_never_advertised_even_during_post_turn_naming() 
             "--session",
         ])
         .arg(&journal)
-        .arg("Complete this finite task")
+        .args(["-p", "Complete this finite task"])
         .env(bruh_core::mock::SCRIPT_ENV, &script)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

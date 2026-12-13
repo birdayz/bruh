@@ -150,15 +150,15 @@ class BrowserProviders(unittest.TestCase):
         ):
             with self.subTest(argv=argv):
                 args, command = self.command(argv)
-                self.assertEqual(command[command.index("-p") + 1], expected)
+                self.assertEqual(command[command.index("--provider") + 1], expected)
                 self.assertEqual(browser.bruh_provider(args), parse_provider(expected))
 
     def test_named_instance_wins_over_claude_inference(self):
         args, command = self.command(["-p", "anthropic/work", "-m", "claude-opus-5"])
         self.assertEqual(args.provider, {"type": "anthropic", "name": "work"})
-        self.assertEqual(command[command.index("-p") + 1], "anthropic/work")
+        self.assertEqual(command[command.index("--provider") + 1], "anthropic/work")
         _, command = self.command(["-p", "openai-compat/other", "-m", "claude-opus-5"])
-        self.assertEqual(command[command.index("-p") + 1], "openai-compat/other")
+        self.assertEqual(command[command.index("--provider") + 1], "openai-compat/other")
 
     def test_run_metadata_keeps_selected_pair(self):
         for argv, expected in (
@@ -174,7 +174,7 @@ class BrowserProviders(unittest.TestCase):
                     row = browser.run_one("bruh", {"task": "click-button", "instruction": "click"}, 12345, args)
                 self.assertEqual(row["provider"], parse_provider(expected))
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index("-p") + 1], expected)
+                self.assertEqual(command[command.index("--provider") + 1], expected)
                 env = run.call_args.kwargs["env"]
                 variable = "ANTHROPIC_API_KEY" if expected.startswith("anthropic") else "OPENAI_API_KEY"
                 self.assertEqual({k for k in env if k.endswith(("_API_KEY", "_TOKEN"))}, {variable})
@@ -205,7 +205,7 @@ class BrowserProviders(unittest.TestCase):
                 })
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(command[0], args.bruh)
-                self.assertEqual(command[command.index("-p") + 1], "Custom_2/work")
+                self.assertEqual(command[command.index("--provider") + 1], "Custom_2/work")
                 return types.SimpleNamespace(stdout="", stderr="")
 
             parent = {"FIXTURE_TOKEN": "key", "FIXTURE_ENDPOINT": "endpoint", "ANTHROPIC_API_KEY": "canary"}
@@ -484,7 +484,8 @@ class OSWorldProviders(unittest.TestCase):
                 args = osworld.parse_args(argv)
                 self.assertEqual(args.provider, parse_provider(expected))
                 command = shlex.split(osworld.bruh_launch("do the task", args.provider, "model", "desktop"))
-                self.assertEqual(command[command.index("-p") + 1], expected)
+                self.assertEqual(command[command.index("--provider") + 1], expected)
+                self.assertEqual(command[-2:], ["-p", "do the task"])
                 self.assertEqual(command[command.index("--only") + 1], "desktop")
 
     def test_named_instances_use_type_for_credential_environment(self):

@@ -99,7 +99,7 @@ async fn review_in(
     let child = command
         .arg("review")
         .args(args)
-        .args(["-p", "mock/default", "--no-context-files"])
+        .args(["--provider", "mock/default", "--no-context-files"])
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env(bruh_core::mock::SCRIPT_ENV, &script)

@@ -42,7 +42,7 @@ async fn run(home: &Path, backend: &str, args: &[&str], source: Option<(&str, &s
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     if source.is_some() {
-        command.arg("exercise scratchpad");
+        command.args(["-p", "exercise scratchpad"]);
     }
     let output = tokio::time::timeout(
         Duration::from_secs(30),

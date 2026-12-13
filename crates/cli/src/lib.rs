@@ -43,8 +43,9 @@ const USAGE: &str = "\
 bruh — a coding agent
 
 Usage:
-  bruh [options] [prompt...]
-  bruh [options] -- <prompt...>      # everything after -- is the prompt, even `- item` or `web`
+  bruh [options]                   # interactive terminal UI
+  bruh -p [options] <prompt...>    # one-shot: run the prompt, print, exit
+  bruh -p [options] -- <prompt...> # everything after -- is the prompt, even `- item` or `--think`
   bruh web [options]               # embedded browser UI, and the daemon socket
   bruh daemon [options]            # own conversations for attached terminals
   bruh --attach [options]          # the terminal on a daemon conversation
@@ -60,13 +61,15 @@ Usage:
   bruh review [target] [--post]    # code review: report.md on stdout; exit 0 ACK, 4 NAK,
                                    # 3 the PR moved on (nothing posted), 1 error
 
-With a positional prompt or --prompt-stdin, runs and drains delegated agent replies.
-Without, reads turns from stdin; EOF also drains accepted agent work.
+With -p or --prompt-stdin, runs the prompt and drains delegated agent replies.
+Without, reads turns from stdin; EOF also drains accepted agent work. Words
+that are not a command are an error, never a prompt: a prompt needs -p.
 
 MCP HTTP transport: legacy SSE supported
 
 Options:
-  -p, --provider <type/name>  Provider instance (default: anthropic/default)
+  -p, --print             One-shot: the remaining words are the prompt, never a command
+      --provider <type/name>  Provider instance (default: anthropic/default)
   -m, --model <name>      Model (default: the provider's)
       --effort <level>    Reasoning effort (available levels depend on the model)
       --session <path>    Session file to write (default: ~/.bruh/sessions/<id>.jsonl)
@@ -328,6 +331,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         prompt: None,
     };
     let mut prompt_stdin = false;
+    let mut print = false;
     let mut rest: Vec<String> = Vec::new();
     // Set when a `--` reached by this scan comes before any positional: the
     // remaining arguments are then the prompt, never a command word.
@@ -343,7 +347,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
-            "-p" | "--provider" => {
+            "-p" | "--print" => print = true,
+            "--provider" => {
                 o.provider = next("--provider")?
                     .parse()
                     .context("--provider needs type/name")?;
@@ -427,14 +432,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         }
     }
     if prompt_stdin && (o.attach || !rest.is_empty()) {
-        bail!(
-            "--prompt-stdin cannot be combined with a positional prompt, a subcommand, or --attach"
-        );
+        bail!("--prompt-stdin cannot be combined with a -p prompt, a subcommand, or --attach");
     }
-    if literal {
-        // Text after `--` is the prompt: never a command, whatever its first word.
+    if print {
+        // With -p the words are the prompt: never a command, whatever the first.
+        if rest.is_empty() && !prompt_stdin {
+            bail!("-p needs a prompt: bruh -p <prompt...> (or --prompt-stdin)");
+        }
         if !rest.is_empty() {
             o.prompt = Some(rest.join(" "));
+        }
+    } else if literal {
+        if !rest.is_empty() {
+            bail!("a prompt needs -p: bruh -p -- <prompt...>");
         }
     } else {
         // An editor still configured for the removed ACP frontend must not start a
@@ -500,8 +510,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             });
         } else if rest.first().is_some_and(|arg| arg == "login") {
             bail!("commands are resource-first; use `bruh providers <provider> login`");
-        } else if !rest.is_empty() {
-            o.prompt = Some(rest.join(" "));
+        } else if let Some(word) = rest.first() {
+            // A misspelled or missing command must not start a paid turn.
+            bail!(
+                "unknown command `{word}`; to run a prompt use `bruh -p <prompt...>` (see --help)"
+            );
         }
     }
     if !matches!(o.command, Some(Command::Web | Command::Daemon))
@@ -522,7 +535,7 @@ fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--socket" | "--resume" | "--provider" | "-p" | "--model" | "-m" | "--effort"
+            "--socket" | "--resume" | "--provider" | "--model" | "-m" | "--effort"
             | "--browser-profile" => {
                 if args.next().is_none() {
                     return false;
@@ -553,6 +566,8 @@ mod auto_attach_tests {
             "login"
         ])));
         assert!(!auto_attach_args(args(&["--no-session"])));
+        // A one-shot prompt never attaches the terminal UI.
+        assert!(!auto_attach_args(args(&["-p", "hello"])));
         assert!(!auto_attach_args(args(&["--plain"])));
         assert!(!auto_attach_args(args(&["--socket"])));
     }
@@ -663,7 +678,7 @@ fn resume_hint(
     // does not say which model it was is a trap.
     let effort = effort.map_or_else(String::new, |e| format!(" --effort {e}"));
     eprintln!(
-        "{me} -p {provider} -m {model}{effort} --storage {} --resume {}",
+        "{me} --provider {provider} -m {model}{effort} --storage {} --resume {}",
         storage.name(),
         // The whole path, not a `~` abbreviation of it. Tilde expansion only
         // happens to a literal unquoted word, so the short form works when a
@@ -2540,34 +2555,65 @@ mod prompt_args_tests {
     #[test]
     fn a_prompt_that_starts_with_a_dash_is_a_prompt() {
         assert_eq!(
-            prompt(&["--plain", "- Summarise this list\n- and that one"]).as_deref(),
+            prompt(&["-p", "--plain", "- Summarise this list\n- and that one"]).as_deref(),
             Some("- Summarise this list\n- and that one")
         );
-        assert_eq!(prompt(&["-\titem"]).as_deref(), Some("-\titem"));
-        assert_eq!(prompt(&["-"]).as_deref(), Some("-"));
+        assert_eq!(prompt(&["-p", "-\titem"]).as_deref(), Some("-\titem"));
+        assert_eq!(prompt(&["--print", "-"]).as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn with_print_the_words_are_the_prompt_never_a_command() {
+        assert_eq!(
+            prompt(&["-p", "web", "summarize"]).as_deref(),
+            Some("web summarize")
+        );
+        assert_eq!(
+            prompt(&["review", "-p", "this"]).as_deref(),
+            Some("review this")
+        );
+        assert_eq!(prompt(&["-p", "doctor"]).as_deref(), Some("doctor"));
+    }
+
+    #[test]
+    fn words_without_print_are_an_unknown_command_not_a_prompt() {
+        for args in [
+            &["doctor"][..],
+            &["fix", "the", "bug"],
+            &["--think", "hello"],
+        ] {
+            let error = parse(args).err().unwrap().to_string();
+            assert!(error.contains("unknown command"), "{args:?}: {error}");
+            assert!(error.contains("bruh -p"), "{error}");
+        }
+        let error = parse(&["--", "hello"]).err().unwrap().to_string();
+        assert!(error.contains("a prompt needs -p"), "{error}");
+        assert!(prompt(&["--"]).is_none());
+        let error = parse(&["-p"]).err().unwrap().to_string();
+        assert!(error.contains("-p needs a prompt"), "{error}");
     }
 
     #[test]
     fn everything_after_double_dash_is_the_prompt_never_a_command() {
         assert_eq!(
-            prompt(&["--think", "--", "--think"]).as_deref(),
+            prompt(&["-p", "--think", "--", "--think"]).as_deref(),
             Some("--think")
         );
         assert_eq!(
-            prompt(&["--", "acp", "stdio"]).as_deref(),
+            prompt(&["-p", "--", "acp", "stdio"]).as_deref(),
             Some("acp stdio")
         );
         assert_eq!(
-            prompt(&["--", "web", "summarize"]).as_deref(),
+            prompt(&["-p", "--", "web", "summarize"]).as_deref(),
             Some("web summarize")
         );
         assert_eq!(
-            prompt(&["--", "providers", "google-ai-ultra/default", "logout"]).as_deref(),
+            prompt(&["-p", "--", "providers", "google-ai-ultra/default", "logout"]).as_deref(),
             Some("providers google-ai-ultra/default logout")
         );
-        assert_eq!(prompt(&["--", "--", "x"]).as_deref(), Some("-- x"));
-        assert_eq!(prompt(&["--", ""]).as_deref(), Some(""));
-        assert_eq!(prompt(&["--"]), None);
+        assert_eq!(prompt(&["-p", "--", "--", "x"]).as_deref(), Some("-- x"));
+        assert_eq!(prompt(&["-p", "--", ""]).as_deref(), Some(""));
+        assert_eq!(prompt(&["-p", "--", "-p"]).as_deref(), Some("-p"));
     }
 
     #[test]
@@ -2591,24 +2637,30 @@ mod prompt_args_tests {
 
     #[test]
     fn attach_and_post_still_refuse_a_literal_prompt() {
-        let error = parse(&["--attach", "--", "hello"])
+        let error = parse(&["--attach", "-p", "--", "hello"])
             .err()
             .unwrap()
             .to_string();
         assert!(error.contains("--attach runs the terminal UI"), "{error}");
-        let error = parse(&["--post", "--", "hello"]).err().unwrap().to_string();
+        let error = parse(&["--post", "-p", "--", "hello"])
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("--post requires `review`"), "{error}");
     }
 
     #[test]
     fn server_options_still_need_a_server_command() {
-        let error = parse(&["--http", "--", "web"]).err().unwrap().to_string();
+        let error = parse(&["--http", "-p", "--", "web"])
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("require `daemon` or `web`"), "{error}");
     }
 
     #[test]
     fn option_values_with_whitespace_are_still_values() {
-        let opts = parse(&["--model", "a model name", "hello"]).unwrap();
+        let opts = parse(&["--model", "a model name", "-p", "hello"]).unwrap();
         assert_eq!(opts.model.as_deref(), Some("a model name"));
         assert_eq!(opts.prompt.as_deref(), Some("hello"));
     }
@@ -2618,13 +2670,16 @@ mod prompt_args_tests {
         let (opts, prompt_stdin) =
             parse_args(["--prompt-stdin".to_string(), "--goal".to_string()]).unwrap();
         assert!(prompt_stdin && opts.goal && opts.prompt.is_none() && opts.command.is_none());
+        let (opts, prompt_stdin) =
+            parse_args(["-p".to_string(), "--prompt-stdin".to_string()]).unwrap();
+        assert!(prompt_stdin && opts.prompt.is_none());
         assert_eq!(
-            prompt(&["--", "--prompt-stdin"]).as_deref(),
+            prompt(&["-p", "--", "--prompt-stdin"]).as_deref(),
             Some("--prompt-stdin")
         );
         for args in [
-            &["--prompt-stdin", "hello"][..],
-            &["--prompt-stdin", "--", "hello"],
+            &["--prompt-stdin", "-p", "hello"][..],
+            &["--prompt-stdin", "-p", "--", "hello"],
             &["web", "--prompt-stdin"],
             &["--attach", "--prompt-stdin"],
         ] {
@@ -2638,7 +2693,10 @@ mod prompt_args_tests {
 
     #[test]
     fn a_misspelled_flag_is_still_an_error() {
-        let error = parse(&["--plian", "hello"]).err().unwrap().to_string();
+        let error = parse(&["--plian", "-p", "hello"])
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("unknown option `--plian`"), "{error}");
     }
 }

@@ -1,5 +1,6 @@
 //! A one-shot prompt reaches the model as text, whatever it starts with: a
-//! dash-led Markdown bullet, a command word after `--`, or multiline stdin.
+//! dash-led Markdown bullet, a command word after `-p`, or multiline stdin.
+//! Words without `-p` never reach a model.
 use std::{
     path::Path,
     process::{Output, Stdio},
@@ -21,6 +22,7 @@ async fn run_one_shot(home: &Path, prompt: &[&str], input: Option<&[u8]>, mock: 
             "--no-browser",
             "--no-desktop",
             "--no-skills",
+            "-p",
         ])
         .args(prompt)
         .env("HOME", home)
@@ -72,7 +74,7 @@ fn journal(home: &Path) -> String {
 }
 
 #[tokio::test]
-async fn a_raw_double_dash_first_skips_the_early_command_dispatch() {
+async fn a_print_flag_first_skips_the_early_command_dispatch() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("provider.json");
     std::fs::write(
@@ -90,7 +92,7 @@ async fn a_raw_double_dash_first_skips_the_early_command_dispatch() {
     )
     .unwrap();
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_bruh"))
-        .args(["--", "sandbox", "--help"])
+        .args(["-p", "--", "sandbox", "--help"])
         // Without options, nothing else turns off the desktop probe.
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
@@ -122,6 +124,40 @@ async fn a_raw_double_dash_first_skips_the_early_command_dispatch() {
         .map(|p| std::fs::read_to_string(p).unwrap())
         .expect("a session journal");
     assert!(journal.contains("\"sandbox --help\""), "{journal}");
+}
+
+#[tokio::test]
+async fn an_unknown_command_is_refused_before_any_session_or_model() {
+    let home = tempfile::tempdir().unwrap();
+    let output = run_unknown(home.path(), &["doctor"]).await;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown command `doctor`"), "{stderr}");
+    assert!(stderr.contains("bruh -p"), "{stderr}");
+    assert!(!home.path().join(".bruh/sessions").exists());
+}
+
+/// `bruh <args>` with no `-p`, against a mock that would answer if asked.
+async fn run_unknown(home: &Path, args: &[&str]) -> Output {
+    let script = home.join("provider.json");
+    std::fs::write(&script, ANSWER_SCRIPT).unwrap();
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_bruh"))
+        .args([
+            "--provider",
+            "mock/default",
+            "--plain",
+            "--no-browser",
+            "--no-desktop",
+        ])
+        .args(args)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env(bruh_core::mock::SCRIPT_ENV, &script)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

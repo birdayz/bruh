@@ -134,10 +134,10 @@ def bruh_command(bruh, prompt, profile, args):
         cmd += ["--browser-headless"]
     if args.firefox:
         cmd += ["--browser", args.firefox]
-    cmd += ["-p", provider_selector(bruh_provider(args))]
+    cmd += ["--provider", provider_selector(bruh_provider(args))]
     if args.model:
         cmd += ["-m", args.model]
-    cmd.append(prompt)
+    cmd += ["-p", prompt]
     return cmd
 
 

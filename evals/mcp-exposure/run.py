@@ -319,11 +319,11 @@ def run_one(out, model, effort, mode, scenario, rep, timeout, launch=None):
     session = root / "session.jsonl"
     session.unlink(missing_ok=True)
     selector = provider_selector(launch.provider)
-    cmd = [launch.binary, "-p", selector, "-m", model, "--plain", "--no-context-files", "--no-browser",
+    cmd = [launch.binary, "--provider", selector, "-m", model, "--plain", "--no-context-files", "--no-browser",
            "--no-desktop", "--no-skills", "--session", str(session), "--only", ",".join(["script", *TOOL_NAMES])]
     if effort:
         cmd += ["--effort", effort]
-    cmd.append(prompt)
+    cmd += ["-p", prompt]
     env = child_env(home, launch.credentials)
     started = time.monotonic()
     try:

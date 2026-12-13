@@ -91,7 +91,6 @@ struct Args {
 
 /// Daemon options that take a value. Path values are made absolute.
 const VALUE_FLAGS: &[&str] = &[
-    "-p",
     "--provider",
     "-m",
     "--model",

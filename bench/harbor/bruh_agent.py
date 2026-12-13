@@ -368,6 +368,13 @@ class Bruh(BaseInstalledAgent):
             load_env = f". {path} && rm -f {path} || exit 1; "
             env = {}
 
+        # The instruction goes in on stdin, not argv: every bruh since
+        # --prompt-stdin reads it the same way, so a pinned baseline binary from
+        # before `-p` became the one-shot flag still runs under this adapter.
+        relative = f".bruh/prompt-{uuid.uuid4().hex}.txt"
+        await self._upload_home_file(environment, home, relative, instruction)
+        prompt = shlex.quote(f"{home}/{relative}")
+
         flags = self.build_cli_flags()
         agent_dir = self.environment_logs_dir
         session = agent_dir / self._SESSION_DIR / "session.jsonl"
@@ -378,7 +385,7 @@ class Bruh(BaseInstalledAgent):
             f"--model {shlex.quote(self._model)} "
             f"{flags + ' ' if flags else ''}"
             f"--session {session} "
-            f"{shlex.quote(instruction)} </dev/null"
+            f"--prompt-stdin <{prompt}"
         )
         # bruh's own exit status, whatever shell runs this: `pipefail` is not
         # POSIX, and without it a pipeline reports `tee`'s status, which turns

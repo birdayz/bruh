@@ -73,7 +73,7 @@ fn exercise(block_image: bool, dind: bool) -> (tempfile::TempDir, Vec<Value>) {
             "--session",
         ])
         .arg(&session)
-        .arg("exercise provider setup")
+        .args(["-p", "exercise provider setup"])
         .env("HOME", dir.path())
         .env("BRUH_MOCK_SCRIPT", script)
         .env("PATH", std::env::join_paths(paths).unwrap())

@@ -239,6 +239,7 @@ fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdi
             "--no-browser",
             "--no-desktop",
             "--no-skills",
+            "-p",
             if prompt_stdin {
                 "--prompt-stdin"
             } else {

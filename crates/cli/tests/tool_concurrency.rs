@@ -36,6 +36,7 @@ async fn background_shell_can_wait_for_a_later_edit_without_blocking_it() {
             "--no-skills",
             "--storage",
             "sqlite-jsonl",
+            "-p",
             "exercise concurrent tools",
         ])
         .env("HOME", home.path())

@@ -85,7 +85,7 @@ def run_case(bruh, case):
         env = {**os.environ, "HOME": str(home), "BRUH_MOCK_SCRIPT": str(fixture), "TZ": "UTC"}
         env.pop("BRUH_FIREFOX_PROFILE", None)
         cmd = [bruh, "--plain", "--no-context-files", "--no-browser", "--no-desktop", "--no-skills",
-               "--no-secrets", "--session", str(session), "--provider", "mock/default", "replay"]
+               "--no-secrets", "--session", str(session), "--provider", "mock/default", "-p", "replay"]
         started = time.monotonic()
         try:
             proc = subprocess.run(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,

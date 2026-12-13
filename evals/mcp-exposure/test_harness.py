@@ -189,7 +189,7 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(run.main(), 0)
         command = process.call_args.args[0]
         self.assertEqual(command[0], str(binary))
-        self.assertEqual(command[command.index("-p") + 1], "Custom_2/work")
+        self.assertEqual(command[command.index("--provider") + 1], "Custom_2/work")
         env = process.call_args.kwargs["env"]
         self.assertEqual(env["FIXTURE_SECRET"], "key")
         self.assertNotIn("OPENAI_API_KEY", env)
@@ -206,7 +206,7 @@ class HarnessTests(unittest.TestCase):
         with patch.object(run.subprocess, "run", return_value=proc) as launch:
             row = run.run_one(self.root, "model", None, "script", "email", 1, 30)
         command = launch.call_args.args[0]
-        self.assertEqual(command[command.index("-p") + 1], "anthropic/default")
+        self.assertEqual(command[command.index("--provider") + 1], "anthropic/default")
         self.assertEqual(row["provider"], {"type": "anthropic", "name": "default"})
         self.assertEqual(row["outcome"], "startup_failure")
         self.assertFalse(row["ok"])

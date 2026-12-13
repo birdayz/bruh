@@ -73,7 +73,7 @@ and `-q` keeps cargo's build chatter out of the terminal UI:
 
 ```
 cargo run -q -p bruh-cli --bin bruh --                             # interactive TUI
-cargo run -q -p bruh-cli --bin bruh -- --plain "fix the parser bug"
+cargo run -q -p bruh-cli --bin bruh -- --plain -p "fix the parser bug"
 ```
 
 Or build it once:
@@ -81,12 +81,12 @@ Or build it once:
 ```
 cargo build --release
 ./target/release/bruh                       # read turns from stdin
-./target/release/bruh "fix the parser bug"  # one turn, then exit
+./target/release/bruh -p "fix the parser bug"  # one turn, then exit
 ./target/release/bruh --think ...           # show reasoning summaries
 ./target/release/bruh --resume s.jsonl ...  # continue a session
-./target/release/bruh --provider anthropic/work "fix it"              # a named Anthropic instance
-./target/release/bruh --provider kimi-code/default "fix it"            # Kimi subscription
-./target/release/bruh -p openai-compat/default -m qwen3.8:27b "fix it" # local Ollama
+./target/release/bruh --provider anthropic/work -p "fix it"                    # a named Anthropic instance
+./target/release/bruh --provider kimi-code/default -p "fix it"                 # Kimi subscription
+./target/release/bruh --provider openai-compat/default -m qwen3.8:27b -p "fix it" # local Ollama
 ```
 
 For an embedded, ChatGPT-style browser UI, run:

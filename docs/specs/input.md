@@ -41,13 +41,15 @@ fallback does not make that input human or change tool-gate intent selection.
 
 ## One-shot CLI input
 
-A positional prompt or `--prompt-stdin` selects one-shot mode. The stdin
+A `-p` prompt (`bruh -p <prompt...>`) or `--prompt-stdin` selects one-shot
+mode; positional words without `-p` are never a prompt. The stdin
 option reads UTF-8 through EOF before opening a session; blank lines, line
 endings and trailing whitespace are kept, including a nonempty prompt consisting
 only of whitespace. Zero-length input and invalid UTF-8 are errors. This option
-cannot be combined with a positional prompt, a subcommand, or `--attach`.
+cannot be combined with a `-p` prompt, a subcommand, or `--attach`
+(`bruh -p --prompt-stdin` is allowed and is the same as `--prompt-stdin`).
 The resulting prompt follows the same turn, goal and teardown path as a
-positional prompt. Without either source, the existing interactive or
+`-p` prompt. Without either source, the existing interactive or
 line-oriented stdin modes are unchanged.
 
 Use a file redirection or pipe when the prompt should not appear in the bruh

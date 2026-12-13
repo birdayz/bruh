@@ -1039,7 +1039,7 @@ def run_attempt_in(args, mode: str, task: str, rep: int) -> dict:
 
     cmd = [
         str(args.binary),
-        "-p", provider_selector(args.provider),
+        "--provider", provider_selector(args.provider),
         "-m", args.model,
         "--effort", args.effort,
         "--plain",
@@ -1061,7 +1061,7 @@ def run_attempt_in(args, mode: str, task: str, rep: int) -> dict:
         (root / "prompt.txt").write_text(prompt + "\n", encoding="utf-8")
         t0 = time.monotonic()
         proc = subprocess.Popen(
-            cmd + [prompt],
+            cmd + ["-p", prompt],
             cwd=work,
             env=env,
             stdout=subprocess.PIPE,

@@ -401,7 +401,7 @@ def bruh_launch(prompt, provider, model, only):
     only_arg = f"--only {shlex.quote(only)}" if only else ""
     return (
         f"{GUEST_BIN} --plain --no-browser --session {GUEST_SESSION} "
-        f"-p {shlex.quote(provider_selector(provider))} {model_arg} {only_arg} {shlex.quote(prompt)}"
+        f"--provider {shlex.quote(provider_selector(provider))} {model_arg} {only_arg} -p {shlex.quote(prompt)}"
     )
 
 

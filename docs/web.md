@@ -8,7 +8,7 @@ extension, SSH command, npm server, or cloud-hosted frontend is required.
 Use the usual provider credentials, such as `ANTHROPIC_API_KEY`:
 
 ```sh
-bruh web --listen 127.0.0.1:7777 --cwd /home/you/Documents -p anthropic/default
+bruh web --listen 127.0.0.1:7777 --cwd /home/you/Documents --provider anthropic/default
 ```
 
 Open **http://127.0.0.1:7777**. The first run creates an owner-only access key:
@@ -53,7 +53,7 @@ and [the daemon spec](specs/daemon.md#running-as-a-service).
 On the Linux host (replace the example address with its actual Tailscale IP):
 
 ```sh
-bruh web --listen 100.64.0.10:7777 --cwd "$HOME" -p anthropic/default
+bruh web --listen 100.64.0.10:7777 --cwd "$HOME" --provider anthropic/default
 ```
 
 On the Windows machine, with Tailscale connected, open:

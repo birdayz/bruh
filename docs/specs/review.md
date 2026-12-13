@@ -219,8 +219,8 @@ bruh review validate <file>        # internal: what reviewers run
 ```
 
 - `review` is a command word like `web` and `daemon`: when the first positional argument is
-  exactly `review`, `--` makes it prompt text (`bruh -- review this diff`); a single
-  argument such as `"review this diff"` is a prompt without it.
+  exactly `review`, it is this command; `-p` makes it prompt text
+  (`bruh -p review this diff`).
 - `target` as above; in GitHub Actions or GitLab CI the event's pull/merge request when
   none is given (`GITHUB_ACTIONS`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`; `GITLAB_CI`,
   `CI_PROJECT_PATH`, `CI_MERGE_REQUEST_IID`). `--post` posts as
@@ -228,7 +228,7 @@ bruh review validate <file>        # internal: what reviewers run
   event is not about a pull/merge request.
 - It builds the harness as headless mode does — providers, the agents table, a root agent
   that never takes a turn — and runs the same `execute` natively, as the root, with
-  `-p`/`--model`/`--effort` as every reviewer's and the verifier's model.
+  `--provider`/`--model`/`--effort` as every reviewer's and the verifier's model.
 - Output: `report.md` on stdout, ending with `bruh-code-review: ACK|NAK <reviewed>`; the run
   directory's path on stderr; in CI the report is also appended to `$GITHUB_STEP_SUMMARY`.
 - Exit status: 0 ACK, 4 NAK, 3 the PR moved past the reviewed commit (nothing posted),

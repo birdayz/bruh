@@ -106,7 +106,7 @@ async fn terminal_resume_routes_the_first_request_to_saved_account2_not_global_a
                 .command()
                 .args(["--plain", "--resume"])
                 .arg(&journal)
-                .arg("continue the saved account conversation"),
+                .args(["-p", "continue the saved account conversation"]),
         )
         .await;
     success(&output);
@@ -147,7 +147,7 @@ async fn terminal_resume_missing_saved_account2_fails_even_when_account1_is_read
                 .command()
                 .args(["--plain", "--resume"])
                 .arg(&journal)
-                .arg("do not send saved history to its sibling"),
+                .args(["-p", "do not send saved history to its sibling"]),
         )
         .await;
     assert!(!output.status.success());
@@ -226,7 +226,7 @@ async fn terminal_resume_intentional_provider_model_and_effort_flags_override_sa
                     .arg("--session")
                     .arg(&destination)
                     .args(&flags)
-                    .arg("continue with an intentional override"),
+                    .args(["-p", "continue with an intentional override"]),
             )
             .await;
         success(&output);

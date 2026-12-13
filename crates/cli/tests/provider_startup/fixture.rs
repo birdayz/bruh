@@ -157,7 +157,7 @@ impl Fixture {
                 .args(["--plain", "--session"])
                 .arg(journal)
                 .args(extra)
-                .arg("identify the selected account"),
+                .args(["-p", "identify the selected account"]),
         )
         .await
     }

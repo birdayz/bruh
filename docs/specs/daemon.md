@@ -24,23 +24,29 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
   Options that cannot be passed to a daemon keep the session in process.
 - There is no editor-protocol (ACP) frontend. `bruh acp …` is refused rather
   than taken as a prompt; editors use the browser or an attached terminal.
-- A one-shot prompt is the positional arguments, or stdin with `--prompt-stdin`
-  ([input](input.md#one-shot-cli-input)). `--` always ends the options.
-  When no positional argument came before it, everything after it is the prompt
-  and never a command-line command (`bruh -- web summary` asks about "web
-  summary"); after a command word it only ends that command's options
-  (`bruh review -- validate f`). This is the `--` reached by the top-level
-  option scan, not a value an option requires or an argument of a command
-  that owns its own parsing (`bruh service install` refuses `--`).
+- A one-shot prompt is the positional arguments after `-p`/`--print`, as in
+  Claude Code, or stdin with `--prompt-stdin`
+  ([input](input.md#one-shot-cli-input)). With `-p` the positional arguments
+  are the prompt and never a command (`bruh -p web summary` asks about "web
+  summary"). Without it, positional arguments are never a prompt: a first one
+  that is not a command is an error (`bruh doctor` names the unknown command
+  and points at `-p`), so a typo or a command bruh does not have cannot start
+  a paid turn. `--` always ends the options; with `-p` before it, what follows
+  is the prompt even when it looks like an option (`bruh -p -- --think`), and
+  without `-p` text after it is refused. After a command word it only ends that
+  command's options (`bruh review -- validate f`). This is the `--` reached by
+  the top-level option scan, not a value an option requires or an argument of a
+  command that owns its own parsing (`bruh service install` refuses `--`).
   It escapes command-line dispatch, not a session command the prompt starts
-  with (`:goal`). Without `--`, a
-  first positional argument that is exactly the name of a command the option
-  scan dispatches (`review`, `web`, `daemon`, `providers`…) is that command
-  (`bruh "web summary"` is a prompt). `session`, `service`, `sandbox` and
-  `compute iap-proxy` are recognised only as the very first argument, before
-  any option (`bruh --plain session send alice hi` is a prompt). A dash-led argument is
-  an option unless it is a lone `-` or contains whitespace, which no option
-  name does (`bruh "- item one"` is a prompt).
+  with (`:goal`). Without `-p`, a first positional argument that is exactly
+  the name of a command the option scan dispatches (`review`, `web`,
+  `daemon`, `providers`…) is that command. `session`, `service`, `sandbox`
+  and `compute iap-proxy` are recognised only as the very first argument,
+  before any option (`bruh --plain session send alice hi` is an unknown
+  command). A dash-led argument is an option unless it is a lone `-` or
+  contains whitespace, which no option name does (`bruh -p "- item one"` is a
+  prompt). The provider is chosen with `--provider` alone; `-p` is not short
+  for it.
 - `bruh daemon` hosts conversations and serves `BruhService` on its Unix
   socket. With `--web`, `--http` or `--listen` it also serves the [browser](web.md)
   (defaulting to `127.0.0.1:7777` when `--listen` is omitted); without them, it

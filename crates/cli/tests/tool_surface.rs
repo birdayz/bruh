@@ -47,7 +47,7 @@ async fn exercise(mode: &str, only: Option<&str>, expected: &[&str], direct_is_e
         command.args(["--only", only]);
     }
     let child = command
-        .arg("inspect the actual CLI tool catalog")
+        .args(["-p", "inspect the actual CLI tool catalog"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env(bruh_core::mock::SCRIPT_ENV, fixture)

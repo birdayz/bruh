@@ -88,7 +88,7 @@ async fn exercise(mode: &str, only: Option<&str>, script: bool, compute: bool) {
         command.args(["--only", only]);
     }
     let child = command
-        .arg("exercise script computer management")
+        .args(["-p", "exercise script computer management"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env(bruh_core::mock::SCRIPT_ENV, &fixture)

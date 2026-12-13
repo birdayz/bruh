@@ -113,7 +113,7 @@ return {
             "--session",
         ])
         .arg(&session)
-        .arg("verify secrets wiring")
+        .args(["-p", "verify secrets wiring"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("BW_SESSION", "inherited_bw_token_12345")
@@ -209,7 +209,7 @@ return 'disabled';
             cmd.arg(flag);
         }
         let child = cmd
-            .arg("verify disabled secrets")
+            .args(["-p", "verify disabled secrets"])
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
             .env("BW_SESSION", "inherited_bw_token_12345")
@@ -296,7 +296,7 @@ return 'ok';
             "--session",
         ])
         .arg(&session)
-        .arg("verify stripped env")
+        .args(["-p", "verify stripped env"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("BRUH_WEB_TOKEN", "secret_web_token_12345")

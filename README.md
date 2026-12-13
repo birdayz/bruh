@@ -126,14 +126,14 @@ command. The [native plugin spec](docs/specs/plugins.md) has the contracts.
 Use your executable (including when starting the daemon) and configure its
 provider under `providers.<kind>.<name>` in `~/.bruh/config.yaml`. For example,
 with the offline example's `providers: {example-echo: {work: {label: hello}}}`,
-run `bruh-example-extension --provider example-echo/work --plain 'Hello'`.
+run `bruh-example-extension --provider example-echo/work --plain -p 'Hello'`.
 
 ## Quick start
 
 ```sh
 export ANTHROPIC_API_KEY=...
 bruh                                   # terminal UI in the current directory
-bruh "why does the refill test fail?"  # one turn, then exit
+bruh -p "why does the refill test fail?"  # one turn, then exit
 bruh --prompt-stdin < prompt.txt        # one multiline prompt, not in argv
 bruh web                               # browser UI on 127.0.0.1:7777
 bruh daemon --web                      # keep sessions running; attach with bruh --attach

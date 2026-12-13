@@ -337,7 +337,7 @@ def run_one(args, task, binary_sha):
     command = [str(args.binary), "--provider", selector, "--model", identity[1], "--effort", identity[2],
                "--plain", "--storage", "jsonl", "--session", str(root / "session.jsonl"),
                "--no-context-files", "--no-browser", "--no-desktop", "--no-skills", "--only",
-               TOOLS + (AGENT_AWAITS if task == "delegate" else ""), PROMPTS[task]]
+               TOOLS + (AGENT_AWAITS if task == "delegate" else ""), "-p", PROMPTS[task]]
     save_json(root / "command.json", command)
     exit_code, timed_out, interrupted, stdout, stderr = None, False, False, "", ""
     started = time.monotonic()

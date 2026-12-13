@@ -56,7 +56,7 @@ fn success(output: &Output) -> String {
 #[test]
 fn finite_frontends_drain_agent_replies_before_exiting() {
     for (args, input) in [
-        (vec!["--no-session", "delegate"], ""),
+        (vec!["--no-session", "-p", "delegate"], ""),
         (vec!["--no-session", "--prompt-stdin"], "delegate\n"),
         (vec!["--no-session"], "delegate\n"),
     ] {
@@ -133,7 +133,7 @@ fn a_silent_answer_to_a_reply_keeps_a_one_shot_draining() {
     // `review` alone would be the review command.
     let mut child = spawn_script(
         home.path(),
-        &["--session", "root.jsonl", "start", "reviewers"],
+        &["--session", "root.jsonl", "-p", "start", "reviewers"],
         &script,
     );
     drop(child.stdin.take());
@@ -178,7 +178,7 @@ fn a_silent_answer_to_the_prompt_retries_and_fails_visibly_when_exhausted() {
     let home = tempfile::tempdir().unwrap();
     let recovered = run_script(
         home.path(),
-        &["--no-session", "question"],
+        &["--no-session", "-p", "question"],
         "",
         r#"{"steps":[{"usage":{"input":100,"output":2}},{"text":"recovered answer"}]}"#,
     );
@@ -186,7 +186,7 @@ fn a_silent_answer_to_the_prompt_retries_and_fails_visibly_when_exhausted() {
 
     let exhausted = run_script(
         home.path(),
-        &["--no-session", "question"],
+        &["--no-session", "-p", "question"],
         "",
         r#"{"steps":[
             {"usage":{"input":100,"output":2}},
@@ -209,7 +209,7 @@ fn one_shot_can_collect_background_work_before_its_final_answer() {
     let started = std::time::Instant::now();
     let output = run_script(
         home.path(),
-        &["--no-session", "work"],
+        &["--no-session", "-p", "work"],
         "",
         r#"{"steps":[
         {"calls":[{"id":"sleep","name":"sleep","args":"{\"ms\":1500,\"background\":true}"}]},

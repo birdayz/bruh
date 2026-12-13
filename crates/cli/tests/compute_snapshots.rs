@@ -85,7 +85,7 @@ fn snapshot_actions_round_trip_through_the_tool_api() {
             "--session",
         ])
         .arg(&session)
-        .arg("exercise snapshots")
+        .args(["-p", "exercise snapshots"])
         .env("HOME", dir.path())
         .env("BRUH_MOCK_SCRIPT", script)
         .env("PATH", std::env::join_paths(paths).unwrap())

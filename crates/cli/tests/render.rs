@@ -1635,6 +1635,7 @@ fn plain_output_prints_a_bash_command_uncoloured() {
             "--no-browser",
             "--no-desktop",
             "--no-skills",
+            "-p",
             "run the coloured command",
         ])
         .env(bruh_core::mock::SCRIPT_ENV, &script)
@@ -2858,7 +2859,7 @@ fn leaving_prints_a_resume_line_that_can_be_pasted_back() {
     // A whole command, not a path. The provider and model are part of it
     // because history carries blobs that belong to one model, and resuming
     // under another drops every one of them as foreign.
-    assert!(line.contains("-p mock/default"), "{line}");
+    assert!(line.contains("--provider mock/default"), "{line}");
     assert!(line.contains("-m mock-1"), "{line}");
     assert!(line.contains("--storage sqlite-jsonl"), "{line}");
     assert!(line.contains("--resume /"), "not an absolute path: {line}");

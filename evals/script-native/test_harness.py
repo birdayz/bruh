@@ -50,7 +50,7 @@ class ScriptNativeEvalHarnessTests(unittest.TestCase):
                 run.main()
             command = launch.call_args.args[0]
             self.assertEqual(command[0], str(binary))
-            self.assertEqual(command[command.index("-p") + 1], "Custom_2/default")
+            self.assertEqual(command[command.index("--provider") + 1], "Custom_2/default")
             env = launch.call_args.kwargs["env"]
             self.assertEqual(env["CUSTOM_TOKEN"], "key")
             self.assertNotIn("ANTHROPIC_API_KEY", env)
