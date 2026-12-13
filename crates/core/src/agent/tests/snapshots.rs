@@ -558,7 +558,7 @@ async fn a_commit_card_survives_resume() {
 #[tokio::test]
 async fn a_test_run_survives_resume() {
     let dir = tempfile::tempdir().unwrap();
-    let command = "cargo_test() { echo 'test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.20s'; }; cargo_test";
+    let command = "cargo() { echo 'test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.20s'; }; cargo test";
     let spec: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": [
         {"calls": [{"id": "t", "name": "bash", "args": serde_json::json!({ "command": command }).to_string()}]},
         {"text": "done"}

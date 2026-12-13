@@ -25,6 +25,11 @@ const MAX_MESSAGE_LINES: usize = 20;
 const MAX_LINE_BYTES: usize = 8 * 1024;
 /// Kept of a suite's or a test's name.
 const MAX_NAME_BYTES: usize = 512;
+/// Names past the listing remembered, so one seen twice is counted once.
+const MAX_OMITTED_NAMES: usize = 4096;
+/// libtest results kept for pairing with their names, past which a
+/// workspace's binaries go unnamed.
+const MAX_CARGO_ROWS: usize = 4096;
 
 /// What ends a failure's message, by the runner that printed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,12 +70,19 @@ pub struct Scan {
     suites_omitted: usize,
     failures: Vec<TestFailure>,
     failures_omitted: usize,
+    omitted_names: std::collections::HashSet<String>,
     capture: Option<Capture>,
     /// libtest: the binary its next result belongs to (`Running …`).
     cargo_next: Option<String>,
     /// libtest: every binary named, in order, for when results and names
     /// arrive on different streams.
     cargo_names: Vec<String>,
+    /// libtest: every binary's result, in order, before naming and capping,
+    /// so results and names pair one for one however many there are.
+    cargo_rows: Vec<TestSuite>,
+    /// Jest: the file now being reported failed, or its failures are being
+    /// summed up; only then is a `●` header a test that failed.
+    jest_failing: bool,
     /// Jest: the file whose failures follow.
     jest_file: Option<String>,
     /// go: failures waiting for the package that reports them.
@@ -84,13 +96,9 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// A scan for \`command\`'s output, when it might run tests.
+    /// A scan for `command`'s output, when it might run tests.
     pub fn new(command: &str) -> Option<Self> {
-        let lower = command.to_ascii_lowercase();
-        ["test", "jest", "bazel", "spec"]
-            .iter()
-            .any(|word| lower.contains(word))
-            .then(Self::default)
+        runs_tests(command).then(Self::default)
     }
 
     /// More output, in any pieces.
@@ -130,6 +138,12 @@ impl Scan {
             self.line(&last);
         }
         let runner = self.runner?;
+        // A binary with no tests in it says nothing worth a row.
+        for row in std::mem::take(&mut self.cargo_rows) {
+            if row.counts.is_some_and(|c| c.passed + c.failed + c.skipped > 0) {
+                self.suite(row);
+            }
+        }
         let mut unit = TestUnit::Tests;
         match runner {
             TestRunner::Go if !self.go_tests && !self.summarised => {
@@ -176,15 +190,70 @@ impl Scan {
     /// One report from a command's two streams. libtest names each binary on
     /// stderr and reports it on stdout; when those were captured apart, the
     /// names go to the unnamed results in order, if they are as many.
-    pub fn finish_pair(mut out: Self, err: Self) -> Option<TestReport> {
-        let unnamed = out.suites.iter().filter(|s| s.name.is_empty()).count();
-        if unnamed > 0 && err.cargo_names.len() == unnamed {
-            let mut names = err.cargo_names.iter();
-            for suite in out.suites.iter_mut().filter(|s| s.name.is_empty()) {
-                suite.name = names.next().cloned().unwrap_or_default();
+    pub fn finish_pair(mut out: Self, mut err: Self) -> Option<TestReport> {
+        for scan in [&mut out, &mut err] {
+            let last = std::mem::take(&mut scan.partial);
+            if !last.is_empty() {
+                scan.line(&last);
             }
         }
-        merge(out.finish(), err.finish())
+        let unnamed = out.cargo_rows.iter().filter(|s| s.name.is_empty()).count();
+        if unnamed > 0 && err.cargo_names.len() == unnamed {
+            let mut names = err.cargo_names.iter();
+            for row in out.cargo_rows.iter_mut().filter(|s| s.name.is_empty()) {
+                row.name = names.next().cloned().unwrap_or_default();
+            }
+        }
+        out.absorb(err);
+        out.finish()
+    }
+
+    /// The other stream's findings, as if they came on this one, before the
+    /// totals are worked out once: a runner's summary on one stream and its
+    /// failures on the other (Vitest) count those failures once.
+    fn absorb(&mut self, other: Self) {
+        self.counts = match (self.summarised, other.summarised) {
+            (true, false) => self.counts,
+            (false, true) => other.counts,
+            _ => self.counts.plus(other.counts),
+        };
+        self.summarised |= other.summarised;
+        self.duration_ms = match (self.duration_ms, other.duration_ms) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (x, y) => x.or(y),
+        };
+        if self.runner.is_none() {
+            self.runner = other.runner;
+        }
+        self.go_tests |= other.go_tests;
+        self.cargo_rows.extend(other.cargo_rows);
+        for suite in other.suites {
+            self.suite(suite);
+        }
+        self.suites_omitted += other.suites_omitted;
+        for failure in other.failures {
+            let seen = self.failures.iter().position(|f| f.name == failure.name && f.suite == failure.suite);
+            match seen {
+                Some(i) if self.failures[i].message.is_empty() => self.failures[i].message = failure.message,
+                Some(_) => {}
+                None if self.failures.len() < MAX_FAILURES => self.failures.push(failure),
+                None => self.failures_omitted += 1,
+            }
+        }
+        self.failures_omitted += other.failures_omitted;
+    }
+
+    /// A runner's own totals for one run: they replace what per-test lines
+    /// inferred so far, and add to the totals of runs before.
+    fn summary(&mut self, counts: TestCounts, duration: Option<u64>) {
+        if self.summarised {
+            self.counts = self.counts.plus(counts);
+            self.add(duration);
+        } else {
+            self.counts = counts;
+            self.duration_ms = duration;
+        }
+        self.summarised = true;
     }
 
     fn line(&mut self, raw: &str) {
@@ -219,7 +288,10 @@ impl Scan {
 
     /// Takes a line one of the runners prints about its tests.
     fn recognise(&mut self, line: &str, t: &str) -> bool {
-        self.cargo(t) || self.nextest(t) || self.go(line, t) || self.pytest(t) || self.jest(line, t)
+        // Inside nextest's output for a failure, libtest's own lines (`test x
+        // ... FAILED`, `test result:`) are what it printed, not results.
+        let in_nextest = self.capture.as_ref().is_some_and(|c| c.until == Until::Nextest);
+        (!in_nextest && self.cargo(t)) || self.nextest(t) || self.go(line, t) || self.pytest(t) || self.jest(line, t)
             || self.vitest(t) || self.bazel(t)
     }
 
@@ -249,12 +321,32 @@ impl Scan {
         }
     }
 
-    /// The failure called \`name\`, new or already seen; its message follows
-    /// when \`until\` says how it ends.
+    /// The failure called `name`, new or already seen; its message follows
+    /// when `until` says how it ends.
     fn failure(&mut self, name: &str, suite: Option<&str>, until: Option<Until>) -> Option<usize> {
         let name = cut(name.trim(), MAX_NAME_BYTES);
         let name = name.as_str();
-        let index = match self.failures.iter().position(|f| f.name == name) {
+        let key = format!("{}\0{name}", suite.unwrap_or_default());
+        if self.omitted_names.contains(&key) {
+            // Counted already, past the listing.
+            self.capture = None;
+            return None;
+        }
+        // The same test of the same suite: libtest names a failure twice, and
+        // nextest lists its failures again after the summary. A test of the
+        // same name in another binary, package or file is another failure.
+        let suite_of = suite.filter(|s| !s.is_empty());
+        let index = match self
+            .failures
+            .iter()
+            .position(|f| f.name == name && (suite_of.is_none() || f.suite.is_none() || f.suite.as_deref() == suite_of))
+        {
+            // Seen again (a runner lists its failures twice): what it printed
+            // is said already, so nothing more is added to it.
+            Some(index) if !self.failures[index].message.is_empty() => {
+                self.capture = None;
+                return Some(index);
+            }
             Some(index) => index,
             None if self.failures.len() < MAX_FAILURES => {
                 self.failures.push(TestFailure {
@@ -266,6 +358,9 @@ impl Scan {
             }
             None => {
                 self.failures_omitted += 1;
+                if self.omitted_names.len() < MAX_OMITTED_NAMES {
+                    self.omitted_names.insert(key);
+                }
                 self.capture = None;
                 return None;
             }
@@ -310,15 +405,14 @@ impl Scan {
             }
             let duration = rest.split_once("finished in ").and_then(|(_, d)| duration(d));
             self.found(TestRunner::Cargo);
-            self.summarised = true;
-            self.counts.passed += counts.passed;
-            self.counts.failed += counts.failed;
-            self.counts.skipped += counts.skipped;
-            self.add(duration);
+            self.summary(counts, duration);
             let name = self.cargo_next.take().unwrap_or_default();
-            // A binary with no tests in it says nothing worth a row.
-            if counts.passed + counts.failed + counts.skipped > 0 {
-                self.suite(TestSuite { name, failed: counts.failed > 0, counts: Some(counts), duration_ms: duration });
+            // Every result is a row, even a binary's with no tests, and none
+            // is capped yet, so results line up with the binaries' names one
+            // for one when those came on the other stream
+            // ([`Self::finish_pair`]); empty ones go at the end.
+            if self.cargo_rows.len() < MAX_CARGO_ROWS {
+                self.cargo_rows.push(TestSuite { name, failed: counts.failed > 0, counts: Some(counts), duration_ms: duration });
             }
             return true;
         }
@@ -344,13 +438,14 @@ impl Scan {
                 return false;
             }
             self.found(TestRunner::Nextest);
-            self.summarised = true;
-            self.counts = TestCounts {
+            let totals = TestCounts {
                 passed: number_before(counts, " passed").unwrap_or(0),
                 failed: number_before(counts, " failed").unwrap_or(0) + number_before(counts, " timed out").unwrap_or(0),
                 skipped: number_before(counts, " skipped").unwrap_or(0),
             };
-            self.duration_ms = duration(time.trim());
+            self.summary(totals, duration(time.trim()));
+            // After the summary nextest lists the failures again: names only.
+            self.capture = None;
             return true;
         }
         for status in ["FAIL [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [", "SIGKILL ["] {
@@ -515,9 +610,7 @@ impl Scan {
             return false;
         }
         self.found(TestRunner::Pytest);
-        self.summarised = true;
-        self.counts = counts;
-        self.duration_ms = time;
+        self.summary(counts, time);
         true
     }
 
@@ -526,18 +619,21 @@ impl Scan {
             && rest.contains(" total")
         {
             self.found(TestRunner::Jest);
-            self.summarised = true;
-            self.counts = TestCounts {
+            self.jest_failing = false;
+            let totals = TestCounts {
                 passed: number_before(rest, " passed").unwrap_or(0),
                 failed: number_before(rest, " failed").unwrap_or(0),
                 skipped: number_before(rest, " skipped").unwrap_or(0) + number_before(rest, " todo").unwrap_or(0),
             };
+            self.summary(totals, None);
             return true;
         }
         if self.runner == Some(TestRunner::Jest)
             && let Some(rest) = t.strip_prefix("Time:")
         {
-            self.duration_ms = rest.split(',').next().and_then(|d| duration(d.trim()));
+            if let Some(ms) = rest.split(',').next().and_then(|d| duration(d.trim())) {
+                self.add(Some(ms));
+            }
             return true;
         }
         if t.starts_with("Test Suites:") || t.starts_with("Snapshots:") {
@@ -560,15 +656,26 @@ impl Scan {
                 }
                 self.found(TestRunner::Jest);
                 self.jest_file = Some(file.into());
+                self.jest_failing = failed;
                 self.suite(TestSuite { name: file.into(), failed, counts: None, duration_ms: time });
                 return true;
             }
         }
+        if t == "Summary of all failing tests" && self.runner == Some(TestRunner::Jest) {
+            self.jest_failing = true;
+            return true;
+        }
+        // A test that failed, under a failing file: not `● Console`, which
+        // Jest prints under any file whose tests logged, passing or not.
         if let Some(name) = t.strip_prefix("● ")
             && self.runner == Some(TestRunner::Jest)
         {
-            let file = self.jest_file.clone();
-            self.failure(name, file.as_deref(), Some(Until::Jest));
+            if self.jest_failing && name != "Console" {
+                let file = self.jest_file.clone();
+                self.failure(name, file.as_deref(), Some(Until::Jest));
+            } else {
+                self.capture = None;
+            }
             return true;
         }
         false
@@ -591,8 +698,7 @@ impl Scan {
                 }
             }
             self.found(TestRunner::Vitest);
-            self.summarised = true;
-            self.counts = counts;
+            self.summary(counts, None);
             return true;
         }
         if t.starts_with("Test Files ") && t.ends_with(')') {
@@ -601,7 +707,7 @@ impl Scan {
         if let Some(rest) = t.strip_prefix("Duration ")
             && self.runner == Some(TestRunner::Vitest)
         {
-            self.duration_ms = rest.split_whitespace().next().and_then(duration);
+            self.add(rest.split_whitespace().next().and_then(duration));
             return true;
         }
         // ` ✓ src/a.test.ts (3 tests) 51ms`, ` ❯ src/b.test.ts (5 tests | 1 failed) 20ms`
@@ -672,7 +778,7 @@ impl Scan {
     }
 }
 
-/// Whether \`line\` ends a failure's message rather than continuing it.
+/// Whether `line` ends a failure's message rather than continuing it.
 fn ends(until: Until, line: &str, t: &str) -> bool {
     match until {
         Until::Cargo => {
@@ -694,36 +800,26 @@ fn ends(until: Until, line: &str, t: &str) -> bool {
     }
 }
 
-/// Merges two reports of one command (its two streams, say).
-pub fn merge(a: Option<TestReport>, b: Option<TestReport>) -> Option<TestReport> {
-    let (mut a, b) = match (a, b) {
-        (Some(a), Some(b)) => (a, b),
-        (a, b) => return a.or(b),
-    };
-    a.passed += b.passed;
-    a.failed += b.failed;
-    a.skipped += b.skipped;
-    a.duration_ms = match (a.duration_ms, b.duration_ms) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        (x, y) => x.or(y),
-    };
-    for suite in b.suites {
-        if a.suites.len() < MAX_SUITES {
-            a.suites.push(suite);
-        } else {
-            a.suites_omitted += 1;
-        }
-    }
-    a.suites_omitted += b.suites_omitted;
-    for failure in b.failures {
-        if a.failures.len() < MAX_FAILURES {
-            a.failures.push(failure);
-        } else {
-            a.failures_omitted += 1;
-        }
-    }
-    a.failures_omitted += b.failures_omitted;
-    Some(a)
+/// Whether `command` runs a test runner, as the shell parse reads it: a
+/// program named `pytest`, `jest`, `vitest` and the like, or one whose first
+/// arguments say `test` (`cargo test`, `go test`, `npm test`, `npm run
+/// test:unit`, `bazel test`, `just test`, `uv run pytest`, `python -m
+/// pytest`). Reading a test file (`cat tests.rs`) is not running tests.
+pub fn runs_tests(command: &str) -> bool {
+    // Programs that are test runners themselves.
+    const RUNNERS: [&str; 6] = ["pytest", "py.test", "jest", "vitest", "nextest", "cargo-nextest"];
+    // Programs that run tests when told to: `test` (or `test:…`, a runner's
+    // name) among their first words. `grep test` and `cat tests.rs` are not.
+    const LAUNCHERS: [&str; 22] = [
+        "cargo", "go", "npm", "pnpm", "yarn", "bun", "deno", "npx", "pnpx", "bunx", "bazel", "bazelisk",
+        "just", "make", "uv", "python", "python3", "poetry", "pdm", "hatch", "tox", "nox",
+    ];
+    let names_tests = |word: &str| word == "test" || word.starts_with("test:") || RUNNERS.contains(&word);
+    bruh_shell::invocations(command).iter().any(|invocation| match invocation.name.as_deref() {
+        Some(name) if RUNNERS.contains(&name) => true,
+        Some(name) if LAUNCHERS.contains(&name) => invocation.args.iter().take(3).flatten().any(|arg| names_tests(arg)),
+        _ => false,
+    })
 }
 
 /// The report for output already in hand (a remote shell's).
@@ -733,14 +829,14 @@ pub fn of_text(command: &str, text: &str) -> Option<TestReport> {
     scan.finish()
 }
 
-/// The number written just before \`word\`: \`number_before("3 passed", " passed")\`.
+/// The number written just before `word`: `number_before("3 passed", " passed")`.
 fn number_before(text: &str, word: &str) -> Option<usize> {
     let at = text.find(word)?;
     let digits: String = text[..at].chars().rev().take_while(char::is_ascii_digit).collect();
     digits.chars().rev().collect::<String>().parse().ok()
 }
 
-/// \`0.41s\`, \`1.2 s\`, \`51ms\`, \`2m\`, \`[   1.234s]\` inner text; milliseconds.
+/// `0.41s`, `1.2 s`, `51ms`, `2m`, `[   1.234s]` inner text; milliseconds.
 fn duration(text: &str) -> Option<u64> {
     let text = text.trim().trim_start_matches('(').trim_end_matches(')');
     let digits = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());

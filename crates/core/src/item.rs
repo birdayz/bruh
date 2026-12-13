@@ -152,7 +152,7 @@ pub enum Item {
         /// Optional semantic presentation supplied by the tool. Rebuilt from
         /// the durable call and result on resume rather than serialized twice,
         /// or restored from the call's execution record when that keeps one
-        /// (a script's, or a command's commits).
+        /// (a script's, or a command's commits or test runs).
         #[serde(skip)]
         presentation: Option<crate::tool::ToolPresentation>,
         /// Set when nothing actually reported this result. `None` means a tool

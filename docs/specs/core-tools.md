@@ -73,8 +73,8 @@ structured presentation alongside its ordinary text result. The text remains the
 authoritative answer sent to the model. Presentation is derived from the durable
 request and response both when the tool finishes and when a session resumes, so
 it adds no second copy of large edit or write bodies to JSONL. A presentation
-its call and result cannot rebuild (a script's execution, a command's commits)
-is the exception: it is journaled in the call's execution record and restored
+its call and result cannot rebuild (a script's execution, a command's commits or
+the tests it ran) is the exception: it is journaled in the call's execution record and restored
 from there. There are two
 kinds: a *diff* (`edit`, `write`), whose lines carry semantic kinds (context,
 added, removed, hunk, summary), and a *command* (`bash`; see [Shell
@@ -268,9 +268,11 @@ total counts, opening to the body and the files with their status and counts.
 
 ### Test results
 
-**implemented.** A shell command that names a test runner (its text contains
-`test`, `jest`, `bazel` or `spec`) has its output read line by line as it
-streams, both streams, colour codes removed (`bruh_core::tools::test_report`):
+**implemented.** A shell command that runs a test runner, as the shell parse
+reads it (a program named `pytest`, `jest`, `vitest` or `nextest`, or one whose
+first arguments say `test`: `cargo test`, `go test`, `npm test`, `npm run
+test:unit`, `bazel test`, `uv run pytest`; reading a test file is not), has its
+output read line by line as it streams, both streams, colour codes removed (`bruh_core::tools::test_report`):
 the whole of it, not only what the result keeps, so a long run keeps its totals.
 Nothing is run and nothing is guessed: only lines a runner prints count. Runners:
 libtest (`cargo test`: each binary's `test result` line, named by its
@@ -282,14 +284,16 @@ totals, `FAILED`/`ERROR` short summaries, verbose per-file lines), Jest
 (`Tests:`/`Time:`, `PASS`/`FAIL` files, `●` failures), Vitest (`Tests`/
 `Duration`, per-file `✓`/`❯` lines, ` FAIL  file > test` failures) and
 `bazel test` (one line per target; counts of targets). The report has the
-runner, what the counts count, passed, failed (never fewer than the failures
-listed), skipped, the run's duration, up to 64 suites with their counts where
+runner, what the counts count, passed, failed (when the counts are of tests,
+never fewer than the failures listed), skipped, the run's duration, up to 64 suites with their counts where
 the runner gave them, and up to 20 failures with their suite and up to 20
 lines / 1500 bytes of what they printed; the rest counted. Remote shells read
 the text that came back.
 
 The report rides on the tool result and its presentation (`Command::tests`), so
-a command is presented when it ran tests; a script's nested runs gather on
+a command is presented when it ran tests. Like commits, that presentation
+cannot be rebuilt from the call and its result, so it is journaled with them (an
+execution record with no nested calls) and restored on resume; a script's nested runs gather on
 `CodeExecution::tests` in call order (at most 8). The web transcript shows each
 as AI Elements' TestResults under the call: runner and total, passed/failed/
 skipped badges, duration, a bar, each failure with its suite and output, then

@@ -68,7 +68,7 @@ pub struct Meta {
 /// This audit is replayed as data only: it is never provider-facing conversation
 /// and loading it must not execute the source or repeat any nested operation.
 /// It also keeps a presentation its call and result cannot rebuild (a shell
-/// command's commits), then with no calls.
+/// command's commits or the tests it ran), then with no calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionTrace {
     pub call_id: String,

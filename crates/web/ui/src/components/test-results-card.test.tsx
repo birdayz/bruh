@@ -84,6 +84,7 @@ it("shows a script's runs under the script, and counts packages as packages", as
   const cards = el.querySelectorAll(".tool-tests .test-results-card");
   expect(cards).toHaveLength(2);
   expect(cards[0].querySelector(".test-results-header")?.textContent).toContain("3 packages");
+  expect(cards[0].textContent).toContain("2/3 packages passed");
 });
 
 it("reads core's own JSON, with omitted suites and failures counted", async () => {

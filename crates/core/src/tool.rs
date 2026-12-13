@@ -337,6 +337,17 @@ pub struct TestCounts {
     pub skipped: usize,
 }
 
+impl TestCounts {
+    /// Both, added.
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            passed: self.passed + other.passed,
+            failed: self.failed + other.failed,
+            skipped: self.skipped + other.skipped,
+        }
+    }
+}
+
 /// One test that failed, and what it printed about why, cut short.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TestFailure {
@@ -620,7 +631,8 @@ pub struct Done {
     pub(crate) execution_omitted: OmittedCalls,
     /// What the call did beyond its text: files a coordinator's execution
     /// changed, commits a shell command (or a coordinator's nested calls)
-    /// made. Boxed: most results have none, and `ToolOut` stays small.
+    /// made and tests it ran. Boxed: most results have none, and `ToolOut`
+    /// stays small.
     pub(crate) effects: Option<Box<Effects>>,
     /// The value code receives when it is not what the body decodes to; see
     /// [`Done::code_value`]. Ephemeral: never journaled or sent to a model.
@@ -2036,6 +2048,25 @@ mod tests {
         // And back, as a journal reads it.
         let back: ToolPresentation = serde_json::from_value(json).unwrap();
         assert_eq!(back, presentation);
+    }
+
+    #[test]
+    fn a_result_carries_at_most_eight_test_runs_the_first_in_call_order() {
+        let run = |passed| TestReport {
+            runner: TestRunner::Cargo,
+            unit: TestUnit::Tests,
+            passed,
+            failed: 0,
+            skipped: 0,
+            duration_ms: None,
+            suites: Vec::new(),
+            suites_omitted: 0,
+            failures: Vec::new(),
+            failures_omitted: 0,
+        };
+        let done = Done::ok("").with_tests((0..10).map(run).collect());
+        let kept: Vec<_> = done.tests().iter().map(|r| r.passed).collect();
+        assert_eq!(kept, (0..MAX_TEST_REPORTS).collect::<Vec<_>>());
     }
 
     #[test]

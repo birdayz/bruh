@@ -50,6 +50,8 @@ export type CodeExecution = {
   files?: FileDiff[];
   /** Commits its commands made, in call order (read by `parseCommits`). */
   commits?: Commit[];
+  /** Test runs its commands reported, in call order (read by `parseTests`). */
+  tests?: TestReport[];
 };
 /** A commit a command made, as core's `git show` described it. */
 export type Commit = {

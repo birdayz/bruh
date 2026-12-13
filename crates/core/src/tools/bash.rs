@@ -1465,9 +1465,9 @@ mod tests {
         let (_d, ctx) = fixture();
         // Far past what the result keeps: the totals come at the very end,
         // the binary's name on stderr as cargo prints it.
-        let command = "cargo_test() { echo '     Running tests/a.rs (target/debug/deps/a-1)' >&2; \
+        let command = "cargo() { echo '     Running tests/a.rs (target/debug/deps/a-1)' >&2; \
                        for i in $(seq 1 20000); do echo \"test t$i ... ok\"; done; \
-                       echo 'test result: ok. 20000 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.00s'; }; cargo_test";
+                       echo 'test result: ok. 20000 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.00s'; }; cargo test";
         let args = json!({ "command": command });
         let out = run(&Bash::default(), &ctx, args.clone()).await;
         assert!(!out.is_error, "{}", out.text);

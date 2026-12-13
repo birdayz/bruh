@@ -35,6 +35,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 export function TestResultsCard({ report }: { report: TestReport }) {
   const total = report.passed + report.failed + report.skipped;
   const unit = report.unit ?? "tests";
+  const unitWord = unit === "tests" ? "test" : unit === "packages" ? "package" : "target";
   const summary = { passed: report.passed, failed: report.failed, skipped: report.skipped, total, duration: report.duration_ms };
   const failures = report.failures ?? [];
   const suites = report.suites ?? [];
@@ -43,14 +44,23 @@ export function TestResultsCard({ report }: { report: TestReport }) {
       <TestResultsHeader className="test-results-header">
         <div className="test-results-title">
           <span className="test-results-runner">{RUNNERS[report.runner] ?? report.runner}</span>
-          <span className="test-results-unit">{plural(total, unit === "tests" ? "test" : unit === "packages" ? "package" : "target")}</span>
+          <span className="test-results-unit">{plural(total, unitWord)}</span>
         </div>
         <TestResultsSummary />
         <TestResultsDuration />
       </TestResultsHeader>
       {total > 0 && (
         <div className="test-results-progress">
-          <TestResultsProgress />
+          <TestResultsProgress>
+            <div className="flex h-2 overflow-hidden rounded-full bg-muted">
+              <div className="bg-green-500 transition-all" style={{ width: `${(report.passed / total) * 100}%` }} />
+              <div className="bg-red-500 transition-all" style={{ width: `${(report.failed / total) * 100}%` }} />
+            </div>
+            <div className="flex justify-between text-muted-foreground text-xs">
+              <span>{report.passed}/{plural(total, unitWord)} passed</span>
+              <span>{((report.passed / total) * 100).toFixed(0)}%</span>
+            </div>
+          </TestResultsProgress>
         </div>
       )}
       {(failures.length > 0 || suites.length > 0) && (
@@ -73,8 +83,8 @@ export function TestResultsCard({ report }: { report: TestReport }) {
             <TestSuite name={plural(suites.length + (report.suites_omitted ?? 0), "suite")} status={report.failed > 0 ? "failed" : "passed"}>
               <TestSuiteName />
               <TestSuiteContent>
-                {suites.map((suite) => (
-                  <Test key={suite.name} name={suite.name || "unnamed"} status={suite.failed ? "failed" : "passed"} duration={suite.duration_ms}>
+                {suites.map((suite, index) => (
+                  <Test key={`${index}\u0000${suite.name}`} name={suite.name || "unnamed"} status={suite.failed ? "failed" : "passed"} duration={suite.duration_ms}>
                     <span className={suite.failed ? "test-suite-status failed" : "test-suite-status"} aria-hidden />
                     <span className="test-suite-name">{suite.name || "unnamed"}</span>
                     {suite.counts && <TestSuiteStats className="test-suite-stats" {...suite.counts} />}

@@ -9,8 +9,28 @@ fn names(report: &TestReport) -> Vec<&str> {
 }
 
 #[test]
-fn only_a_command_that_names_a_runner_is_scanned() {
+fn only_a_command_that_runs_a_runner_is_scanned() {
     assert!(Scan::new("ls -la").is_none());
+    // Reading tests, or a word with "test" in it, is not running them.
+    assert!(Scan::new("cat crates/core/src/tools/test_report/tests.rs").is_none());
+    assert!(Scan::new("rg latest docs/").is_none());
+    assert!(Scan::new("git log --grep=contest").is_none());
+    assert!(Scan::new("grep test crates/core/src/tools/test_report/tests.rs").is_none());
+    assert!(Scan::new("cat tests.rs | grep test").is_none());
+    assert!(Scan::new("rg -n test src").is_none());
+    for command in [
+        "go test ./...",
+        "npm test",
+        "npm run test:unit",
+        "pnpm vitest run",
+        "uv run pytest -q",
+        "python -m pytest",
+        "cargo nextest run",
+        "just test",
+        "cd ui && npx vitest run",
+    ] {
+        assert!(Scan::new(command).is_some(), "{command}");
+    }
     assert!(Scan::new("cargo test -p bruh-core").is_some());
     assert!(Scan::new("npx jest").is_some());
     assert!(Scan::new("bazel test //...").is_some());
@@ -294,4 +314,200 @@ fn durations_read_in_each_runners_units() {
     assert_eq!(duration("51ms"), Some(51));
     assert_eq!(duration("2m"), Some(120_000));
     assert_eq!(duration("(cached)"), None);
+}
+
+#[test]
+fn cargo_names_line_up_even_past_binaries_with_no_tests() {
+    // A binary with no tests still prints a result, on stdout; the names are
+    // on stderr. They pair one for one, then the empty rows go.
+    let mut out = Scan::new("cargo test").unwrap();
+    let mut err = Scan::new("cargo test").unwrap();
+    err.push("     Running unittests src/lib.rs (target/debug/deps/a-1)\n     Running unittests src/main.rs (target/debug/deps/a-2)\n     Running tests/b.rs (target/debug/deps/b-3)\n   Doc-tests a\n");
+    let result = |n: usize| format!("running {n} tests\ntest result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n");
+    for n in [2, 0, 3, 0] {
+        out.push(&result(n));
+    }
+    let report = Scan::finish_pair(out, err).unwrap();
+    let suites: Vec<_> = report.suites.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(suites, ["a src/lib.rs", "b tests/b.rs"]);
+    assert_eq!(report.passed, 5);
+}
+
+#[test]
+fn a_failure_listed_again_adds_nothing_to_its_message() {
+    let out = "\
+        FAIL [   0.010s] bruh-core tests::b
+──── STDERR:             bruh-core tests::b
+boom
+────────────
+     Summary [   1.000s] 2 tests run: 1 passed, 1 failed, 0 skipped
+        FAIL [   0.010s] bruh-core tests::b
+error: test run failed
+";
+    let report = scan("cargo nextest run", out);
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].message, "boom");
+}
+
+#[test]
+fn failures_past_the_listing_are_counted_once_though_named_twice() {
+    // libtest names each failure on its `test … FAILED` line, then again on
+    // its output's header.
+    let mut out = String::new();
+    for i in 0..30 {
+        out.push_str(&format!("test t{i} ... FAILED\n"));
+    }
+    for i in 0..30 {
+        out.push_str(&format!("---- t{i} stdout ----\npanicked {i}\n"));
+    }
+    out.push_str("test result: FAILED. 0 passed; 30 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n");
+    let report = scan("cargo test", &out);
+    assert_eq!((report.failures.len(), report.failures_omitted, report.failed), (MAX_FAILURES, 10, 30));
+    assert_eq!(report.failures[3].message, "panicked 3");
+}
+
+#[test]
+fn two_streams_that_both_report_merge_into_one() {
+    let mut out = Scan::new("cargo test && cargo nextest run").unwrap();
+    let mut err = Scan::new("cargo test && cargo nextest run").unwrap();
+    out.push("running 2 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.50s\n");
+    err.push("        FAIL [   0.010s] web tests::x\nboom\n     Summary [   1.500s] 4 tests run: 3 passed, 1 failed, 0 skipped\n");
+    let report = Scan::finish_pair(out, err).unwrap();
+    assert_eq!(report.runner, TestRunner::Cargo);
+    assert_eq!((report.passed, report.failed, report.skipped), (5, 1, 1));
+    assert_eq!(report.duration_ms, Some(1500));
+    assert_eq!(report.failures[0].name, "tests::x");
+}
+
+#[test]
+fn vitest_failures_on_stderr_are_not_counted_again_beside_its_totals() {
+    // Vitest writes its failures with logger.error, its totals with log.
+    let mut out = Scan::new("npx vitest run").unwrap();
+    let mut err = Scan::new("npx vitest run").unwrap();
+    err.push(" FAIL  src/b.test.ts > Settings > keeps it open\nAssertionError: nope\n");
+    out.push("      Tests  1 failed | 6 passed (7)\n   Duration  1.32s\n");
+    let report = Scan::finish_pair(out, err).unwrap();
+    assert_eq!((report.passed, report.failed), (6, 1));
+    assert_eq!(report.failures[0].message, "AssertionError: nope");
+}
+
+#[test]
+fn nextest_keeps_the_whole_failure_through_libtests_own_lines() {
+    let out = "\
+        FAIL [   0.010s] bruh-core agent::tests::b
+──── STDOUT:             bruh-core agent::tests::b
+
+running 1 test
+test agent::tests::b ... FAILED
+
+failures:
+
+failures:
+    agent::tests::b
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.01s
+
+──── STDERR:             bruh-core agent::tests::b
+thread 'agent::tests::b' panicked at src/agent.rs:3:1:
+boom
+     Summary [   1.234s] 4 tests run: 3 passed, 1 failed, 0 skipped
+";
+    let report = scan("cargo nextest run", out);
+    assert_eq!(report.runner, TestRunner::Nextest);
+    assert_eq!((report.passed, report.failed), (3, 1));
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].message.contains("boom"), "{}", report.failures[0].message);
+}
+
+#[test]
+fn jest_console_output_is_not_a_failure() {
+    let out = "\
+PASS src/a.test.ts
+  ● Console
+
+    console.log
+      hello
+
+Tests:       3 passed, 3 total
+";
+    let report = scan("npx jest", out);
+    assert_eq!((report.passed, report.failed), (3, 0));
+    assert!(report.failures.is_empty());
+}
+
+#[test]
+fn cargo_names_pair_past_the_suite_listing() {
+    let mut out = Scan::new("cargo test --workspace").unwrap();
+    let mut err = Scan::new("cargo test --workspace").unwrap();
+    for i in 0..80 {
+        err.push(&format!("     Running tests/t{i}.rs (target/debug/deps/t{i}-1)\n"));
+        out.push(&format!("test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n", i % 2));
+    }
+    let report = Scan::finish_pair(out, err).unwrap();
+    // Forty binaries had tests; each keeps its own name.
+    assert_eq!(report.suites.len(), 40);
+    assert_eq!(report.suites[0].name, "t1 tests/t1.rs");
+    assert_eq!(report.suites[39].name, "t79 tests/t79.rs");
+}
+
+#[test]
+fn a_failing_test_of_one_name_in_two_binaries_is_two_failures() {
+    let out = "\
+     Running unittests src/lib.rs (target/debug/deps/a-1)
+test tests::roundtrip ... FAILED
+---- tests::roundtrip stdout ----
+a failed
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (target/debug/deps/b-2)
+test tests::roundtrip ... FAILED
+---- tests::roundtrip stdout ----
+b failed
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+    let report = scan("cargo test", out);
+    let failures: Vec<_> = report.failures.iter().map(|f| (f.suite.as_deref(), f.message.as_str())).collect();
+    assert_eq!(failures, [(Some("a src/lib.rs"), "a failed"), (Some("b src/lib.rs"), "b failed")]);
+    assert_eq!(report.failed, 2);
+}
+
+#[test]
+fn two_runs_in_one_stream_add_up() {
+    let out = "\
+     Summary [   1.000s] 4 tests run: 4 passed, 0 skipped
+     Summary [   2.000s] 3 tests run: 2 passed, 1 failed, 0 skipped
+";
+    let report = scan("cargo nextest run -p a && cargo nextest run -p b", out);
+    assert_eq!((report.passed, report.failed, report.duration_ms), (6, 1, Some(3000)));
+    let out = "      Tests  2 passed (2)\n      Tests  1 failed | 3 passed (4)\n";
+    let report = scan("pnpm -r vitest run", out);
+    assert_eq!((report.passed, report.failed), (5, 1));
+}
+
+#[test]
+fn failed_is_never_fewer_than_the_failures_listed_when_counting_tests() {
+    // Cut off before its totals: the failures it named still count.
+    let report = scan("cargo test", "---- a stdout ----\nx\n---- b stdout ----\ny\n");
+    assert_eq!(report.failed, 2);
+    // Packages are not tests: one failing package, two failing tests.
+    let out = "--- FAIL: TestA (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\texample.com/web\t0.02s\n";
+    let report = scan("go test ./...", out);
+    assert_eq!((report.unit, report.failed, report.failures.len()), (TestUnit::Packages, 1, 2));
+}
+
+#[test]
+fn each_runners_other_outcomes_count() {
+    let report = scan(
+        "cargo nextest run",
+        "        TIMEOUT [  60.000s] core tests::slow\n     Summary [  61.000s] 3 tests run: 2 passed, 1 timed out, 0 skipped\n",
+    );
+    assert_eq!((report.passed, report.failed, report.failures[0].name.as_str()), (2, 1, "tests::slow"));
+    let report = scan(
+        "bazel test //...",
+        "//a:a_test   FLAKY, failed in 1 out of 2 in 1.0s\n//b:b_test   TIMEOUT in 60.0s\n//c:c_test   SKIPPED\n",
+    );
+    assert_eq!((report.passed, report.failed, report.skipped), (1, 1, 1));
+    let report = scan("npx jest", "Tests:       1 todo, 2 passed, 3 total\n");
+    assert_eq!((report.passed, report.skipped), (2, 1));
+    let report = scan("pytest", "==== 2 passed, 1 xfailed, 1 xpassed, 3 deselected in 0.10s ====\n");
+    assert_eq!((report.passed, report.skipped), (3, 1));
 }
