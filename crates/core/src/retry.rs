@@ -72,7 +72,7 @@ impl RetryPolicy {
         output: &EventTx,
         events: &EventTx,
         dispatched: impl FnOnce() + Send,
-    ) -> Result<(Response, Option<Duration>)> {
+    ) -> Result<(Response, Vec<Duration>)> {
         self.validate()?;
         provider.validate_output(&request.output)?;
         // Private auxiliary generations share notices, not the live draft.
@@ -88,7 +88,7 @@ impl RetryPolicy {
             let prior_elapsed = started.elapsed();
             attempts += 1;
             let (result, committed, reasoned) =
-                attempt(provider, request.clone(), output, fallback).await;
+                attempt(provider, request.clone(), output, fallback, started).await;
             match result {
                 Err(error)
                     if !committed && !measured_failure(&error) && provider.is_retryable(&error) =>
@@ -137,10 +137,13 @@ impl RetryPolicy {
                 Err(error) => return Err(final_failure(error, attempts, prior_elapsed)),
                 Ok(mut response) => {
                     response.ttft = response.ttft.map(|ttft| ttft.saturating_add(prior_elapsed));
-                    // Thinking is timed like elapsed: from the logical request's
-                    // start, prior attempts included, to this attempt's last
-                    // reasoning text.
-                    let thinking = reasoned.map(|at| at.saturating_duration_since(started));
+                    // One time per stretch of reasoning, in order: each from
+                    // the output before it (the logical request's start for the
+                    // first, prior attempts included) to its last text.
+                    let thinking = reasoned
+                        .into_iter()
+                        .map(|(from, to)| to.saturating_duration_since(from))
+                        .collect();
                     return Ok((response, thinking));
                 }
             }
@@ -180,23 +183,40 @@ async fn attempt(
     request: Request<'_>,
     output: &EventTx,
     fallback: bool,
-) -> (Result<Response>, bool, Option<tokio::time::Instant>) {
+    started: tokio::time::Instant,
+) -> (Result<Response>, bool, Vec<(tokio::time::Instant, tokio::time::Instant)>) {
     if output.is_closed() {
         let result = if fallback {
             provider.stream_fallback(request, output).await
         } else {
             provider.stream(request, output).await
         };
-        return (result, false, None);
+        return (result, false, Vec::new());
     }
     let (tx, mut rx) = event::channel();
     let mut committed = false;
-    // When the last nonempty reasoning text went by: where thinking ended, as
-    // far as anyone outside the provider can tell.
-    let mut reasoned = None;
+    // Each stretch of reasoning text, as far as anyone outside the provider
+    // can tell: it starts where the output before it ended (the request's
+    // start for the first) and ends at its last text. A model may think again
+    // after writing, before a tool call; that is a stretch of its own.
+    let mut reasoned: Vec<(tokio::time::Instant, tokio::time::Instant)> = Vec::new();
+    let mut thinking = false;
+    let mut since = started;
     let mut forward = |event: Event| {
-        if matches!(&event, Event::ReasoningDelta(text) if !text.is_empty()) {
-            reasoned = Some(tokio::time::Instant::now());
+        let now = tokio::time::Instant::now();
+        match &event {
+            Event::ReasoningDelta(text) if !text.is_empty() => {
+                match reasoned.last_mut() {
+                    Some((_, end)) if thinking => *end = now,
+                    _ => reasoned.push((since, now)),
+                }
+                thinking = true;
+            }
+            Event::TextDelta(text) if !text.is_empty() => {
+                thinking = false;
+                since = now;
+            }
+            _ => {}
         }
         // Display-only text and reasoning may be abandoned behind a retry
         // boundary. A provider reporting committed items or tool activity is

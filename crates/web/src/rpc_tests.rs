@@ -1820,7 +1820,7 @@ async fn runtime_event_details_and_failed_attempt_markers_survive_the_real_watch
             },
             elapsed: Duration::from_millis(456),
             ttft: Some(Duration::from_millis(123)),
-            thinking: None,
+            thinking: Vec::new(),
         },
         Event::AuxiliaryUsage {
             usage: Usage {

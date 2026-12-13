@@ -1700,10 +1700,14 @@ button.history-heading:hover {
 .model-group-heading {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 550;
+}
+.model-group-heading .model-selector-logo {
+  width: 16px;
+  height: 16px;
 }
 .model-group-heading em {
   font-style: normal;
@@ -1770,6 +1774,26 @@ button.history-heading:hover {
 }
 .effort-button .model-selector-logo {
   flex: none;
+  width: 15px;
+  height: 15px;
+}
+/* Each vendor's mark in its own colour, not the text's: the mask is the shape,
+   the background its brand colour. xAI's mark is black and white, so it keeps
+   the text colour. */
+.model-selector-logo[data-provider="anthropic"] {
+  background: #d97757;
+}
+.model-selector-logo[data-provider="openai"] {
+  background: #10a37f;
+}
+.model-selector-logo[data-provider="google"] {
+  background: linear-gradient(135deg, #4285f4 15%, #9b72cb 55%, #d96570 90%);
+}
+.model-selector-logo[data-provider="deepseek"] {
+  background: #4d6bfe;
+}
+.model-selector-logo[data-provider="moonshotai"] {
+  background: #1783ff;
 }
 .effort-model {
   min-width: 0;

@@ -1499,7 +1499,7 @@ impl Agent {
                 usage: resp.usage,
                 ttft: resp.ttft,
                 elapsed,
-                thinking: None,
+                thinking: Vec::new(),
             });
             let mut conversation = self
                 .invoked
@@ -1529,7 +1529,7 @@ impl Agent {
                 .map(SessionRecord::Item)
                 .collect();
             records.push(SessionRecord::Usage(
-                UsageSample::timed(usage, elapsed, ttft).thinking(thinking),
+                UsageSample::timed(usage, elapsed, ttft).thinking(thinking.clone()),
             ));
             let final_text = calls
                 .is_empty()
@@ -2457,7 +2457,7 @@ impl Agent {
         self.commit_state(
             next,
             &[SessionRecord::Usage(
-                UsageSample::timed(usage, elapsed, ttft).thinking(thinking),
+                UsageSample::timed(usage, elapsed, ttft).thinking(thinking.clone()),
             )],
             tx,
         )?;
@@ -2712,7 +2712,7 @@ fn commit_auxiliary(
     for record in records {
         let mut facts = vec![SessionRecord::Auxiliary(record.call)];
         let mut next = state.clone();
-        if let Some(usage) = record.usage {
+        if let Some(usage) = &record.usage {
             next.record_auxiliary_usage(usage.usage);
             facts.push(SessionRecord::AuxiliaryUsage(UsageSample::timed(
                 usage.usage,
@@ -2749,13 +2749,13 @@ struct ModelInvocation {
     resample: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct UsageRecord {
     usage: Usage,
     elapsed: std::time::Duration,
     ttft: Option<std::time::Duration>,
     /// See [`UsageSample::thinking`]; only main requests measure it.
-    thinking: Option<std::time::Duration>,
+    thinking: Vec<std::time::Duration>,
 }
 
 struct AuxiliaryRecord {
@@ -2883,7 +2883,7 @@ impl InterceptorCx for NativeInterceptorCx {
                     usage: response.usage,
                     elapsed,
                     ttft: response.ttft,
-                    thinking: None,
+                    thinking: Vec::new(),
                 };
                 attempt.finish(
                     AuxiliaryOutcome::Completed {
@@ -2901,7 +2901,7 @@ impl InterceptorCx for NativeInterceptorCx {
                         usage: failure.usage(),
                         elapsed,
                         ttft: failure.ttft(),
-                        thinking: None,
+                        thinking: Vec::new(),
                     });
                 attempt.finish(
                     AuxiliaryOutcome::Failed {
@@ -2987,7 +2987,7 @@ impl ModelNext for ModelChain<'_, '_> {
                     plugins,
                     &[SessionRecord::Usage(
                         UsageSample::timed(usage.usage, usage.elapsed, usage.ttft)
-                            .thinking(usage.thinking),
+                            .thinking(usage.thinking.clone()),
                     )],
                     self.tx,
                 )?;
@@ -3052,7 +3052,7 @@ impl ModelNext for ModelChain<'_, '_> {
             None => stream.await,
         } {
             Ok((response, thinking)) => (Ok(response), thinking),
-            Err(error) => (Err(error), None),
+            Err(error) => (Err(error), Vec::new()),
         };
         self.waiting.preparing();
         let elapsed = started.elapsed();
@@ -3073,7 +3073,7 @@ impl ModelNext for ModelChain<'_, '_> {
                     usage: failure.usage(),
                     ttft: failure.ttft(),
                     elapsed,
-                    thinking: None,
+                    thinking: Vec::new(),
                 }),
         };
         response
@@ -3814,7 +3814,7 @@ mod tests {
             .records()
             .iter()
             .filter_map(|record| match record {
-                SessionRecord::Usage(sample) => Some(*sample),
+                SessionRecord::Usage(sample) => Some(sample.clone()),
                 _ => None,
             })
             .collect();

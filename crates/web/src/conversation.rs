@@ -139,10 +139,10 @@ struct AgentView {
     unthought: Vec<usize>,
 }
 
-/// What a view's history is rebuilt from: items, and each step's thinking time.
+/// What a view's history is rebuilt from: items, and each step's thinking times.
 enum Past {
     Item(Box<Item>),
-    Thinking(Option<std::time::Duration>),
+    Thinking(Vec<std::time::Duration>),
 }
 
 impl AgentView {
@@ -180,7 +180,7 @@ impl AgentView {
             name,
             records.into_iter().filter_map(|record| match record {
                 SessionRecord::Item(item) => Some(Past::Item(Box::new(item.clone()))),
-                SessionRecord::Usage(sample) => Some(Past::Thinking(sample.thinking)),
+                SessionRecord::Usage(sample) => Some(Past::Thinking(sample.thinking.clone())),
                 _ => None,
             }),
         )
@@ -193,26 +193,24 @@ impl AgentView {
                 Past::Item(item) => {
                     view.settle(entry(&item));
                 }
-                Past::Thinking(thinking) => view.thought(thinking),
+                Past::Thinking(thinking) => view.thought(&thinking),
             }
         }
         view
     }
 
-    /// A main step's usage arrived: its reasoning took `thinking`. Stamped on
-    /// the settled entries in place, without a revision: a live client learns
-    /// it from the same usage on the status (`StepUsage::thinking_ms`), and a
-    /// later snapshot or page carries it.
-    fn thought(&mut self, thinking: Option<std::time::Duration>) {
+    /// A main step's usage arrived: each of its stretches of reasoning took
+    /// `thinking`, in order, one per reasoning entry. Stamped on the settled
+    /// entries in place, without a revision: a live client learns them from the
+    /// same usage on the status (`StepUsage::thinking_ms`), and a later
+    /// snapshot or page carries them.
+    fn thought(&mut self, thinking: &[std::time::Duration]) {
         let unthought = std::mem::take(&mut self.unthought);
-        let Some(ms) = thinking.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)) else {
-            return;
-        };
-        for index in unthought {
+        for (index, time) in unthought.into_iter().zip(thinking) {
             if let Some(Kind::Reasoning(reasoning)) =
                 self.transcript.get_mut(index).and_then(|entry| entry.kind.as_mut())
             {
-                reasoning.thinking_ms = Some(ms);
+                reasoning.thinking_ms = Some(u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
             }
         }
     }
@@ -542,9 +540,9 @@ impl AgentView {
             } => {
                 self.cost.record(*usage);
                 self.measured = true;
-                self.thought(*thinking);
+                self.thought(thinking);
                 step_usage = Some(pb::StepUsage {
-                    thinking_ms: thinking.map(|d| d.as_millis() as u64),
+                    thinking_ms: thinking.iter().map(|d| d.as_millis() as u64).collect(),
                     input: usage.input,
                     cached_input: usage.cached_input,
                     cache_write: usage.cache_write,
@@ -1553,7 +1551,7 @@ impl Conversation {
                     }
                     Some(Past::Item(Box::new(item)))
                 }
-                SessionRecord::Usage(sample) => Some(Past::Thinking(sample.thinking)),
+                SessionRecord::Usage(sample) => Some(Past::Thinking(sample.thinking.clone())),
                 _ => None,
             }),
         );

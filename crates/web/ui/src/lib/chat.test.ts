@@ -97,7 +97,7 @@ describe("thinking time", () => {
       kind: { case: "reasoning", value: { text } },
       ...(failedAttempt ? { failedAttempt } : {}),
     });
-    const usage = (thinkingMs: bigint) =>
+    const usage = (...thinkingMs: bigint[]) =>
       update("root", { case: "status", value: status("root", { lastStepUsage: { thinkingMs } }) });
     const state = reduceBatch(opened(), [
       entry("root", user("go")),
@@ -105,15 +105,18 @@ describe("thinking time", () => {
       usage(1500n),
       entry("root", reasoning("failed", true)),
       entry("root", reasoning("second")),
-      entry("root", assistant("done")),
-      usage(25700n),
+      entry("root", assistant("writing")),
+      // Thinking again before a tool call: a stretch of its own.
+      entry("root", reasoning("third")),
+      usage(25700n, 400n),
     ]);
     expect(blocks(state).map((b) => [b.text, b.thinkingMs])).toEqual([
       ["go", undefined],
       ["first", 1500],
       ["failed", undefined],
       ["second", 25700],
-      ["done", undefined],
+      ["writing", undefined],
+      ["third", 400],
     ]);
   });
 });

@@ -835,7 +835,7 @@ mod tests {
             efforts: vec!["low".into(), "high".into()],
             structured_outputs: Some(true),
             max_output: Some(128_000),
-            thinking: None,
+            thinking: Vec::new(),
         }
     }
 
@@ -932,7 +932,7 @@ mod tests {
                 efforts: Vec::new(),
                 structured_outputs: Some(false),
                 max_output: None,
-                thinking: None,
+                thinking: Vec::new(),
             },
             ModelEntry {
                 id: "new".into(),
@@ -941,7 +941,7 @@ mod tests {
                 efforts: Vec::new(),
                 structured_outputs: Some(true),
                 max_output: None,
-                thinking: None,
+                thinking: Vec::new(),
             },
         ]);
         let output = bruh_core::provider::OutputOptions {

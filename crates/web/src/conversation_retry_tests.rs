@@ -337,7 +337,7 @@ fn a_steps_usage_stamps_its_reasoning_with_the_thinking_time() {
         opaque: None,
     };
     let answer = Item::assistant("done");
-    let thinking = Some(Duration::from_millis(2400));
+    let thinking = vec![Duration::from_millis(2400)];
     let thought = |entries: &[pb::Entry]| -> Vec<Option<u64>> {
         entries
             .iter()
@@ -359,22 +359,33 @@ fn a_steps_usage_stamps_its_reasoning_with_the_thinking_time() {
         usage: Default::default(),
         elapsed: Duration::from_secs(3),
         ttft: None,
-        thinking,
+        thinking: thinking.clone(),
     });
     let Some(Change::Status(status)) = changes.last() else {
         panic!("usage publishes the status");
     };
-    assert_eq!(status.last_step_usage.as_option().unwrap().thinking_ms, Some(2400));
+    assert_eq!(status.last_step_usage.as_option().unwrap().thinking_ms, [2400]);
     // The failed attempt's partial keeps no time; the step's reasoning has it.
     assert_eq!(thought(&view.transcript), [None, Some(2400)]);
+    // Two stretches in one step, thinking again after writing: one time each.
+    view.fold(&Event::Item(reasoning.clone()));
+    view.fold(&Event::Item(answer.clone()));
+    view.fold(&Event::Item(reasoning.clone()));
+    view.fold(&Event::Usage {
+        usage: Default::default(),
+        elapsed: Duration::from_secs(3),
+        ttft: None,
+        thinking: vec![Duration::from_millis(900), Duration::from_millis(300)],
+    });
+    assert_eq!(thought(&view.transcript), [None, Some(2400), Some(900), Some(300)]);
     // The next step's usage does not reach back.
     view.fold(&Event::Usage {
         usage: Default::default(),
         elapsed: Duration::from_secs(1),
         ttft: None,
-        thinking: Some(Duration::from_millis(10)),
+        thinking: vec![Duration::from_millis(10)],
     });
-    assert_eq!(thought(&view.transcript), [None, Some(2400)]);
+    assert_eq!(thought(&view.transcript), [None, Some(2400), Some(900), Some(300)]);
 
     // Reloaded from the journal, the step's usage record gives the same time;
     // a journal from before the measurement gives none.
@@ -383,7 +394,7 @@ fn a_steps_usage_stamps_its_reasoning_with_the_thinking_time() {
         SessionRecord::Item(answer.clone()),
         SessionRecord::Usage(
             bruh_core::session::UsageSample::timed(Default::default(), Duration::from_secs(3), None)
-                .thinking(thinking),
+                .thinking(thinking.clone()),
         ),
     ];
     let replay = AgentView::with_records("root", &records);

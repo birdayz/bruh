@@ -4,8 +4,9 @@
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
  * (Markdown, reasoning, tool calls), `/c/long` and `/c/agents`. Layout checks use
- * `?phones` for device names, `?pending` for a queued change and `?noEffort` for
- * a model without reasoning settings. Flags are read once at load. Sending
+ * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
+ * a model without reasoning settings and `?vendors` for real provider types, to
+ * see each vendor's logo (the models stay invented). Flags are read once at load. Sending
  * gets a canned streamed reply that Stop ends; state resets on reload.
  */
 import type { MessageInitShape } from "@bufbuild/protobuf";
@@ -26,9 +27,14 @@ type Watch = MessageInitShape<typeof WatchResponseSchema>;
 type Change = NonNullable<MessageInitShape<typeof AgentUpdateSchema>["change"]>;
 
 const search = new URLSearchParams(location.search);
-const [many, empty, login, showPhones, pending, noEffort] = [
-  "many", "empty", "login", "phones", "pending", "noEffort",
+const [many, empty, login, showPhones, pending, noEffort, vendors] = [
+  "many", "empty", "login", "phones", "pending", "noEffort", "vendors",
 ].map((flag) => search.has(flag));
+/** The provider type shown for a fictional one: itself, or under `?vendors` a real kind. */
+const kind = (type: string) => (vendors ? ({
+  "aurora-plan": "claude-subscription", meridian: "codex", cobalt: "gemini", "tern-api": "grok-build",
+  "quill-code": "kimi-code", "deep-api": "deepseek",
+} as Record<string, string>)[type] ?? type : type);
 const at = (minutes: number) => Date.now() + minutes * 60_000;
 
 // The layout check supplies the stream and controls for these fictional phones.
@@ -64,7 +70,7 @@ const titles = [
   "Working on accessibility", "Clean up unused dependencies",
 ];
 const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", agents: "Polish the settings panel" };
-const picked = { provider: { type: "aurora-plan", name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
+const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
   activity: BigInt(at(-(i < 2 ? 2 + i * 14 : i < 4 ? i * 60 : i * 280))), revision: 1n,
@@ -88,11 +94,12 @@ const providers = [
   { type: "tern-api", models: ["tern-3-large"], off: true },
   ...(many ? [
     { type: "quill-code", models: ["quill-k2.1"], quota: usage(["Daily", 0.93, 55], ["Weekly", 0.81, 2900]) },
+    { type: "deep-api", models: ["deep-r3"], quota: usage(["Daily", 0.2, 600]) },
     { type: "basalt", models: ["basalt-v3-pro", "basalt-v3-lite"], quota: (): Report => ({ status: QuotaStatus.FAILED, error: { kind: QuotaErrorKind.RATE_LIMITED } }) },
     { type: "fennel-local", models: ["fennel-8b:q4"], quota: (): Report => ({ status: QuotaStatus.UNSUPPORTED }) },
     { type: "osprey-compat", models: ["osprey-30b"], quota: usage(["Daily", 0.4, 300]) },
   ] : []),
-];
+].map((p) => ({ ...p, type: kind(p.type) }));
 const servers = (empty ? [] : [
   "files", "repo", "calendar", "playlist", "wiki", "weather", "database", "design",
   ...(many ? ["chat", "drive", "issues", "printer", "docs", "lights", "maps", "mail"] : []),

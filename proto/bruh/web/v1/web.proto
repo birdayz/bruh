@@ -918,7 +918,8 @@ message Attachment {
 
 message Reasoning {
   string text = 1;
-  // Request start to the end of its step's last streamed reasoning, as core
+  // How long this stretch of reasoning took: from the output before it (the
+  // request's start for a step's first) to its last streamed text, as core
   // measured it; unset in journals written before it was recorded, and on a
   // live entry until the step's usage arrives (see StepUsage.thinking_ms).
   optional uint64 thinking_ms = 2;
@@ -1017,9 +1018,11 @@ message StepUsage {
   // drop. Absent from older servers.
   optional uint64 elapsed_ns = 9;
   optional uint64 ttft_ns = 10;
-  // Request start to the end of the step's last streamed reasoning; belongs to
-  // the step's reasoning entries settled since the previous main usage.
-  optional uint64 thinking_ms = 11;
+  reserved 11;
+  // Each stretch of the step's streamed reasoning, in order, one per reasoning
+  // entry settled since the previous main usage: from the output before it (the
+  // request's start for the first) to its last text.
+  repeated uint64 thinking_ms = 12;
 }
 
 message RetryNotice {

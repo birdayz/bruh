@@ -235,7 +235,7 @@ async fn retry_waits_are_included_in_elapsed_and_ttft() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn thinking_ends_at_the_successful_attempts_last_reasoning_text() {
+async fn each_stretch_of_reasoning_is_timed_from_the_output_before_it() {
     struct Thinks;
     #[async_trait]
     impl Provider for Thinks {
@@ -254,7 +254,13 @@ async fn thinking_ends_at_the_successful_attempts_last_reasoning_text() {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let _ = tx.send(Event::ReasoningDelta(String::new()));
             let _ = tx.send(Event::TextDelta("done".into()));
+            // Thinking again after writing is a stretch of its own, timed from
+            // the text before it.
             tokio::time::sleep(Duration::from_millis(500)).await;
+            let _ = tx.send(Event::ReasoningDelta("again".into()));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = tx.send(Event::ReasoningDelta(" and more".into()));
+            tokio::time::sleep(Duration::from_millis(400)).await;
             Ok(Response {
                 items: vec![crate::Item::assistant("done")],
                 usage: Default::default(),
@@ -267,13 +273,13 @@ async fn thinking_ends_at_the_successful_attempts_last_reasoning_text() {
         .stream_observed(&Thinks, request(), &tx, &tx, || {})
         .await
         .unwrap();
-    assert_eq!(thinking, Some(Duration::from_millis(1200)));
+    assert_eq!(thinking, [Duration::from_millis(1200), Duration::from_millis(700)]);
     // No reasoning text, no thinking time.
     let (_, thinking) = RetryPolicy::default()
         .stream_observed(&Flaky::new(0), request(), &tx, &tx, || {})
         .await
         .unwrap();
-    assert_eq!(thinking, None);
+    assert!(thinking.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

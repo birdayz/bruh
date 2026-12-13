@@ -6245,7 +6245,7 @@ mod tests {
                     usage: Default::default(),
                     elapsed: Duration::ZERO,
                     ttft: None,
-                    thinking: None,
+                    thinking: Vec::new(),
                 },
                 start("c", "read", 1),
                 end("c", "source"),
@@ -6255,7 +6255,7 @@ mod tests {
                     usage: Default::default(),
                     elapsed: Duration::ZERO,
                     ttft: None,
-                    thinking: None,
+                    thinking: Vec::new(),
                 },
                 Event::Item(runtime),
                 Event::TextDelta("Task checked.".into()),
@@ -6300,7 +6300,7 @@ mod tests {
                     },
                     elapsed: Duration::from_secs(1),
                     ttft: None,
-                    thinking: None,
+                    thinking: Vec::new(),
                 },
                 &mut rec,
             );
@@ -6328,7 +6328,7 @@ mod tests {
                 },
                 elapsed: Duration::from_secs(1),
                 ttft: None,
-                thinking: None,
+                thinking: Vec::new(),
             },
             &mut rec,
         );
@@ -8624,7 +8624,7 @@ mod tests {
                 },
                 elapsed: Duration::from_millis(1_800),
                 ttft: Some(Duration::from_millis(3)),
-                thinking: None,
+                thinking: Vec::new(),
             },
             &mut rec,
         );
@@ -9029,7 +9029,7 @@ mod tests {
             },
             elapsed: Duration::from_millis(5),
             ttft: None,
-            thinking: None,
+            thinking: Vec::new(),
         }))
         .unwrap();
         assert!(matches!(
@@ -9239,7 +9239,7 @@ mod tests {
                 },
                 elapsed: Duration::from_millis(2100),
                 ttft: Some(Duration::from_millis(400)),
-                thinking: None,
+                thinking: Vec::new(),
             },
             &mut rec,
         );
@@ -9257,7 +9257,7 @@ mod tests {
                 },
                 elapsed: Duration::from_millis(900),
                 ttft: None,
-                thinking: None,
+                thinking: Vec::new(),
             },
             &mut rec,
         );
@@ -9490,7 +9490,7 @@ mod tests {
                 },
                 elapsed: Duration::ZERO,
                 ttft: None,
-                thinking: None,
+                thinking: Vec::new(),
             },
             120,
         )
@@ -9514,7 +9514,7 @@ mod tests {
                 },
                 elapsed: std::time::Duration::from_millis(900),
                 ttft: Some(std::time::Duration::from_millis(420)),
-                thinking: None,
+                thinking: Vec::new(),
             },
             &mut rec,
         );
@@ -10449,7 +10449,7 @@ mod tests {
                 usage: Usage::default(),
                 elapsed: Duration::from_secs(1),
                 ttft: None,
-                thinking: None,
+                thinking: Vec::new(),
             },
             &mut log,
         );
@@ -10531,7 +10531,7 @@ mod tests {
             usage: Usage::default(),
             elapsed: Duration::from_secs(1),
             ttft: None,
-            thinking: None,
+            thinking: Vec::new(),
         });
         if calls.is_empty() {
             return out;

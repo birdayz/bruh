@@ -400,10 +400,11 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
 }
 
 /**
- * A main step's usage names how long it thought: its reasoning is the settled
- * reasoning since the last that already has a time (or the last human message).
+ * A main step's usage names how long each stretch of its reasoning took, in
+ * order: its reasoning is the settled reasoning since the last that already has
+ * a time (or the last human message), one time per block.
  */
-export function stampThinking(blocks: Block[], ms: number): Block[] {
+export function stampThinking(blocks: Block[], times: number[]): Block[] {
   let from = blocks.length;
   while (from > 0) {
     const b = blocks[from - 1];
@@ -412,8 +413,14 @@ export function stampThinking(blocks: Block[], ms: number): Block[] {
     from--;
   }
   const stamped = (b: Block) => b.kind === "reasoning" && !b.streaming && !b.failedAttempt;
-  if (!blocks.slice(from).some(stamped)) return blocks;
-  return blocks.map((b, i) => (i >= from && stamped(b) ? { ...b, thinkingMs: ms } : b));
+  let next = 0;
+  let changed = false;
+  const out = blocks.map((b, i) => {
+    if (i < from || !stamped(b) || next >= times.length) return b;
+    changed = true;
+    return { ...b, thinkingMs: times[next++] };
+  });
+  return changed ? out : blocks;
 }
 
 function updateAgent(
@@ -460,11 +467,12 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
             error: null,
           }),
         };
-      const thinking = c.value.lastStepUsage?.auxiliary ? undefined : c.value.lastStepUsage?.thinkingMs;
+      const usage = c.value.lastStepUsage;
+      const thinking = usage && !usage.auxiliary ? usage.thinkingMs.map(Number) : [];
       return updateAgent(state, name, (a) => ({
         ...a,
         status: c.value,
-        blocks: thinking === undefined ? a.blocks : stampThinking(a.blocks, Number(thinking)),
+        blocks: thinking.length ? stampThinking(a.blocks, thinking) : a.blocks,
       }));
     }
     case "delivery":

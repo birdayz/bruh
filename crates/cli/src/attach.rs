@@ -1784,7 +1784,7 @@ impl Link {
                                 elapsed,
                                 ttft,
                                 // The web protocol puts it on the reasoning entry.
-                                thinking: None,
+                                thinking: Vec::new(),
                             }
                         });
                     }

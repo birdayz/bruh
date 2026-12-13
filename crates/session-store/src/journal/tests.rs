@@ -169,8 +169,8 @@ fn usage_timing_sits_beside_the_counts_and_is_optional_both_ways() {
     writer
         .append_records(&[
             SessionRecord::Item(Item::user("hi")),
-            SessionRecord::Usage(timed),
-            SessionRecord::AuxiliaryUsage(untimed),
+            SessionRecord::Usage(timed.clone()),
+            SessionRecord::AuxiliaryUsage(untimed.clone()),
         ])
         .unwrap();
     drop(writer);
@@ -191,6 +191,25 @@ fn usage_timing_sits_beside_the_counts_and_is_optional_both_ways() {
     let (_writer, loaded) = store.open_and_load(&path).unwrap();
     assert_eq!(&loaded.records[1..], [SessionRecord::Usage(timed), SessionRecord::AuxiliaryUsage(untimed)]);
     assert_eq!(loaded.usage, [usage, usage]);
+}
+
+#[test]
+fn thinking_times_round_trip_per_stretch_and_a_single_number_reads_as_one() {
+    use std::time::Duration;
+    let stretches = vec![Duration::from_millis(1500), Duration::from_millis(250)];
+    let sample = UsageSample::timed(Usage::default(), Duration::from_secs(2), None)
+        .thinking(stretches.clone());
+    let stored = serde_json::to_value(super::StoredUsage::from(sample)).unwrap();
+    assert_eq!(stored["thinking_ms"], serde_json::json!([1500, 250]));
+    let back = UsageSample::from(serde_json::from_value::<super::StoredUsage>(stored).unwrap());
+    assert_eq!(back.thinking, stretches);
+    // Written briefly before a step's stretches were timed apart.
+    let old: super::StoredUsage =
+        serde_json::from_value(serde_json::json!({"input":1,"output":1,"thinking_ms":900})).unwrap();
+    assert_eq!(UsageSample::from(old).thinking, [Duration::from_millis(900)]);
+    // None measured: nothing written.
+    let none = serde_json::to_value(super::StoredUsage::from(UsageSample::from(Usage::default()))).unwrap();
+    assert_eq!(none.get("thinking_ms"), None);
 }
 
 #[test]

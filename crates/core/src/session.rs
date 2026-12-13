@@ -87,7 +87,7 @@ pub struct ExecutionTrace {
 /// `Event::Usage` gives: `Usage` is what the provider measured and nothing else.
 /// Both are `None` in journals written before timing was recorded, which is
 /// not the same fact as a fast request.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UsageSample {
     pub usage: Usage,
     /// Client-observed request time, the scope of `Event::Usage::elapsed`, to
@@ -95,9 +95,10 @@ pub struct UsageSample {
     pub elapsed: Option<Duration>,
     /// Time to first nonempty generated output, when the provider reported any.
     pub ttft: Option<Duration>,
-    /// Request start to the end of the last streamed reasoning text, measured
-    /// by core from the reasoning deltas. `None` when no reasoning streamed.
-    pub thinking: Option<Duration>,
+    /// Each stretch of streamed reasoning text, in order: from the output
+    /// before it (the request's start for the first) to its last text, as core
+    /// measured from the reasoning deltas. Empty when no reasoning streamed.
+    pub thinking: Vec<Duration>,
 }
 
 impl UsageSample {
@@ -111,14 +112,16 @@ impl UsageSample {
             usage,
             elapsed: Some(whole_ms(elapsed)),
             ttft: ttft.map(whole_ms),
-            thinking: None,
+            thinking: Vec::new(),
         }
     }
 
-    /// The same sample with its reasoning time, to the millisecond.
-    pub fn thinking(mut self, thinking: Option<Duration>) -> Self {
+    /// The same sample with its reasoning times, to the millisecond.
+    pub fn thinking(mut self, thinking: Vec<Duration>) -> Self {
         self.thinking = thinking
-            .map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)));
+            .into_iter()
+            .map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+            .collect();
         self
     }
 }
@@ -130,7 +133,7 @@ impl From<Usage> for UsageSample {
             usage,
             elapsed: None,
             ttft: None,
-            thinking: None,
+            thinking: Vec::new(),
         }
     }
 }
