@@ -31,6 +31,7 @@ const commit: Commit = {
     { path: "b.ts", status: "renamed", from: "old.ts", added: 1, removed: 1 },
     { path: "logo.png", status: "added" },
   ],
+  added: 7, removed: 2,
 };
 
 it("reads commits from a command's or a script's presentation and nothing else", () => {
@@ -94,4 +95,18 @@ it("reads core's own JSON: totals over every file, omitted files counted, a summ
   expect(full.textContent).toContain("2 more files");
   expect(bare.querySelector('[aria-label^="Commit 5e6f7a8"]')?.textContent).toContain("Summary only");
   expect(bare.querySelector("[data-slot='avatar']")).toBeNull();
+});
+
+it("still counts a commit's files and totals when none of them could be listed", async () => {
+  const bare: Commit = { hash: "9a8b7c6d5e", branch: "main", subject: "Vendor it", author: "Ada", date: "", files: [], files_omitted: 305, added: 9000, removed: 12 };
+  await act(async () => root.render(
+    <TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "bash", args: '{"command":"git commit"}', output: "", commits: [bare] }}
+      onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+  ));
+  const card = el.querySelector(".commit-card")!;
+  const header = card.querySelector('[aria-label^="Commit 9a8b7c6"]')!;
+  expect(header.textContent).toContain("305 files");
+  expect(header.querySelector(".text-green-600")?.textContent).toBe("9000");
+  await act(async () => (header as HTMLElement).click());
+  expect(card.textContent).toContain("305 files not listed");
 });

@@ -161,10 +161,10 @@ where
     }
     let cd = bruh_shell::describe(command).cd;
     let git_dir = committing_git(command).flatten();
-    let deadline = std::time::Instant::now() + SHOW_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + SHOW_TIMEOUT;
     let mut commits = Vec::with_capacity(made.len());
     for made in &made {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let described = if left.is_zero() {
             None
         } else {
@@ -172,6 +172,8 @@ where
                 .await
                 .ok()
                 .flatten()
+                // More than a description: whatever the transport allowed.
+                .filter(|out| out.len() <= MAX_SHOW_BYTES)
         };
         commits.push(
             described
@@ -220,13 +222,17 @@ const PART: char = '\u{1e}';
 /// each file's status, then each file's counts, NUL-separated so any path
 /// survives. Read-only, with no pager, colour or external diff; git's own
 /// complaints are discarded, since a transport may mix them into the output.
+/// The hash is a commit even where a file or ref has its name, and a merge's
+/// files and counts are both against its first parent, so they agree.
 pub(crate) fn show_command(hash: &str) -> String {
     debug_assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
     let git = "git -c core.quotepath=off -c color.ui=false --no-pager";
+    let rev = format!("{hash}^{{commit}}");
+    let first = "--diff-merges=first-parent";
     format!(
-        "{git} show -s --format='%H%x00%an%x00%ae%x00%aI%x00%B' {hash} 2>/dev/null && printf '\\036' && \
-         {git} show --format= -z --no-ext-diff -M --name-status {hash} 2>/dev/null && printf '\\036' && \
-         {git} show --format= -z --no-ext-diff -M --numstat {hash} 2>/dev/null"
+        "{git} show -s --format='%H%x00%an%x00%ae%x00%aI%x00%B' {rev} -- 2>/dev/null && printf '\\036' && \
+         {git} show --format= -z --no-ext-diff -M {first} --name-status {rev} -- 2>/dev/null && printf '\\036' && \
+         {git} show --format= -z --no-ext-diff -M {first} --numstat {rev} -- 2>/dev/null"
     )
 }
 
@@ -306,11 +312,9 @@ pub(crate) fn summary_only(made: &Made) -> Commit {
 }
 
 fn clip(text: &str) -> String {
-    let mut end = text.len().min(MAX_MESSAGE_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    let mut text = text.to_owned();
+    crate::tool::clip_to(&mut text, MAX_MESSAGE_BYTES);
+    text
 }
 
 /// `--name-status -z`: `M\0path\0`, `R100\0old\0new\0`.
@@ -480,6 +484,36 @@ mod tests {
         assert!(parse(&made, "fatal: bad object 1a2b3c4").is_none());
         let only = summary_only(&made);
         assert_eq!((only.hash.as_str(), only.subject.as_str()), ("1a2b3c4", "s"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_of_a_calls_commits_share_one_deadline() {
+        let output = "[main 1a2b3c4] First\n[main 5e6f7a8] Second\n";
+        let asked = std::sync::Mutex::new(Vec::new());
+        let commits = describe("git cherry-pick a b", output, |script, left| {
+            asked.lock().unwrap().push((script, left));
+            // Never answers: the deadline is the only way out.
+            std::future::pending::<Option<String>>()
+        })
+        .await;
+        let asked = asked.into_inner().unwrap();
+        // The first took the whole budget; the second was never asked.
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1, SHOW_TIMEOUT);
+        let subjects: Vec<_> = commits.iter().map(|c| (c.hash.as_str(), c.author.as_str())).collect();
+        assert_eq!(subjects, [("1a2b3c4", ""), ("5e6f7a8", "")]);
+    }
+
+    #[tokio::test]
+    async fn more_than_a_description_is_no_description() {
+        let header = "1a2b3c4d\0A\0a@b\0d\0Subject\x1e\x1e";
+        let big = format!("{header}{}", "x".repeat(MAX_SHOW_BYTES));
+        let commits = describe("git commit", "[main 1a2b3c4] s", |_, _| {
+            let big = big.clone();
+            async move { Some(big) }
+        })
+        .await;
+        assert_eq!(commits[0].author, "");
     }
 
     #[cfg(unix)]

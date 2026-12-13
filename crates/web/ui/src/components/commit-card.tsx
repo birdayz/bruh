@@ -38,9 +38,11 @@ export function CommitCard({ commit }: { commit: Commit }) {
   const [open, setOpen] = useState(false);
   const files = commit.files ?? [];
   const date = commit.date ? new Date(commit.date) : null;
-  // The whole commit's, when core counted them; else what is listed.
-  const added = commit.added ?? files.reduce((sum, f) => sum + (f.added ?? 0), 0);
-  const removed = commit.removed ?? files.reduce((sum, f) => sum + (f.removed ?? 0), 0);
+  // Over every file, listed or not; absent means none.
+  const added = commit.added ?? 0;
+  const removed = commit.removed ?? 0;
+  const omitted = commit.files_omitted ?? 0;
+  const fileCount = files.length + omitted;
   return (
     <CommitRoot className="commit-card" open={open} onOpenChange={setOpen}>
       <CommitHeader aria-label={`Commit ${commit.hash.slice(0, 7)}: ${commit.subject}`}>
@@ -69,11 +71,11 @@ export function CommitCard({ commit }: { commit: Commit }) {
                   <CommitTimestamp date={date} title={date.toLocaleString()} />
                 </>
               )}
-              {files.length > 0 && (
+              {fileCount > 0 && (
                 <>
                   <CommitSeparator />
                   <span>
-                    {files.length + (commit.files_omitted ?? 0)} file{files.length + (commit.files_omitted ?? 0) === 1 ? "" : "s"}
+                    {fileCount} file{fileCount === 1 ? "" : "s"}
                   </span>
                   <CommitFileChanges>
                     <CommitFileAdditions count={added} />
@@ -88,7 +90,7 @@ export function CommitCard({ commit }: { commit: Commit }) {
           <CommitCopyButton hash={commit.hash} aria-label="Copy commit hash" title="Copy commit hash" />
         </CommitActions>
       </CommitHeader>
-      {(files.length > 0 || commit.body) && (
+      {(fileCount > 0 || commit.body) && (
         <CommitContent>
           {commit.body && <p className="commit-card-body">{commit.body}</p>}
           <CommitFiles>
@@ -113,8 +115,8 @@ export function CommitCard({ commit }: { commit: Commit }) {
                 </CommitFileChanges>
               </CommitFile>
             ))}
-            {!!commit.files_omitted && (
-              <p className="commit-card-more">{commit.files_omitted} more file{commit.files_omitted === 1 ? "" : "s"}</p>
+            {omitted > 0 && (
+              <p className="commit-card-more">{omitted} {files.length ? "more " : ""}file{omitted === 1 ? "" : "s"}{files.length ? "" : " not listed"}</p>
             )}
           </CommitFiles>
         </CommitContent>

@@ -225,8 +225,10 @@ the command must also run `git` with one of those subcommands, after any of
 git's own options (`git -c k=v -C repo cherry-pick …`); words are split with
 quotes kept together, and a subcommand's name inside an argument does not count.
 `bash` then runs one read-only describing script per commit (three `git show`
-calls: header, statuses, counts; no pager, colour or external diff; git's stderr
-discarded; at most 4 MiB, and 10 s for all of a call's commits together), on the
+calls: header, statuses, counts; the hash as a commit, past any file or ref of
+that name; a merge's files and counts both against its first parent; no pager,
+colour or external diff; git's stderr discarded; at most 4 MiB on every computer,
+and 10 s for all of a call's commits together), on the
 same computer and from where the command ran, first changing into the directory
 the command `cd`-ed into first and then the one its committing `git -C` named:
 local shells run it themselves, remote ones through their transport, with the
@@ -237,7 +239,7 @@ skipped. It yields the full hash, author, email, author date, the whole message
 (8 KiB), each file's status (added, modified, deleted, renamed or copied, with
 the old path) and line counts (none for a binary), up to 300 files and the rest
 counted, and the lines added and removed over all of them; at most 16 commits
-per call. Output that stops short of the
+per call, more not listed. Output that stops short of the
 counts lists no files rather than files that would read as binary. When git
 cannot say more (it failed, ran out of time or bytes, or a transport cut its
 output off), the summary line's branch, abbreviated hash and subject stand

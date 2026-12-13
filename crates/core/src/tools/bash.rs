@@ -425,6 +425,8 @@ impl Tool for Bash {
             } else {
                 None
             };
+            // The describing git runs with the same PATH as the command's.
+            let describe_path = path.clone();
             // The agent whose call this is, read where the command starts, as
             // its process scope is.
             let journal = crate::process::Journal::current();
@@ -544,8 +546,8 @@ impl Tool for Bash {
                     _ => None,
                 };
             }
-            let commits = super::commit::describe(&command, &done.text, |script, _left| {
-                describe_commit(script, &cwd)
+            let commits = super::commit::describe(&command, &done.text, |script, left| {
+                describe_commit(script, &cwd, describe_path.clone(), left)
             })
             .await;
             if !commits.is_empty() {
@@ -567,30 +569,23 @@ impl Tool for Bash {
     }
 }
 
-/// What a describing script printed in `cwd`, for [`super::commit::describe`]
-/// (which bounds its time): `None` when it failed or printed more than
-/// [`super::commit::MAX_SHOW_BYTES`]. Dropped, it is killed.
-async fn describe_commit(script: String, cwd: &Path) -> Option<String> {
-    use super::commit::MAX_SHOW_BYTES;
-    let mut cmd = tokio::process::Command::new("bash");
-    cmd.arg("-c")
-        .arg(script)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let read = async {
-        let mut child = cmd.spawn().ok()?;
-        let mut stdout = child.stdout.take()?;
-        let mut bytes = Vec::new();
-        (&mut stdout).take(MAX_SHOW_BYTES as u64 + 1).read_to_end(&mut bytes).await.ok()?;
-        if bytes.len() > MAX_SHOW_BYTES {
-            return None;
-        }
-        child.wait().await.ok()?.success().then(|| String::from_utf8_lossy(&bytes).into_owned())
+/// What a describing script printed in `cwd` within `left`, for
+/// [`super::commit::describe`]: `None` when it failed, ran out of time or
+/// printed more than [`super::commit::MAX_SHOW_BYTES`]. Its whole process
+/// group is stopped then, or when this is dropped.
+async fn describe_commit(script: String, cwd: &Path, path: Option<std::ffi::OsString>, left: Duration) -> Option<String> {
+    let request = crate::process_run::Request {
+        file: "bash".into(),
+        args: vec!["-c".into(), script],
+        cwd: None,
+        env: None,
+        input: None,
+        timeout: Some(left),
+        kill_signal: libc::SIGTERM,
+        max_buffer: super::commit::MAX_SHOW_BYTES,
     };
-    read.await
+    let out = crate::process_run::run(request, cwd, path).await;
+    out.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// An explicit detached launch owns no process or output pipes after spawn.
@@ -1371,12 +1366,46 @@ mod tests {
             panic!("one commit: {:?}", fallback.commits());
         };
         assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Summary only", ""));
+        // `git -C` from outside the repository is described there; a commit
+        // after a later `cd` is looked for in the first directory only.
+        let git_c = format!(
+            "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && printf 'y\\n' > repo/b.txt && \
+             {git} -C repo add b.txt && {git} -C repo commit -m 'Add b'"
+        );
+        let out = run(&Bash::default(), &ctx, json!({ "command": git_c })).await;
+        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        assert_eq!((commit.subject.as_str(), commit.hash.len()), ("Add b", 40));
+        std::fs::create_dir(ctx.cwd.join("other")).unwrap();
+        let later = format!(
+            "cd repo && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && printf 'z\\n' > c.txt && git add c.txt && \
+             {git} commit -m 'In repo' && cd ../other && git init -q -b main && printf 'w\\n' > d.txt && git add d.txt && \
+             {git} commit -m 'In other'"
+        );
+        let out = run(&Bash::default(), &ctx, json!({ "command": later })).await;
+        let described: Vec<_> = out.commits().iter().map(|c| (c.subject.as_str(), c.hash.len())).collect();
+        assert_eq!(described[0], ("In repo", 40));
+        assert_eq!(described[1].0, "In other");
+        assert!(described[1].1 < 40, "looked for in the first directory: {described:?}");
         // No leading cd and no exploration: presented because it committed.
         let args = json!({ "command": "echo '[main 1a2b3c4] Summary only'; true git commit" });
         let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback) else {
             panic!("a commit alone is presented");
         };
         assert_eq!(shown.commits, fallback.commits());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_describing_script_must_succeed_within_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = Duration::from_secs(5);
+        let ok = describe_commit("printf described".into(), dir.path(), None, left).await;
+        assert_eq!(ok.as_deref(), Some("described"));
+        // A description that then fails is none.
+        assert!(describe_commit("printf described; exit 1".into(), dir.path(), None, left).await.is_none());
+        // Nor is more than a description.
+        let flood = format!("head -c {} /dev/zero", super::super::commit::MAX_SHOW_BYTES + 1);
+        assert!(describe_commit(flood, dir.path(), None, left).await.is_none());
     }
 
     #[tokio::test]

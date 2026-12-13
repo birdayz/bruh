@@ -93,6 +93,12 @@ impl ToolPresentation {
 fn bound_commits(commits: &mut [Commit]) {
     let mut budget = PRESENTATION_COMMIT_BYTES;
     for commit in commits {
+        for field in [&mut commit.subject, &mut commit.author, &mut commit.email] {
+            clip_to(field, PRESENTATION_LINE_BYTES);
+        }
+        if let Some(branch) = &mut commit.branch {
+            clip_to(branch, PRESENTATION_LINE_BYTES);
+        }
         let header = commit.subject.len() + commit.author.len() + commit.email.len() + commit.date.len() + 128;
         budget = budget.saturating_sub(header);
         clip_to(&mut commit.body, budget);
@@ -116,7 +122,7 @@ fn bound_commits(commits: &mut [Commit]) {
 }
 
 /// `text` cut to at most `max` bytes, on a character boundary.
-fn clip_to(text: &mut String, max: usize) {
+pub(crate) fn clip_to(text: &mut String, max: usize) {
     if text.len() > max {
         let mut end = max;
         while !text.is_char_boundary(end) {
@@ -303,7 +309,7 @@ pub enum CommitFileStatus {
     Copied,
 }
 
-/// Commits one result carries at most; more are counted out of any listing.
+/// Commits one result carries at most; more are not listed.
 pub const MAX_COMMITS: usize = 16;
 
 /// What a call did beyond its text; see [`Done::file_changes`], [`Done::commits`].
@@ -1805,7 +1811,7 @@ mod tests {
         }
     }
 
-/// The JSON the web reads commits from (`parseCommits`, the commit card),
+    /// The JSON the web reads commits from (`parseCommits`, the commit card),
     /// pinned by one fixture both sides test against.
     #[test]
     fn commits_serialize_as_the_web_reads_them() {
@@ -1863,6 +1869,43 @@ mod tests {
         // And back, as a journal reads it.
         let back: ToolPresentation = serde_json::from_value(json).unwrap();
         assert_eq!(back, presentation);
+    }
+
+    #[test]
+    fn a_result_carries_at_most_sixteen_commits_and_a_scripts_are_bounded_too() {
+        let commit = |n: usize| Commit {
+            hash: format!("{n:07x}"),
+            branch: Some("b".repeat(5000)),
+            subject: "s".repeat(5000),
+            body: String::new(),
+            author: "a".repeat(5000),
+            email: String::new(),
+            date: String::new(),
+            files: Vec::new(),
+            files_omitted: 0,
+            added: 0,
+            removed: 0,
+        };
+        let done = Done::ok("").with_commits((0..17).map(commit).collect());
+        assert_eq!(done.commits().len(), MAX_COMMITS);
+        let execution = CodeExecution {
+            language: "typescript".into(),
+            source: String::new(),
+            value: None,
+            logs: Vec::new(),
+            error: None,
+            calls: Vec::new(),
+            omitted: Default::default(),
+            files: Vec::new(),
+            commits: done.commits().to_vec(),
+        };
+        let ToolPresentation::CodeExecution(bounded) = ToolPresentation::CodeExecution(Box::new(execution)).bounded() else {
+            unreachable!()
+        };
+        let first = &bounded.commits[0];
+        assert!(first.subject.len() <= PRESENTATION_LINE_BYTES);
+        assert!(first.author.len() <= PRESENTATION_LINE_BYTES);
+        assert!(first.branch.as_ref().unwrap().len() <= PRESENTATION_LINE_BYTES);
     }
 
     #[test]
