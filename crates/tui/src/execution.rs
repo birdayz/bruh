@@ -306,6 +306,7 @@ mod tests {
             calls,
             omitted: Default::default(),
             files: Vec::new(),
+            commits: Vec::new(),
         }
     }
 

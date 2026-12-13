@@ -212,6 +212,31 @@ session's directory, and with `· in DIR` when it ran elsewhere; the running
 spinner line drops that `cd` too. That literal command is syntax-coloured as bash
 and keeps its line breaks, as [markdown.md](markdown.md) specifies for tool rows.
 
+### Commits
+
+**implemented.** A command that commits (`git commit`, `cherry-pick`, `revert`,
+`merge`, `am`, `pull`, `rebase`) and whose output carries git's summary line,
+`[branch abc1234] subject` (with `(root-commit)` before a first commit's hash,
+`detached HEAD` as the branch), made that commit. The summary line alone is not
+proof — `git log` with a custom format or a printed file can contain one — so
+the command must also run one of those git subcommands. `bash` then runs one
+read-only `git show` in the directory the command `cd`-ed into first (no pager,
+colour or external diff; 10 s), on the same computer: local shells run it
+themselves, remote ones through their transport, with the same command and
+parser (`bruh_core::tools::commit`). It yields the full hash, author, email,
+author date, the whole message (8 KiB) and each file's status (added, modified,
+deleted, renamed or copied, with the old path) and line counts (none for a
+binary), up to 300 files and the rest counted; at most 16 commits per call. When
+git cannot say more in time, the summary line's branch, short hash and subject
+stand alone. `git commit -q` prints no summary line and is not seen.
+
+The commits ride on the tool result and its presentation (`Command::commits`),
+so a command that is not exploration is still presented when it committed. A
+script's nested calls' commits gather on its `CodeExecution::commits`, in call
+order. The web transcript shows each as AI Elements' Commit card under the tool
+call: author initials, subject, short hash, branch, author, relative date and
+total counts, opening to the body and the files with their status and counts.
+
 Status markers: **implemented** — the code does this and there is a test.
 **intended** — specified, not yet built.
 

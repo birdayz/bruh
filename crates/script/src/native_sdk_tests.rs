@@ -794,3 +794,46 @@ async fn browser_is_a_page_api_not_an_action_tool() {
     assert_eq!(rest[14], json!({ "action": "close" }));
     assert_eq!(rest.len(), 15);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn commits_a_scripts_commands_made_reach_its_presentation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let source = r#"
+        const git = 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com';
+        await bash('git init -q -b main && printf one > a.txt && git add a.txt');
+        await bash(git + " commit -q -m 'First'");
+        await bash('printf two > b.txt && git add b.txt && ' + git + " commit -m 'Second'");
+        return 'ok';
+    "#;
+    let spec: Script = serde_json::from_value(json!({"steps": [
+        {"calls": [{"id": "s", "name": "script", "args": json!({ "source": source }).to_string()}]},
+        {"text": "done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("commit", &tx).await.unwrap();
+    drop(tx);
+    let mut shown = None;
+    while let Ok(event) = rx.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            presentation: Some(ToolPresentation::CodeExecution(exec)),
+            ..
+        } = event
+        {
+            shown = Some(exec);
+        }
+    }
+    let exec = shown.expect("the script is presented");
+    // `-q` prints no summary line, so only the second commit is seen.
+    let subjects: Vec<_> = exec.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["Second"]);
+    assert_eq!(exec.commits[0].files[0].path, "b.txt");
+}

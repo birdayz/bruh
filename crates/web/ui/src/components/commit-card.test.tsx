@@ -1,0 +1,60 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { parseCommits, type Commit } from "@/lib/chat";
+import { TranscriptBlock } from "./transcript";
+
+let root: Root;
+let el: HTMLDivElement;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  el.remove();
+  vi.unstubAllGlobals();
+});
+
+const commit: Commit = {
+  hash: "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b", branch: "main", subject: "Keep the panel open",
+  body: "Close only when focus leaves.", author: "Ada Lovelace", date: "2026-12-13T02:30:00+01:00",
+  files: [
+    { path: "a.ts", status: "modified", added: 6, removed: 1 },
+    { path: "b.ts", status: "renamed", from: "old.ts", added: 1, removed: 1 },
+    { path: "logo.png", status: "added" },
+  ],
+};
+
+it("reads commits from a command's or a script's presentation and nothing else", () => {
+  expect(parseCommits(JSON.stringify({ kind: "command", shell: { command: "git commit" }, output_lines: 1, commits: [commit] }))).toEqual([commit]);
+  expect(parseCommits(JSON.stringify({ kind: "code_execution", commits: [commit, { hash: 1 }] }))).toEqual([commit]);
+  expect(parseCommits(JSON.stringify({ kind: "diff", commits: [commit] }))).toBeUndefined();
+  expect(parseCommits(JSON.stringify({ kind: "command", commits: [] }))).toBeUndefined();
+  expect(parseCommits("not json")).toBeUndefined();
+});
+
+it("shows each commit under its tool call: subject, short hash, branch, author, files and counts", async () => {
+  await act(async () => root.render(
+    <TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "bash", args: '{"command":"git commit -m x"}', output: "[main 4f1c2ab] Keep the panel open", commits: [commit] }}
+      onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+  ));
+  const card = el.querySelector(".tool-commits .commit-card")!;
+  const header = card.querySelector('[aria-label^="Commit 4f1c2ab"]')!;
+  expect(header.textContent).toContain("Keep the panel open");
+  expect(header.textContent).toContain("main");
+  expect(header.textContent).toContain("Ada Lovelace");
+  expect(header.textContent).toContain("3 files");
+  // The plus and minus are icons; the counts are the text.
+  expect(header.querySelector(".text-green-600")?.textContent).toBe("7");
+  expect(header.querySelector(".text-red-600")?.textContent).toBe("2");
+  expect(card.querySelector("[data-slot='avatar']")?.textContent).toBe("AL");
+  await act(async () => (header as HTMLElement).click());
+  const files = [...card.querySelectorAll(".font-mono.text-xs.truncate")].map((path) => path.textContent);
+  expect(files).toEqual(["a.ts", "old.ts → b.ts", "logo.png"]);
+  expect(card.textContent).toContain("binary");
+  expect(card.textContent).toContain("Close only when focus leaves.");
+});

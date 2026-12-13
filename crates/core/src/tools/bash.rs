@@ -544,6 +544,15 @@ impl Tool for Bash {
                     _ => None,
                 };
             }
+            let made = super::commit::made(&command, &done.text);
+            if !made.is_empty() {
+                let dir = super::commit::directory(&command, &cwd);
+                let mut commits = Vec::with_capacity(made.len());
+                for made in &made {
+                    commits.push(describe_commit(made, &dir).await);
+                }
+                done = done.with_commits(commits);
+            }
             done
         };
 
@@ -557,6 +566,25 @@ impl Tool for Bash {
         } else {
             ToolOut::foreground(work)
         }
+    }
+}
+
+/// One commit, as `git show` in `dir` describes it; its summary line alone
+/// when git cannot say more in time.
+async fn describe_commit(made: &super::commit::Made, dir: &Path) -> crate::tool::Commit {
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.arg("-c")
+        .arg(super::commit::show_command(&made.short))
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(super::commit::SHOW_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            super::commit::parse(made, &String::from_utf8_lossy(&out.stdout))
+                .unwrap_or_else(|| super::commit::summary_only(made))
+        }
+        _ => super::commit::summary_only(made),
     }
 }
 
@@ -1119,7 +1147,8 @@ impl ToolRenderer for Bash {
     fn render(&self, args: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
         let command = args.get("command")?.as_str()?;
         let shell = bruh_shell::describe(command);
-        if shell.cd.is_none() && shell.actions.is_empty() {
+        let commits = done.commits().to_vec();
+        if shell.cd.is_none() && shell.actions.is_empty() && commits.is_empty() {
             return None;
         }
         let (output_lines, exit) = output_shape(&done.text, done.is_error);
@@ -1127,6 +1156,7 @@ impl ToolRenderer for Bash {
             shell,
             output_lines,
             exit,
+            commits,
         }))
     }
 }
@@ -1292,6 +1322,37 @@ mod tests {
 
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.contains("marker.txt"), "{}", out.text);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commit_the_command_made_comes_with_its_details_and_a_presentation() {
+        let (_d, ctx) = fixture();
+        std::fs::create_dir(ctx.cwd.join("repo")).unwrap();
+        let git = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com";
+        let command = format!(
+            "cd repo && git init -q -b main && printf 'x\\n' > a.txt && git add a.txt && {git} commit -m 'Add a' -m 'Body.'"
+        );
+        let args = json!({ "command": command });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+        assert!(!out.is_error, "{}", out.text);
+        let [commit] = out.commits() else {
+            panic!("one commit: {:?}", out.commits());
+        };
+        assert_eq!(commit.subject, "Add a");
+        assert_eq!(commit.body, "Body.");
+        assert_eq!(commit.author, "Ada");
+        assert_eq!(commit.branch.as_deref(), Some("main"));
+        assert_eq!(commit.hash.len(), 40);
+        assert_eq!(commit.files.len(), 1);
+        assert_eq!((commit.files[0].added, commit.files[0].removed), (Some(1), Some(0)));
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
+            panic!("a commit is presented");
+        };
+        assert_eq!(shown.commits, out.commits());
+        // A command that merely prints such a line commits nothing.
+        let echo = run(&Bash::default(), &ctx, json!({ "command": "echo '[main 1a2b3c4] fake'" })).await;
+        assert!(echo.commits().is_empty());
     }
 
     #[tokio::test]

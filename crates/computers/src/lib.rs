@@ -1616,13 +1616,15 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
     if args.sudo {
         return ToolOut::err("native sudo authentication is not supported on remote computers");
     }
+    let command = args.command.clone();
+    let cwd = ctx.cwd.clone();
     let request = ExecRequest {
         command: args.command,
         cwd: ctx.cwd.clone(),
         timeout: Duration::from_millis(args.timeout_ms.unwrap_or(120_000)),
     };
     let work = async move {
-        match computer.exec(request).await {
+        let done = match computer.exec(request).await {
             Ok(out) => {
                 let mut text = String::from_utf8_lossy(&out.output).into_owned();
                 let truncated = out.truncated || text.len() > 60_000;
@@ -1650,7 +1652,30 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
                 }
             }
             Err(error) => Done::err(bruh_core::diagnostics::model_error(&error)),
+        };
+        // Commits it made, described by the same read-only `git show` the
+        // local shell runs, through this computer's transport.
+        use bruh_core::tools::commit;
+        let made = commit::made(&command, &done.text);
+        if made.is_empty() {
+            return done;
         }
+        let mut commits = Vec::with_capacity(made.len());
+        for made in &made {
+            let request = ExecRequest {
+                command: commit::show_command(&made.short),
+                cwd: commit::directory(&command, &cwd),
+                timeout: commit::SHOW_TIMEOUT,
+            };
+            commits.push(match computer.exec(request).await {
+                Ok(out) if out.exit_code == 0 => {
+                    commit::parse(made, &String::from_utf8_lossy(&out.output))
+                        .unwrap_or_else(|| commit::summary_only(made))
+                }
+                _ => commit::summary_only(made),
+            });
+        }
+        done.with_commits(commits)
     };
     if args.background {
         ToolOut::deferred(work)

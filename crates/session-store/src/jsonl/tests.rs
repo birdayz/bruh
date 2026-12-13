@@ -271,6 +271,7 @@ fn execution_audit_round_trips_both_backends_without_entering_conversation() {
                     failed: 1,
                 },
                 files: Vec::new(),
+                commits: Vec::new(),
             }))),
             omitted: bruh_core::tool::OmittedCalls {
                 calls: 3,

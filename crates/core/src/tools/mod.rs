@@ -9,6 +9,7 @@
 //! background path, offered only beside a mock script (see [`crate::mock`]).
 
 pub(crate) mod bash;
+pub mod commit;
 mod edit;
 mod read;
 pub(crate) mod sleep;

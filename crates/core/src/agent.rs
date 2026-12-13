@@ -810,7 +810,7 @@ impl Agent {
                         protocol_error: None,
                         execution_trace,
                         execution_omitted,
-                        file_changes: None,
+                        effects: None,
                         value: None,
                         shell_exit: None,
                         is_error: *is_error,

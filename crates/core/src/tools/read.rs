@@ -250,6 +250,7 @@ impl ToolRenderer for Read {
                 text.lines().count()
             },
             exit: None,
+            commits: Vec::new(),
         }))
     }
 }

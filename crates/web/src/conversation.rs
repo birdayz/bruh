@@ -975,6 +975,7 @@ mod execution_tests {
             calls: vec![],
             omitted: Default::default(),
             files: Vec::new(),
+            commits: Vec::new(),
         }));
         let mut view = AgentView::new("root");
         view.fold(&Event::ToolEnd {
