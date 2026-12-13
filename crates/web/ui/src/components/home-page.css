@@ -240,17 +240,6 @@
   height: auto;
   border-radius: 0;
 }
-/* Where there is a pointer to hover with, an unset star shows only on the
-   card under it, or once focused. */
-@media (hover: hover) {
-  .board-star:not(.starred) {
-    opacity: 0;
-  }
-  .board-tile:hover .board-star,
-  .board-star:focus-visible {
-    opacity: 1;
-  }
-}
 .board-head {
   display: flex;
   flex: 1;
