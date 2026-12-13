@@ -527,6 +527,7 @@ impl Tool for Bash {
                 timeout,
                 scratchpad,
                 super::spill::MAX_SPILL_BYTES,
+                Some(&command),
             )
             .await;
             // First, so no truncation of the output can hide it.
@@ -632,11 +633,14 @@ struct StreamCapture {
     spill: Option<SpillStream>,
     spill_error: Option<std::io::Error>,
     scratchpad: Option<PathBuf>,
+    /// Reads every line for test results, whatever the cap keeps.
+    tests: Option<super::test_report::Scan>,
 }
 
 impl StreamCapture {
-    fn new(scratchpad: Option<PathBuf>) -> Self {
+    fn new(scratchpad: Option<PathBuf>, tests: Option<super::test_report::Scan>) -> Self {
         Self {
+            tests,
             head: String::new(),
             total_bytes: 0,
             ends_with_nl: false,
@@ -660,6 +664,9 @@ impl StreamCapture {
     async fn push_str(&mut self, s: &str) {
         if s.is_empty() {
             return;
+        }
+        if let Some(tests) = &mut self.tests {
+            tests.push(s);
         }
         self.total_bytes += s.len();
         self.ends_with_nl = s.ends_with('\n');
@@ -743,6 +750,7 @@ impl StreamCapture {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
     pipe: Option<R>,
     scratchpad: Option<PathBuf>,
@@ -751,8 +759,9 @@ async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
     exceeded: Arc<AtomicBool>,
     exceeded_notify: Arc<tokio::sync::Notify>,
     mut detach: tokio::sync::watch::Receiver<bool>,
+    tests: Option<super::test_report::Scan>,
 ) -> std::io::Result<StreamCapture> {
-    let mut cap = StreamCapture::new(scratchpad);
+    let mut cap = StreamCapture::new(scratchpad, tests);
     let Some(mut reader) = pipe else {
         return Ok(cap);
     };
@@ -792,6 +801,7 @@ async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
     Ok(cap)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_bounded(
     child: tokio::process::Child,
     group: crate::process::Group,
@@ -800,9 +810,11 @@ async fn run_bounded(
     timeout: Option<Duration>,
     scratchpad: Option<PathBuf>,
     max_spill_bytes: usize,
+    command: Option<&str>,
 ) -> Done {
     let left_running = Arc::new(AtomicBool::new(false));
     let escaped = Arc::new(AtomicBool::new(false));
+    let mut tests = None;
     let mut done = run_bounded_inner(
         child,
         group,
@@ -813,8 +825,13 @@ async fn run_bounded(
         max_spill_bytes,
         left_running.clone(),
         escaped.clone(),
+        command,
+        &mut tests,
     )
     .await;
+    if let Some(report) = tests {
+        done = done.with_tests(vec![report]);
+    }
     if escaped.load(Ordering::Acquire) {
         done.text.push_str(
             "\n(something it started left its process group, so stopping the command did not \
@@ -840,8 +857,11 @@ async fn run_bounded_inner(
     max_spill_bytes: usize,
     left_running: Arc<AtomicBool>,
     escaped: Arc<AtomicBool>,
+    command: Option<&str>,
+    tests: &mut Option<crate::tool::TestReport>,
 ) -> Done {
     let (detach_tx, detach_rx) = tokio::sync::watch::channel(false);
+    let scan = || command.and_then(super::test_report::Scan::new);
     let shared_total = Arc::new(AtomicUsize::new(0));
     let exceeded = Arc::new(AtomicBool::new(false));
     let exceeded_notify = Arc::new(tokio::sync::Notify::new());
@@ -854,6 +874,7 @@ async fn run_bounded_inner(
         exceeded.clone(),
         exceeded_notify.clone(),
         detach_rx.clone(),
+        scan(),
     );
     let cap_err = capture_pipe(
         stderr,
@@ -863,6 +884,7 @@ async fn run_bounded_inner(
         exceeded.clone(),
         exceeded_notify.clone(),
         detach_rx,
+        scan(),
     );
 
     let mut timed_out = false;
@@ -962,14 +984,17 @@ async fn run_bounded_inner(
         }
     };
 
-    let out = match out_res {
+    let mut out = match out_res {
         Ok(c) => c,
         Err(e) => return Done::err(format!("read stdout failed: {e}")),
     };
-    let err = match err_res {
+    let mut err = match err_res {
         Ok(c) => c,
         Err(e) => return Done::err(format!("read stderr failed: {e}")),
     };
+    if let (Some(o), Some(e)) = (out.tests.take(), err.tests.take()) {
+        *tests = super::test_report::Scan::finish_pair(o, e);
+    }
 
     // Keep the process status available to code even if the human-facing
     // output is too long to include its exit trailer.
@@ -1141,14 +1166,15 @@ async fn run_bounded_inner(
 
 /// A command as a person reads it: without the `cd` into the directory it
 /// already ran in, and as the files it read and searched when that is all it
-/// did, with the commits it made. A command none of these applies to is left to
-/// the frontend as written.
+/// did, with the commits it made and the tests it ran. A command none of these
+/// applies to is left to the frontend as written.
 impl ToolRenderer for Bash {
     fn render(&self, args: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
         let command = args.get("command")?.as_str()?;
         let shell = bruh_shell::describe(command);
         let commits = done.commits().to_vec();
-        if shell.cd.is_none() && shell.actions.is_empty() && commits.is_empty() {
+        let tests = done.tests().first().cloned().map(Box::new);
+        if shell.cd.is_none() && shell.actions.is_empty() && commits.is_empty() && tests.is_none() {
             return None;
         }
         let (output_lines, exit) = output_shape(&done.text, done.is_error);
@@ -1157,6 +1183,7 @@ impl ToolRenderer for Bash {
             output_lines,
             exit,
             commits,
+            tests,
         }))
     }
 }
@@ -1430,6 +1457,39 @@ mod tests {
         let out = run(&bash, &ctx, json!({ "command": "git commit -m Stubbed" })).await;
         let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
         assert_eq!(commit.author, "Stub Git");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_test_run_is_read_from_both_streams_however_long_the_output() {
+        let (_d, ctx) = fixture();
+        // Far past what the result keeps: the totals come at the very end,
+        // the binary's name on stderr as cargo prints it.
+        let command = "cargo_test() { echo '     Running tests/a.rs (target/debug/deps/a-1)' >&2; \
+                       for i in $(seq 1 20000); do echo \"test t$i ... ok\"; done; \
+                       echo 'test result: ok. 20000 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.00s'; }; cargo_test";
+        let args = json!({ "command": command });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(!out.text.contains("test result"), "the totals are past what the text keeps");
+        let [report] = out.tests() else {
+            panic!("one run: {:?}", out.tests());
+        };
+        assert_eq!((report.passed, report.duration_ms), (20000, Some(2000)));
+        assert_eq!(report.suites[0].name, "a tests/a.rs");
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
+            panic!("a test run is presented");
+        };
+        assert_eq!(shown.tests.as_deref(), Some(report));
+        // A command that names no runner is not read, whatever it prints.
+        let plain = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo \"tes\"\"t result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\"" }),
+        )
+        .await;
+        assert!(plain.text.contains("test result: ok."), "{}", plain.text);
+        assert!(plain.tests().is_empty());
     }
 
     #[tokio::test]
@@ -2125,6 +2185,7 @@ mod tests {
                 Some(Duration::from_secs(60)),
                 None,
                 256 * 1024,
+                None,
             ),
         )
         .await

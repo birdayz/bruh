@@ -155,6 +155,9 @@ pub struct CodeExecution {
     /// one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
+    /// Test runs its nested commands reported, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<TestReport>,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -238,8 +241,8 @@ impl Diff {
 }
 
 /// A shell command: the directory it changed into first, the rest of it, what
-/// it read, listed and searched when that is all it did, and the commits it
-/// made.
+/// it read, listed and searched when that is all it did, the commits it made
+/// and the tests it ran.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command {
     pub shell: bruh_shell::Shell,
@@ -252,6 +255,97 @@ pub struct Command {
     /// Commits the command made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
+    /// The tests it ran, as its output reported them. Boxed: most commands
+    /// run none, and a presentation stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Box<TestReport>>,
+}
+
+/// Tests a command ran, read from its output by
+/// [`crate::tools::test_report`]: totals, the suites, and why each failure
+/// failed, bounded.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestReport {
+    /// Who reported them.
+    pub runner: TestRunner,
+    /// What the counts count: tests, or (when the runner reported only those,
+    /// such as `go test` without `-v` or `bazel test`) packages or targets.
+    #[serde(default, skip_serializing_if = "TestUnit::is_tests")]
+    pub unit: TestUnit,
+    pub passed: usize,
+    pub failed: usize,
+    /// Skipped, ignored, or expected to fail.
+    pub skipped: usize,
+    /// The run's own wall time, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suites: Vec<TestSuite>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub suites_omitted: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<TestFailure>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures_omitted: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestRunner {
+    /// libtest, as `cargo test` prints it.
+    Cargo,
+    Nextest,
+    Go,
+    Pytest,
+    Jest,
+    Vitest,
+    Bazel,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestUnit {
+    #[default]
+    Tests,
+    Packages,
+    Targets,
+}
+
+impl TestUnit {
+    fn is_tests(&self) -> bool {
+        *self == Self::Tests
+    }
+}
+
+/// A file, package, binary or target of tests, with its own counts when the
+/// runner gave them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestSuite {
+    pub name: String,
+    /// Whether any of it failed.
+    pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<TestCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestCounts {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
+
+/// One test that failed, and what it printed about why, cut short.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestFailure {
+    pub name: String,
+    /// The suite it belongs to, when the output said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
 }
 
 /// A commit a command made, as `git show` describes it.
@@ -313,11 +407,16 @@ pub enum CommitFileStatus {
 /// Commits one result carries at most; more are not listed.
 pub const MAX_COMMITS: usize = 16;
 
-/// What a call did beyond its text; see [`Done::file_changes`], [`Done::commits`].
+/// Test reports one result carries at most (a script's nested commands).
+pub const MAX_TEST_REPORTS: usize = 8;
+
+/// What a call did beyond its text; see [`Done::file_changes`],
+/// [`Done::commits`], [`Done::tests`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Effects {
     pub(crate) files: Vec<Diff>,
     pub(crate) commits: Vec<Commit>,
+    pub(crate) tests: Vec<TestReport>,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -742,6 +841,28 @@ impl Done {
         self.tidy_effects();
     }
 
+    /// Test runs the call reported, in order: one for a shell command, each of
+    /// a script's.
+    pub fn tests(&self) -> &[TestReport] {
+        self.effects.as_deref().map_or(&[], |e| &e.tests)
+    }
+
+    /// The same result, carrying the test runs it reported (at most
+    /// [`MAX_TEST_REPORTS`]).
+    pub fn with_tests(mut self, mut tests: Vec<TestReport>) -> Self {
+        tests.truncate(MAX_TEST_REPORTS);
+        self.effects_mut().tests = tests;
+        self.tidy_effects();
+        self
+    }
+
+    /// Takes the test reports out, leaving the result without them.
+    pub(crate) fn take_tests(&mut self) -> Vec<TestReport> {
+        let tests = self.effects.as_deref_mut().map(|e| std::mem::take(&mut e.tests));
+        self.tidy_effects();
+        tests.unwrap_or_default()
+    }
+
     /// Takes the commits out, leaving the result without them.
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
         let commits = self.effects.as_deref_mut().map(|e| std::mem::take(&mut e.commits));
@@ -754,7 +875,11 @@ impl Done {
     }
 
     fn tidy_effects(&mut self) {
-        if self.effects.as_deref().is_some_and(|e| e.files.is_empty() && e.commits.is_empty()) {
+        if self
+            .effects
+            .as_deref()
+            .is_some_and(|e| e.files.is_empty() && e.commits.is_empty() && e.tests.is_empty())
+        {
             self.effects = None;
         }
     }
@@ -1812,6 +1937,46 @@ mod tests {
         }
     }
 
+    /// The JSON the web reads a test run from (`parseTests`, the card),
+    /// pinned by one fixture both sides test against.
+    #[test]
+    fn test_reports_serialize_as_the_web_reads_them() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../web/ui/src/components/test-report-presentation.json"
+        ))
+        .unwrap();
+        let counts = |passed, failed, skipped| Some(TestCounts { passed, failed, skipped });
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("cargo test"),
+            output_lines: 40,
+            exit: Some(101),
+            commits: Vec::new(),
+            tests: Some(Box::new(TestReport {
+                runner: TestRunner::Cargo,
+                unit: TestUnit::Tests,
+                passed: 12,
+                failed: 1,
+                skipped: 2,
+                duration_ms: Some(1750),
+                suites: vec![
+                    TestSuite { name: "bruh_core src/lib.rs".into(), failed: true, counts: counts(10, 1, 2), duration_ms: Some(250) },
+                    TestSuite { name: "attach tests/attach.rs".into(), failed: false, counts: counts(2, 0, 0), duration_ms: None },
+                ],
+                suites_omitted: 1,
+                failures: vec![TestFailure {
+                    name: "agent::tests::stamps".into(),
+                    suite: Some("bruh_core src/lib.rs".into()),
+                    message: "thread 'agent::tests::stamps' panicked\n  left: 1\n right: 2".into(),
+                }],
+                failures_omitted: 3,
+            })),
+        });
+        let json = serde_json::to_value(&presentation).unwrap();
+        assert_eq!(json["tests"], fixture["tests"]);
+        let back: ToolPresentation = serde_json::from_value(json).unwrap();
+        assert_eq!(back, presentation);
+    }
+
     /// The JSON the web reads commits from (`parseCommits`, the commit card),
     /// pinned by one fixture both sides test against.
     #[test]
@@ -1831,6 +1996,7 @@ mod tests {
             shell: bruh_shell::describe("git commit -am 'Add the parser'"),
             output_lines: 2,
             exit: None,
+            tests: None,
             commits: vec![
                 Commit {
                     hash: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into(),
@@ -1899,6 +2065,7 @@ mod tests {
             omitted: Default::default(),
             files: Vec::new(),
             commits: done.commits().to_vec(),
+            tests: Vec::new(),
         };
         let ToolPresentation::CodeExecution(bounded) = ToolPresentation::CodeExecution(Box::new(execution)).bounded() else {
             unreachable!()
@@ -1936,6 +2103,7 @@ mod tests {
             shell: bruh_shell::describe("git cherry-pick a..b"),
             output_lines: 0,
             exit: None,
+            tests: None,
             commits: (0..MAX_COMMITS).map(commit).collect(),
         })
         .bounded();
@@ -1965,6 +2133,7 @@ mod tests {
                 .chain((1..56).map(|_| added("é".repeat(600), 10)))
                 .collect(),
             commits: Vec::new(),
+            tests: Vec::new(),
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

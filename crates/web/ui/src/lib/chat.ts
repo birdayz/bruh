@@ -81,6 +81,36 @@ export function parseCommits(text?: string): Commit[] | undefined {
   } catch { /* Unknown presentation: no commits. */ }
   return undefined;
 }
+/** A test run a command reported, as core read it from the output. */
+export type TestReport = {
+  runner: "cargo" | "nextest" | "go" | "pytest" | "jest" | "vitest" | "bazel";
+  /** What the counts count; tests unless said. */
+  unit?: "tests" | "packages" | "targets";
+  passed: number;
+  failed: number;
+  skipped: number;
+  duration_ms?: number;
+  suites?: { name: string; failed: boolean; counts?: { passed: number; failed: number; skipped: number }; duration_ms?: number }[];
+  suites_omitted?: number;
+  failures?: { name: string; suite?: string; message?: string }[];
+  failures_omitted?: number;
+};
+const isReport = (r: unknown): r is TestReport => {
+  const x = r as TestReport;
+  return !!x && typeof x.runner === "string" && typeof x.passed === "number" && typeof x.failed === "number" && typeof x.skipped === "number"
+    && (x.suites == null || (Array.isArray(x.suites) && x.suites.every((s) => s && typeof s.name === "string")))
+    && (x.failures == null || (Array.isArray(x.failures) && x.failures.every((f) => f && typeof f.name === "string")));
+};
+/** Test runs a shell command (one) or a script's commands reported, from the presentation. */
+export function parseTests(text?: string): TestReport[] | undefined {
+  try {
+    const p = JSON.parse(text ?? "");
+    const runs: unknown[] = p?.kind === "command" ? (p.tests ? [p.tests] : []) : p?.kind === "code_execution" && Array.isArray(p.tests) ? p.tests : [];
+    const reports = runs.filter(isReport);
+    return reports.length ? reports : undefined;
+  } catch { /* Unknown presentation: no tests. */ }
+  return undefined;
+}
 export type FileDiff = {
   path?: string;
   added: number;
@@ -181,6 +211,8 @@ export type Block = {
   diff?: FileDiff;
   /** Commits the call (or a script's nested calls) made. */
   commits?: Commit[];
+  /** Test runs it reported. */
+  tests?: TestReport[];
 };
 export type Info = {
   default_model?: string;
@@ -376,6 +408,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             commits: parseCommits(e.value.presentationJson) ?? old.commits,
+            tests: parseTests(e.value.presentationJson) ?? old.tests,
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:

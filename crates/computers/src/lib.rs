@@ -1671,7 +1671,13 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
             }
         })
         .await;
-        done.with_commits(commits)
+        let done = done.with_commits(commits);
+        // Tests it ran, read from what came back (only as much as the
+        // transport kept).
+        match bruh_core::tools::test_report::of_text(&command, &done.text) {
+            Some(report) => done.with_tests(vec![report]),
+            None => done,
+        }
     };
     if args.background {
         ToolOut::deferred(work)

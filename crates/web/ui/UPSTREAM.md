@@ -26,6 +26,10 @@ in minutes and hours as well as days. It uses shadcn's `avatar` (registry
 picker sits on shadcn's `popover` (registry `new-york-v4`, 2026-12-13),
 unmodified.
 
+`test-results` was added the same way from the same revision
+(`packages/elements/src/test-results.tsx`): imports from this repository's ui
+components, and React's node type imported by name.
+
 AI Elements source is **Apache-2.0**, not MIT. Its license was verified against
 `https://raw.githubusercontent.com/vercel/ai-elements/6a9d5b1822ffb10bba4bd97175f01edd7d8651cd/LICENSE`.
 `AI-ELEMENTS-LICENSE` preserves that revision's Vercel copyright/license notice

@@ -1645,9 +1645,9 @@ impl Agent {
                     let mut out = out.expect("a tool call produced no result");
                     let trace_presentation = out.presentation.clone();
                     // A presentation built from what the call did (the commits
-                    // it made) cannot be rebuilt from its call and result on
-                    // resume, so it is kept, as a script's is.
-                    let unrebuildable = !out.commits().is_empty();
+                    // it made, the tests it ran) cannot be rebuilt from its call
+                    // and result on resume, so it is kept, as a script's is.
+                    let unrebuildable = !out.commits().is_empty() || !out.tests().is_empty();
                     let trace = std::mem::take(&mut out.execution_trace);
                     let omitted = std::mem::take(&mut out.execution_omitted);
                     let facts = std::mem::take(&mut out.records);

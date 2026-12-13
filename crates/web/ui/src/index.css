@@ -2423,6 +2423,85 @@ button.history-heading:hover {
   font-size: 12.5px;
   white-space: pre-wrap;
 }
+.tool-tests {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  min-width: 0;
+}
+.test-results-card {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+}
+/* Wraps under itself on a narrow column rather than widen it. */
+.test-results-header {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 12px;
+}
+.test-results-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-right: auto;
+}
+.test-results-runner {
+  font-weight: 600;
+}
+.test-results-unit {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.test-results-progress {
+  padding: 8px 12px 0;
+}
+.test-results-content {
+  padding: 8px 12px 12px;
+}
+.test-results-failure {
+  min-width: 0;
+}
+.test-results-failure > div:first-child {
+  padding-inline: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.test-results-failure pre {
+  max-height: 240px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.test-suite-status {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-green-500, #22c55e);
+}
+.test-suite-status.failed {
+  background: var(--color-red-500, #ef4444);
+}
+.test-suite-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.test-suite-stats {
+  flex: none;
+  white-space: nowrap;
+}
+.test-results-more {
+  padding: 2px 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
 .commit-card-more {
   padding: 2px 8px;
   color: var(--muted-foreground);

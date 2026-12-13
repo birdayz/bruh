@@ -78,7 +78,8 @@ pub struct ExecutionTrace {
     pub omitted: crate::tool::OmittedCalls,
     /// Completed presentation, including source, retained when the outer result
     /// is observed through a task collector rather than its original tool, and
-    /// for a call whose presentation shows what it did (commits it made) that
+    /// for a call whose presentation shows what it did (commits it made, tests
+    /// it ran) that
     /// its call and result alone cannot rebuild on resume; then `calls` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::tool::ToolPresentation>,

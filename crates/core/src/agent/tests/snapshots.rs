@@ -553,3 +553,44 @@ async fn a_commit_card_survives_resume() {
     resumed.resume(records).unwrap();
     assert_eq!(commits(resumed.items()), ["Kept across resume"]);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_test_run_survives_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = "cargo_test() { echo 'test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.20s'; }; cargo_test";
+    let spec: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": [
+        {"calls": [{"id": "t", "name": "bash", "args": serde_json::json!({ "command": command }).to_string()}]},
+        {"text": "done"}
+    ]}))
+    .unwrap();
+    let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
+    let mut agent = Agent::new(Arc::new(crate::mock::Mock::new(spec)), crate::tools::builtin(), ctx());
+    let (tx, _rx) = crate::event::channel();
+    agent.run("test", &tx).await.unwrap();
+    let passed = |items: &[Item]| {
+        items.iter().find_map(|item| match item {
+            Item::ToolResult { presentation: Some(crate::tool::ToolPresentation::Command(command)), .. } => {
+                command.tests.as_ref().map(|report| report.passed)
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(passed(agent.items()), Some(3));
+    fn stored<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+        serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
+    }
+    let records = agent
+        .records()
+        .iter()
+        .map(|record| match record {
+            SessionRecord::Item(item) => SessionRecord::Item(stored(item)),
+            SessionRecord::Execution(trace) => SessionRecord::Execution(stored(trace)),
+            other => other.clone(),
+        })
+        .collect();
+    let empty: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": []})).unwrap();
+    let mut resumed = Agent::new(Arc::new(crate::mock::Mock::new(empty)), crate::tools::builtin(), ctx());
+    resumed.resume(records).unwrap();
+    assert_eq!(passed(resumed.items()), Some(3));
+}
