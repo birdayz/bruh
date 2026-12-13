@@ -134,7 +134,10 @@ export type Block = {
   metadata?: ResultMetadata;
   isError?: boolean;
   elapsed?: number;
-  /** Reasoning: request start to the end of its streamed thinking, when measured. */
+  /**
+   * Reasoning: from the output before it (the request's start for a step's
+   * first) to its last streamed text, when measured.
+   */
   thinkingMs?: number;
   /** Display-only output of a provider attempt that failed and was retried. */
   failedAttempt?: boolean;
@@ -175,6 +178,11 @@ export type AgentView = {
   notice: string | null;
   retryNotice: string | null;
   error: string | null;
+  /**
+   * Keys of reasoning blocks settled since its last main step's usage: the
+   * blocks that usage's times belong to, one for one.
+   */
+  unthought?: number[];
 };
 export type ChatState = {
   /** The conversation being watched. */
@@ -400,27 +408,19 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
 }
 
 /**
- * A main step's usage names how long each stretch of its reasoning took, in
- * order: its reasoning is the settled reasoning since the last that already has
- * a time (or the last human message), one time per block.
+ * A main step's usage carries one time per reasoning item of that step, in
+ * order (`undefined` for one without a time of its own); `keys` are the
+ * reasoning blocks that settled in that step. Only those are stamped, so a
+ * block an earlier step left without a time keeps none.
  */
-export function stampThinking(blocks: Block[], times: number[]): Block[] {
-  let from = blocks.length;
-  while (from > 0) {
-    const b = blocks[from - 1];
-    if (b.kind === "user" && !b.origin) break;
-    if (b.kind === "reasoning" && b.thinkingMs !== undefined) break;
-    from--;
-  }
-  const stamped = (b: Block) => b.kind === "reasoning" && !b.streaming && !b.failedAttempt;
-  let next = 0;
-  let changed = false;
-  const out = blocks.map((b, i) => {
-    if (i < from || !stamped(b) || next >= times.length) return b;
-    changed = true;
-    return { ...b, thinkingMs: times[next++] };
+export function stampThinking(blocks: Block[], keys: number[], times: (number | undefined)[]): Block[] {
+  const at = new Map<number, number>();
+  keys.forEach((key, i) => {
+    const time = times[i];
+    if (time !== undefined) at.set(key, time);
   });
-  return changed ? out : blocks;
+  if (!at.size) return blocks;
+  return blocks.map((b) => (at.has(b.key) ? { ...b, thinkingMs: at.get(b.key) } : b));
 }
 
 function updateAgent(
@@ -468,11 +468,14 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
           }),
         };
       const usage = c.value.lastStepUsage;
-      const thinking = usage && !usage.auxiliary ? usage.thinkingMs.map(Number) : [];
+      // Every main usage closes its step, times or not.
+      if (!usage || usage.auxiliary) return updateAgent(state, name, (a) => ({ ...a, status: c.value }));
+      const times = usage.reasoningTimes.map((t) => (t.ms === undefined ? undefined : Number(t.ms)));
       return updateAgent(state, name, (a) => ({
         ...a,
         status: c.value,
-        blocks: thinking.length ? stampThinking(a.blocks, thinking) : a.blocks,
+        blocks: stampThinking(a.blocks, a.unthought ?? [], times),
+        unthought: [],
       }));
     }
     case "delivery":
@@ -493,11 +496,20 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
               c.value.text,
             )
           : applyEntry({ blocks: agent.blocks, nextKey: state.nextKey }, c.value);
+      // A main step's reasoning, in item order, for its usage's times. An entry
+      // that makes no block (no text) still takes its place in that order.
+      let unthought = agent.unthought;
+      if (c.case === "entry" && c.value.kind.case === "reasoning" && !c.value.failedAttempt) {
+        const draft = agent.blocks.findLast((b) => b.kind === "reasoning" && b.streaming);
+        const key = draft ? draft.key : next.nextKey > state.nextKey ? state.nextKey : -1;
+        unthought = [...(unthought ?? []), key];
+      }
       return {
         ...updateAgent(state, name, (a) => ({
           ...a,
           blocks: next.blocks,
           retryNotice: null,
+          unthought,
         })),
         nextKey: next.nextKey,
       };

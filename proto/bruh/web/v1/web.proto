@@ -1018,11 +1018,18 @@ message StepUsage {
   // drop. Absent from older servers.
   optional uint64 elapsed_ns = 9;
   optional uint64 ttft_ns = 10;
-  reserved 11;
-  // Each stretch of the step's streamed reasoning, in order, one per reasoning
-  // entry settled since the previous main usage: from the output before it (the
-  // request's start for the first) to its last text.
-  repeated uint64 thinking_ms = 12;
+  reserved 11, 12;
+  // One per reasoning entry settled since the previous main usage, in order:
+  // how long each thought, as core matched items to streamed reasoning.
+  repeated ReasoningTime reasoning_times = 13;
+}
+
+// One reasoning item's thinking time.
+message ReasoningTime {
+  // From the output before its streamed reasoning (the request's start for a
+  // step's first) to that reasoning's last text; unset for an item that
+  // streamed no text of its own, such as redacted thinking.
+  optional uint64 ms = 1;
 }
 
 message RetryNotice {

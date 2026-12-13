@@ -331,13 +331,12 @@ async fn partial_retry_publishes_its_notice_before_sealed_entries_without_a_snap
 }
 
 #[test]
-fn a_steps_usage_stamps_its_reasoning_with_the_thinking_time() {
-    let reasoning = Item::Reasoning {
-        text: "plan".into(),
+fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
+    let reasoning = |text: &str| Item::Reasoning {
+        text: text.into(),
         opaque: None,
     };
     let answer = Item::assistant("done");
-    let thinking = vec![Duration::from_millis(2400)];
     let thought = |entries: &[pb::Entry]| -> Vec<Option<u64>> {
         entries
             .iter()
@@ -347,59 +346,59 @@ fn a_steps_usage_stamps_its_reasoning_with_the_thinking_time() {
             })
             .collect()
     };
+    let usage = |thinking: Vec<Option<Duration>>| Event::Usage {
+        usage: Default::default(),
+        elapsed: Duration::from_secs(3),
+        ttft: None,
+        thinking,
+    };
 
     let mut view = AgentView::new("root");
     view.fold(&Event::ReasoningDelta("failed".into()));
     view.fold(&boundary(false));
     view.fold(&Event::ReasoningDelta("plan".into()));
-    // Items still settle at once; the time follows with the usage.
-    assert_eq!(view.fold(&Event::Item(reasoning.clone())).len(), 1);
+    // Items still settle at once; the times follow with the usage.
+    assert_eq!(view.fold(&Event::Item(reasoning("[Reasoning redacted]"))).len(), 1);
+    assert_eq!(view.fold(&Event::Item(reasoning("plan"))).len(), 1);
     assert_eq!(view.fold(&Event::Item(answer.clone())).len(), 1);
-    let changes = view.fold(&Event::Usage {
-        usage: Default::default(),
-        elapsed: Duration::from_secs(3),
-        ttft: None,
-        thinking: thinking.clone(),
-    });
+    let revision = view.revision;
+    let changes = view.fold(&usage(vec![None, Some(Duration::from_millis(2400))]));
     let Some(Change::Status(status)) = changes.last() else {
         panic!("usage publishes the status");
     };
-    assert_eq!(status.last_step_usage.as_option().unwrap().thinking_ms, [2400]);
-    // The failed attempt's partial keeps no time; the step's reasoning has it.
-    assert_eq!(thought(&view.transcript), [None, Some(2400)]);
-    // Two stretches in one step, thinking again after writing: one time each.
-    view.fold(&Event::Item(reasoning.clone()));
-    view.fold(&Event::Item(answer.clone()));
-    view.fold(&Event::Item(reasoning.clone()));
-    view.fold(&Event::Usage {
-        usage: Default::default(),
-        elapsed: Duration::from_secs(3),
-        ttft: None,
-        thinking: vec![Duration::from_millis(900), Duration::from_millis(300)],
-    });
-    assert_eq!(thought(&view.transcript), [None, Some(2400), Some(900), Some(300)]);
+    let times: Vec<_> = status
+        .last_step_usage
+        .as_option()
+        .unwrap()
+        .reasoning_times
+        .iter()
+        .map(|time| time.ms)
+        .collect();
+    assert_eq!(times, [None, Some(2400)]);
+    // The failed attempt's partial keeps none; the redacted item has none of
+    // its own; the streamed one has its time.
+    assert_eq!(thought(&view.transcript), [None, None, Some(2400)]);
+    // Stamping settled entries moves the revision, so a cached copy is stale.
+    assert_eq!(view.revision, revision + 1);
     // The next step's usage does not reach back.
-    view.fold(&Event::Usage {
-        usage: Default::default(),
-        elapsed: Duration::from_secs(1),
-        ttft: None,
-        thinking: vec![Duration::from_millis(10)],
-    });
-    assert_eq!(thought(&view.transcript), [None, Some(2400), Some(900), Some(300)]);
+    view.fold(&usage(vec![Some(Duration::from_millis(10))]));
+    assert_eq!(thought(&view.transcript), [None, None, Some(2400)]);
+    assert_eq!(view.revision, revision + 1);
 
-    // Reloaded from the journal, the step's usage record gives the same time;
+    // Reloaded from the journal, the step's usage record gives the same times;
     // a journal from before the measurement gives none.
     let records = [
-        SessionRecord::Item(reasoning.clone()),
+        SessionRecord::Item(reasoning("[Reasoning redacted]")),
+        SessionRecord::Item(reasoning("plan")),
         SessionRecord::Item(answer.clone()),
         SessionRecord::Usage(
             bruh_core::session::UsageSample::timed(Default::default(), Duration::from_secs(3), None)
-                .thinking(thinking.clone()),
+                .thinking(vec![None, Some(Duration::from_millis(2400))]),
         ),
     ];
     let replay = AgentView::with_records("root", &records);
-    assert_eq!(texts(&replay.transcript), ["plan", "done"]);
-    assert_eq!(thought(&replay.transcript), [Some(2400)]);
-    let old = AgentView::with_history("root", [reasoning, answer]);
+    assert_eq!(texts(&replay.transcript), ["[Reasoning redacted]", "plan", "done"]);
+    assert_eq!(thought(&replay.transcript), [None, Some(2400)]);
+    let old = AgentView::with_history("root", [reasoning("plan"), answer]);
     assert_eq!(thought(&old.transcript), [None]);
 }

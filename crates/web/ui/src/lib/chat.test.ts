@@ -96,8 +96,8 @@ describe("thinking time", () => {
       kind: { case: "reasoning", value: { text } },
       ...(failedAttempt ? { failedAttempt } : {}),
     });
-    const usage = (...thinkingMs: bigint[]) =>
-      update("root", { case: "status", value: status("root", { lastStepUsage: { thinkingMs } }) });
+    const usage = (...times: (bigint | undefined)[]) =>
+      update("root", { case: "status", value: status("root", { lastStepUsage: { reasoningTimes: times.map((ms) => ({ ms })) } }) });
     const state = reduceBatch(opened(), [
       entry("root", user("go")),
       entry("root", reasoning("first")),
@@ -105,9 +105,20 @@ describe("thinking time", () => {
       entry("root", reasoning("failed", true)),
       entry("root", reasoning("second")),
       entry("root", assistant("writing")),
-      // Thinking again before a tool call: a stretch of its own.
+      // Thinking again before a tool call: an item of its own.
       entry("root", reasoning("third")),
       usage(25700n, 400n),
+      // A redacted item has no time, and an empty one makes no block but keeps
+      // its place in the step's order.
+      entry("root", reasoning("[Reasoning redacted]")),
+      entry("root", reasoning("")),
+      entry("root", reasoning("fourth")),
+      usage(undefined, undefined, 90n),
+      // A later step's time never reaches back to an earlier step's block.
+      entry("root", reasoning("fifth")),
+      usage(),
+      entry("root", reasoning("sixth")),
+      usage(70n),
     ]);
     expect(blocks(state).map((b) => [b.text, b.thinkingMs])).toEqual([
       ["go", undefined],
@@ -116,6 +127,10 @@ describe("thinking time", () => {
       ["second", 25700],
       ["writing", undefined],
       ["third", 400],
+      ["[Reasoning redacted]", undefined],
+      ["fourth", 90],
+      ["fifth", undefined],
+      ["sixth", 70],
     ]);
   });
 });

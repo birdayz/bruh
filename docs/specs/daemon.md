@@ -46,7 +46,12 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
   command). A dash-led argument is an option unless it is a lone `-` or
   contains whitespace, which no option name does (`bruh -p "- item one"` is a
   prompt). The provider is chosen with `--provider` alone; `-p` is not short
-  for it.
+  for it. `-p` followed by one word shaped like a provider instance
+  (`anthropic/work`: two names joined by `/`, no dot) is the provider flag `-p`
+  was before it ran prompts: for `daemon` and `web`, which take no prompt, it
+  still selects the provider with a warning, so service units installed then
+  keep starting; anywhere else it is refused before any request, naming
+  `--provider` (`bruh -p -- anthropic/work …` makes it a prompt).
 - `bruh daemon` hosts conversations and serves `BruhService` on its Unix
   socket. With `--web`, `--http` or `--listen` it also serves the [browser](web.md)
   (defaulting to `127.0.0.1:7777` when `--listen` is omitted); without them, it

@@ -2755,7 +2755,7 @@ struct UsageRecord {
     elapsed: std::time::Duration,
     ttft: Option<std::time::Duration>,
     /// See [`UsageSample::thinking`]; only main requests measure it.
-    thinking: Vec<std::time::Duration>,
+    thinking: Vec<Option<std::time::Duration>>,
 }
 
 struct AuxiliaryRecord {
@@ -3051,7 +3051,10 @@ impl ModelNext for ModelChain<'_, '_> {
             Some(turn) => turn.scope(stream).await,
             None => stream.await,
         } {
-            Ok((response, thinking)) => (Ok(response), thinking),
+            Ok((response, stretches)) => {
+                let thinking = crate::retry::thinking_times(&response.items, &stretches);
+                (Ok(response), thinking)
+            }
             Err(error) => (Err(error), Vec::new()),
         };
         self.waiting.preparing();
@@ -3134,6 +3137,7 @@ mod tests {
     mod scratchpad;
     mod silence;
     mod snapshots;
+    mod thinking;
     mod turn_state;
 
     // Fixtures seed logical records through the same replay path as storage.

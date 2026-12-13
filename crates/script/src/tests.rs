@@ -285,6 +285,110 @@ async fn bounded_output_and_logs() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), format!("\"{}\"", "x".repeat(20)));
     std::fs::remove_file(path).unwrap();
 }
+/// A host that owns a session scratchpad.
+struct Scratch {
+    inner: Arc<Fake>,
+    scratchpad: std::path::PathBuf,
+}
+#[async_trait::async_trait]
+impl Host for Scratch {
+    fn operations(&self) -> Vec<Operation> {
+        self.inner.operations()
+    }
+    /// `{repeat: n}` answers n `y`s: a result larger than its arguments.
+    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        match args["repeat"].as_u64() {
+            Some(n) => Ok(Value::String("y".repeat(n as usize))),
+            None => self.inner.call(name, args).await,
+        }
+    }
+    fn scratchpad(&self) -> Option<std::path::PathBuf> {
+        Some(self.scratchpad.clone())
+    }
+}
+/// An owner-only scratchpad, as the session creates it.
+fn scratchpad(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = dir.path().join("scratch");
+    std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    path
+}
+fn small() -> Limits {
+    Limits {
+        output_bytes: 16,
+        ..Limits::default()
+    }
+}
+/// `(message, stored path)` of an over-limit error that stored its output.
+fn stored(error: ScriptError) -> (String, std::path::PathBuf) {
+    let error = error.to_string();
+    let (head, path) = error
+        .split_once("; output stored in ")
+        .unwrap_or_else(|| panic!("{error}"));
+    (head.to_string(), path.into())
+}
+#[tokio::test]
+async fn an_oversized_result_is_stored_in_the_scratchpads_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratchpad = scratchpad(&dir);
+    let host = Arc::new(Scratch {
+        inner: host(),
+        scratchpad: scratchpad.clone(),
+    });
+    let (head, path) = stored(
+        execute("export default 'x'.repeat(20)", host, small())
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(head, "result byte limit of 16 bytes exceeded (22 bytes)");
+    assert_eq!(path.parent().unwrap(), scratchpad.join("outputs"));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("\"{}\"", "x".repeat(20))
+    );
+}
+#[tokio::test]
+async fn an_oversized_host_result_names_its_limit_and_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Scratch {
+        inner: host(),
+        scratchpad: scratchpad(&dir),
+    });
+    let source = "import {tools} from 'bruh'; await tools.echo({repeat: 40}); export default 1";
+    let (head, path) = stored(execute(source, host, small()).await.unwrap_err());
+    assert_eq!(head, "host result byte limit of 16 bytes exceeded (42 bytes)");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        json!("y".repeat(40)).to_string()
+    );
+}
+#[tokio::test]
+async fn export_limits_name_the_limit_and_count_exports_in_the_size() {
+    let error = execute(
+        "export const a = 'x'.repeat(20); export default 1",
+        host(),
+        small(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "export byte limit of 16 bytes exceeded");
+    // Each fits alone; together they do not, and the size says so.
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Scratch {
+        inner: host(),
+        scratchpad: scratchpad(&dir),
+    });
+    let (head, path) = stored(
+        execute("export const a = 'xxxxxxxx'; export default 'yyyyyyyy'", host, small())
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(
+        head,
+        "result with its exports byte limit of 16 bytes exceeded (20 bytes)"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "\"yyyyyyyy\"");
+}
 #[tokio::test]
 async fn nodes_own_modules_load_by_import_and_require() {
     let value = eval(

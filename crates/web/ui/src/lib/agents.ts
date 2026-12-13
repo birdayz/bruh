@@ -47,7 +47,6 @@ export function summarizeCall(call: Call | undefined): string {
   return detail ? `${call.tool} · ${detail}` : call.tool;
 }
 
-/** Live summary for an agent row or status indicator. */
 /**
  * What the transcript's working dots say beside them: only a retry or progress
  * worth waiting for. The running call is already its own block above, and
@@ -59,6 +58,7 @@ export function waitingNotice(status: AgentStatus): string {
   return summarizeAgentActivity({ ...status, activity: undefined });
 }
 
+/** Live summary for an agent row or status indicator. */
 export function summarizeAgentActivity(status: AgentStatus): string {
   if (status.state !== AgentState.RUNNING) {
     return summarizeCall(status.activity);

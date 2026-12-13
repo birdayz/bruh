@@ -273,13 +273,89 @@ async fn each_stretch_of_reasoning_is_timed_from_the_output_before_it() {
         .stream_observed(&Thinks, request(), &tx, &tx, || {})
         .await
         .unwrap();
-    assert_eq!(thinking, [Duration::from_millis(1200), Duration::from_millis(700)]);
+    assert_eq!(
+        thinking,
+        [
+            Stretch { time: Duration::from_millis(1200), text: "planmore".into() },
+            Stretch { time: Duration::from_millis(700), text: "again and more".into() },
+        ]
+    );
     // No reasoning text, no thinking time.
     let (_, thinking) = RetryPolicy::default()
         .stream_observed(&Flaky::new(0), request(), &tx, &tx, || {})
         .await
         .unwrap();
     assert!(thinking.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retried_requests_first_stretch_counts_from_its_start_and_drops_the_failed_attempts() {
+    struct FailsThenThinks {
+        attempts: AtomicUsize,
+    }
+    #[async_trait]
+    impl Provider for FailsThenThinks {
+        fn name(&self) -> &str {
+            "fails-then-thinks"
+        }
+        fn default_model(&self) -> &str {
+            "model"
+        }
+        fn is_retryable(&self, _: &anyhow::Error) -> bool {
+            true
+        }
+        async fn stream(&self, _: Request<'_>, tx: &EventTx) -> Result<Response> {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if attempt == 0 {
+                let _ = tx.send(Event::ReasoningDelta("abandoned".into()));
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                anyhow::bail!("503 upstream connection refused");
+            }
+            let _ = tx.send(Event::ReasoningDelta("kept".into()));
+            Ok(Response {
+                items: vec![crate::Item::assistant("done")],
+                usage: Default::default(),
+                ttft: None,
+            })
+        }
+    }
+    let provider = FailsThenThinks { attempts: AtomicUsize::new(0) };
+    let (tx, mut rx) = event::channel();
+    let (_, thinking) = RetryPolicy::default()
+        .stream_observed(&provider, request(), &tx, &tx, || {})
+        .await
+        .unwrap();
+    let notices = notices(&mut rx);
+    assert_eq!(notices.len(), 1);
+    // The failed attempt (200 ms), the backoff, then this attempt's 100 ms.
+    assert_eq!(
+        thinking,
+        [Stretch { time: retry_delay(&notices) + Duration::from_millis(300), text: "kept".into() }]
+    );
+}
+
+#[test]
+fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
+    let reasoning = |text: &str| crate::Item::Reasoning { text: text.into(), opaque: None };
+    let stretch = |ms: u64, text: &str| Stretch { time: Duration::from_millis(ms), text: text.into() };
+    let items = [
+        // Redacted thinking streams nothing: no time, and it takes none.
+        reasoning("[Reasoning redacted]"),
+        reasoning("Plan the change."),
+        crate::Item::assistant("Writing."),
+        // Two items with no text between them share one stretch.
+        reasoning("Check tests."),
+        reasoning("Then lint."),
+        reasoning(""),
+    ];
+    let stretches = [stretch(1500, "Plan the change."), stretch(400, "Check tests.\n\nThen lint.")];
+    assert_eq!(
+        thinking_times(&items, &stretches),
+        [None, Some(Duration::from_millis(1500)), Some(Duration::from_millis(400)), None, None]
+    );
+    // Nothing streamed: nothing is timed.
+    assert_eq!(thinking_times(&items[1..2], &[]), [None]);
 }
 
 #[tokio::test(start_paused = true)]

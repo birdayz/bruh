@@ -29,9 +29,12 @@ icon, a "Thinking…" shimmer while it streams, then "Thought for 2.4s" in the
 tool durations' format. Each reasoning block has its own time: from the output
 before it (the request's start for a step's first) to its last streamed text, so
 a model that thinks again after writing shows two times, not one twice. Core
-records a step's times beside its usage, so they survive reload; the server
-stamps them on the step's reasoning entries in order, and live clients get them
-with the step's usage. Journals from before the measurement read "Thought". Always closed until the reader opens it,
+records a step's times beside its usage, one per reasoning item (none for a
+redacted one), so they survive reload. The server stamps them one-for-one on the
+reasoning entries that settled since the step before, bumping the snapshot
+revision when it does; live clients get them with the step's usage and stamp
+only that step's blocks, so a block left without a time is never handed a later
+step's. Journals from before the measurement read "Thought". Always closed until the reader opens it,
 so streaming never moves the transcript), tool status/results, stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.

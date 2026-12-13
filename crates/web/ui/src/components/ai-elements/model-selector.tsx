@@ -100,7 +100,8 @@ export const ModelSelectorLogo = ({ provider, className, style, ...props }: Mode
   const src = LOGOS[provider];
   if (!src)
     return <Boxes aria-hidden className={cn("size-3 shrink-0", className)} />;
-  // A mask, not an <img>: the marks are single-colour and take the text colour.
+  // A mask, not an <img>: the mark is only the shape. index.css paints it in
+  // each vendor's colour, and in the text colour for xAI and unknown vendors.
   const mask: CSSProperties = {
     maskImage: `url(${src})`,
     WebkitMaskImage: `url(${src})`,

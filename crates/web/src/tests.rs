@@ -1429,6 +1429,53 @@ async fn context_is_the_last_main_request_never_an_auxiliary_one() {
 }
 
 #[tokio::test]
+async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_time() {
+    use bruh_core::session::{Meta, SessionRecord, UsageSample};
+    use bruh_core::{Item, Usage};
+    use std::time::Duration;
+
+    let (dir, server, _) = fixture(json!([]));
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = server.path(&id).unwrap();
+    let mut writer = server
+        .store
+        .create(
+            &path,
+            &Meta {
+                provider: ProviderId::default_instance("mock"),
+                model: "mock-1".into(),
+                cwd: dir.path().display().to_string(),
+            },
+        )
+        .unwrap();
+    let reasoning = |text: &str| SessionRecord::Item(Item::Reasoning { text: text.into(), opaque: None });
+    writer
+        .append_records(&[
+            SessionRecord::Item(Item::user("think")),
+            reasoning("[Reasoning redacted]"),
+            reasoning("Plan."),
+            SessionRecord::Item(Item::assistant("Done.")),
+            SessionRecord::Usage(
+                UsageSample::timed(Usage::default(), Duration::from_secs(2), None)
+                    .thinking(vec![None, Some(Duration::from_millis(1500))]),
+            ),
+        ])
+        .unwrap();
+    drop(writer);
+    let mut tab = watch(&server, &id).await;
+    let snapshot = next(&mut tab).await;
+    let times: Vec<_> = snapshot["snapshot"]["agents"][0]["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry.get("reasoning"))
+        .map(|reasoning| reasoning.get("thinkingMs").cloned())
+        .collect();
+    assert_eq!(times, [None, Some(json!("1500"))]);
+    server.close().await;
+}
+
+#[tokio::test]
 async fn model_catalogue_and_providers_are_validated() {
     let (_dir, server, _) = fixture(json!([]));
     let providers = ok(&server, "ListProviders", json!({})).await;

@@ -95,10 +95,12 @@ pub struct UsageSample {
     pub elapsed: Option<Duration>,
     /// Time to first nonempty generated output, when the provider reported any.
     pub ttft: Option<Duration>,
-    /// Each stretch of streamed reasoning text, in order: from the output
-    /// before it (the request's start for the first) to its last text, as core
-    /// measured from the reasoning deltas. Empty when no reasoning streamed.
-    pub thinking: Vec<Duration>,
+    /// Each reasoning item's thinking time, in the order of the step's
+    /// reasoning items: from the output before its stretch of streamed text
+    /// (the request's start for the first) to that stretch's last text. `None`
+    /// for an item that streamed no text of its own (redacted thinking, or a
+    /// second item inside one stretch). Empty when nothing was measured.
+    pub thinking: Vec<Option<Duration>>,
 }
 
 impl UsageSample {
@@ -117,10 +119,10 @@ impl UsageSample {
     }
 
     /// The same sample with its reasoning times, to the millisecond.
-    pub fn thinking(mut self, thinking: Vec<Duration>) -> Self {
+    pub fn thinking(mut self, thinking: Vec<Option<Duration>>) -> Self {
         self.thinking = thinking
             .into_iter()
-            .map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+            .map(|d| d.map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))))
             .collect();
         self
     }

@@ -195,9 +195,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     meta, actions = box(".topbar-meta"), box(".topbar-actions")
     assert meta["top"] >= actions["bottom"] or meta["right"] <= actions["left"], (meta, actions)
     assert page.locator(".topbar-meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1"), (
-        width, box(".topbar-meta"), box(".topbar-title"),
-        page.locator(".topbar-meta").evaluate("el => [el.scrollWidth, el.clientWidth, [...el.children].map(c => [c.className, c.getBoundingClientRect().width, getComputedStyle(c).minWidth])]"),
-    )
+        width, box(".topbar-meta"))
 
     # Simulate the smaller layout viewport with a soft keyboard open.
     if width <= 850:

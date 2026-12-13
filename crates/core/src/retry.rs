@@ -72,7 +72,7 @@ impl RetryPolicy {
         output: &EventTx,
         events: &EventTx,
         dispatched: impl FnOnce() + Send,
-    ) -> Result<(Response, Vec<Duration>)> {
+    ) -> Result<(Response, Vec<Stretch>)> {
         self.validate()?;
         provider.validate_output(&request.output)?;
         // Private auxiliary generations share notices, not the live draft.
@@ -137,18 +137,73 @@ impl RetryPolicy {
                 Err(error) => return Err(final_failure(error, attempts, prior_elapsed)),
                 Ok(mut response) => {
                     response.ttft = response.ttft.map(|ttft| ttft.saturating_add(prior_elapsed));
-                    // One time per stretch of reasoning, in order: each from
-                    // the output before it (the logical request's start for the
+                    // One per stretch of reasoning, in order: each from the
+                    // output before it (the logical request's start for the
                     // first, prior attempts included) to its last text.
                     let thinking = reasoned
                         .into_iter()
-                        .map(|(from, to)| to.saturating_duration_since(from))
+                        .map(|(from, to, text)| Stretch {
+                            time: to.saturating_duration_since(from),
+                            text,
+                        })
                         .collect();
                     return Ok((response, thinking));
                 }
             }
         }
     }
+}
+
+/// One stretch of streamed reasoning: how long it took, from the output before
+/// it, and the text it streamed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stretch {
+    pub(crate) time: Duration,
+    pub(crate) text: String,
+}
+
+/// Each reasoning item's thinking time, in item order: the stretch whose
+/// streamed text it is. Stretches and items do not correspond one to one: an
+/// item may stream nothing (redacted thinking, a signature-only thought), and
+/// two items with no text between them share one stretch. So an item is matched
+/// by its text, not its position: it takes the time of the stretch its text
+/// starts, and an item that starts no stretch, or follows another item inside
+/// the same one, has none.
+pub(crate) fn thinking_times(items: &[crate::Item], stretches: &[Stretch]) -> Vec<Option<Duration>> {
+    let mut times = Vec::new();
+    let mut next = 0;
+    // The current stretch's text that no item has taken yet.
+    let mut open: Option<&str> = None;
+    for item in items {
+        let crate::Item::Reasoning { text, .. } = item else { continue };
+        let text = text.trim();
+        if text.is_empty() {
+            times.push(None);
+            continue;
+        }
+        if let Some(rest) = open
+            && let Some(after) = rest.trim_start().strip_prefix(text)
+        {
+            // Inside a stretch an earlier item already took the time of.
+            open = (!after.trim().is_empty()).then_some(after);
+            times.push(None);
+            continue;
+        }
+        let found = stretches[next..]
+            .iter()
+            .position(|stretch| stretch.text.trim_start().starts_with(text))
+            .map(|offset| next + offset);
+        match found {
+            Some(at) => {
+                let after = &stretches[at].text.trim_start()[text.len()..];
+                open = (!after.trim().is_empty()).then_some(after);
+                next = at + 1;
+                times.push(Some(stretches[at].time));
+            }
+            None => times.push(None),
+        }
+    }
+    times
 }
 
 pub(crate) fn jittered_delay(base_ms: u64, cap_ms: u64) -> Duration {
@@ -184,7 +239,7 @@ async fn attempt(
     output: &EventTx,
     fallback: bool,
     started: tokio::time::Instant,
-) -> (Result<Response>, bool, Vec<(tokio::time::Instant, tokio::time::Instant)>) {
+) -> (Result<Response>, bool, Vec<(tokio::time::Instant, tokio::time::Instant, String)>) {
     if output.is_closed() {
         let result = if fallback {
             provider.stream_fallback(request, output).await
@@ -199,7 +254,7 @@ async fn attempt(
     // can tell: it starts where the output before it ended (the request's
     // start for the first) and ends at its last text. A model may think again
     // after writing, before a tool call; that is a stretch of its own.
-    let mut reasoned: Vec<(tokio::time::Instant, tokio::time::Instant)> = Vec::new();
+    let mut reasoned: Vec<(tokio::time::Instant, tokio::time::Instant, String)> = Vec::new();
     let mut thinking = false;
     let mut since = started;
     let mut forward = |event: Event| {
@@ -207,8 +262,11 @@ async fn attempt(
         match &event {
             Event::ReasoningDelta(text) if !text.is_empty() => {
                 match reasoned.last_mut() {
-                    Some((_, end)) if thinking => *end = now,
-                    _ => reasoned.push((since, now)),
+                    Some((_, end, streamed)) if thinking => {
+                        *end = now;
+                        streamed.push_str(text);
+                    }
+                    _ => reasoned.push((since, now, text.clone())),
                 }
                 thinking = true;
             }

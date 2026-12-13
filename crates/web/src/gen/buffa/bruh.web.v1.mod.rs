@@ -111,6 +111,7 @@ pub mod __buffa {
         reg.register_json_any(super::__NOTICE_JSON_ANY);
         reg.register_json_any(super::__TURN_ENDED_JSON_ANY);
         reg.register_json_any(super::__STEP_USAGE_JSON_ANY);
+        reg.register_json_any(super::__REASONING_TIME_JSON_ANY);
         reg.register_json_any(super::__RETRY_NOTICE_JSON_ANY);
         reg.register_json_any(super::__STOP_EVALUATION_JSON_ANY);
         reg.register_json_any(super::__PROGRESS_UPDATE_JSON_ANY);
@@ -535,6 +536,10 @@ pub use self::__buffa::view::TurnEndedOwnedView;
 pub use self::__buffa::view::StepUsageView;
 #[doc(inline)]
 pub use self::__buffa::view::StepUsageOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReasoningTimeView;
+#[doc(inline)]
+pub use self::__buffa::view::ReasoningTimeOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::RetryNoticeView;
 #[doc(inline)]

@@ -1039,7 +1039,6 @@ export default function App() {
     },
     [],
   );
-  /** The whole conversation as Markdown, loading what is not shown yet. */
   const transcriptGeoloc = lastGeolocOf(agent);
   const speakerName = atRoot ? null : agent.name;
   /** Stable while it streams, so settled blocks stay memoized. */

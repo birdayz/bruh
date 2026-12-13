@@ -269,10 +269,6 @@ a {
   width: 100%;
   height: 100%;
 }
-.brand-mark.small {
-  width: 17px;
-  height: 17px;
-}
 /* One height, whatever is picked: the project is in its name and tooltip. */
 .new-chat {
   flex: none;
@@ -1302,60 +1298,10 @@ button.history-heading:hover {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-/* Sections sit 3px in from the body, the subscription quota's own margin. */
-.provider-field {
-  margin: 0 3px;
-}
 .model-label {
   color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 500;
-}
-.provider-field .model-label {
-  display: block;
-  margin-bottom: 6px;
-}
-.provider-select {
-  position: relative;
-  display: block;
-}
-.provider-select select {
-  width: 100%;
-  height: 36px;
-  padding: 0 32px 0 12px;
-  border: 1px solid var(--input);
-  border-radius: 8px;
-  appearance: none;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.provider-select select:hover:not(:disabled) {
-  border-color: var(--border-strong);
-}
-.provider-select select:focus-visible {
-  border-color: var(--field-focus);
-  outline: none;
-  box-shadow: var(--field-halo);
-}
-.provider-select select:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.provider-select select option {
-  background: var(--popover);
-  color: var(--popover-foreground);
-}
-.provider-select > svg {
-  position: absolute;
-  top: 50%;
-  right: 12px;
-  translate: 0 -50%;
-  color: var(--muted-foreground);
-  pointer-events: none;
 }
 .model-list-heading {
   display: flex;
@@ -1372,59 +1318,6 @@ button.history-heading:hover {
 }
 .model-list-heading > svg {
   color: var(--muted-foreground);
-}
-.model-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  margin: 0 3px 6px;
-  padding: 0 6px 0 10px;
-  border: 1px solid var(--input);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--muted-foreground);
-}
-.model-search:hover {
-  border-color: var(--border-strong);
-}
-.model-search:focus-within {
-  border-color: var(--field-focus);
-  box-shadow: var(--field-halo);
-}
-.model-search input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  background: transparent;
-  color: var(--foreground);
-  font-size: 13px;
-  outline: none;
-}
-.model-search input::placeholder {
-  color: var(--muted-foreground);
-}
-.model-search button {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  color: var(--muted-foreground);
-}
-.model-search button:hover {
-  background: var(--accent);
-  color: var(--foreground);
-}
-.model-options {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 108px;
-  max-height: min(252px, 40dvh);
-  margin: 0 3px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 .model-option {
   display: flex;
@@ -1457,12 +1350,6 @@ button.history-heading:hover {
 }
 .model-option:focus-visible {
   outline-offset: -2px;
-}
-.model-empty {
-  padding: 22px 10px;
-  text-align: center;
-  color: var(--muted-foreground);
-  font-size: 12.5px;
 }
 /* Rows in the place of the list while the catalogue loads, so it does not jump. */
 .model-skeleton {
@@ -1586,12 +1473,6 @@ button.history-heading:hover {
   font-weight: 550;
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-@media (max-height: 640px) {
-  .model-options {
-    min-height: 0;
-    max-height: none;
-  }
 }
 /* AI Elements' ModelSelector: a centred dialog. Search, then every provider's
    models in one list that scrolls, then the chosen model's settings. */
@@ -3442,8 +3323,7 @@ html {
 }
 /* iOS zooms into smaller controls, moving the page as the keyboard opens. */
 @media (max-width: 540px), (pointer: coarse) {
-  .model-search input,
-  .provider-select select,
+  .model-selector [data-slot="command-input"],
   .composer-textarea {
     font-size: 16px;
     line-height: 1.5;

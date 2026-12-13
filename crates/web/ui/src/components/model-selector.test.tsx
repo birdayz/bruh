@@ -151,10 +151,15 @@ it("keeps quota outside catalog validity and performs no quota reads on startup,
   await act(async () => root.render(picker({ onApply: apply })));
   expect(client.listProviders).toHaveBeenCalledTimes(1);
   expect(client.getProviderQuota).not.toHaveBeenCalled();
+  const [listed, detailed] = [lists().length, details().length];
   await choose(firstProvider, "model-b");
   await act(async () => button("high").click());
   await act(async () => root.render(picker({ onApply: apply })));
   expect(checked()).toEqual([[providerKey(firstProvider), "model-b"]]);
+  // A redraw reads no catalog again: only the newly chosen model's details.
+  expect(client.listProviders).toHaveBeenCalledTimes(1);
+  expect(lists()).toHaveLength(listed);
+  expect(details()).toHaveLength(detailed + 1);
   expect(button("high").dataset.state).toBe("checked");
   expect(client.getProviderQuota).not.toHaveBeenCalled();
   expect(button("Use model").disabled).toBe(false);
@@ -178,6 +183,7 @@ it("keeps quota outside catalog validity and performs no quota reads on startup,
   expect(rpc.calls[2].provider).toMatchObject(secondProvider);
   await act(async () => root.render(picker({ open: false, onApply: apply })));
   expect(rpc.calls[2].signal.aborted).toBe(true);
+  expect(client.listProviders).toHaveBeenCalledTimes(1);
 });
 
 it("offers login for an unavailable configured instance and reloads its catalog without applying a selection", async () => {
@@ -232,8 +238,11 @@ it("selects and validates exact provider pairs without merging same-type instanc
 
   await choose(secondProvider, "model-a");
   expect(checked()).toEqual([[providerKey(secondProvider), "model-a"]]);
-  await render(); // A fresh but identical status identity must not reset the user's selection.
+  const [listed, detailed] = [lists().length, details().length];
+  await render(); // A fresh but identical status identity must not reset the user's selection, or reload.
   expect(checked()).toEqual([[providerKey(secondProvider), "model-a"]]);
+  expect([lists().length, details().length]).toEqual([listed, detailed]);
+  expect(client.listProviders).toHaveBeenCalledTimes(1);
   await act(async () => button("Use model").click());
   expect(apply).toHaveBeenLastCalledWith({ provider: expect.objectContaining(secondProvider), model: "model-a", effort: null });
 });
@@ -314,12 +323,20 @@ it.each([
 
 it("names a current instance that is no longer configured and will not apply it", async () => {
   const missing = { type: "customfutureprovider", name: "removed" };
+  // Same name, another type: listed apart, not merged into the placeholder.
+  const sameName = { type: "anotherprovider", name: "removed" };
   vi.mocked(client.listProviders).mockResolvedValueOnce(create(ListProvidersResponseSchema, { providers: [
     { id: secondProvider, available: true },
+    { id: sameName, available: true },
   ] }));
   const apply = vi.fn();
   await act(async () => root.render(picker({ provider: missing, onApply: apply })));
-  expect(el.querySelector(".model-group-heading")?.textContent).toBe("customfutureprovider/removedno longer configured");
+  expect([...el.querySelectorAll(".model-group-heading")].map(h => h.textContent)).toEqual([
+    "customfutureprovider/removedno longer configured", "customfutureprovider/second", "anotherprovider/removed",
+  ]);
+  expect(group(missing)).toBeNull(); // A heading only: nothing to choose under it.
+  expect(models(sameName)).toEqual(["model-a", "model-b"]);
+  expect(lists()).not.toContainEqual(expect.objectContaining(missing));
   expect(button("Use model").disabled).toBe(true);
   await act(async () => button("Use model").click());
   expect(apply).not.toHaveBeenCalled();
@@ -342,9 +359,19 @@ it("filters across providers by model or provider name and says when nothing mat
   const visible = () => [...el.querySelectorAll<HTMLElement>(".model-option")].filter(r => !r.closest("[hidden]")).map(r => r.textContent);
   await act(async () => typeInto(search, "beta-2"));
   expect(visible()).toEqual(["beta-2"]);
+  // A provider's name finds all of its models.
+  await act(async () => typeInto(search, "second"));
+  expect(visible()).toEqual(["beta-1", "beta-2"]);
   await act(async () => typeInto(search, "zzz"));
   expect(visible()).toEqual([]);
   expect(el.textContent).toContain("No matching models.");
+});
+
+it("lists the current instance first, then the host's order", async () => {
+  await act(async () => root.render(picker({ provider: { ...secondProvider } })));
+  expect([...el.querySelectorAll("[data-provider]")].map(g => g.getAttribute("data-provider"))).toEqual([
+    providerKey(secondProvider), providerKey(firstProvider),
+  ]);
 });
 
 it("shows a placeholder until the providers are known and a note while a list loads", async () => {

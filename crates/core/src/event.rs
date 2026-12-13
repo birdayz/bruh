@@ -128,9 +128,9 @@ pub enum Event {
         usage: Usage,
         elapsed: Duration,
         ttft: Option<Duration>,
-        /// Each stretch of streamed reasoning, in order; see
+        /// Each reasoning item's thinking time, in item order; see
         /// [`crate::session::UsageSample::thinking`]. Empty without any.
-        thinking: Vec<Duration>,
+        thinking: Vec<Option<Duration>>,
     },
     /// Interceptor-owned work. Adds spend, but does not replace the conversation
     /// context measurement or finish its streamed response.

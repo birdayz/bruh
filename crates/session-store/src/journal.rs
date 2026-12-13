@@ -83,25 +83,28 @@ pub(crate) struct StoredUsage {
     elapsed_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ttft_ms: Option<u64>,
-    /// One per stretch of reasoning. A single number was written for a short
-    /// while before a step's stretches were timed apart; it reads as one.
+    /// One per reasoning item, `null` for one without a time of its own. A
+    /// single number was written for a short while before items were timed
+    /// apart; it reads as one.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "one_or_many"
     )]
-    thinking_ms: Vec<u64>,
+    thinking_ms: Vec<Option<u64>>,
 }
 
-fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<u64>, D::Error> {
+fn one_or_many<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Option<u64>>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum OneOrMany {
         One(u64),
-        Many(Vec<u64>),
+        Many(Vec<Option<u64>>),
     }
     Ok(match OneOrMany::deserialize(deserializer)? {
-        OneOrMany::One(ms) => vec![ms],
+        OneOrMany::One(ms) => vec![Some(ms)],
         OneOrMany::Many(ms) => ms,
     })
 }
@@ -113,7 +116,7 @@ impl From<UsageSample> for StoredUsage {
             usage: sample.usage,
             elapsed_ms: sample.elapsed.map(ms),
             ttft_ms: sample.ttft.map(ms),
-            thinking_ms: sample.thinking.iter().copied().map(ms).collect(),
+            thinking_ms: sample.thinking.iter().map(|d| d.map(ms)).collect(),
         }
     }
 }
@@ -127,7 +130,7 @@ impl From<StoredUsage> for UsageSample {
             thinking: stored
                 .thinking_ms
                 .into_iter()
-                .map(std::time::Duration::from_millis)
+                .map(|ms| ms.map(std::time::Duration::from_millis))
                 .collect(),
         }
     }

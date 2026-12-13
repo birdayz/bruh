@@ -194,19 +194,26 @@ fn usage_timing_sits_beside_the_counts_and_is_optional_both_ways() {
 }
 
 #[test]
-fn thinking_times_round_trip_per_stretch_and_a_single_number_reads_as_one() {
+fn thinking_times_round_trip_per_item_and_older_forms_still_read() {
     use std::time::Duration;
-    let stretches = vec![Duration::from_millis(1500), Duration::from_millis(250)];
+    let stretches = vec![Some(Duration::from_millis(1500)), None, Some(Duration::from_millis(250))];
     let sample = UsageSample::timed(Usage::default(), Duration::from_secs(2), None)
         .thinking(stretches.clone());
     let stored = serde_json::to_value(super::StoredUsage::from(sample)).unwrap();
-    assert_eq!(stored["thinking_ms"], serde_json::json!([1500, 250]));
+    assert_eq!(stored["thinking_ms"], serde_json::json!([1500, null, 250]));
     let back = UsageSample::from(serde_json::from_value::<super::StoredUsage>(stored).unwrap());
     assert_eq!(back.thinking, stretches);
     // Written briefly before a step's stretches were timed apart.
     let old: super::StoredUsage =
         serde_json::from_value(serde_json::json!({"input":1,"output":1,"thinking_ms":900})).unwrap();
-    assert_eq!(UsageSample::from(old).thinking, [Duration::from_millis(900)]);
+    assert_eq!(UsageSample::from(old).thinking, [Some(Duration::from_millis(900))]);
+    // Briefly also a list of numbers, one per stretch.
+    let list: super::StoredUsage =
+        serde_json::from_value(serde_json::json!({"input":1,"output":1,"thinking_ms":[900, 40]})).unwrap();
+    assert_eq!(
+        UsageSample::from(list).thinking,
+        [Some(Duration::from_millis(900)), Some(Duration::from_millis(40))]
+    );
     // None measured: nothing written.
     let none = serde_json::to_value(super::StoredUsage::from(UsageSample::from(Usage::default()))).unwrap();
     assert_eq!(none.get("thinking_ms"), None);

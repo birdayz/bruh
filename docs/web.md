@@ -92,11 +92,10 @@ still frames over the same HTTP connection instead.
   refine an automatic name. New input never waits for naming. Renaming or **Clear
   name** makes the name your choice and disables further automatic changes for
   that conversation, including after reopening.
-- **Fork** (the branch icon in the conversation header) starts a new
-  conversation from this one's committed history.
 - To switch between light and dark themes, open the **Workspace menu**
   at the bottom of the sidebar.
-- **Fork** opens an independent conversation from the root's committed history,
+- **Fork** (the branch icon in the conversation header) opens an independent
+  conversation from the root's committed history,
   even while a response or tool is running. The source keeps working. Unfinished
   streamed output, queued messages, unsent drafts and later results are not copied.
   Send your new thought in the fork's empty composer. Both conversations still

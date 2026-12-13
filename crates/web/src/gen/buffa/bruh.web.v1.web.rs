@@ -25241,18 +25241,17 @@ pub struct StepUsage {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub ttft_ns: ::core::option::Option<u64>,
-    /// Each stretch of the step's streamed reasoning, in order, one per reasoning
-    /// entry settled since the previous main usage: from the output before it (the
-    /// request's start for the first) to its last text.
+    /// One per reasoning entry settled since the previous main usage, in order:
+    /// how long each thought, as core matched items to streamed reasoning.
     ///
-    /// Field 12: `thinking_ms`
+    /// Field 13: `reasoning_times`
     #[serde(
-        rename = "thinkingMs",
-        alias = "thinking_ms",
-        with = "::buffa::json_helpers::proto_seq",
-        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec"
+        rename = "reasoningTimes",
+        alias = "reasoning_times",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
-    pub thinking_ms: ::buffa::alloc::vec::Vec<u64>,
+    pub reasoning_times: ::buffa::alloc::vec::Vec<ReasoningTime>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -25270,7 +25269,7 @@ impl ::core::fmt::Debug for StepUsage {
             .field("reasoning", &self.reasoning)
             .field("elapsed_ns", &self.elapsed_ns)
             .field("ttft_ns", &self.ttft_ns)
-            .field("thinking_ms", &self.thinking_ms)
+            .field("reasoning_times", &self.reasoning_times)
             .finish()
     }
 }
@@ -25320,7 +25319,7 @@ impl ::buffa::Message for StepUsage {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -25354,20 +25353,20 @@ impl ::buffa::Message for StepUsage {
         if let Some(v) = self.ttft_ns {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
-        if !self.thinking_ms.is_empty() {
-            let payload: u64 = self
-                .thinking_ms
-                .iter()
-                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
-                .sum::<u64>();
-            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        for v in &self.reasoning_times {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -25402,16 +25401,13 @@ impl ::buffa::Message for StepUsage {
         if let Some(v) = self.ttft_ns {
             ::buffa::types::put_uint64_field(10u32, v, buf);
         }
-        if !self.thinking_ms.is_empty() {
-            let payload: u64 = self
-                .thinking_ms
-                .iter()
-                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
-                .sum::<u64>();
-            ::buffa::types::put_len_delimited_header(12u32, payload, buf);
-            for &v in &self.thinking_ms {
-                ::buffa::types::encode_uint64(v, buf);
-            }
+        for v in &self.reasoning_times {
+            ::buffa::types::put_len_delimited_header(
+                13u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -25502,45 +25498,17 @@ impl ::buffa::Message for StepUsage {
                     ::buffa::types::decode_uint64(buf)?,
                 );
             }
-            12u32 => {
-                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
-                    let len = ::buffa::encoding::decode_varint(buf)?;
-                    let len = usize::try_from(len)
-                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
-                    if buf.remaining() < len {
-                        return ::core::result::Result::Err(
-                            ::buffa::DecodeError::UnexpectedEof,
-                        );
-                    }
-                    if buf.chunk().len() >= len {
-                        ::buffa::types::extend_packed_uint64(
-                            &buf.chunk()[..len],
-                            &mut self.thinking_ms,
-                            len,
-                        )?;
-                        buf.advance(len);
-                    } else {
-                        self.thinking_ms.reserve(len);
-                        let mut limited = buf.take(len);
-                        while limited.has_remaining() {
-                            self.thinking_ms
-                                .push(::buffa::types::decode_uint64_packed(&mut limited)?);
-                        }
-                        let leftover = limited.remaining();
-                        if leftover > 0 {
-                            limited.advance(leftover);
-                        }
-                    }
-                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
-                    self.thinking_ms.push(::buffa::types::decode_uint64(buf)?);
-                } else {
-                    return ::core::result::Result::Err(
-                        ::buffa::encoding::wire_type_mismatch(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        ),
-                    );
-                }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.reasoning_times.push(elem);
             }
             _ => {
                 self.__buffa_unknown_fields
@@ -25560,7 +25528,7 @@ impl ::buffa::Message for StepUsage {
         self.reasoning = 0u64;
         self.elapsed_ns = ::core::option::Option::None;
         self.ttft_ns = ::core::option::Option::None;
-        self.thinking_ms.clear();
+        self.reasoning_times.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -25591,6 +25559,146 @@ pub const __STEP_USAGE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa:
     type_url: "type.googleapis.com/bruh.web.v1.StepUsage",
     to_json: ::buffa::type_registry::any_to_json::<StepUsage>,
     from_json: ::buffa::type_registry::any_from_json::<StepUsage>,
+    is_wkt: false,
+};
+/// One reasoning item's thinking time.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ReasoningTime {
+    /// From the output before its streamed reasoning (the request's start for a
+    /// step's first) to that reasoning's last text; unset for an item that
+    /// streamed no text of its own, such as redacted thinking.
+    ///
+    /// Field 1: `ms`
+    #[serde(
+        rename = "ms",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub ms: ::core::option::Option<u64>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReasoningTime {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReasoningTime").field("ms", &self.ms).finish()
+    }
+}
+impl ReasoningTime {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ReasoningTime";
+}
+impl ReasoningTime {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_ms(mut self, value: u64) -> Self {
+        self.ms = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(ReasoningTime);
+impl ::buffa::MessageName for ReasoningTime {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "ReasoningTime";
+    const FULL_NAME: &'static str = "bruh.web.v1.ReasoningTime";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ReasoningTime";
+}
+impl ::buffa::Message for ReasoningTime {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let Some(v) = self.ms {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let Some(v) = self.ms {
+            ::buffa::types::put_uint64_field(1u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.ms = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReasoningTime {
+    const PROTO_FQN: &'static str = "bruh.web.v1.ReasoningTime";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ReasoningTime {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __REASONING_TIME_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.ReasoningTime",
+    to_json: ::buffa::type_registry::any_to_json::<ReasoningTime>,
+    from_json: ::buffa::type_registry::any_from_json::<ReasoningTime>,
     is_wkt: false,
 };
 #[derive(Clone, PartialEq, Default)]

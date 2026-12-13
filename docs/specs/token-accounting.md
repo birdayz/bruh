@@ -169,14 +169,18 @@ Each usage record also carries the request's client-observed timing, when it
 was measured: `elapsed_ms`, the same request scope as `Event::Usage::elapsed`
 (setup, queueing, prior retries and streaming included), and `ttft_ms`, the
 time to first nonempty generated output, as defined under Rendering, and
-`thinking_ms`, one time per stretch of reasoning text in the successful
-attempt, in order: from the output before it (the same start as `elapsed` for
-the first, prior attempts included) to its last nonempty reasoning text; a
-model that writes and then thinks again before a tool call has two. Core
-measures it in the retry layer from the `ReasoningDelta`/`TextDelta` events
-every provider forwards, so no provider measures it; it is absent when no
-reasoning text streamed (hidden or omitted reasoning). A single number, written
-briefly before stretches were timed apart, reads as one stretch. It also rides
+`thinking_ms`, one entry per reasoning item the step produced, in item order.
+Each stretch of reasoning text in the successful attempt is timed from the
+output before it (the same start as `elapsed` for the first, prior attempts
+included) to its last nonempty reasoning text; a model that writes and then
+thinks again before a tool call has two. Core measures the stretches in the
+retry layer from the `ReasoningDelta`/`TextDelta` events every provider
+forwards, so no provider measures them, and then matches them to the step's
+reasoning items by text: an item whose text no stretch streamed (redacted or
+hidden reasoning) gets `null`, so every later item keeps its own time rather
+than a neighbour's. The field is absent when no reasoning text streamed at all.
+A single number or a plain list of numbers, both written briefly before items
+were matched, read as the times of the step's first items. It also rides
 on `Event::Usage::thinking`, and the web transcript shows each on its reasoning
 block ("Thought for 2.4s"). All three sit
 beside the provider's counts in the record's `data` rather than inside

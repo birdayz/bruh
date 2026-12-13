@@ -315,7 +315,9 @@ class HarborProviders(unittest.TestCase):
                 agent, launched = self.guest_agent(home, "anthropic/default")
                 asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
                 self.assertEqual(launched[0]["config"], original)
-                agent._upload_config_text.assert_not_awaited()
+                # Only the instruction is uploaded, never a config.
+                self.assertEqual([c.kwargs["filename"].startswith("prompt-")
+                                  for c in agent._upload_config_text.call_args_list], [True])
 
     def test_variant_kwargs_compose_one_guest_config(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,6 +340,22 @@ class HarborProviders(unittest.TestCase):
             self.assertEqual(command[command.index("--effort") + 1], "high")
             self.assertEqual(command[command.index("--only") + 1], "script")
 
+    def test_instruction_goes_in_through_an_uploaded_file_on_stdin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "guest"
+            home.mkdir()
+            agent, launched = self.guest_agent(home, "anthropic/default")
+            asyncio.run(agent.run("do the task; don't 'quote' $(this)", object(), types.SimpleNamespace()))
+            bruh = launched[0]["command"].split("2>&1")[0].split("{", 1)[1]
+            # Not in argv: a newer bruh refuses words that are not a command.
+            self.assertNotIn("do the task", bruh)
+            self.assertNotIn(" -p ", bruh)
+            words = shlex.split(bruh)
+            self.assertEqual(words[-2:-1], ["--prompt-stdin"])
+            path = words[-1].removeprefix("<")
+            self.assertTrue(path.startswith(f"{home}/.bruh/prompt-"), path)
+            self.assertEqual(Path(path).read_text(), "do the task; don't 'quote' $(this)")
+
     def test_exit_status_is_bruh_not_tee(self):
         for status in (0, 3):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
@@ -351,6 +369,13 @@ class HarborProviders(unittest.TestCase):
                                    environment_logs_dir=PurePosixPath(tmp / "logs"))
                 agent._guest_home = mock.AsyncMock(return_value=str(tmp))
                 agent.exec_as_agent = mock.AsyncMock()
+
+                async def upload(environment, *, content, remote_path, filename):
+                    # The `mkdir -p` before it went to the mocked exec.
+                    Path(remote_path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(remote_path).write_text(content)
+
+                agent._upload_config_text = mock.AsyncMock(side_effect=upload)
                 asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
                 command = agent.exec_as_agent.call_args.kwargs["command"]
                 done = subprocess.run(["sh", "-c", command], capture_output=True, text=True,
@@ -397,7 +422,8 @@ class HarborProviders(unittest.TestCase):
             self.assertEqual(json.loads(launched[0]["config"])["providers"], {
                 "Custom_2": {"work": {"test_mode": True}},
             })
-            upload = agent._upload_config_text.call_args.kwargs
+            [upload] = [c.kwargs for c in agent._upload_config_text.call_args_list
+                        if c.kwargs["filename"].startswith("provider-")]
             self.assertEqual(upload["content"], "export CUSTOM_CREDENTIAL=" + shlex.quote("fixture canary ' \n") + "\n")
             for call in agent.exec_as_agent.call_args_list:
                 self.assertNotIn("fixture canary", call.kwargs["command"])
@@ -417,6 +443,7 @@ class HarborProviders(unittest.TestCase):
                 agent._credential_env = mock.Mock(return_value={})
                 agent._install_config = mock.AsyncMock()
                 agent.exec_as_agent = mock.AsyncMock()
+                agent._upload_config_text = mock.AsyncMock()
                 asyncio.run(agent.run("do the task", object(), types.SimpleNamespace()))
                 command = agent.exec_as_agent.call_args.kwargs["command"]
                 argv = shlex.split(command.split("{", 1)[1].split("2>&1")[0])

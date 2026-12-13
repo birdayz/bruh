@@ -41,7 +41,7 @@ Usage:
   --force            Overwrite a unit that bruh did not write
 
 Daemon options are those of `bruh daemon` (--listen, --cwd, --allow-host,
--p/-m/--effort, ...). The unit runs `bruh daemon --web` with them; without
+--provider/-m/--effort, ...). The unit runs `bruh daemon --web` with them; without
 --listen the browser is on http://127.0.0.1:7777, and --cwd defaults to the
 current directory. Install is declarative: the unit gets exactly these options.
 Secrets go in ~/.bruh/service.env (mode 0600), never in the unit.

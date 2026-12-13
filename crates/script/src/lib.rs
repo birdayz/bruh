@@ -1321,7 +1321,13 @@ fn run(
                             None => (false, "nothing was handed over to await".to_string()),
                         };
                         if text.len() > limits.output_bytes {
-                            return Err(over_limit("host result", limits.output_bytes, &text, scratchpad.as_deref()));
+                            return Err(over_limit(
+                                "host result",
+                                limits.output_bytes,
+                                text.len(),
+                                &text,
+                                scratchpad.as_deref(),
+                            ));
                         }
                         admission.reacquire(&cancel, started, limits.wall_time)?;
                         settle_handoff
@@ -1402,7 +1408,13 @@ fn run(
                             None => (None, false),
                         };
                         if text.len() > limits.output_bytes {
-                            return Err(over_limit("host result", limits.output_bytes, &text, scratchpad.as_deref()));
+                            return Err(over_limit(
+                                "host result",
+                                limits.output_bytes,
+                                text.len(),
+                                &text,
+                                scratchpad.as_deref(),
+                            ));
                         }
                         complete
                             .call::<_, ()>((id, ok, text, exit_code, reported_one))
@@ -1490,9 +1502,16 @@ fn run(
             let text: Option<String> = serialize.call((value,)).map_err(|e| js_error(&ctx, e))?;
             let bytes = text.as_ref().map_or(0, String::len);
             if bytes.saturating_add(exported_bytes) > limits.output_bytes {
+                // The limit counts the named exports too, so the size does;
+                // the file holds the default value, which is what was cut.
                 return Err(over_limit(
-                    "result",
+                    if exported_bytes > 0 {
+                        "result with its exports"
+                    } else {
+                        "result"
+                    },
                     limits.output_bytes,
+                    bytes.saturating_add(exported_bytes),
                     text.as_deref().unwrap_or_default(),
                     scratchpad.as_deref(),
                 ));
@@ -1647,13 +1666,20 @@ struct NodeHost {
 /// A result too large to hand back: say which limit, how large it was, and
 /// where the whole of it now is, so the model can read it from there instead of
 /// running the work again.
-fn over_limit(what: &str, limit: usize, text: &str, scratchpad: Option<&std::path::Path>) -> ScriptError {
+/// `size` is what the limit measured, which can be more than `text`.
+fn over_limit(
+    what: &str,
+    limit: usize,
+    size: usize,
+    text: &str,
+    scratchpad: Option<&std::path::Path>,
+) -> ScriptError {
     let saved = bruh_core::tools::spill::output_dir(scratchpad)
         .and_then(|dir| bruh_core::tools::spill::Spill::SCRIPT.save(text, &dir));
     let head = format!(
         "{what} byte limit of {} exceeded ({})",
         byte_size(limit),
-        byte_size(text.len())
+        byte_size(size)
     );
     ScriptError(match saved {
         Ok(path) => format!("{head}; output stored in {}", path.display()),

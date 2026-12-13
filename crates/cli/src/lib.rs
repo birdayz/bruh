@@ -334,10 +334,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     let mut print = false;
     let mut rest: Vec<String> = Vec::new();
     // Set when a `--` reached by this scan comes before any positional: the
-    // remaining arguments are then the prompt, never a command word.
+    // words after it are never a command word. With `-p` they are the prompt;
+    // without it they are refused, since only `-p` makes a prompt.
     let mut literal = false;
-    let mut args = args.into_iter();
+    // `-p type/name`: the provider flag `-p` was until it became one-shot.
+    // Installed service units still pass it; see below.
+    let mut legacy_provider: Option<String> = None;
+    let mut args = args.into_iter().peekable();
     while let Some(a) = args.next() {
+        let legacy = a == "-p" && args.peek().is_some_and(|word| looks_like_provider(word));
         let mut next = |flag: &str| -> Result<String> {
             args.next()
                 .ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))
@@ -347,6 +352,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
+            "-p" if legacy => legacy_provider = Some(next("-p")?),
             "-p" | "--print" => print = true,
             "--provider" => {
                 o.provider = next("--provider")?
@@ -411,8 +417,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             "--plain" => o.plain = true,
             "--prompt-stdin" => prompt_stdin = true,
             "--" => {
-                // Ends the options. The rest is a literal prompt only when no
-                // positional came before it: after a command word, `--` just
+                // Ends the options. When no positional came before it, the
+                // words after it are never a command word: the prompt with
+                // `-p`, refused without it. After a command word, `--` just
                 // ends options as usual (`bruh review -- validate f`), and in
                 // `bruh acp stdio --` the words were not marked as a prompt.
                 // It escapes command-line dispatch only: a prompt starting
@@ -430,6 +437,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             }
             s => rest.push(s.to_string()),
         }
+    }
+    // A daemon or web server takes no prompt, so there `-p type/name` can only
+    // mean the old provider flag (see below). Anywhere else it would be a paid
+    // turn whose prompt is a provider name, likely sent to another provider.
+    if let Some(provider) = &legacy_provider
+        && !matches!(rest.first().map(String::as_str), Some("daemon" | "web"))
+    {
+        bail!(
+            "`-p {provider}` looks like a provider, but -p now runs a one-shot prompt: \
+             use `--provider {provider}` (and `bruh -p -- {provider} ...` if it is the prompt)"
+        );
     }
     if prompt_stdin && (o.attach || !rest.is_empty()) {
         bail!("--prompt-stdin cannot be combined with a -p prompt, a subcommand, or --attach");
@@ -528,7 +546,35 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
     if o.post && !matches!(o.command, Some(Command::Review(_))) {
         bail!("--post requires `review`");
     }
+    if let Some(provider) = legacy_provider {
+        // Only a server reaches here: units installed before `-p` became
+        // one-shot keep starting, with a warning.
+        if o.provider_explicit {
+            bail!("both `-p {provider}` (the old provider flag) and --provider given");
+        }
+        eprintln!(
+            "bruh: `-p {provider}` is the old provider flag; use `--provider {provider}` \
+             (reinstall a service with `bruh service install --provider {provider} ...`)"
+        );
+        o.provider = provider.parse().context("-p needs type/name")?;
+        o.provider_explicit = true;
+    }
     Ok((o, prompt_stdin))
+}
+
+/// `anthropic/default`, `openai-compat/work`: a word that names a provider
+/// instance, as `-p` took before it ran prompts. Not a path (no dot) and one
+/// word, so `bruh -p fix/typo in the parser` is still refused, not misread.
+fn looks_like_provider(word: &str) -> bool {
+    let Some((kind, name)) = word.split_once('/') else {
+        return false;
+    };
+    let part = |s: &str| {
+        !s.is_empty()
+            && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    part(kind) && part(name)
 }
 
 fn auto_attach_args(args: impl IntoIterator<Item = String>) -> bool {
@@ -2614,6 +2660,32 @@ mod prompt_args_tests {
         assert_eq!(prompt(&["-p", "--", "--", "x"]).as_deref(), Some("-- x"));
         assert_eq!(prompt(&["-p", "--", ""]).as_deref(), Some(""));
         assert_eq!(prompt(&["-p", "--", "-p"]).as_deref(), Some("-p"));
+    }
+
+    #[test]
+    fn the_old_provider_flag_keeps_a_server_starting_and_is_refused_elsewhere() {
+        // A unit installed before -p ran prompts: the daemon still starts.
+        let opts = parse(&["daemon", "--web", "-p", "anthropic/work", "--cwd", "/srv"]).unwrap();
+        assert!(matches!(opts.command, Some(super::Command::Daemon)));
+        assert_eq!(opts.provider.to_string(), "anthropic/work");
+        assert!(opts.provider_explicit && opts.prompt.is_none());
+        let opts = parse(&["-p", "kimi-code/default", "web"]).unwrap();
+        assert!(matches!(opts.command, Some(super::Command::Web)));
+        assert_eq!(opts.provider.to_string(), "kimi-code/default");
+        // Anywhere else it would be a paid turn about a provider name.
+        for args in [
+            &["-p", "anthropic/work"][..],
+            &["-p", "openai-compat/default", "-m", "qwen", "fix it"][..],
+        ] {
+            let error = parse(args).err().unwrap().to_string();
+            assert!(error.contains("use `--provider"), "{error}");
+        }
+        let error = parse(&["daemon", "-p", "a/b", "--provider", "c/d"]).err().unwrap().to_string();
+        assert!(error.contains("both"), "{error}");
+        // Not a provider: a path, or more than one word, is still a prompt.
+        assert_eq!(prompt(&["-p", "src/main.rs", "is", "broken"]).as_deref(), Some("src/main.rs is broken"));
+        assert_eq!(prompt(&["-p", "--", "anthropic/work"]).as_deref(), Some("anthropic/work"));
+        assert_eq!(prompt(&["-p", "fix this"]).as_deref(), Some("fix this"));
     }
 
     #[test]

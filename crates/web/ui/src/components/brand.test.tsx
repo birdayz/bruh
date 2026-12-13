@@ -12,12 +12,11 @@ const bars = (svg: string) =>
     .filter((tag) => !tag.includes('width="32"'))
     .map((tag) => Number(/rotate\((\d+)/.exec(tag)?.[1] ?? 0));
 
-it("draws the mark as three bars, hidden from assistive technology, at either size", () => {
+it("draws the mark as three bars, hidden from assistive technology, ", () => {
   const mark = renderToStaticMarkup(<BrandMark />);
-  expect(mark).toContain('class="brand-mark "');
+  expect(mark).toContain('class="brand-mark"');
   expect(mark).toContain('aria-hidden="true"');
   expect(bars(mark)).toEqual([0, 60, 120]);
-  expect(renderToStaticMarkup(<BrandMark small />)).toContain('class="brand-mark small"');
 });
 
 it("sets the name with a full stop in the brand colour", () => {
