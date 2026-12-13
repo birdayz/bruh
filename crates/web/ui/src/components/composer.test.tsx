@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentStatusSchema } from "@/gen/bruh/web/v1/web_pb";
-import { Composer, type ComposerProps } from "./composer";
+import { Composer, SENT_GRACE_MS, type ComposerProps } from "./composer";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -67,27 +67,122 @@ it.each([true, false])("groups measured=%s context immediately after reasoning, 
   expect(options.onSettings).toHaveBeenCalledOnce();
 });
 
-it("keeps Stop and add-to-turn Send distinct while a response is running", async () => {
+it("turns Send into Stop while a response runs, and back into Send once something is typed", async () => {
   const options = { ...props(), busy: true };
-  sessionStorage.setItem("bruh-draft-composer-test", "One more thing");
   await act(async () => root.render(<Composer {...options} />));
   const actions = container.querySelector(".composer-actions")!;
-  const stop = actions.querySelector<HTMLButtonElement>(".stop-button")!;
-  const send = actions.querySelector<HTMLButtonElement>(".send-button")!;
-  expect(stop.type).toBe("button");
-  expect(stop.getAttribute("aria-label")).toBe("Stop response");
-  expect(stop.textContent).toBe("Stop");
-  expect(send.type).toBe("submit");
-  expect(send.getAttribute("aria-label")).toBe("Add to the running turn");
-  expect(send.disabled).toBe(false);
-
-  await act(async () => stop.click());
+  // One button, not a separate Stop beside it.
+  expect(actions.querySelectorAll("button.send-button")).toHaveLength(1);
+  const button = () => actions.querySelector<HTMLButtonElement>(".send-button")!;
+  expect(button().type).toBe("button");
+  expect(button().getAttribute("aria-label")).toBe("Stop response");
+  expect(button().disabled).toBe(false);
+  await act(async () => button().click());
   expect(options.onStop).toHaveBeenCalledOnce();
   expect(options.onSend).not.toHaveBeenCalled();
-  await act(async () => send.click());
-  expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
-  expect(options.onStop).toHaveBeenCalledOnce();
+
+  // Typed: it sends, adding to the running turn.
+  const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "One more thing");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(button().type).toBe("submit");
+  expect(button().getAttribute("aria-label")).toBe("Add to the running turn");
+  expect(button().title).toBe("Add to the running turn · Enter");
+  // Escape stops the turn though the button is Send now.
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(options.onStop).toHaveBeenCalledTimes(2);
+  // An input method's Escape closes its candidates; it stops nothing.
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true })));
+  expect(options.onStop).toHaveBeenCalledTimes(2);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => button().click());
+    expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
+    // Sent and the box is empty again, but a second tap on the same spot
+    // cannot land on Stop for a moment: the button is a (disabled) Send.
+    expect(button().type).toBe("submit");
+    await act(async () => button().click());
+    expect(options.onStop).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTime(SENT_GRACE_MS));
+    expect(button().getAttribute("aria-label")).toBe("Stop response");
+  } finally {
+    vi.useRealTimers();
+  }
   expect(options.onError).not.toHaveBeenCalled();
+});
+
+it("keeps Stop away from a double tap that started the turn, and while an upload is in flight", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const options = props();
+    await act(async () => root.render(<Composer {...options} />));
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Go");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const button = () => container.querySelector<HTMLButtonElement>(".send-button")!;
+    await act(async () => button().click());
+    // The turn it started is now running; the second tap is not a Stop.
+    await act(async () => root.render(<Composer {...options} busy />));
+    expect(button().getAttribute("aria-label")).not.toBe("Stop response");
+    await act(async () => button().click());
+    expect(options.onStop).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(SENT_GRACE_MS));
+    expect(button().getAttribute("aria-label")).toBe("Stop response");
+  } finally {
+    vi.useRealTimers();
+  }
+  // Escape with no connection, or no turn, stops nothing.
+  const options = props();
+  await act(async () => root.render(<Composer {...options} busy connected={false} />));
+  const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await act(async () => root.render(<Composer {...options} />));
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(options.onStop).not.toHaveBeenCalled();
+  // While an add-to-turn upload is in flight the button is not Stop.
+  let finish!: () => void;
+  const pending = { ...props(), busy: true, onSend: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) };
+  await act(async () => root.render(<Composer {...pending} />));
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Later");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { container.querySelector<HTMLButtonElement>(".send-button")!.click(); });
+  expect(container.querySelector(".send-button")!.getAttribute("aria-label")).not.toBe("Stop response");
+  await act(async () => finish());
+});
+
+it("is Send, not Stop, for an attachment or recorded browser steps alone, and Stop waits for a connection", async () => {
+  const options = { ...props(), busy: true };
+  await act(async () => root.render(<Composer {...options} />));
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await act(async () => {
+    Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "notes.txt", { type: "text/plain" })] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const button = () => container.querySelector<HTMLButtonElement>(".send-button")!;
+  expect(button().type).toBe("submit");
+  expect(button().getAttribute("aria-label")).toBe("Add to the running turn");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<Composer {...options} browser={{ steps: 2 } as never} />));
+  expect(button().type).toBe("submit");
+  await act(async () => root.render(<Composer {...options} connected={false} />));
+  expect(button().getAttribute("aria-label")).toBe("Stop response");
+  expect(button().disabled).toBe(true);
+});
+
+it("puts Attach beside the microphone, before Send", async () => {
+  await act(async () => root.render(<Composer {...props()} />));
+  const actions = container.querySelector(".composer-actions")!;
+  const order = [...actions.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+  expect(order[0]).toBe("Attach images or files");
+  expect(order.at(-1)).toBe("Send message");
+  expect(container.querySelector(".composer-settings [aria-label='Attach images or files']")).toBeNull();
 });
 
 it("shows restore progress before connecting and keeps the draft editable until ready", async () => {
@@ -181,7 +276,8 @@ it("has no caption under the box; the keys are in Send's tooltip", async () => {
   const send = container.querySelector<HTMLButtonElement>(".send-button")!;
   expect(send.title).toBe("Send · Enter, or Shift+Enter for a new line");
   await act(async () => root.render(<Composer {...props()} busy />));
-  expect(send.title).toBe("Add to the running turn · Enter");
+  // Nothing typed: it is Stop while the turn runs.
+  expect(send.title).toBe("Stop this turn");
 });
 
 it("lists draft attachments, each removable by a button named after it", async () => {

@@ -133,6 +133,25 @@ function ComposerInner({
       textarea.current?.focus();
     }
   }, [suggestion]);
+  // Something to add to the turn, typed, attached, recorded or being dictated.
+  const drafted = !!(
+    controller.textInput.value.trim() ||
+    controller.attachments.files.length ||
+    steps ||
+    dictation.state !== null
+  );
+  // Just after a send the box is empty again (and the turn it started may now
+  // be running): a second tap on the same spot must not land on Stop. Each
+  // send restarts the wait.
+  const [sent, setSent] = useState(0);
+  const [justSent, setJustSent] = useState(false);
+  useEffect(() => {
+    if (!sent) return;
+    setJustSent(true);
+    const timer = setTimeout(() => setJustSent(false), SENT_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [sent]);
+  const stopping = busy && !drafted && !uploading && !justSent;
   const submit = async (message: PromptInputMessage) => {
     // Send while dictating does what Enter does: stop, and send the final
     // text once it is in. Rejected, so the box keeps what it holds now.
@@ -155,6 +174,7 @@ function ComposerInner({
     setUploading(true);
     try {
       await onSend(message);
+      setSent((n) => n + 1);
       sessionStorage.removeItem(draftKey);
     } catch (error) {
       onError(String(error instanceof Error ? error.message : error));
@@ -228,7 +248,17 @@ function ComposerInner({
             // Dictated text owns the box until it is in.
             readOnly={uploading || dictation.state !== null}
             aria-busy={uploading}
-            onKeyDown={dictation.onKeyDown}
+            onKeyDown={(e) => {
+              dictation.onKeyDown(e);
+              // With something drafted the button is Send; Escape still stops
+              // (while dictating, the first Escape ends the dictation), but
+              // not one that only closes an input method's candidates.
+              const composingText = e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+              if (!e.defaultPrevented && !composingText && e.key === "Escape" && busy && connected) {
+                e.preventDefault();
+                onStop();
+              }
+            }}
             onFocus={() => {
               if (!connected || !ready) onInteract?.();
             }}
@@ -241,8 +271,6 @@ function ComposerInner({
         </PromptInputBody>
         <PromptInputFooter className="composer-footer">
           <PromptInputTools className="composer-settings">
-            <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
-            <span className="composer-divider" aria-hidden="true" />
             {/* AI Elements' ModelSelector trigger, as in its prompt-input
                 examples: the vendor's logo and the model, then the effort. */}
             <button
@@ -269,6 +297,7 @@ function ComposerInner({
             {uploading && (
               <span className="upload-label">Uploading files…</span>
             )}
+            <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
             <MicButton
               state={dictation.state}
               holding={dictation.holding}
@@ -278,45 +307,37 @@ function ComposerInner({
               disabled={!connected || uploading}
               onClick={dictation.toggle}
             />
-            {busy && (
-              <button
-                type="button"
-                className="stop-button"
-                onClick={onStop}
-                disabled={!connected}
-                aria-label="Stop response"
-                title="Stop this turn"
-              >
-                <Square size={13} fill="currentColor" aria-hidden="true" />
-                <span>Stop</span>
-              </button>
-            )}
+            {/* One button: while a turn runs, Stop until something is typed,
+                then Send, which adds it to the running turn. */}
             <PromptInputSubmit
-              className="send-button"
-              status="ready"
+              className={stopping ? "send-button is-stop" : "send-button"}
+              status={stopping ? "streaming" : "ready"}
+              onStop={onStop}
               disabled={
-                uploading ||
-                loading ||
-                !connected ||
-                !ready ||
-                (!controller.textInput.value.trim() &&
-                  !controller.attachments.files.length &&
-                  !steps)
+                stopping
+                  ? !connected
+                  : uploading || loading || !connected || !ready || !drafted
               }
               aria-label={
-                !ready
-                  ? "Loading conversation"
-                  : busy
-                    ? "Add to the running turn"
-                    : "Send message"
+                stopping
+                  ? "Stop response"
+                  : !ready
+                    ? "Loading conversation"
+                    : busy
+                      ? "Add to the running turn"
+                      : "Send message"
               }
               title={
-                busy
-                  ? "Add to the running turn · Enter"
-                  : "Send · Enter, or Shift+Enter for a new line"
+                stopping
+                  ? "Stop this turn"
+                  : busy
+                    ? "Add to the running turn · Enter"
+                    : "Send · Enter, or Shift+Enter for a new line"
               }
             >
-              {uploading || loading || (!ready && connected) ? (
+              {stopping ? (
+                <Square className="size-4" fill="currentColor" />
+              ) : uploading || loading || (!ready && connected) ? (
                 <LoaderCircle className="size-5 animate-spin" />
               ) : (
                 <ArrowUp className="size-5" />
@@ -644,4 +665,6 @@ function AttachmentDrafts({ disabled }: { disabled: boolean }) {
       ))}
     </div>
   );
-}
+}/** How long the button stays Send after a send, before Stop can return. */
+export const SENT_GRACE_MS = 1500;
+

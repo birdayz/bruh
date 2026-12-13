@@ -1712,13 +1712,6 @@ button.history-heading:hover {
   flex: none;
   gap: 6px;
 }
-.composer-divider {
-  flex: none;
-  width: 1px;
-  height: 16px;
-  margin: 0 6px;
-  background: var(--border-strong);
-}
 .composer-attach,
 .effort-button,
 .context-trigger,
@@ -1802,6 +1795,11 @@ button.history-heading:hover {
 .send-button:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--primary) 84%, var(--card));
 }
+/* Stop: the same button, warning on hover that it ends the turn. */
+.send-button.is-stop:hover:not(:disabled) {
+  background-color: var(--destructive);
+  color: var(--primary-foreground);
+}
 .send-button:active:not(:disabled) {
   transform: translateY(1px);
 }
@@ -1844,19 +1842,6 @@ button.history-heading:hover {
   .composer-footer {
     gap: 4px;
     padding-inline: 6px;
-  }
-  .composer-divider {
-    display: none;
-  }
-}
-@container composer (280px <= width < 460px) {
-  /* Clipped, not removed: the button's name still says what it is. */
-  .composer:has(.stop-button) .effort-value {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
 }
 @container composer (max-width: 359px) {
@@ -4651,47 +4636,6 @@ i.agent-state.idle {
   max-height: 280px;
   margin-top: 4px;
   overflow: auto;
-}
-.stop-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  gap: 6px;
-  min-width: 36px;
-  height: 36px;
-  padding: 0 12px 0 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 13px;
-  font-weight: 550;
-  line-height: 1;
-}
-.stop-button svg {
-  flex: none;
-  color: var(--destructive);
-}
-.stop-button:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--destructive) 50%, transparent);
-  background: var(--destructive-soft);
-  color: var(--destructive);
-}
-@media (pointer: coarse) {
-  .stop-button {
-    height: 40px;
-    min-width: 40px;
-  }
-}
-@container composer (max-width: 459px) {
-  .stop-button {
-    width: 36px;
-    padding: 0;
-  }
-  .stop-button span {
-    display: none;
-  }
 }
 .mic-button {
   position: relative;
