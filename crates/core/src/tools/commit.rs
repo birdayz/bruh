@@ -92,8 +92,8 @@ fn git_directory(name: &str, args: &[Option<String>]) -> Option<Option<String>> 
         if *launcher == "timeout" {
             i += 1; // its duration
         }
-        let next = args.get(i)?.as_deref()?;
-        return git_directory(next.rsplit('/').next()?, args.get(i + 1..)?);
+        let next = bruh_shell::program_name(args.get(i)?.as_deref()?)?;
+        return git_directory(&next, args.get(i + 1..)?);
     }
     if name != "git" {
         return None;
@@ -234,7 +234,8 @@ pub(crate) fn show_command(hash: &str) -> String {
     debug_assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
     // A user's log.showSignature would print a signature check into the lists.
     let git = "git -c core.quotepath=off -c color.ui=false -c log.showSignature=false --no-pager";
-    let rev = format!("{hash}^{{commit}}");
+    // Quoted: `^` means something to some shells (zsh's extendedglob).
+    let rev = format!("'{hash}^{{commit}}'");
     // `-m --first-parent` rather than `--diff-merges`, which git before 2.31
     // does not know.
     let first = "-m --first-parent";
@@ -412,6 +413,9 @@ mod tests {
         // Words of another command are not git running.
         assert!(made("echo git commit", "[main 1a2b3c4] subject").is_empty());
         assert!(made("true git commit", "[main 1a2b3c4] subject").is_empty());
+        // Somebody's script called git is not git, through a launcher either.
+        assert!(made("./git commit", "[main 1a2b3c4] subject").is_empty());
+        assert!(made("sudo ./git commit", "[main 1a2b3c4] subject").is_empty());
         assert!(made("git commit -m x", "[main zzzzzzz] not hex").is_empty());
         assert!(made("git commit -m x", "[main 1a2b3] too short").is_empty());
     }
@@ -434,6 +438,11 @@ mod tests {
             "timeout -s KILL 60 git commit -m x",
             "/usr/bin/git revert HEAD",
             "nice -n 5 git cherry-pick abc",
+            "xargs -n1 git commit -m",
+            "command git commit -m x",
+            "exec -a g git commit -m x",
+            "nohup git commit -m x",
+            "env -u HOME git commit -m x",
             "make && git commit -m x",
         ] {
             assert!(committing_git(command).is_some(), "{command}");

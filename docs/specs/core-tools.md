@@ -72,7 +72,10 @@ A tool may implement the frontend-neutral `ToolRenderer` seam and return a
 structured presentation alongside its ordinary text result. The text remains the
 authoritative answer sent to the model. Presentation is derived from the durable
 request and response both when the tool finishes and when a session resumes, so
-it adds no second copy of large edit or write bodies to JSONL. There are two
+it adds no second copy of large edit or write bodies to JSONL. A presentation
+its call and result cannot rebuild (a script's execution, a command's commits)
+is the exception: it is journaled in the call's execution record and restored
+from there. There are two
 kinds: a *diff* (`edit`, `write`), whose lines carry semantic kinds (context,
 added, removed, hunk, summary), and a *command* (`bash`; see [Shell
 commands](#shell-commands)). Neither carries terminal colours or escape codes.
@@ -82,7 +85,8 @@ when no presentation exists.
 A presentation is bounded however much its tool wrote: a diff line is clipped at
 1 KiB with `…`, and one presentation carries at most 256 KiB of diff text over
 all its files; the lines past that become a `… N more lines` summary, and the
-added/removed counts stay whole. Core applies this wherever a presentation is
+added/removed counts stay whole. Commits have their own 128 KiB bound (§
+Commits). Core applies this wherever a presentation is
 made or restored, so a journal written before the bound opens within it too. A
 transcript page has to carry at least one whole result; an unbounded one could
 outgrow what a client accepts and leave it unable to load the conversation.

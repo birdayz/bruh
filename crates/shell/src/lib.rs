@@ -658,9 +658,13 @@ fn arguments(node: Node) -> Vec<Node> {
 fn command_name(node: Node, src: &[u8]) -> Option<String> {
     let name = node.child_by_field_name("name")?;
     let name = named(name).into_iter().next()?;
-    let name = literal(name, src)?;
-    let name = name.trim_start_matches('\\');
-    // `./cat` is somebody's script; `/usr/bin/cat` is cat.
+    program_name(&literal(name, src)?)
+}
+
+/// The program a command word runs, as a reader names it: `/usr/bin/cat` is
+/// `cat`; `./cat` is somebody's script and has none.
+pub fn program_name(word: &str) -> Option<String> {
+    let name = word.trim_start_matches('\\');
     if name.contains('/') && !["/usr/", "/bin/"].iter().any(|p| name.starts_with(p)) {
         return None;
     }
