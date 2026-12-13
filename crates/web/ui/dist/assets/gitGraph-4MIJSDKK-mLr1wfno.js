@@ -1,0 +1,9 @@
+<<<<<<< HEAD:crates/web/ui/dist/assets/gitGraph-4MIJSDKK-D3ieGaJo.js
+<<<<<<<< HEAD:crates/web/ui/dist/assets/gitGraph-4MIJSDKK-C_53I9RJ.js
+import"./chunk-FOHPRMQF-DzxwRta7.js";import{E as e}from"./mermaid-parser.core-BJKAvHZD.js";export{e as createGitGraphServices};
+========
+import"./chunk-FOHPRMQF-DzxwRta7.js";import{E as e}from"./mermaid-parser.core-BjN3ghlW.js";export{e as createGitGraphServices};
+>>>>>>>> 18ea1d4 (Web: one app bar across the top, as in agy):crates/web/ui/dist/assets/gitGraph-4MIJSDKK-D3ieGaJo.js
+=======
+import"./chunk-FOHPRMQF-DzxwRta7.js";import{E as e}from"./mermaid-parser.core-BBppIp0v.js";export{e as createGitGraphServices};
+>>>>>>> 4547452 (App bar: address review):crates/web/ui/dist/assets/gitGraph-4MIJSDKK-mLr1wfno.js

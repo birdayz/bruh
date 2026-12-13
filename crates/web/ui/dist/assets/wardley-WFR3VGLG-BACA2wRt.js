@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:crates/web/ui/dist/assets/wardley-WFR3VGLG-DwEwL50C.js
-import"./chunk-FOHPRMQF-DzxwRta7.js";import{i as e}from"./mermaid-parser.core-BJKAvHZD.js";export{e as createWardleyServices};
-========
-import"./chunk-FOHPRMQF-DzxwRta7.js";import{i as e}from"./mermaid-parser.core-BjN3ghlW.js";export{e as createWardleyServices};
->>>>>>>> 18ea1d4 (Web: one app bar across the top, as in agy):crates/web/ui/dist/assets/wardley-WFR3VGLG-BACA2wRt.js

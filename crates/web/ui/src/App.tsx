@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import {
   Check,
   Download,
@@ -66,6 +66,7 @@ import { TasksPill } from "./components/tasks";
 import { ComputerPill } from "./components/computer-pill";
 import { Composer, formatBytes } from "./components/composer";
 import { Wordmark } from "./components/brand";
+import { inBar } from "./lib/in-bar";
 import { Login } from "./components/login";
 import { DiagnosticMessage } from "./components/diagnostic-message";
 import {
@@ -1174,7 +1175,6 @@ export default function App() {
   const pageInert = sheetOpen || (mobile && sidebar);
   /** Where a page puts its heading: the app bar, beside the brand. */
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
-  const inBar = (heading: React.ReactNode) => (barSlot ? createPortal(heading, barSlot) : heading);
   useEffect(() => {
     if (sheetOpen) {
       setSidebar(false);
@@ -1939,7 +1939,7 @@ export default function App() {
             />
           ) : (
           <main className="main-panel" style={colorStyle(here.color)} inert={pageInert}>
-            {inBar(conversationBar)}
+            {inBar(barSlot, conversationBar)}
             {body}
           </main>
           )}

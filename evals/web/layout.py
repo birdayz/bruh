@@ -132,6 +132,18 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
 
     visit("/c/long", "table")
     expect(page.locator("html")).to_contain_class("dark")
+    if width > 850:
+        # One bar across the top: the brand as wide as the sidebar below it,
+        # the heading starting where the page does, and the brand and toggle
+        # where they were once the sidebar collapses.
+        assert abs(box(".app-brand")["width"] - box(".sidebar")["width"]) < 1, box(".app-brand")
+        assert box(".app-bar-page .topbar")["left"] >= box(".main-panel")["left"] - 1
+        brand, toggle = box(".app-brand .wordmark"), box('.app-brand [aria-label="Collapse sidebar"]')
+        page.get_by_label("Collapse sidebar", exact=True).click()
+        assert box(".app-brand .wordmark") == brand
+        moved = box('.app-brand [aria-label="Open sidebar"]')
+        assert (moved["left"], moved["top"]) == (toggle["left"], toggle["top"]), moved
+        page.get_by_label("Open sidebar", exact=True).click()
     assert page.locator(".transcript-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
     error = '.tool-card[data-status="output-error"]'
     page.locator(error + " button").first.click()
@@ -160,6 +172,9 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     expect(page.get_by_label("Fork conversation", exact=True)).to_be_in_viewport(ratio=1)
     page.get_by_role("button", name="Show browser").click()
     expect(page.get_by_label("Close browser", exact=True)).to_be_in_viewport(ratio=1)
+    # Beside the page, below the app bar, and no taller than the window.
+    if width > 850:
+        assert box(".browser-pane")["bottom"] <= height + 1, box(".browser-pane")
     page.get_by_label("Close browser", exact=True).click()
     page.locator(".browser-pane").wait_for(state="detached")
     header_height = box(".topbar")["height"]

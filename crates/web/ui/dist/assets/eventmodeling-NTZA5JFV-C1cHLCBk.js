@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:crates/web/ui/dist/assets/eventmodeling-NTZA5JFV-BYEc8iBi.js
-import"./chunk-FOHPRMQF-DzxwRta7.js";import{O as e}from"./mermaid-parser.core-BJKAvHZD.js";export{e as createEventModelingServices};
-========
-import"./chunk-FOHPRMQF-DzxwRta7.js";import{O as e}from"./mermaid-parser.core-BjN3ghlW.js";export{e as createEventModelingServices};
->>>>>>>> 18ea1d4 (Web: one app bar across the top, as in agy):crates/web/ui/dist/assets/eventmodeling-NTZA5JFV-C1cHLCBk.js

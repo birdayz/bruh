@@ -2745,6 +2745,27 @@ it("moves from the search to the first result with Down, opens it with Enter onc
   }
 });
 
+it("puts the brand, the sidebar's toggle and the conversation's heading in one bar across the top", async () => {
+  await renderNew();
+  await snapshot([{ status: status("root") }], "Tune the reader", 1n);
+  const bar = container.querySelector(".app-bar")!;
+  const layout = container.querySelector(".app-layout")!;
+  // The heading is in the bar, not in the page below it.
+  expect(bar.querySelector(".app-bar-page .topbar-title")?.textContent).toBe("Tune the reader");
+  expect(pageEl().querySelector(".topbar")).toBeNull();
+  // On a wide screen the sidebar has no brand row; the bar has it.
+  expect(bar.querySelector('.app-brand .wordmark[title="Home"]')).not.toBeNull();
+  expect(sidebarEl().querySelector(".sidebar-brand")).toBeNull();
+  // Collapsed, the brand and the toggle stay in the bar; the toggle reopens it.
+  await act(async () => bar.querySelector<HTMLButtonElement>("[aria-label='Collapse sidebar']")!.click());
+  expect(layout.classList.contains("sidebar-hidden")).toBe(true);
+  expect(bar.querySelector(".app-brand .wordmark")).not.toBeNull();
+  const open = bar.querySelector<HTMLButtonElement>(".app-brand [aria-label='Open sidebar']")!;
+  expect(open.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => open.click());
+  expect(layout.classList.contains("sidebar-hidden")).toBe(false);
+});
+
 it("keeps what a phone's open drawer covers out of Tab's reach, and closes it with Escape once the search is clear", async () => {
   const width = window.innerWidth;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
@@ -2758,9 +2779,15 @@ it("keeps what a phone's open drawer covers out of Tab's reach, and closes it wi
     expect(layout.classList.contains("sidebar-hidden")).toBe(true);
     expect(sidebarEl().hasAttribute("inert")).toBe(true);
     expect(pageEl().hasAttribute("inert")).toBe(false);
+    expect(container.querySelector(".app-bar")!.hasAttribute("inert")).toBe(false);
     await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Open sidebar']")!.click());
     expect(sidebarEl().hasAttribute("inert")).toBe(false);
     expect(pageEl().hasAttribute("inert")).toBe(true);
+    // So is the app bar, with the conversation's heading in it.
+    expect(container.querySelector(".app-bar")!.hasAttribute("inert")).toBe(true);
+    // The drawer brings its own brand row and close; the bar's button opens.
+    expect(sidebarEl().querySelector(".sidebar-brand [aria-label='Collapse sidebar']")).not.toBeNull();
+    expect(container.querySelector(".app-bar [aria-label='Open sidebar']")).not.toBeNull();
     await typeInto(searchBox(), "x");
     // The first Escape clears the search; the drawer stays.
     expect(pressKey({ key: "Escape" }, searchBox()).defaultPrevented).toBe(true);

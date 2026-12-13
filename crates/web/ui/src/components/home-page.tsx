@@ -1,8 +1,8 @@
 import { useId } from "react";
-import { createPortal } from "react-dom";
 import { Plus, X } from "lucide-react";
 import type { McpServer } from "@/gen/bruh/web/v1/web_pb";
 import { colorStyle, type Project } from "@/lib/projects";
+import { inBar } from "@/lib/in-bar";
 import { DiagnosticMessage } from "./diagnostic-message";
 import { HomeStatus } from "./home-status";
 import { Landscape } from "./landscape";
@@ -52,11 +52,9 @@ export function HomePage({
   onDismissError: () => void;
 }) {
   const projectsId = useId();
-  // Its heading goes in the app bar, when there is one.
-  const inBar = (heading: React.ReactNode) => (bar ? createPortal(heading, bar) : heading);
   return (
     <main className="main-panel home-panel" inert={inert}>
-      {inBar(<header className="topbar home-topbar">
+      {inBar(bar, <header className="topbar home-topbar">
         <div className="topbar-left">
           <span className="topbar-title">Home</span>
         </div>

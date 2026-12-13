@@ -235,7 +235,8 @@ a {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  /* The toggle right after the brand, where it stays either way. */
+  justify-content: flex-start;
   gap: 12px;
   /* As wide as the sidebar below it, so the heading starts where the page does. */
   width: 264px;
@@ -264,7 +265,8 @@ a {
 .sidebar-hidden .app-bar-page > .topbar {
   padding-left: 8px;
 }
-/* The sidebar: brand, a New conversation action, projects, search, then every
+/* The sidebar (below the app bar; the brand row only in a phone's drawer): a
+   New conversation action, projects, search, then every
    conversation, set close: a screen's height is for the conversations. It
    scrolls only on a screen too short for all of it; the projects give way
    before the conversations do (see .tile-grid). */
@@ -871,14 +873,10 @@ button.history-heading:hover {
   min-height: 0;
   position: relative;
 }
-/* The header of a conversation and of the home page. Its layout answers to its own
-   width (the `topbar` container), not the window's: next to the browser pane a
-   conversation can be as narrow as 267px at any window size. */
-/* One line of 28px controls: no taller than that needs. */
-.main-panel,
-.browser-pane {
-  --topbar-height: 44px;
-}
+/* The header of a conversation and of the home page, in the app bar after the
+   brand. Its layout answers to its own width (the `topbar` container), the
+   bar's less the brand's, not the window's. One line of 28px controls: no
+   taller than that needs (--topbar-height, set once on .app-layout). */
 .topbar {
   container-type: inline-size;
   container-name: topbar;
@@ -891,8 +889,7 @@ button.history-heading:hover {
   column-gap: 8px;
   flex-shrink: 0;
   min-height: var(--topbar-height);
-  /* The project's colour stripe occupies the first 2px. */
-  padding: 6px var(--page-gutter) 4px;
+  padding: 4px var(--page-gutter);
   border-bottom: 1px solid var(--border);
 }
 .topbar-left {
@@ -910,10 +907,6 @@ button.history-heading:hover {
 .home-topbar .topbar-left,
 .home-topbar .topbar-title {
   flex: none;
-}
-/* Align the outer glyphs, not the invisible padding of their tap targets. */
-.topbar-left > .icon-button {
-  margin-left: var(--icon-outset);
 }
 /* One line: where (project, computer), then what (the conversation's name). */
 .topbar-heading {
@@ -1175,9 +1168,7 @@ button.history-heading:hover {
 }
 @media (pointer: coarse) {
   /* Room for 36px touch targets. */
-  .app-layout,
-  .main-panel,
-  .browser-pane {
+  .app-layout {
     --topbar-height: 48px;
   }
   .topbar {
@@ -4902,7 +4893,8 @@ i.agent-state.idle {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  height: 100dvh;
+  /* Its grid row's height, below the app bar. */
+  height: auto;
   border-left: 1px solid var(--border);
   background: var(--background);
 }
@@ -4958,7 +4950,7 @@ i.agent-state.idle {
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
 }
-/* The first row lines up with the header beside it. */
+/* Its first row, under the app bar, is as tall as that bar. */
 .browser-bar {
   display: flex;
   align-items: center;
