@@ -45,9 +45,10 @@ export function CommitCard({ commit }: { commit: Commit }) {
       <CommitHeader aria-label={`Commit ${commit.hash.slice(0, 7)}: ${commit.subject}`}>
         <CommitAuthor className="commit-card-author gap-3">
           {commit.author && <CommitAuthorAvatar initials={initials(commit.author)} title={commit.author} />}
-          <CommitInfo>
-            <CommitMessage>{commit.subject}</CommitMessage>
-            <CommitMetadata>
+          {/* A narrow column wraps the subject and the facts rather than widen. */}
+          <CommitInfo className="min-w-0">
+            <CommitMessage className="break-words">{commit.subject}</CommitMessage>
+            <CommitMetadata className="flex-wrap gap-y-0.5">
               <CommitHash>{commit.hash.slice(0, 7)}</CommitHash>
               {commit.branch && (
                 <>
