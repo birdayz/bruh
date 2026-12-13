@@ -48,6 +48,8 @@ export type CodeExecution = {
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
+  /** Commits its commands made, in call order (read by `parseCommits`). */
+  commits?: Commit[];
 };
 /** A commit a command made, as core's `git show` described it. */
 export type Commit = {
