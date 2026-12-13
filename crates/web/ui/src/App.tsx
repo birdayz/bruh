@@ -1116,7 +1116,8 @@ export default function App() {
     },
     [sendText],
   );
-  const openSettings = useCallback(() => setSettings(true), []);
+  // The model button opens the picker and, while it is open, closes it.
+  const openSettings = useCallback(() => setSettings((open) => !open), []);
   /** The composer's model button: the model picker grows up from it. */
   const settingsButton = useRef<HTMLButtonElement | null>(null);
   /**

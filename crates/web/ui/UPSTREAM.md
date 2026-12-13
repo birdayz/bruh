@@ -22,7 +22,9 @@ vendor's brand colour (the text colour for xAI and unknown vendors).
 (`packages/elements/src/commit.tsx`), adapted as its header says: imports from
 this repository's ui components, a "copied" file status, and timestamps relative
 in minutes and hours as well as days. It uses shadcn's `avatar` (registry
-`new-york-v4`, as the shadcn CLI writes it on 2026-12-13), unmodified.
+`new-york-v4`, as the shadcn CLI writes it on 2026-12-13), unmodified. The model
+picker sits on shadcn's `popover` (registry `new-york-v4`, 2026-12-13),
+unmodified.
 
 AI Elements source is **Apache-2.0**, not MIT. Its license was verified against
 `https://raw.githubusercontent.com/vercel/ai-elements/6a9d5b1822ffb10bba4bd97175f01edd7d8651cd/LICENSE`.

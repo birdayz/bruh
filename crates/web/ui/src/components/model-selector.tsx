@@ -196,7 +196,6 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
       <ModelSelectorContent
         ref={content}
         title="Model settings"
-        aria-label="Model settings"
         className="model-popover model-selector"
         command={{ defaultValue: current, loop: true }}
         onOpenAutoFocus={(event) => {
@@ -212,7 +211,14 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
           if (window.matchMedia?.("(pointer: fine)").matches) searchBox.current?.focus();
           else content.current?.focus({ preventScroll: true });
         }}
-        onInteractOutside={() => {
+        onInteractOutside={(event) => {
+          // A press on what it grows from is that button's to handle (it
+          // closes the picker), not a dismissal that it would then reopen.
+          const target = event.target;
+          if (target instanceof Node && props.anchor?.current?.contains(target)) {
+            event.preventDefault();
+            return;
+          }
           outside.current = true;
         }}
         onCloseAutoFocus={(event) => {
