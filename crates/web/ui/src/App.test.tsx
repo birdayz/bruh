@@ -67,6 +67,7 @@ vi.mock("radix-ui", async original => {
       const { open, onOpenChange } = useContext(Open);
       return cloneElement(children, { onClick: () => onOpenChange(!open) });
     },
+    Anchor: () => null,
     Portal: ({ children }: PropsWithChildren) => useContext(Open).open ? children : null,
     Content: ({ children, className, "aria-label": label }: PropsWithChildren<HTMLAttributes<HTMLDivElement>>) => <div className={className} aria-label={label}>{children}</div>,
     Close: ({ children, ...props }: PropsWithChildren<HTMLAttributes<HTMLButtonElement>>) => {

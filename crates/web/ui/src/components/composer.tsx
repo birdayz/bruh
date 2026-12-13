@@ -59,6 +59,8 @@ export type ComposerProps = {
   onStop: () => void;
   onError: (message: string) => void;
   onSettings: () => void;
+  /** The model button, for the model picker to grow from. */
+  settingsRef?: React.Ref<HTMLButtonElement>;
   onInteract?: () => void;
   /** The messaged agent's browser, when the human has recorded steps in it. */
   browser?: BrowserSteps;
@@ -97,6 +99,7 @@ function ComposerInner({
   onStop,
   onError,
   onSettings,
+  settingsRef,
   onInteract,
   browser,
 }: ComposerProps) {
@@ -275,6 +278,7 @@ function ComposerInner({
                 examples: the vendor's logo and the model, then the effort. */}
             <button
               type="button"
+              ref={settingsRef}
               className="effort-button"
               onClick={onSettings}
               disabled={!ready}

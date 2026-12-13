@@ -21,13 +21,11 @@ vi.mock("radix-ui", async (original) => {
       return <button className={className} disabled={choices.disabled} data-state={choices.value === value ? "checked" : "unchecked"} onClick={() => choices.onValueChange(value)}>{children}</button>;
     },
     Indicator: () => null,
-  }, Dialog: {
+  }, Popover: {
     Root: ({ children, open }: PropsWithChildren<{ open: boolean }>) => <div data-open={open}>{children}</div>,
     Trigger: Box,
+    Anchor: () => null,
     Portal: Box,
-    Overlay: () => null,
-    Title: Box,
-    Description: Box,
     Content: (props: PropsWithChildren<HTMLAttributes<HTMLDivElement> & FocusHooks & { ref: React.Ref<HTMLDivElement> }>) => {
       focusHooks = props;
       return <div ref={props.ref} className={props.className} tabIndex={-1}>{props.children}</div>;

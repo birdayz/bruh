@@ -1,9 +1,10 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type RefObject } from "react";
 import { RadioGroup } from "radix-ui";
 import { Check, LoaderCircle, X } from "lucide-react";
-import { DialogClose } from "@/components/ui/dialog";
 import {
   ModelSelector as Selector,
+  ModelSelectorAnchor,
+  ModelSelectorClose,
   ModelSelectorContent,
   ModelSelectorEmpty,
   ModelSelectorGroup,
@@ -27,6 +28,8 @@ type Listing = { models: string[]; defaultModel: string } | { error: string } | 
 type Props = Selection & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** What it grows from: the composer's model button. */
+  anchor?: RefObject<HTMLElement | null>;
   disabled: boolean;
   canCompact: boolean;
   onApply: (selection: Selection) => void;
@@ -189,12 +192,12 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
 
   return (
     <Selector open={open} onOpenChange={onOpenChange}>
+      {props.anchor && <ModelSelectorAnchor virtualRef={props.anchor as RefObject<HTMLElement>} />}
       <ModelSelectorContent
         ref={content}
         title="Model settings"
         aria-label="Model settings"
         className="model-popover model-selector"
-        showCloseButton={false}
         command={{ defaultValue: current, loop: true }}
         onOpenAutoFocus={(event) => {
           // Remember what has the focus (the composer's settings button, say)
@@ -224,9 +227,9 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
       >
         <div className="model-popover-heading">
           <strong>Model settings</strong>
-          <DialogClose className="icon-button" aria-label="Close model selector">
+          <ModelSelectorClose className="icon-button" aria-label="Close model selector">
             <X size={16} />
-          </DialogClose>
+          </ModelSelectorClose>
         </div>
         <ModelSelectorInput ref={searchBox} aria-label="Search models" placeholder="Search models…" />
         <ModelSelectorList className="model-selector-list">
