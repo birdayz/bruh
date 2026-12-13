@@ -2069,10 +2069,6 @@ export default function App() {
     </TooltipProvider>
   );
 }
-/**
- * Projects, search and every saved conversation. Memoized with stable
- * callbacks: a streamed frame re-renders the transcript, never this list.
- */
 /** The brand (Home) and the sidebar's toggle: in the app bar, and in a phone's drawer. */
 function BrandRow({ className, blocked, onHome, open, onToggle }: {
   className: string;
@@ -2095,6 +2091,10 @@ function BrandRow({ className, blocked, onHome, open, onToggle }: {
   );
 }
 
+/**
+ * Projects, search and every saved conversation. Memoized with stable
+ * callbacks: a streamed frame re-renders the transcript, never this list.
+ */
 const Sidebar = memo(function Sidebar({
   drawer,
   inert,
