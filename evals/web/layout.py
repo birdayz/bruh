@@ -102,7 +102,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     if width <= 850:
         # With room to spare, Home should still sit beside the sidebar button.
         title_left = box(".topbar-title")["left"]
-        assert abs(title_left - box('.topbar [aria-label="Open sidebar"]')["right"] - 8) < 1, title_left
+        assert abs(title_left - box('.app-bar [aria-label="Open sidebar"]')["right"] - 8) < 1, title_left
         # The selected project's name can be much wider than the screen.
         page.locator(".home-new-chat span").evaluate('el => el.textContent += " in " + "long-project-".repeat(10)')
         title, new_chat = box(".topbar-title"), box(".home-new-chat")

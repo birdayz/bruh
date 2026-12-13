@@ -212,9 +212,57 @@ a {
   }
 }
 .app-layout {
+  --topbar-height: 44px;
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
+  /* The app bar, then the sidebar and the page side by side below it. */
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100dvh;
+}
+/* One bar from edge to edge, in the sidebar's colour: the brand and the
+   sidebar's toggle at its left, where they stay when the sidebar is hidden;
+   the page's heading after them. */
+.app-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: var(--topbar-height);
+  background: var(--sidebar);
+  border-bottom: 1px solid var(--border);
+}
+.app-brand {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  /* As wide as the sidebar below it, so the heading starts where the page does. */
+  width: 264px;
+  padding: 0 10px 0 16px;
+}
+.sidebar-hidden .app-brand {
+  width: auto;
+  padding-right: 0;
+}
+.app-brand .wordmark {
+  font-size: 18px;
+}
+.app-brand .brand-mark {
+  width: 20px;
+  height: 20px;
+}
+.app-bar-page {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.app-bar-page > .topbar {
+  flex: 1 1 auto;
+  border-bottom: 0;
+}
+.sidebar-hidden .app-bar-page > .topbar {
+  padding-left: 8px;
 }
 /* The sidebar: brand, a New conversation action, projects, search, then every
    conversation, set close: a screen's height is for the conversations. It
@@ -854,13 +902,13 @@ button.history-heading:hover {
   gap: 8px;
   min-width: 0;
 }
-.home-panel .topbar {
+.home-topbar {
   flex-wrap: nowrap;
   padding-block: 4px;
 }
 /* Truncate the chosen project in New conversation, not the Home title. */
-.home-panel .topbar-left,
-.home-panel .topbar-title {
+.home-topbar .topbar-left,
+.home-topbar .topbar-title {
   flex: none;
 }
 /* Align the outer glyphs, not the invisible padding of their tap targets. */
@@ -1127,6 +1175,7 @@ button.history-heading:hover {
 }
 @media (pointer: coarse) {
   /* Room for 36px touch targets. */
+  .app-layout,
   .main-panel,
   .browser-pane {
     --topbar-height: 48px;
@@ -4294,6 +4343,19 @@ html {
 @media (max-width: 850px) {
   .app-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* The sidebar is a drawer here: the brand gives the heading the room. */
+  .app-brand,
+  .sidebar-hidden .app-brand {
+    width: auto;
+    padding: 0 0 0 var(--page-gutter);
+  }
+  .app-brand .wordmark {
+    display: none;
+  }
+  .app-bar-page > .topbar,
+  .sidebar-hidden .app-bar-page > .topbar {
+    padding-left: 8px;
   }
   /* A drawer over the page, slid out of view while hidden. A swipe moves it
      and its scrim with the finger (data-sidebar-drag, see sidebar-swipe.ts);

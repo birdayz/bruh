@@ -1,5 +1,6 @@
 import { useId } from "react";
-import { PanelLeft, Plus, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Plus, X } from "lucide-react";
 import type { McpServer } from "@/gen/bruh/web/v1/web_pb";
 import { colorStyle, type Project } from "@/lib/projects";
 import { DiagnosticMessage } from "./diagnostic-message";
@@ -16,9 +17,9 @@ import "./home-page.css";
  * conversation there.
  */
 export function HomePage({
+  bar,
   inert,
   sidebar,
-  onOpenSidebar,
   cwd,
   mcp,
   projects,
@@ -30,10 +31,11 @@ export function HomePage({
   error,
   onDismissError,
 }: {
+  /** The app bar, where its heading goes; inline without one. */
+  bar?: HTMLElement | null;
   inert: boolean;
-  /** Whether the sidebar shows; if not, the top bar offers to open it. */
+  /** Whether the sidebar shows; if not, the heading offers a new conversation. */
   sidebar: boolean;
-  onOpenSidebar: () => void;
   /** Where the server works. */
   cwd: string;
   mcp: McpServer[] | null;
@@ -50,15 +52,12 @@ export function HomePage({
   onDismissError: () => void;
 }) {
   const projectsId = useId();
+  // Its heading goes in the app bar, when there is one.
+  const inBar = (heading: React.ReactNode) => (bar ? createPortal(heading, bar) : heading);
   return (
     <main className="main-panel home-panel" inert={inert}>
-      <header className="topbar">
+      {inBar(<header className="topbar home-topbar">
         <div className="topbar-left">
-          {!sidebar && (
-            <button className="icon-button" onClick={onOpenSidebar} aria-label="Open sidebar">
-              <PanelLeft size={19} />
-            </button>
-          )}
           <span className="topbar-title">Home</span>
         </div>
         {!sidebar && (
@@ -70,7 +69,7 @@ export function HomePage({
             </span>
           </button>
         )}
-      </header>
+      </header>)}
       <div className="welcome-scroll">
         <section className="welcome home-page">
           <header className="home-hero">

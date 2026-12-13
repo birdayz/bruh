@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   Check,
   Download,
@@ -1172,6 +1172,9 @@ export default function App() {
   // taps, so that Tab cannot wind up on the page behind it. The sidebar is
   // out of reach while it is shut, or shown only for a swipe.
   const pageInert = sheetOpen || (mobile && sidebar);
+  /** Where a page puts its heading: the app bar, beside the brand. */
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
+  const inBar = (heading: React.ReactNode) => (barSlot ? createPortal(heading, barSlot) : heading);
   useEffect(() => {
     if (sheetOpen) {
       setSidebar(false);
@@ -1757,98 +1760,10 @@ export default function App() {
             </Suspense>
             </ChunkBoundary>
   ) : null;
-  const dropOverlay = dragging ? (
-            <div
-              className="drop-overlay"
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => setDragging(false)}
-            >
-              <div>
-                <Plus size={32} />
-                <h2>Attach files</h2>
-                <p>Drop images or files to add them to your message.</p>
-                <small>Up to 10 files · {formatBytes(account.maxUpload)} each</small>
-              </div>
-            </div>
-  ) : null;
-  return (
-    <TooltipProvider delayDuration={250}>
-      {signedOut ? (
-        <Login loading={false} onLogin={loggedIn} />
-      ) : (
-        <div
-          ref={setLayout}
-          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""}`}
-          {...dragHandlers}
-        >
-          {/* On a phone it stays, faded out, for a swipe to fade it in. */}
-          {(sidebar || mobile) && (
-            <button
-              className="sidebar-scrim"
-              aria-label="Close sidebar"
-              onClick={() => setSidebar(false)}
-              inert={sheetOpen || !sidebar}
-            />
-          )}
-          <Sidebar
-            inert={sheetOpen || !sidebar}
-            blocked={blocked}
-            loading={!hasList}
-            chosen={chosen}
-            projects={projects}
-            total={chats.length}
-            query={query}
-            onQuery={setQuery}
-            here={hereLook}
-            onlyHere={onlyHere}
-            onOnlyHere={setOnlyHere}
-            chats={filtered}
-            current={state.id}
-            projectOf={projectOf}
-            cwd={account.cwd}
-            theme={theme}
-            modelSettings={
-              home ? "hidden" : state.ready && !!root && connection === "online" ? "ready" : "unavailable"
-            }
-            searchRef={search}
-            onSelectProject={selectProject}
-            onNewChat={startChat}
-            onClose={closeSidebar}
-            onOpen={openChat}
-            onRename={startRename}
-            onSettings={openModelSettings}
-            onToggleTheme={toggleTheme}
-            onSignOut={signOut}
-          />
-          {home ? (
-            <HomePage
-              inert={pageInert}
-              sidebar={sidebar}
-              onOpenSidebar={openSidebar}
-              cwd={account.cwd}
-              mcp={hostMcp}
-              projects={projects}
-              chosen={chosen}
-              disabled={blocked}
-              onSelectProject={selectProject}
-              onNewChat={startChat}
-              onOpen={openChat}
-              error={state.error}
-              onDismissError={dismissError}
-            />
-          ) : (
-          <main className="main-panel" style={colorStyle(here.color)} inert={pageInert}>
-            <header className="topbar">
+  // The conversation's heading: project, title and actions, in the app bar.
+  const conversationBar = (
+            <header className="topbar" style={colorStyle(here.color)}>
               <div className="topbar-left">
-                {!sidebar && (
-                  <button
-                    className="icon-button"
-                    onClick={() => setSidebar(true)}
-                    aria-label="Open sidebar"
-                  >
-                    <PanelLeft size={18} />
-                  </button>
-                )}
                 <div className="topbar-heading">
                   <div className="topbar-meta">
                     <button
@@ -1915,6 +1830,116 @@ export default function App() {
                 </button>
               </div>
             </header>
+  );
+  const dropOverlay = dragging ? (
+            <div
+              className="drop-overlay"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => setDragging(false)}
+            >
+              <div>
+                <Plus size={32} />
+                <h2>Attach files</h2>
+                <p>Drop images or files to add them to your message.</p>
+                <small>Up to 10 files · {formatBytes(account.maxUpload)} each</small>
+              </div>
+            </div>
+  ) : null;
+  return (
+    <TooltipProvider delayDuration={250}>
+      {signedOut ? (
+        <Login loading={false} onLogin={loggedIn} />
+      ) : (
+        <div
+          ref={setLayout}
+          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""}`}
+          {...dragHandlers}
+        >
+          {/* One bar across the top, as in agy: the brand and the sidebar's
+              toggle stay at its left whether the sidebar shows or not; the
+              page's heading follows. The sidebar and the page are below it. */}
+          <header className="app-bar" inert={pageInert}>
+            <div className="app-brand">
+              <button
+                className="wordmark"
+                onClick={() => selectProject(null)}
+                disabled={blocked}
+                title="Home"
+              >
+                <Wordmark />
+              </button>
+              {/* On a phone it only opens the drawer, which closes itself. */}
+              <button
+                className="icon-button"
+                onClick={sidebar && !mobile ? closeSidebar : openSidebar}
+                aria-label={sidebar && !mobile ? "Collapse sidebar" : "Open sidebar"}
+                title={sidebar && !mobile ? "Collapse sidebar" : "Open sidebar"}
+                aria-expanded={sidebar}
+              >
+                <PanelLeft size={18} strokeWidth={1.9} />
+              </button>
+            </div>
+            <div className="app-bar-page" ref={setBarSlot} />
+          </header>
+          {/* On a phone it stays, faded out, for a swipe to fade it in. */}
+          {(sidebar || mobile) && (
+            <button
+              className="sidebar-scrim"
+              aria-label="Close sidebar"
+              onClick={() => setSidebar(false)}
+              inert={sheetOpen || !sidebar}
+            />
+          )}
+          <Sidebar
+            drawer={mobile}
+            inert={sheetOpen || !sidebar}
+            blocked={blocked}
+            loading={!hasList}
+            chosen={chosen}
+            projects={projects}
+            total={chats.length}
+            query={query}
+            onQuery={setQuery}
+            here={hereLook}
+            onlyHere={onlyHere}
+            onOnlyHere={setOnlyHere}
+            chats={filtered}
+            current={state.id}
+            projectOf={projectOf}
+            cwd={account.cwd}
+            theme={theme}
+            modelSettings={
+              home ? "hidden" : state.ready && !!root && connection === "online" ? "ready" : "unavailable"
+            }
+            searchRef={search}
+            onSelectProject={selectProject}
+            onNewChat={startChat}
+            onClose={closeSidebar}
+            onOpen={openChat}
+            onRename={startRename}
+            onSettings={openModelSettings}
+            onToggleTheme={toggleTheme}
+            onSignOut={signOut}
+          />
+          {home ? (
+            <HomePage
+              bar={barSlot}
+              inert={pageInert}
+              sidebar={sidebar}
+              cwd={account.cwd}
+              mcp={hostMcp}
+              projects={projects}
+              chosen={chosen}
+              disabled={blocked}
+              onSelectProject={selectProject}
+              onNewChat={startChat}
+              onOpen={openChat}
+              error={state.error}
+              onDismissError={dismissError}
+            />
+          ) : (
+          <main className="main-panel" style={colorStyle(here.color)} inert={pageInert}>
+            {inBar(conversationBar)}
             {body}
           </main>
           )}
@@ -2061,6 +2086,7 @@ export default function App() {
  * callbacks: a streamed frame re-renders the transcript, never this list.
  */
 const Sidebar = memo(function Sidebar({
+  drawer,
   inert,
   blocked,
   loading,
@@ -2118,6 +2144,8 @@ const Sidebar = memo(function Sidebar({
   onSelectProject: (cwd: string | null) => void;
   onNewChat: () => void;
   onClose: () => void;
+  /** It slides over the page (a phone), with a brand row of its own. */
+  drawer: boolean;
   onOpen: (id: string) => void;
   onRename: (chat: Chat) => void;
   onSettings: () => void;
@@ -2174,7 +2202,9 @@ const Sidebar = memo(function Sidebar({
   };
   return (
     <aside className="sidebar" aria-label="Conversation sidebar" inert={inert}>
-      <div className="sidebar-brand">
+      {/* On a wide screen the brand and the toggle are in the app bar; a
+          phone's drawer covers that bar, so it brings its own. */}
+      {drawer && <div className="sidebar-brand">
         <button
           className="wordmark"
           onClick={() => onSelectProject(null)}
@@ -2191,7 +2221,7 @@ const Sidebar = memo(function Sidebar({
         >
           <PanelLeft size={18} strokeWidth={1.9} />
         </button>
-      </div>
+      </div>}
       {/* Always the same: where it starts is in its name and tooltip, and in
           the picked tile, never in a line of its own that moves what follows. */}
       <button

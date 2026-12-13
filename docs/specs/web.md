@@ -115,6 +115,10 @@ after the first minute, when it shows whole seconds.
 The transcript scrolls vertically, not horizontally. Wide code, tables and tool
 output stay within their message or card, with horizontal scrolling local to the
 content that needs it; expanding script calls must not widen the transcript.
+The layout is agy's: one app bar across the whole width, in the sidebar's colour,
+with the brand and the sidebar's toggle at its left (where they stay when the
+sidebar is hidden; on a phone the toggle opens the drawer) and the page's
+heading after them; the sidebar and the page sit below it.
 The composer groups context usage immediately to the right of the reasoning/model
 settings, with a separate action area on the far right: attach, dictate, then
 Send. Send has a 44 × 44 CSS-pixel target in both desktop and mobile layouts.
