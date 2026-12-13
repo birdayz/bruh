@@ -187,7 +187,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     if width <= 850:
         assert field.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") >= 16
     else:
-        # Opening a pane may put the conversation header on two rows.
+        # The pane's first row is as tall as the app bar.
         assert box(".phone-header")["height"] == header_height
     expect(page.locator(".phone-control")).to_be_in_viewport(ratio=1)
     page.get_by_label("Close phone", exact=True).click()

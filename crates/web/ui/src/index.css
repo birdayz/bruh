@@ -899,10 +899,6 @@ button.history-heading:hover {
   gap: 8px;
   min-width: 0;
 }
-.home-topbar {
-  flex-wrap: nowrap;
-  padding-block: 4px;
-}
 /* Truncate the chosen project in New conversation, not the Home title. */
 .home-topbar .topbar-left,
 .home-topbar .topbar-title {

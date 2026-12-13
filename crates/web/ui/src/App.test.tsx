@@ -1941,6 +1941,8 @@ it("switches between browser and phone, keeping the chat inert under the phone s
     expect(container.querySelector('.browser-pane.is-sheet[aria-label="Phone"]')).not.toBeNull();
     expect(pageEl().hasAttribute("inert")).toBe(true);
     expect(sidebarEl().hasAttribute("inert")).toBe(true);
+    // The app bar too: its heading is the chat's.
+    expect(container.querySelector(".app-bar")!.hasAttribute("inert")).toBe(true);
     expect(pressKey({ key: "k", ctrlKey: true }).defaultPrevented).toBe(false);
     await click("Close phone");
     expect(pageEl().hasAttribute("inert")).toBe(false);
@@ -2743,6 +2745,13 @@ it("moves from the search to the first result with Down, opens it with Enter onc
   } finally {
     vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
   }
+});
+
+it("puts Home's heading in the app bar too", async () => {
+  await act(async () => root.render(<App />));
+  await settle();
+  expect(container.querySelector(".app-bar .app-bar-page .home-topbar .topbar-title")?.textContent).toBe("Home");
+  expect(container.querySelector(".home-panel .topbar")).toBeNull();
 });
 
 it("puts the brand, the sidebar's toggle and the conversation's heading in one bar across the top", async () => {
