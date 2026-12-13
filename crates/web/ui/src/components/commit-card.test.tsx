@@ -57,6 +57,8 @@ it("shows each commit under its tool call: subject, short hash, branch, author, 
   expect(header.querySelector(".text-green-600")?.textContent).toBe("7");
   expect(header.querySelector(".text-red-600")?.textContent).toBe("2");
   expect(card.querySelector("[data-slot='avatar']")?.textContent).toBe("AL");
+  // A dated commit says when, relatively; an undated one says nothing.
+  expect(header.querySelector("time")).not.toBeNull();
   await act(async () => (header as HTMLElement).click());
   const files = [...card.querySelectorAll(".font-mono.text-xs.truncate")].map((path) => path.textContent);
   expect(files).toEqual(["a.ts", "old.ts → b.ts", "logo.png"]);
@@ -95,6 +97,8 @@ it("reads core's own JSON: totals over every file, omitted files counted, a summ
   expect(full.textContent).toContain("2 more files");
   expect(bare.querySelector('[aria-label^="Commit 5e6f7a8"]')?.textContent).toContain("Summary only");
   expect(bare.querySelector("[data-slot='avatar']")).toBeNull();
+  expect(bare.querySelector("time")).toBeNull();
+  expect(bare.textContent).not.toContain("Invalid");
 });
 
 it("still counts a commit's files and totals when none of them could be listed", async () => {

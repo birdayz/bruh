@@ -184,9 +184,9 @@ where
     commits
 }
 
-/// [`show_command`] in the directory the command changed into first (a
-/// relative one from where it ran, `~` as that computer's shell expands it),
-/// then the one its committing `git -C` named.
+/// [`show_command`] in the directory a leading `cd` of the command changed
+/// into (a relative one from where it ran, `~` as that computer's shell
+/// expands it), then the one its committing `git -C` named.
 pub(crate) fn show_in(cd: Option<&str>, git_dir: Option<&str>, hash: &str) -> String {
     let mut script = String::new();
     for dir in [cd, git_dir].into_iter().flatten() {
@@ -226,7 +226,8 @@ const PART: char = '\u{1e}';
 /// files and counts are both against its first parent, so they agree.
 pub(crate) fn show_command(hash: &str) -> String {
     debug_assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
-    let git = "git -c core.quotepath=off -c color.ui=false --no-pager";
+    // A user's log.showSignature would print a signature check into the lists.
+    let git = "git -c core.quotepath=off -c color.ui=false -c log.showSignature=false --no-pager";
     let rev = format!("{hash}^{{commit}}");
     let first = "--diff-merges=first-parent";
     format!(
@@ -260,10 +261,14 @@ pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     let email = fields.next()?.to_owned();
     let date = fields.next()?.to_owned();
     let message = fields.next().unwrap_or_default().trim();
-    let (subject, body) = match message.split_once('\n') {
-        Some((subject, body)) => (subject.trim(), body.trim()),
+    // Git's subject is the first paragraph, its lines joined, as its own
+    // summary line shows it.
+    let (paragraph, body) = match message.split_once("\n\n") {
+        Some((subject, body)) => (subject, body.trim()),
         None => (message, ""),
     };
+    let subject = paragraph.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    let subject = subject.as_str();
     let mut files = statuses_of(statuses);
     let files_omitted = files.len().saturating_sub(MAX_COMMIT_FILES);
     files.truncate(MAX_COMMIT_FILES);
@@ -542,5 +547,31 @@ mod tests {
         assert_eq!(commit.files.len(), 1);
         assert_eq!(commit.files[0].status, CommitFileStatus::Renamed);
         assert_eq!((commit.files[0].from.as_deref(), commit.files[0].path.as_str()), (Some("a.txt"), "b.txt"));
+        // A conflicted merge, committed, that takes the side's version: its
+        // summary line is printed, and its files and counts are both against
+        // its first parent (a combined diff would list nothing).
+        let ada = "git -c user.name=Ada -c user.email=ada@example.com";
+        let merged = sh(&format!(
+            "git checkout -q -b side && printf 'side\\n' > b.txt && printf 's\\n' > s.txt && git add -A && {ada} commit -qm Side && \
+             git checkout -q main && printf 'main\\n' > b.txt && git add -A && {ada} commit -qm Main && \
+             ({ada} merge -q side >/dev/null 2>&1 || true) && printf 'side\\n' > b.txt && git add b.txt && \
+             {ada} commit -m 'Merge side' -m 'Resolved.'"
+        ));
+        let made = super::made("git commit -m 'Merge side'", &merged);
+        assert_eq!(made.len(), 1, "{merged}");
+        // A file named like the hash does not stop it.
+        sh(&format!("printf x > {}", made[0].short));
+        let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
+        assert_eq!((commit.subject.as_str(), commit.body.as_str()), ("Merge side", "Resolved."));
+        let files: Vec<_> = commit.files.iter().map(|f| (f.path.as_str(), f.added, f.removed)).collect();
+        assert_eq!(files, [("b.txt", Some(1), Some(1)), ("s.txt", Some(1), Some(0))]);
+        assert_eq!((commit.added, commit.removed), (2, 1));
+        // A subject over two lines is one, as git's summary line has it.
+        let two = sh(&format!("printf z > z.txt && git add z.txt && {ada} commit -m \"Fix the parser
+when input is empty\" -m 'Body.'"));
+        let made = super::made("git commit", &two);
+        assert_eq!(made[0].subject, "Fix the parser when input is empty");
+        let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
+        assert_eq!((commit.subject.as_str(), commit.body.as_str()), ("Fix the parser when input is empty", "Body."));
     }
 }

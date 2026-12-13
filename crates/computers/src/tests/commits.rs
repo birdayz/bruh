@@ -17,7 +17,12 @@ impl Computer for Scripted {
         anyhow::bail!("unused")
     }
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput> {
+        let describing = !self.requests.lock().unwrap().is_empty();
         self.requests.lock().unwrap().push(request);
+        if describing {
+            // Each description takes a while (a paused clock in the test).
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
         Ok(self.answers.lock().unwrap().remove(0))
     }
 }
@@ -26,7 +31,7 @@ fn answer(output: &str, exit_code: u32, truncated: bool) -> ExecOutput {
     ExecOutput { output: output.as_bytes().to_vec(), exit_code, shell_exited: true, truncated }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn remote_commits_are_described_through_the_computers_own_shell() {
     let show = "1a2b3c4d5e\0Ada\0ada@example.com\x002026-12-13T10:00:00+01:00\0Add a\x1eA\0a.txt\0\x1e1\t0\ta.txt\0";
     let computer = Arc::new(Scripted {
@@ -61,9 +66,9 @@ async fn remote_commits_are_described_through_the_computers_own_shell() {
     assert_eq!(requests[1].cwd, Path::new("/remote/work"));
     assert!(requests[1].command.starts_with("cd -- ~/repo && git "), "{}", requests[1].command);
     assert!(requests[1].command.contains(" show "));
-    // Both share one deadline.
-    assert!(requests[1].timeout <= bruh_core::tools::commit::SHOW_TIMEOUT);
-    assert!(requests[2].timeout <= requests[1].timeout);
+    // Both share one deadline: the second is given what the first left.
+    assert_eq!(requests[1].timeout, bruh_core::tools::commit::SHOW_TIMEOUT);
+    assert_eq!(requests[2].timeout, bruh_core::tools::commit::SHOW_TIMEOUT - Duration::from_secs(3));
 }
 
 #[tokio::test]

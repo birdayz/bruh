@@ -230,11 +230,13 @@ that name; a merge's files and counts both against its first parent; no pager,
 colour or external diff; git's stderr discarded; at most 4 MiB on every computer,
 and 10 s for all of a call's commits together), on the
 same computer and from where the command ran, first changing into the directory
-the command `cd`-ed into first and then the one its committing `git -C` named:
+a leading `cd` of the command changed into and then the one its committing
+`git -C` named:
 local shells run it themselves, remote ones through their transport, with the
 same script and parser (`bruh_core::tools::commit`), so each computer's own
-shell expands `~`. A commit made after a later `cd` in the same command is
-looked for in the first directory and, not found there, keeps its summary line. Text a login shell prints first is
+shell expands `~`. A commit made after a later or non-leading `cd` in the
+same command is looked for in the leading one's directory (or where the command
+ran) and, not found there, keeps its summary line. Text a login shell prints first is
 skipped. It yields the full hash, author, email, author date, the whole message
 (8 KiB), each file's status (added, modified, deleted, renamed or copied, with
 the old path) and line counts (none for a binary), up to 300 files and the rest

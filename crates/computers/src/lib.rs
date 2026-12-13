@@ -1671,7 +1671,7 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
             }
         })
         .await;
-        if commits.is_empty() { done } else { done.with_commits(commits) }
+        done.with_commits(commits)
     };
     if args.background {
         ToolOut::deferred(work)

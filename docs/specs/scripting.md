@@ -1060,7 +1060,9 @@ Unsettled calls remain marked uncertain, not completed. Coalesced snapshots are
 flushed at agent boundaries, including cancellation recovery; this is not an
 fsync-before-each-effect guarantee. JSONL and SQLite replay retain these records
 through compaction without executing code or adding trace payloads to provider
-history. Optional generic presentation metadata restores collected results.
+history. Optional generic presentation metadata restores collected results. The
+same record, with no calls, also keeps a presentation that a call and its result
+cannot rebuild on resume: a shell command's commits (core tools § Commits).
 
 ## Verification
 

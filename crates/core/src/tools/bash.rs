@@ -550,10 +550,7 @@ impl Tool for Bash {
                 describe_commit(script, &cwd, describe_path.clone(), left)
             })
             .await;
-            if !commits.is_empty() {
-                done = done.with_commits(commits);
-            }
-            done
+            done.with_commits(commits)
         };
 
         if args.background {

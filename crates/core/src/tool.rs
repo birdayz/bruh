@@ -56,8 +56,10 @@ pub const PRESENTATION_LINE_BYTES: usize = 1024;
 /// transcript page and snapshot has to carry a whole result, so this bounds
 /// what a frontend is sent, whatever a tool wrote.
 pub const PRESENTATION_DIFF_BYTES: usize = 256 * 1024;
-/// Commit text (messages, paths) one presentation carries at most, over all
-/// its commits; files past it are counted in `files_omitted`.
+/// Commit text (bodies, paths) one presentation carries at most, over all its
+/// commits; files past it are counted in `files_omitted`. Each commit's header
+/// (subject, author, email, branch, each at most [`PRESENTATION_LINE_BYTES`]) is
+/// kept beyond it, so at most [`MAX_COMMITS`] of those come on top.
 pub const PRESENTATION_COMMIT_BYTES: usize = 128 * 1024;
 
 impl ToolPresentation {
@@ -99,7 +101,8 @@ fn bound_commits(commits: &mut [Commit]) {
         if let Some(branch) = &mut commit.branch {
             clip_to(branch, PRESENTATION_LINE_BYTES);
         }
-        let header = commit.subject.len() + commit.author.len() + commit.email.len() + commit.date.len() + 128;
+        let branch = commit.branch.as_ref().map_or(0, String::len);
+        let header = commit.subject.len() + commit.author.len() + commit.email.len() + commit.date.len() + branch + 128;
         budget = budget.saturating_sub(header);
         clip_to(&mut commit.body, budget);
         budget -= commit.body.len();
@@ -124,11 +127,7 @@ fn bound_commits(commits: &mut [Commit]) {
 /// `text` cut to at most `max` bytes, on a character boundary.
 pub(crate) fn clip_to(text: &mut String, max: usize) {
     if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        text.truncate(text.floor_char_boundary(max));
     }
 }
 
@@ -151,7 +150,8 @@ pub struct CodeExecution {
     /// its change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Diff>,
-    /// Commits its nested commands made, in the order they were made.
+    /// Commits its nested commands made, in the order their calls were made
+    /// (not the order they finished).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
 }
