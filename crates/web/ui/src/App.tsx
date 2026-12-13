@@ -1116,7 +1116,10 @@ export default function App() {
     },
     [sendText],
   );
-  const openSettings = useCallback(() => setSettings(true), []);
+  // The model button opens the picker and, while it is open, closes it.
+  const toggleSettings = useCallback(() => setSettings((open) => !open), []);
+  /** The composer's model button: the model picker grows up from it. */
+  const settingsButton = useRef<HTMLButtonElement | null>(null);
   /**
    * The workspace menu's Model settings. A phone's drawer would stay open over
    * the picker, so it goes first.
@@ -1370,7 +1373,8 @@ export default function App() {
       onSend={submit}
       onStop={stop}
       onError={notify}
-      onSettings={openSettings}
+      onSettings={toggleSettings}
+      settingsRef={settingsButton}
       onInteract={interact}
       browser={browserSteps}
     />
@@ -1435,6 +1439,7 @@ export default function App() {
                 <ModelSelector
                   open={settings}
                   onOpenChange={setSettings}
+                  anchor={settingsButton}
                   provider={root?.status.provider}
                   model={root?.status.model ?? ""}
                   effort={root?.status.effort || null}

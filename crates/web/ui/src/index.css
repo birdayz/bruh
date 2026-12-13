@@ -1480,13 +1480,15 @@ button.history-heading:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-/* AI Elements' ModelSelector: a centred dialog. Search, then every provider's
-   models in one list that scrolls, then the chosen model's settings. */
+/* AI Elements' ModelSelector: a popover growing up from the composer's model
+   button. Search, then every provider's models in one list that scrolls, then
+   the chosen model's settings. Instant: no animation. */
 .model-popover.model-selector {
-  width: min(520px, calc(100vw - 24px));
+  width: min(460px, calc(100vw - 24px));
   max-width: none;
-  /* A fixed height: filtering must not resize and re-centre the dialog. */
-  height: min(640px, calc(100dvh - 32px));
+  /* A fixed height (within the room above the button): filtering must not
+     resize it and move its top. */
+  height: min(560px, calc(var(--radix-popover-content-available-height) - 4px));
   max-height: none;
   gap: 0;
   padding: 0;

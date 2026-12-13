@@ -499,8 +499,10 @@ a change. A client replaces its list when a snapshot arrives and reopens a lost
 stream with backoff; title observations keep their revision guard.
 
 Rename uses the session store's
-revision check. The model picker is AI Elements' ModelSelector: a centred
-dialog with one searchable list of every configured provider instance's models,
+revision check. The model picker is AI Elements' ModelSelector: a popover
+growing up from the composer's model button (instant, no backdrop). That button
+opens it and, while it is open, closes it; the workspace menu's Model settings
+opens it there too, with one searchable list of every configured provider instance's models,
 grouped by instance under its vendor's logo (bundled, never fetched), the
 current instance first; below it the chosen model's reasoning effort, context
 window and quota, and Compact / Use model. It loads each available instance's

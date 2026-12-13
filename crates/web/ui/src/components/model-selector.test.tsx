@@ -3,7 +3,7 @@ import { act, type PropsWithChildren, type HTMLAttributes } from "react";
 
 type FocusHooks = {
   onOpenAutoFocus: (e: Event) => void;
-  onInteractOutside: () => void;
+  onInteractOutside: (e: Event) => void;
   onCloseAutoFocus: (e: Event) => void;
 };
 let focusHooks: FocusHooks;
@@ -21,13 +21,11 @@ vi.mock("radix-ui", async (original) => {
       return <button className={className} disabled={choices.disabled} data-state={choices.value === value ? "checked" : "unchecked"} onClick={() => choices.onValueChange(value)}>{children}</button>;
     },
     Indicator: () => null,
-  }, Dialog: {
+  }, Popover: {
     Root: ({ children, open }: PropsWithChildren<{ open: boolean }>) => <div data-open={open}>{children}</div>,
     Trigger: Box,
+    Anchor: () => null,
     Portal: Box,
-    Overlay: () => null,
-    Title: Box,
-    Description: Box,
     Content: (props: PropsWithChildren<HTMLAttributes<HTMLDivElement> & FocusHooks & { ref: React.Ref<HTMLDivElement> }>) => {
       focusHooks = props;
       return <div ref={props.ref} className={props.className} tabIndex={-1}>{props.children}</div>;
@@ -125,10 +123,27 @@ it.each([true, false])("focuses search only for fine pointers (%s) and restores 
   expect(document.activeElement).toBe(opener);
 
   focusHooks.onOpenAutoFocus(open);
-  focusHooks.onInteractOutside();
+  focusHooks.onInteractOutside(new Event("pointerDownOutside", { cancelable: true }));
   other.focus();
   focusHooks.onCloseAutoFocus(new Event("closeAutoFocus", { cancelable: true }));
   expect(document.activeElement).toBe(other);
+});
+
+it("grows from its anchor, and leaves a press on it to the anchor's own button", async () => {
+  const anchor = document.createElement("button");
+  document.body.append(anchor);
+  const ref = { current: anchor };
+  await act(async () => root.render(picker({ anchor: ref })));
+  // A press on the model button is not a dismissal it would then reopen.
+  const press = new Event("pointerDownOutside", { cancelable: true });
+  Object.defineProperty(press, "target", { value: anchor });
+  focusHooks.onInteractOutside(press);
+  expect(press.defaultPrevented).toBe(true);
+  const elsewhere = new Event("pointerDownOutside", { cancelable: true });
+  Object.defineProperty(elsewhere, "target", { value: document.body });
+  focusHooks.onInteractOutside(elsewhere);
+  expect(elsewhere.defaultPrevented).toBe(false);
+  anchor.remove();
 });
 
 it("lists every available instance's models, grouped, and loads nothing while closed", async () => {

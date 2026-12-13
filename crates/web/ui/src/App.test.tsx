@@ -56,19 +56,36 @@ vi.mock("./components/ui/dropdown-menu", () => ({
   ),
 }));
 
+/** Each anchor the picker was given, newest last. */
+const anchors = vi.hoisted(() => [] as ({ current: unknown } | undefined)[]);
 // Keep the real picker and its controlled open state, not Popover's jsdom geometry.
 vi.mock("radix-ui", async original => {
   const actual = await original<typeof import("radix-ui")>();
-  const { cloneElement, createContext, useContext } = await import("react");
+  const { cloneElement, createContext, useContext, useEffect, useRef } = await import("react");
   const Open = createContext({ open: false, onOpenChange: (_open: boolean) => {} });
+  type Hooks = { onOpenAutoFocus?: (e: Event) => void; onCloseAutoFocus?: (e: Event) => void };
   return { ...actual, Popover: {
     Root: ({ children, open, onOpenChange }: PropsWithChildren<{ open: boolean; onOpenChange: (open: boolean) => void }>) => <Open.Provider value={{ open, onOpenChange }}>{children}</Open.Provider>,
     Trigger: ({ children }: { children: ReactElement<{ onClick: () => void }> }) => {
       const { open, onOpenChange } = useContext(Open);
       return cloneElement(children, { onClick: () => onOpenChange(!open) });
     },
+    Anchor: ({ virtualRef }: { virtualRef?: { current: unknown } }) => {
+      anchors.push(virtualRef);
+      return null;
+    },
     Portal: ({ children }: PropsWithChildren) => useContext(Open).open ? children : null,
-    Content: ({ children, className, "aria-label": label }: PropsWithChildren<HTMLAttributes<HTMLDivElement>>) => <div className={className} aria-label={label}>{children}</div>,
+    // Radix's focus hooks, run as it runs them: on opening and on closing.
+    Content: ({ children, className, "aria-label": label, onOpenAutoFocus, onCloseAutoFocus, ref }: PropsWithChildren<HTMLAttributes<HTMLDivElement> & Hooks & { ref?: React.Ref<HTMLDivElement> }>) => {
+      const hooks = useRef<Hooks>({});
+      hooks.current = { onOpenAutoFocus, onCloseAutoFocus };
+      useEffect(() => {
+        const open = new Event("openAutoFocus", { cancelable: true });
+        hooks.current.onOpenAutoFocus?.(open);
+        return () => hooks.current.onCloseAutoFocus?.(new Event("closeAutoFocus", { cancelable: true }));
+      }, []);
+      return <div ref={ref} className={className} aria-label={label} tabIndex={-1}>{children}</div>;
+    },
     Close: ({ children, ...props }: PropsWithChildren<HTMLAttributes<HTMLButtonElement>>) => {
       const { onOpenChange } = useContext(Open);
       return <button {...props} onClick={() => onOpenChange(false)}>{children}</button>;
@@ -212,6 +229,9 @@ const streams = () => rpc.streams as Stream[];
 const live = () => streams().filter((s) => !s.signal.aborted && !s.error);
 
 beforeEach(() => {
+  anchors.length = 0;
+});
+beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");
@@ -336,8 +356,13 @@ it("applies a non-default same-type provider from Watch through the picker into 
   Element.prototype.scrollIntoView = vi.fn();
   await renderNew();
   await snapshot([{ status: status("root", { provider: current, effort: "low" }) }]);
-  await act(async () => container.querySelector<HTMLButtonElement>('.effort-button[aria-label="Model settings: mock-1, low reasoning"]')!.click());
+  const modelButton = container.querySelector<HTMLButtonElement>('.effort-button[aria-label="Model settings: mock-1, low reasoning"]')!;
+  modelButton.focus();
+  await act(async () => modelButton.click());
   const picker = document.querySelector<HTMLDivElement>('[aria-label="Model settings"]')!;
+  // It grows from the model button, and has the focus while open.
+  expect(anchors.at(-1)?.current).toBe(modelButton);
+  expect(picker.contains(document.activeElement)).toBe(true);
   const groups = () => [...picker.querySelectorAll("[data-provider]")].map(group => group.getAttribute("data-provider"));
   expect(groups()).toEqual([providerKey(current), providerKey(work)]);
   const row = picker.querySelector(`[data-provider='${providerKey(work)}'] [title="work-selected"]`)!;
@@ -354,6 +379,13 @@ it("applies a non-default same-type provider from Watch through the picker into 
   expect(payloads.map(payload => JSON.parse(payload))).toEqual([{
     conversationId: "new-1", provider: work, model: "work-selected", effort: "high",
   }]);
+  expect(document.querySelector('[aria-label="Model settings"]')).toBeNull();
+  // Closed, the focus goes back to the model button; it opens and closes the
+  // picker in turn.
+  expect(document.activeElement).toBe(modelButton);
+  await act(async () => modelButton.click());
+  expect(document.querySelector('[aria-label="Model settings"]')).not.toBeNull();
+  await act(async () => modelButton.click());
   expect(document.querySelector('[aria-label="Model settings"]')).toBeNull();
 });
 
@@ -2771,6 +2803,10 @@ it("offers Model settings in the workspace menu only where there is a model pick
   await act(async () => button("Model settings").click());
   expect(document.querySelector(".model-popover")).not.toBeNull();
   expect(document.activeElement).not.toBe(menu);
+  // From the workspace menu it still grows from the composer's model button.
+  const modelButton = container.querySelector(".effort-button");
+  expect(modelButton).not.toBeNull();
+  expect(anchors.at(-1)?.current).toBe(modelButton);
 });
 
 it("tells a new conversation's project by its name, not by a line that moves the sidebar", async () => {

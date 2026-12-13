@@ -2,7 +2,9 @@
 // Upstream: https://elements.ai-sdk.dev/components/model-selector. Changes: the
 // content passes props through to its Command (to keep cmdk's highlight on the
 // current model) and takes focus hooks; the logo is bundled (no models.dev
-// fetch) and drawn in the current text colour; no ModelSelectorDialog.
+// fetch) and drawn in the current text colour; no ModelSelectorDialog; a
+// popover above its anchor (the composer's model button, whatever opened it)
+// rather than a centred dialog, with an anchor and a close.
 
 import {
   Command,
@@ -14,7 +16,7 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
-import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Popover, PopoverAnchor, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { Boxes } from "lucide-react";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
@@ -26,15 +28,20 @@ import moonshotai from "@/assets/provider-logos/moonshotai.svg";
 import openai from "@/assets/provider-logos/openai.svg";
 import xai from "@/assets/provider-logos/xai.svg";
 
-export type ModelSelectorProps = ComponentProps<typeof Dialog>;
+export type ModelSelectorProps = ComponentProps<typeof Popover>;
 
-export const ModelSelector = (props: ModelSelectorProps) => <Dialog {...props} />;
+export const ModelSelector = (props: ModelSelectorProps) => <Popover {...props} />;
 
-export type ModelSelectorTriggerProps = ComponentProps<typeof DialogTrigger>;
+export type ModelSelectorTriggerProps = ComponentProps<typeof PopoverTrigger>;
 
-export const ModelSelectorTrigger = (props: ModelSelectorTriggerProps) => <DialogTrigger {...props} />;
+export const ModelSelectorTrigger = (props: ModelSelectorTriggerProps) => <PopoverTrigger {...props} />;
 
-export type ModelSelectorContentProps = ComponentProps<typeof DialogContent> & {
+/** What it opens beside when its trigger is elsewhere (a virtual ref works too). */
+export const ModelSelectorAnchor = PopoverAnchor;
+
+export const ModelSelectorClose = PopoverClose;
+
+export type ModelSelectorContentProps = ComponentProps<typeof PopoverContent> & {
   title?: ReactNode;
   command?: ComponentProps<typeof Command>;
 };
@@ -46,16 +53,20 @@ export const ModelSelectorContent = ({
   command,
   ...props
 }: ModelSelectorContentProps) => (
-  <DialogContent
-    aria-describedby={undefined}
+  <PopoverContent
+    role="dialog"
+    aria-label={typeof title === "string" ? title : undefined}
+    side="top"
+    align="start"
+    sideOffset={8}
+    collisionPadding={12}
     className={cn("outline! border-none! p-0 outline-border! outline-solid!", className)}
     {...props}
   >
-    <DialogTitle className="sr-only">{title}</DialogTitle>
     <Command className="**:data-[slot=command-input-wrapper]:h-auto" {...command}>
       {children}
     </Command>
-  </DialogContent>
+  </PopoverContent>
 );
 
 export type ModelSelectorInputProps = ComponentProps<typeof CommandInput>;
