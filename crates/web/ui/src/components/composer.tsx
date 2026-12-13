@@ -133,8 +133,22 @@ function ComposerInner({
       textarea.current?.focus();
     }
   }, [suggestion]);
-  const drafted = !!(controller.textInput.value.trim() || controller.attachments.files.length || steps);
-  const stopping = busy && !drafted && !uploading;
+  // Something to add to the turn, typed, attached, recorded or being dictated.
+  const drafted = !!(
+    controller.textInput.value.trim() ||
+    controller.attachments.files.length ||
+    steps ||
+    dictation.state !== null
+  );
+  // Just after an add-to-turn send the box is empty again; a second tap on the
+  // same spot must not land on Stop.
+  const [justSent, setJustSent] = useState(false);
+  useEffect(() => {
+    if (!justSent) return;
+    const timer = setTimeout(() => setJustSent(false), SENT_GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [justSent]);
+  const stopping = busy && !drafted && !uploading && !justSent;
   const submit = async (message: PromptInputMessage) => {
     // Send while dictating does what Enter does: stop, and send the final
     // text once it is in. Rejected, so the box keeps what it holds now.
@@ -157,6 +171,7 @@ function ComposerInner({
     setUploading(true);
     try {
       await onSend(message);
+      if (busy) setJustSent(true);
       sessionStorage.removeItem(draftKey);
     } catch (error) {
       onError(String(error instanceof Error ? error.message : error));
@@ -230,7 +245,14 @@ function ComposerInner({
             // Dictated text owns the box until it is in.
             readOnly={uploading || dictation.state !== null}
             aria-busy={uploading}
-            onKeyDown={dictation.onKeyDown}
+            onKeyDown={(e) => {
+              dictation.onKeyDown(e);
+              // With something drafted the button is Send; Escape still stops.
+              if (!e.defaultPrevented && e.key === "Escape" && busy && connected) {
+                e.preventDefault();
+                onStop();
+              }
+            }}
             onFocus={() => {
               if (!connected || !ready) onInteract?.();
             }}
@@ -637,4 +659,6 @@ function AttachmentDrafts({ disabled }: { disabled: boolean }) {
       ))}
     </div>
   );
-}
+}/** How long Send stays Send after an add-to-turn send, before Stop returns. */
+const SENT_GRACE_MS = 1500;
+

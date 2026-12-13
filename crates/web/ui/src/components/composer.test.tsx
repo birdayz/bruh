@@ -89,10 +89,40 @@ it("turns Send into Stop while a response runs, and back into Send once somethin
   });
   expect(button().type).toBe("submit");
   expect(button().getAttribute("aria-label")).toBe("Add to the running turn");
+  expect(button().title).toBe("Add to the running turn · Enter");
+  // Escape stops the turn though the button is Send now.
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(options.onStop).toHaveBeenCalledTimes(2);
   await act(async () => button().click());
   expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
-  expect(options.onStop).toHaveBeenCalledOnce();
+  // Sent and the box is empty again, but a second tap on the same spot still
+  // sends, never stops, for a moment.
+  expect(button().type).toBe("submit");
+  await act(async () => button().click());
+  expect(options.onStop).toHaveBeenCalledTimes(2);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 1600)));
+  expect(button().getAttribute("aria-label")).toBe("Stop response");
   expect(options.onError).not.toHaveBeenCalled();
+});
+
+it("is Send, not Stop, for an attachment or recorded browser steps alone, and Stop waits for a connection", async () => {
+  const options = { ...props(), busy: true };
+  await act(async () => root.render(<Composer {...options} />));
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await act(async () => {
+    Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "notes.txt", { type: "text/plain" })] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const button = () => container.querySelector<HTMLButtonElement>(".send-button")!;
+  expect(button().type).toBe("submit");
+  expect(button().getAttribute("aria-label")).toBe("Add to the running turn");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<Composer {...options} browser={{ steps: 2 } as never} />));
+  expect(button().type).toBe("submit");
+  await act(async () => root.render(<Composer {...options} connected={false} />));
+  expect(button().getAttribute("aria-label")).toBe("Stop response");
+  expect(button().disabled).toBe(true);
 });
 
 it("puts Attach beside the microphone, before Send", async () => {

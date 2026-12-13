@@ -118,8 +118,10 @@ content that needs it; expanding script calls must not widen the transcript.
 The composer groups context usage immediately to the right of the reasoning/model
 settings, with a separate action area on the far right: attach, dictate, then
 Send. Send has a 44 × 44 CSS-pixel target in both desktop and mobile layouts.
-While a turn is running it is Stop until something is typed or attached, and then
-Send again, adding the input to that turn.
+While a turn is running it is Stop until something is typed, attached, recorded
+in the browser or being dictated, and then Send again, adding the input to that
+turn; Escape in the box stops the turn either way. Just after such a send it stays
+Send for 1.5 s, so a second tap cannot land on Stop.
 Context uses core's latest measured prompt level, not cumulative input spend;
 capacity comes from the provider. Unknown capacity/usage is labeled unknown.
 Replay selects the latest main-request usage, never an auxiliary summarizer sample;
@@ -128,7 +130,8 @@ The **Try again** action is offered when the last turn failed, as an explicit ne
 turn rather than a silent replay of possibly side-effecting tools. Automatic
 transient request retries follow the core
 [provider policy](provider.md): each emits a visible notice with the retry count,
-delay and error while Stop remains available. Retry notices clear when the response
+delay and error while Stop remains available (the Send button with nothing
+drafted, or Escape in the box). Retry notices clear when the response
 finishes, fails, is stopped or disconnects; they are not conversation items.
 
 ## Protocol
