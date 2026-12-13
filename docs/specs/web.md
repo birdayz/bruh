@@ -88,7 +88,8 @@ open only while the home page shows, reopens it like the conversation list, and
 keeps the last list for the next visit. **Your projects** has a tile for every
 project with its latest conversation. Put the projects before the host details,
 so a large installation doesn't push starting or resuming work off screen.
-For more than eight projects, show six initially and offer to show all.
+For more than eight projects, show six initially and offer to show all;
+starred projects come first and always show.
 Keep both actions distinct: the project opens its start page, the conversation
 continues that chat. When the sidebar is hidden, Home also offers **New
 conversation**, with the same project selection as in the sidebar. Selecting
@@ -483,7 +484,12 @@ project opens its page, a new conversation there, and new conversations start
 there; the choice survives reload. The server's own cwd is always a project, even without
 conversations. The sidebar lists every conversation, whatever project is picked.
 **Only this project**, below the search, narrows it to the open conversation's
-project; that choice also survives reload. Expanding the project list never
+project; that choice also survives reload. A project can be starred, from its
+card on the home page or its own page: starred projects lead the sidebar's
+tiles and the home page's cards, always shown even while the list is folded,
+and the sidebar's tiles mark them. Starring never changes a project's colour.
+The stars are this browser's choice, kept in local storage like the picked
+project, and followed across its tabs. Expanding the project list never
 makes search or conversation history unreachable, even on a short screen.
 Ctrl/Command+K opens and focuses search. With a search query, Enter opens
 the first match. Down focuses the first result; Up and Down move between

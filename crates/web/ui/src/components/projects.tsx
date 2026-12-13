@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   PenLine,
   Plus,
+  Star,
 } from "lucide-react";
 import type { Chat } from "@/lib/chat";
 import { ago, colorStyle, period, type Project } from "@/lib/projects";
@@ -43,8 +44,38 @@ export function ProjectBadge({
 }
 
 /**
+ * A project's star: starred projects come first, in the sidebar and on the
+ * home page. Only this browser keeps it, so it is never disabled.
+ */
+export function StarButton({
+  project,
+  starred,
+  onToggle,
+  className = "",
+}: {
+  project: Pick<Project, "cwd" | "name">;
+  starred: boolean;
+  onToggle: (cwd: string) => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`star-button ${starred ? "starred" : ""} ${className}`}
+      aria-pressed={starred}
+      aria-label={`Star ${project.name}`}
+      title={starred ? "Unstar project" : "Star project: list it first"}
+      onClick={() => onToggle(project.cwd)}
+    >
+      <Star size={15} strokeWidth={2} fill={starred ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
+/**
  * Projects shown before "all": with All, three full rows. A host with thirty
- * projects must not push its conversations away.
+ * projects must not push its conversations away; the starred ones, though,
+ * always show.
  */
 const SHOWN = 5;
 
@@ -71,8 +102,9 @@ export function ProjectTiles({
     localStorage.setItem("bruh-projects-open", open ? "0" : "1");
     setOpen(!open);
   };
-  const folded = projects.length > SHOWN;
-  let shown = open || !folded ? projects : projects.slice(0, SHOWN);
+  const first = Math.max(SHOWN, projects.filter((p) => p.starred).length);
+  const folded = projects.length > first;
+  let shown = open || !folded ? projects : projects.slice(0, first);
   // The selected one stays in view, even when it is not a busy one: in place
   // of the last, so that picking a project never changes how many tiles, or
   // rows of them, there are. Nothing around them may move for a click.
@@ -138,6 +170,12 @@ export function ProjectTiles({
           >
             <ProjectBadge project={p} size={12} />
             <span>{p.name}</span>
+            {p.starred && (
+              <>
+                <Star className="tile-star" size={11} fill="currentColor" aria-hidden="true" />
+                <span className="sr-only">, starred</span>
+              </>
+            )}
             <small>{p.chats.length || ""}</small>
           </button>
         ))}
@@ -381,17 +419,21 @@ export function ProjectBoard({
   disabled,
   onSelect,
   onOpen,
+  onStar,
 }: {
   projects: Project[];
   disabled: boolean;
   onSelect: (cwd: string) => void;
   onOpen: (id: string) => void;
+  onStar: (cwd: string) => void;
 }) {
   const [all, setAll] = useState(false);
   const now = Date.now();
+  // The starred lead and always show.
+  const first = Math.max(FIRST_PROJECTS, projects.filter((p) => p.starred).length);
   // Hiding one or two projects would cost a click and save nothing.
-  const folds = projects.length > FIRST_PROJECTS + 2;
-  const shown = folds && !all ? projects.slice(0, FIRST_PROJECTS) : projects;
+  const folds = projects.length > first + 2;
+  const shown = folds && !all ? projects.slice(0, first) : projects;
   return (
     <>
       <ul className="board">
@@ -399,26 +441,29 @@ export function ProjectBoard({
           const latest = p.chats[0];
           return (
             <li className="board-tile" key={p.cwd} style={colorStyle(p.color)}>
-              <button
-                className="board-head"
-                disabled={disabled}
-                onClick={() => onSelect(p.cwd)}
-                title={p.cwd}
-                aria-label={`New conversation in ${p.name}`}
-              >
-                <ProjectBadge project={p} size={19} className="board-badge" />
-                <span className="board-name">
-                  <strong>{p.name}</strong>
-                  <small>
-                    {p.chats.length
-                      ? `${p.chats.length} conversation${p.chats.length === 1 ? "" : "s"}`
-                      : "No conversations yet"}
-                  </small>
-                </span>
-                <span className="board-add" aria-hidden="true">
-                  <Plus size={15} />
-                </span>
-              </button>
+              <div className="board-top">
+                <button
+                  className="board-head"
+                  disabled={disabled}
+                  onClick={() => onSelect(p.cwd)}
+                  title={p.cwd}
+                  aria-label={`New conversation in ${p.name}`}
+                >
+                  <ProjectBadge project={p} size={19} className="board-badge" />
+                  <span className="board-name">
+                    <strong>{p.name}</strong>
+                    <small>
+                      {p.chats.length
+                        ? `${p.chats.length} conversation${p.chats.length === 1 ? "" : "s"}`
+                        : "No conversations yet"}
+                    </small>
+                  </span>
+                  <span className="board-add" aria-hidden="true">
+                    <Plus size={15} />
+                  </span>
+                </button>
+                <StarButton project={p} starred={p.starred} onToggle={onStar} className="board-star" />
+              </div>
               {latest && (
                 <button
                   className="board-latest"

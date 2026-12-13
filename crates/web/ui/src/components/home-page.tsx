@@ -6,7 +6,7 @@ import { inBar } from "@/lib/in-bar";
 import { DiagnosticMessage } from "./diagnostic-message";
 import { HomeStatus } from "./home-status";
 import { Landscape } from "./landscape";
-import { ProjectBadge, ProjectBoard } from "./projects";
+import { ProjectBadge, ProjectBoard, StarButton } from "./projects";
 import { ProjectSchedules } from "./project-schedules";
 import "./home-page.css";
 
@@ -26,6 +26,7 @@ export function HomePage({
   chosen,
   disabled,
   onSelectProject,
+  onStar,
   onNewChat,
   onOpen,
   error,
@@ -44,6 +45,8 @@ export function HomePage({
   chosen?: Pick<Project, "name"> | null;
   disabled: boolean;
   onSelectProject: (cwd: string) => void;
+  /** Star a project, or unstar it. */
+  onStar: (cwd: string) => void;
   /** A new conversation in the picked project. */
   onNewChat: () => void;
   onOpen: (id: string) => void;
@@ -86,6 +89,7 @@ export function HomePage({
               disabled={disabled}
               onSelect={onSelectProject}
               onOpen={onOpen}
+              onStar={onStar}
             />
           </section>
           <HomeStatus mcp={mcp} />
@@ -104,11 +108,18 @@ export function HomePage({
   );
 }
 
-/** The header of a project's start page: which project, and where it lives. */
+/**
+ * The header of a project's start page: which project, where it lives and,
+ * given `onStar`, its star.
+ */
 export function ProjectHero({
   project,
+  starred = false,
+  onStar,
 }: {
   project: Pick<Project, "cwd" | "name" | "color" | "icon">;
+  starred?: boolean;
+  onStar?: (cwd: string) => void;
 }) {
   return (
     <header className="project-hero" style={colorStyle(project.color)}>
@@ -117,6 +128,9 @@ export function ProjectHero({
         <h1>{project.name}</h1>
         <DirectoryPath path={project.cwd} />
       </div>
+      {onStar && (
+        <StarButton project={project} starred={starred} onToggle={onStar} className="hero-star" />
+      )}
     </header>
   );
 }

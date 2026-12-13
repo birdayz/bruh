@@ -83,6 +83,23 @@ it("names a project by its directory, a shared name by its parent too", () => {
   expect(projects.map((p) => p.name).sort()).toEqual(["a/app", "b/app", "home"]);
 });
 
+it("lists the starred projects first without repainting any", () => {
+  const chats = Array.from({ length: 14 }, (_, i) => `/p/project-${i}`).flatMap(
+    (cwd, i) => Array.from({ length: 20 - i }, (_, n) => chat(cwd, n)),
+  );
+  const plain = toProjects(chats, "");
+  const starred = toProjects(chats, "", new Set(["/p/project-9", "/p/project-3"]));
+  expect(starred.slice(0, 3).map((p) => [p.name, p.starred])).toEqual([
+    ["project-3", true],
+    ["project-9", true],
+    ["project-0", false],
+  ]);
+  const colors = (list: typeof plain) =>
+    Object.fromEntries(list.map((p) => [p.cwd, p.color]));
+  expect(colors(starred)).toEqual(colors(plain));
+  expect(plain.every((p) => !p.starred)).toBe(true);
+});
+
 it("picks a shape that says what a project is about when its name does", () => {
   expect(describe("/home/me").icon).toBe(House);
   expect(describe("/p/demo-db").icon).toBe(Database);

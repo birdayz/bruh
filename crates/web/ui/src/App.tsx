@@ -76,7 +76,7 @@ import {
   ProjectTiles,
 } from "./components/projects";
 import { ProjectSchedules } from "./components/project-schedules";
-import { describe, colorStyle, toProjects, type Project } from "./lib/projects";
+import { describe, colorStyle, toProjects, useStarredProjects, type Project } from "./lib/projects";
 const TranscriptBlock = lazy(() =>
   import("./components/transcript").then((m) => ({
     default: m.TranscriptBlock,
@@ -312,6 +312,8 @@ export default function App() {
   );
   const picked = useRef(project);
   picked.current = project;
+  /** Projects listed first, by directory. */
+  const [starred, toggleStar] = useStarredProjects();
   const [query, setQuery] = useState("");
   /** The sidebar lists only the open conversation's project's conversations. */
   const [onlyHere, setOnlyHere] = useState(
@@ -1230,8 +1232,8 @@ export default function App() {
     state.agents.length < 2 &&
     connection !== "in-use";
   const projects = useMemo(
-    () => toProjects(chats, account.cwd),
-    [chats, account.cwd],
+    () => toProjects(chats, account.cwd, starred),
+    [chats, account.cwd, starred],
   );
   const lookOf = useCallback(
     (cwd: string) =>
@@ -1537,7 +1539,7 @@ export default function App() {
                   message must not move it. */}
               <div className="welcome-scroll">
                 <section className="welcome">
-                  <ProjectHero project={here} />
+                  <ProjectHero project={here} starred={starred.has(here.cwd)} onStar={toggleStar} />
                   <ProjectChats
                     key={here.cwd}
                     project={here}
@@ -1920,6 +1922,7 @@ export default function App() {
               chosen={chosen}
               disabled={blocked}
               onSelectProject={selectProject}
+              onStar={toggleStar}
               onNewChat={startChat}
               onOpen={openChat}
               error={state.error}

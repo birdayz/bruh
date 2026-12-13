@@ -40,6 +40,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import type { Chat } from "./chat";
 
 /**
@@ -57,6 +58,8 @@ export type Project = {
   chats: Chat[];
   /** Unix ms of its latest conversation; 0 when it has none. */
   activity: number;
+  /** Starred: listed before the others, in the sidebar and on the home page. */
+  starred: boolean;
 };
 
 /** An OKLCH colour. */
@@ -186,14 +189,21 @@ function apart(a: number, b: number): number {
 
 /**
  * The projects of these conversations, and always the server's own
- * directory. Ordered by how many conversations each has, so the busy ones
- * lead and the order holds still from one day to the next.
+ * directory. The starred ones first, then by how many conversations each
+ * has, so the busy ones lead and the order holds still from one day to the
+ * next.
  *
  * Preferred colours are reserved first. Others take their name's colour
  * unless it is like one already taken; then the free colour least like those
- * taken. The first twelve never share a colour.
+ * taken. The first twelve never share a colour. Colours are given in the
+ * busiest-first order, before the starred move up: starring a project never
+ * repaints one.
  */
-export function toProjects(chats: Chat[], home: string): Project[] {
+export function toProjects(
+  chats: Chat[],
+  home: string,
+  starred: ReadonlySet<string> = new Set(),
+): Project[] {
   const groups = new Map<string, Chat[]>();
   if (home) groups.set(home, []);
   for (const chat of chats) {
@@ -217,6 +227,7 @@ export function toProjects(chats: Chat[], home: string): Project[] {
         ...describe(cwd, name),
         chats: sorted,
         activity: sorted[0]?.activity ?? 0,
+        starred: starred.has(cwd),
       };
     })
     .sort(
@@ -238,7 +249,48 @@ export function toProjects(chats: Chat[], home: string): Project[] {
     }
     taken.push(project.color);
   }
-  return projects;
+  // A stable sort: the starred keep their order among themselves, and so do the rest.
+  return projects.sort((a, b) => Number(b.starred) - Number(a.starred));
+}
+
+const STARRED = "bruh-starred-projects";
+
+function readStarred(): Set<string> {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(STARRED) ?? "[]");
+    return new Set(
+      Array.isArray(list) ? list.filter((cwd): cwd is string => typeof cwd === "string") : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * The starred projects, by directory, and a toggle for one. Kept in this
+ * browser, like its other choices, and the same in each of its tabs.
+ */
+export function useStarredProjects(): [ReadonlySet<string>, (cwd: string) => void] {
+  const [starred, setStarred] = useState(readStarred);
+  useEffect(() => {
+    const changed = (e: StorageEvent) => {
+      if (e.key === STARRED || e.key === null) setStarred(readStarred());
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, []);
+  const toggle = useCallback((cwd: string) => {
+    setStarred((old) => {
+      const next = new Set(old);
+      if (!next.delete(cwd)) next.add(cwd);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    if (starred.size) localStorage.setItem(STARRED, JSON.stringify([...starred]));
+    else localStorage.removeItem(STARRED);
+  }, [starred]);
+  return [starred, toggle];
 }
 
 /** Closer than this in OKLab, two colours are easy to mistake. */

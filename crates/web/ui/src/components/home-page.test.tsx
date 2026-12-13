@@ -43,6 +43,7 @@ function props(overrides: Partial<Parameters<typeof HomePage>[0]> = {}): Paramet
     projects: toProjects(chats, "/home/demo/projects/bruh"),
     disabled: false,
     onSelectProject: vi.fn(),
+    onStar: vi.fn(),
     onNewChat: vi.fn(),
     onOpen: vi.fn(),
     error: null,
@@ -120,6 +121,49 @@ const many = (n: number) =>
     Array.from({ length: n }, (_, i) => chat(`c${i}`, `/work/project-${String(i).padStart(2, "0")}`, now - i * 60_000)),
     "/work/project-00",
   );
+
+it("stars a project from its card, and shows the starred first", async () => {
+  const p = await render();
+  const beta = all(".board-tile")[1];
+  const star = beta.querySelector<HTMLButtonElement>(".board-star")!;
+  expect(star.getAttribute("aria-label")).toBe("Star beta");
+  expect(star.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => star.click());
+  expect(p.onStar).toHaveBeenCalledWith("/work/beta");
+  expect(p.onSelectProject).not.toHaveBeenCalled();
+  await render(props({ projects: toProjects(chats, "/home/alex/projects/bruh", new Set(["/work/beta"])) }));
+  const tiles = all(".board-tile");
+  expect(tiles.map((t) => t.querySelector("strong")?.textContent)).toEqual(["beta", "alpha", "bruh"]);
+  expect(tiles[0].querySelector(".board-star")?.getAttribute("aria-pressed")).toBe("true");
+  // Starring is this browser's own: it works while a conversation starts.
+  await render(props({ disabled: true }));
+  expect(q<HTMLButtonElement>(".board-star")!.disabled).toBe(false);
+});
+
+it("shows every starred project before the list folds", async () => {
+  const starred = new Set(Array.from({ length: 8 }, (_, i) => `/work/project-${String(i + 2).padStart(2, "0")}`));
+  const projects = toProjects(
+    Array.from({ length: 14 }, (_, i) => chat(`c${i}`, `/work/project-${String(i).padStart(2, "0")}`, now - i * 60_000)),
+    "/work/project-00",
+    starred,
+  );
+  await render(props({ projects }));
+  expect(all(".board-tile")).toHaveLength(8);
+  expect(all('.board-star[aria-pressed="true"]')).toHaveLength(8);
+  expect(q(".board-more")?.textContent).toBe("Show all 14 projects");
+});
+
+it("offers a project's star on its page, when given one", async () => {
+  const onStar = vi.fn();
+  const alpha = toProjects(chats, "")[0];
+  await act(async () => root.render(<ProjectHero project={alpha} starred onStar={onStar} />));
+  const star = q<HTMLButtonElement>(".hero-star")!;
+  expect(star.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => star.click());
+  expect(onStar).toHaveBeenCalledWith("/work/alpha");
+  await act(async () => root.render(<ProjectHero project={alpha} />));
+  expect(q(".hero-star")).toBeNull();
+});
 
 it("shows six projects of a long list and reaches the rest on request", async () => {
   await render(props({ projects: many(12) }));

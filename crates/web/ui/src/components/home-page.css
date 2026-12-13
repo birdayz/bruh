@@ -136,6 +136,37 @@
   max-width: 100%;
 }
 
+/* A project's star: quiet until it is set, then gold. */
+.star-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    opacity 0.15s;
+}
+.star-button:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.star-button.starred {
+  color: oklch(0.78 0.16 80);
+}
+.star-button.starred:hover {
+  color: oklch(0.7 0.16 75);
+}
+.hero-star {
+  margin-left: auto;
+}
+
 /* The top bar's own action while the sidebar is hidden. */
 .home-new-chat {
   /* On phones the sidebar button and Home are separate flex items. */
@@ -197,6 +228,28 @@
 .board-tile:hover {
   border-color: var(--border-strong);
   box-shadow: var(--shadow);
+}
+/* The head, and the star beside it. */
+.board-top {
+  display: flex;
+  flex: 1;
+  align-items: stretch;
+  min-width: 0;
+}
+.board-star {
+  height: auto;
+  border-radius: 0;
+}
+/* Where there is a pointer to hover with, an unset star shows only on the
+   card under it, or once focused. */
+@media (hover: hover) {
+  .board-star:not(.starred) {
+    opacity: 0;
+  }
+  .board-tile:hover .board-star,
+  .board-star:focus-visible {
+    opacity: 1;
+  }
 }
 .board-head {
   display: flex;
@@ -293,7 +346,8 @@
 }
 /* The card clips its corners, so a focus ring goes inside. */
 .board-head:focus-visible,
-.board-latest:focus-visible {
+.board-latest:focus-visible,
+.board-star:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -471,7 +525,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .board-tile,
-  .board-add {
+  .board-add,
+  .star-button {
     transition: none;
   }
 }

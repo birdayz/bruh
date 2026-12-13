@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Chat } from "@/lib/chat";
-import { describe as look, toProjects } from "@/lib/projects";
+import { describe as look, toProjects, useStarredProjects } from "@/lib/projects";
 import { ChatList, ProjectTiles } from "./projects";
 
 // Radix's own focus and portal mechanics are not under test, as in App's tests.
@@ -148,4 +148,49 @@ it("shows every project, with nothing to open, when there are not many", async (
   await tiles("/work/p2", few);
   expect(tileNames()).toEqual(["All", "p0", "p1", "p2"]);
   expect(container.querySelector(".tiles-toggle")).toBeNull();
+});
+
+it("puts the starred projects first, and shows every one of them while folded", async () => {
+  localStorage.clear();
+  const starred = new Set(["/work/p11", "/work/p10", "/work/p9", "/work/p8", "/work/p7", "/work/p6"]);
+  await tiles(null, toProjects(busy, "/work/p0", starred));
+  // All, the six starred, and nothing more: the busiest give way to them.
+  expect(tileNames()).toEqual(["All", "p6", "p7", "p8", "p9", "p10", "p11"]);
+  const marked = [...container.querySelectorAll(".tile")].filter((tile) => tile.querySelector(".tile-star"));
+  expect(marked).toHaveLength(6);
+  expect(marked[0].textContent).toContain(", starred");
+  // One starred project leads; the busiest fill the rest as before.
+  await tiles(null, toProjects(busy, "/work/p0", new Set(["/work/p11"])));
+  expect(tileNames()).toEqual(["All", "p11", "p0", "p1", "p2", "p3"]);
+});
+
+it("keeps the starred projects in this browser, and follows another tab's changes", async () => {
+  localStorage.clear();
+  let state: [ReadonlySet<string>, (cwd: string) => void] = [new Set(), () => {}];
+  function Probe() {
+    state = useStarredProjects();
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  expect([...state[0]]).toEqual([]);
+  await act(async () => state[1]("/work/a"));
+  await act(async () => state[1]("/work/b"));
+  expect([...state[0]]).toEqual(["/work/a", "/work/b"]);
+  expect(JSON.parse(localStorage.getItem("bruh-starred-projects")!)).toEqual(["/work/a", "/work/b"]);
+  await act(async () => state[1]("/work/a"));
+  expect([...state[0]]).toEqual(["/work/b"]);
+  // Another tab unstars the last one.
+  await act(async () => {
+    localStorage.removeItem("bruh-starred-projects");
+    window.dispatchEvent(new StorageEvent("storage", { key: "bruh-starred-projects" }));
+  });
+  expect([...state[0]]).toEqual([]);
+  expect(localStorage.getItem("bruh-starred-projects")).toBeNull();
+  // What cannot be read is no star at all.
+  localStorage.setItem("bruh-starred-projects", "{not json");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<Probe />));
+  expect(state[0].size).toBe(0);
+  localStorage.clear();
 });

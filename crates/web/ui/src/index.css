@@ -552,6 +552,10 @@ button.history-heading:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tile .tile-star {
+  flex: none;
+  color: oklch(0.78 0.16 80);
+}
 .tile small {
   flex: none;
   color: var(--muted-foreground);
