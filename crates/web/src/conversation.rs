@@ -198,7 +198,9 @@ impl AgentView {
                 Past::Item(item) => {
                     view.settle(entry(&item));
                 }
-                Past::Thinking(thinking) => view.thought(&thinking),
+                Past::Thinking(thinking) => {
+                    view.thought(&thinking);
+                }
             }
         }
         view
@@ -206,26 +208,30 @@ impl AgentView {
 
     /// A main step's usage arrived with each of its reasoning items' times, in
     /// item order (`None` for one without a time of its own). Core matched
-    /// items to times, so the step's reasoning entries take them one for one.
-    /// The entries are already settled, so they are stamped in place and the
-    /// revision moves: a client resuming from a cached window must not keep
-    /// the copies it cached before. A live client takes the same times from
-    /// the usage on the status (`StepUsage::reasoning_times`).
-    fn thought(&mut self, thinking: &[Option<std::time::Duration>]) {
+    /// items to times, so the step's reasoning entries take them one for one,
+    /// stamped in place. Returns each with the entry it names, for the usage on
+    /// the status (`StepUsage::reasoning_times`): clients stamp their copies,
+    /// cached ones too, by that index. The revision stays: no entry was
+    /// published, and a cache that moved its revision without one would take
+    /// the next entry for an out-of-window replacement and drop it.
+    fn thought(&mut self, thinking: &[Option<std::time::Duration>]) -> Vec<pb::ReasoningTime> {
         let unthought = std::mem::take(&mut self.unthought);
-        let mut stamped = false;
+        let mut times = Vec::new();
         for (index, time) in unthought.into_iter().zip(thinking) {
-            let Some(time) = time else { continue };
-            if let Some(Kind::Reasoning(reasoning)) =
-                self.transcript.get_mut(index).and_then(|entry| entry.kind.as_mut())
+            let ms = time.map(|time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
+            if let Some(ms) = ms
+                && let Some(Kind::Reasoning(reasoning)) =
+                    self.transcript.get_mut(index).and_then(|entry| entry.kind.as_mut())
             {
-                reasoning.thinking_ms = Some(u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
-                stamped = true;
+                reasoning.thinking_ms = Some(ms);
             }
+            times.push(pb::ReasoningTime {
+                ms,
+                entry: index as u64,
+                ..Default::default()
+            });
         }
-        if stamped {
-            self.revision += 1;
-        }
+        times
     }
 
     /// Its whole state, with the latest of its transcript that fits `budget`.
@@ -251,6 +257,7 @@ impl AgentView {
             transcript_start: start as u64,
             transcript_epoch: self.epoch,
             transcript_revision: self.revision,
+            unthought: self.unthought.iter().map(|&index| index as u64).collect(),
             transcript_resumed: resumed.is_some(),
             last_prompt: self
                 .transcript
@@ -553,15 +560,8 @@ impl AgentView {
             } => {
                 self.cost.record(*usage);
                 self.measured = true;
-                self.thought(thinking);
                 step_usage = Some(pb::StepUsage {
-                    reasoning_times: thinking
-                        .iter()
-                        .map(|time| pb::ReasoningTime {
-                            ms: time.map(|d| d.as_millis() as u64),
-                            ..Default::default()
-                        })
-                        .collect(),
+                    reasoning_times: self.thought(thinking),
                     input: usage.input,
                     cached_input: usage.cached_input,
                     cache_write: usage.cache_write,

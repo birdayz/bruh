@@ -178,7 +178,9 @@ retry layer from the `ReasoningDelta`/`TextDelta` events every provider
 forwards, so no provider measures them, and then matches them to the step's
 reasoning items by text: an item whose text no stretch streamed (redacted or
 hidden reasoning) gets `null`, so every later item keeps its own time rather
-than a neighbour's. The field is absent when no reasoning text streamed at all.
+than a neighbour's, and one item that gathers several stretches (a
+chat-completions response that reasons around its text) takes their summed
+time. The field is absent when no item has a time.
 A single number or a plain list of numbers, both written briefly before items
 were matched, read as the times of the step's first items. It also rides
 on `Event::Usage::thinking`, and the web transcript shows each on its reasoning

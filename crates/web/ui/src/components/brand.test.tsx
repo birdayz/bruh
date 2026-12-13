@@ -12,7 +12,7 @@ const bars = (svg: string) =>
     .filter((tag) => !tag.includes('width="32"'))
     .map((tag) => Number(/rotate\((\d+)/.exec(tag)?.[1] ?? 0));
 
-it("draws the mark as three bars, hidden from assistive technology, ", () => {
+it("draws the mark as three bars, hidden from assistive technology", () => {
   const mark = renderToStaticMarkup(<BrandMark />);
   expect(mark).toContain('class="brand-mark"');
   expect(mark).toContain('aria-hidden="true"');

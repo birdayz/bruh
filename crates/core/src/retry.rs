@@ -168,7 +168,10 @@ pub(crate) struct Stretch {
 /// two items with no text between them share one stretch. So an item is matched
 /// by its text, not its position: it takes the time of the stretch its text
 /// starts, and an item that starts no stretch, or follows another item inside
-/// the same one, has none.
+/// the same one, has none. A provider that gathers a response's reasoning into
+/// one item (chat-completions wires) can cover several stretches with it; the
+/// item then takes their summed time. When no item has a time, there are none:
+/// the step measured nothing.
 pub(crate) fn thinking_times(items: &[crate::Item], stretches: &[Stretch]) -> Vec<Option<Duration>> {
     let mut times = Vec::new();
     let mut next = 0;
@@ -200,10 +203,39 @@ pub(crate) fn thinking_times(items: &[crate::Item], stretches: &[Stretch]) -> Ve
                 next = at + 1;
                 times.push(Some(stretches[at].time));
             }
-            None => times.push(None),
+            None => match covering(text, &stretches[next..]) {
+                Some((count, time)) => {
+                    open = None;
+                    next += count;
+                    times.push(Some(time));
+                }
+                None => times.push(None),
+            },
         }
     }
+    if times.iter().all(Option::is_none) {
+        times.clear();
+    }
     times
+}
+
+/// How many of `stretches`, skipping some first, an item's text is the whole
+/// of, consecutively, counted from the first stretch, and their summed time.
+/// At least two: one stretch alone is the ordinary match.
+fn covering(text: &str, stretches: &[Stretch]) -> Option<(usize, Duration)> {
+    (0..stretches.len()).find_map(|first| {
+        let mut rest = text;
+        let mut time = Duration::ZERO;
+        for (n, stretch) in stretches[first..].iter().enumerate() {
+            let part = stretch.text.trim();
+            rest = rest.strip_prefix(part)?.trim_start();
+            time += stretch.time;
+            if rest.is_empty() {
+                return (n >= 1).then_some((first + n + 1, time));
+            }
+        }
+        None
+    })
 }
 
 pub(crate) fn jittered_delay(base_ms: u64, cap_ms: u64) -> Duration {

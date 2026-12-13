@@ -671,7 +671,14 @@ function fromSnapshot(state: ChatState, snapshot: Snapshot): ChatState {
   const agents = snapshot.agents.flatMap((agent): AgentView[] => {
     if (!agent.status) return [];
     let acc: Blocks = { blocks: [], nextKey };
-    for (const entry of agent.transcript) acc = applyEntry(acc, entry);
+    // The reasoning still waiting for its step's times, as the server counts it.
+    const waiting = new Set(agent.unthought);
+    const unthought: number[] = [];
+    agent.transcript.forEach((entry, i) => {
+      const before = acc.nextKey;
+      acc = applyEntry(acc, entry);
+      if (waiting.has(agent.transcriptStart + BigInt(i))) unthought.push(acc.nextKey > before ? before : -1);
+    });
     acc = applyDelta(acc, "reasoning", agent.streamingReasoning);
     acc = applyDelta(acc, "assistant", agent.streamingText);
     nextKey = acc.nextKey;
@@ -684,6 +691,7 @@ function fromSnapshot(state: ChatState, snapshot: Snapshot): ChatState {
         blocks: acc.blocks.map(b => b.startedAt !== undefined && starts.has(b.toolId) ? { ...b, startedAt: starts.get(b.toolId) } : b),
         start: agent.transcriptStart,
         epoch: agent.transcriptEpoch,
+        unthought,
         lastPrompt: agent.lastPrompt,
         delivery: agent.delivery,
         notice: null,

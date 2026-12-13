@@ -16219,6 +16219,8 @@ pub struct Agent {
     )]
     pub transcript_resumed: bool,
     /// Changes when an existing settled entry is enriched, not when one appends.
+    /// Stamping a reasoning entry's thinking time does not change it: the usage
+    /// that carries the time names the entry (`ReasoningTime.entry`).
     ///
     /// Field 10: `transcript_revision`
     #[serde(
@@ -16228,6 +16230,16 @@ pub struct Agent {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
     )]
     pub transcript_revision: u64,
+    /// Indices of the settled reasoning entries whose step's usage has not
+    /// arrived yet, oldest first: the entries that usage's times will name.
+    ///
+    /// Field 11: `unthought`
+    #[serde(
+        rename = "unthought",
+        with = "::buffa::json_helpers::proto_seq",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec"
+    )]
+    pub unthought: ::buffa::alloc::vec::Vec<u64>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -16245,6 +16257,7 @@ impl ::core::fmt::Debug for Agent {
             .field("last_prompt", &self.last_prompt)
             .field("transcript_resumed", &self.transcript_resumed)
             .field("transcript_revision", &self.transcript_revision)
+            .field("unthought", &self.unthought)
             .finish()
     }
 }
@@ -16337,6 +16350,14 @@ impl ::buffa::Message for Agent {
                     + ::buffa::types::uint64_encoded_len(self.transcript_revision)
                         as u64;
         }
+        if !self.unthought.is_empty() {
+            let payload: u64 = self
+                .unthought
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -16396,6 +16417,17 @@ impl ::buffa::Message for Agent {
         }
         if self.transcript_revision != 0u64 {
             ::buffa::types::put_uint64_field(10u32, self.transcript_revision, buf);
+        }
+        if !self.unthought.is_empty() {
+            let payload: u64 = self
+                .unthought
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(11u32, payload, buf);
+            for &v in &self.unthought {
+                ::buffa::types::encode_uint64(v, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16497,6 +16529,46 @@ impl ::buffa::Message for Agent {
                 )?;
                 self.transcript_revision = ::buffa::types::decode_uint64(buf)?;
             }
+            11u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let len = ::buffa::encoding::decode_varint(buf)?;
+                    let len = usize::try_from(len)
+                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
+                    if buf.remaining() < len {
+                        return ::core::result::Result::Err(
+                            ::buffa::DecodeError::UnexpectedEof,
+                        );
+                    }
+                    if buf.chunk().len() >= len {
+                        ::buffa::types::extend_packed_uint64(
+                            &buf.chunk()[..len],
+                            &mut self.unthought,
+                            len,
+                        )?;
+                        buf.advance(len);
+                    } else {
+                        self.unthought.reserve(len);
+                        let mut limited = buf.take(len);
+                        while limited.has_remaining() {
+                            self.unthought
+                                .push(::buffa::types::decode_uint64_packed(&mut limited)?);
+                        }
+                        let leftover = limited.remaining();
+                        if leftover > 0 {
+                            limited.advance(leftover);
+                        }
+                    }
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    self.unthought.push(::buffa::types::decode_uint64(buf)?);
+                } else {
+                    return ::core::result::Result::Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -16515,6 +16587,7 @@ impl ::buffa::Message for Agent {
         self.last_prompt = ::buffa::MessageField::none();
         self.transcript_resumed = false;
         self.transcript_revision = 0u64;
+        self.unthought.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23353,10 +23426,11 @@ pub struct Reasoning {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub text: ::buffa::alloc::string::String,
-    /// How long this stretch of reasoning took: from the output before it (the
+    /// How long this reasoning item took: from the output before it (the
     /// request's start for a step's first) to its last streamed text, as core
-    /// measured it; unset in journals written before it was recorded, and on a
-    /// live entry until the step's usage arrives (see StepUsage.thinking_ms).
+    /// measured it. Unset for an item with no streamed text of its own (redacted
+    /// thinking), in journals written before it was recorded, and on a live entry
+    /// until its step's usage arrives (see StepUsage.reasoning_times).
     ///
     /// Field 2: `thinking_ms`
     #[serde(
@@ -25577,13 +25651,26 @@ pub struct ReasoningTime {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub ms: ::core::option::Option<u64>,
+    /// The index, in the agent's whole transcript, of the reasoning entry it
+    /// belongs to; that entry's `thinking_ms` is now `ms`.
+    ///
+    /// Field 2: `entry`
+    #[serde(
+        rename = "entry",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub entry: u64,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
 impl ::core::fmt::Debug for ReasoningTime {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        f.debug_struct("ReasoningTime").field("ms", &self.ms).finish()
+        f.debug_struct("ReasoningTime")
+            .field("ms", &self.ms)
+            .field("entry", &self.entry)
+            .finish()
     }
 }
 impl ReasoningTime {
@@ -25625,6 +25712,9 @@ impl ::buffa::Message for ReasoningTime {
         if let Some(v) = self.ms {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
+        if self.entry != 0u64 {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(self.entry) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -25637,6 +25727,9 @@ impl ::buffa::Message for ReasoningTime {
         use ::buffa::Enumeration as _;
         if let Some(v) = self.ms {
             ::buffa::types::put_uint64_field(1u32, v, buf);
+        }
+        if self.entry != 0u64 {
+            ::buffa::types::put_uint64_field(2u32, self.entry, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -25660,6 +25753,13 @@ impl ::buffa::Message for ReasoningTime {
                     ::buffa::types::decode_uint64(buf)?,
                 );
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.entry = ::buffa::types::decode_uint64(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -25669,6 +25769,7 @@ impl ::buffa::Message for ReasoningTime {
     }
     fn clear(&mut self) {
         self.ms = ::core::option::Option::None;
+        self.entry = 0u64;
         self.__buffa_unknown_fields.clear();
     }
 }

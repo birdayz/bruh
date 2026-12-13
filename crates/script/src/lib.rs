@@ -1480,6 +1480,8 @@ fn run(
             accepting.set(false);
             let namespace = module.namespace().map_err(|e| js_error(&ctx, e))?;
             let mut exported_bytes = 0usize;
+            // Kept until they fit, so an overflow can store them.
+            let mut exports: Vec<(String, String)> = Vec::new();
             for key in namespace.keys::<String>() {
                 let key = key.map_err(|e| js_error(&ctx, e))?;
                 if key == "default" {
@@ -1490,12 +1492,24 @@ fn run(
                     .call((exported, false))
                     .map_err(|e| js_error(&ctx, e))?;
                 exported_bytes =
-                    exported_bytes.saturating_add(encoded.map_or(0, |encoded| encoded.len()));
+                    exported_bytes.saturating_add(encoded.as_ref().map_or(0, String::len));
+                if let Some(encoded) = encoded {
+                    exports.push((key, encoded));
+                }
                 if exported_bytes > limits.output_bytes {
-                    return Err(ScriptError(format!(
-                        "export byte limit of {} exceeded",
-                        byte_size(limits.output_bytes)
-                    )));
+                    // The named exports so far, as one JSON object.
+                    let object = exports
+                        .iter()
+                        .map(|(key, value)| format!("{}:{value}", Value::String(key.clone())))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    return Err(over_limit(
+                        "export",
+                        limits.output_bytes,
+                        exported_bytes,
+                        &format!("{{{object}}}"),
+                        scratchpad.as_deref(),
+                    ));
                 }
             }
             let value: JsValue = namespace.get("default").map_err(|e| js_error(&ctx, e))?;

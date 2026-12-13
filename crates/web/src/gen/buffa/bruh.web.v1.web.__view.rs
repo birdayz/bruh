@@ -19739,9 +19739,16 @@ pub struct AgentView<'a> {
     /// Field 9: `transcript_resumed`
     pub transcript_resumed: bool,
     /// Changes when an existing settled entry is enriched, not when one appends.
+    /// Stamping a reasoning entry's thinking time does not change it: the usage
+    /// that carries the time names the entry (`ReasoningTime.entry`).
     ///
     /// Field 10: `transcript_revision`
     pub transcript_revision: u64,
+    /// Indices of the settled reasoning entries whose step's usage has not
+    /// arrived yet, oldest first: the entries that usage's times will name.
+    ///
+    /// Field 11: `unthought`
+    pub unthought: ::buffa::RepeatedView<'a, u64>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for AgentView<'a> {
@@ -19897,6 +19904,25 @@ impl<'a> ::buffa::MessageView<'a> for AgentView<'a> {
                         )?,
                     );
             }
+            11u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let payload = ::buffa::types::borrow_bytes(&mut cur)?;
+                    ::buffa::types::extend_packed_uint64(
+                        payload,
+                        view.unthought.as_mut_vec(),
+                        ::buffa::encoding::count_varints(payload),
+                    )?;
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    view.unthought.push(::buffa::types::decode_uint64(&mut cur)?);
+                } else {
+                    return Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -19957,6 +19983,7 @@ impl<'a> ::buffa::MessageView<'a> for AgentView<'a> {
             },
             transcript_resumed: self.transcript_resumed,
             transcript_revision: self.transcript_revision,
+            unthought: self.unthought.to_vec(),
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -20030,6 +20057,14 @@ impl<'a> ::buffa::ViewEncode<'a> for AgentView<'a> {
                     + ::buffa::types::uint64_encoded_len(self.transcript_revision)
                         as u64;
         }
+        if !self.unthought.is_empty() {
+            let payload: u64 = self
+                .unthought
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -20090,6 +20125,17 @@ impl<'a> ::buffa::ViewEncode<'a> for AgentView<'a> {
         }
         if self.transcript_revision != 0u64 {
             ::buffa::types::put_uint64_field(10u32, self.transcript_revision, buf);
+        }
+        if !self.unthought.is_empty() {
+            let payload: u64 = self
+                .unthought
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(11u32, payload, buf);
+            for &v in &self.unthought {
+                ::buffa::types::encode_uint64(v, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -20158,6 +20204,13 @@ impl<'__a> ::serde::Serialize for AgentView<'__a> {
                 .serialize_entry(
                     "transcriptRevision",
                     &::buffa::json_helpers::ProtoJson(&self.transcript_revision),
+                )?;
+        }
+        if !self.unthought.is_empty() {
+            __map
+                .serialize_entry(
+                    "unthought",
+                    &::buffa::json_helpers::RepeatedJson(&self.unthought),
                 )?;
         }
         __map.end()
@@ -20318,11 +20371,21 @@ impl AgentOwnedView {
         self.0.reborrow().transcript_resumed
     }
     /// Changes when an existing settled entry is enriched, not when one appends.
+    /// Stamping a reasoning entry's thinking time does not change it: the usage
+    /// that carries the time names the entry (`ReasoningTime.entry`).
     ///
     /// Field 10: `transcript_revision`
     #[must_use]
     pub fn transcript_revision(&self) -> u64 {
         self.0.reborrow().transcript_revision
+    }
+    /// Indices of the settled reasoning entries whose step's usage has not
+    /// arrived yet, oldest first: the entries that usage's times will name.
+    ///
+    /// Field 11: `unthought`
+    #[must_use]
+    pub fn unthought(&self) -> &::buffa::RepeatedView<'_, u64> {
+        &self.0.reborrow().unthought
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<AgentView<'static>>> for AgentOwnedView {
@@ -28215,10 +28278,11 @@ impl ::serde::Serialize for AttachmentOwnedView {
 pub struct ReasoningView<'a> {
     /// Field 1: `text`
     pub text: &'a str,
-    /// How long this stretch of reasoning took: from the output before it (the
+    /// How long this reasoning item took: from the output before it (the
     /// request's start for a step's first) to its last streamed text, as core
-    /// measured it; unset in journals written before it was recorded, and on a
-    /// live entry until the step's usage arrives (see StepUsage.thinking_ms).
+    /// measured it. Unset for an item with no streamed text of its own (redacted
+    /// thinking), in journals written before it was recorded, and on a live entry
+    /// until its step's usage arrives (see StepUsage.reasoning_times).
     ///
     /// Field 2: `thinking_ms`
     pub thinking_ms: ::core::option::Option<u64>,
@@ -28450,10 +28514,11 @@ impl ReasoningOwnedView {
     pub fn text(&self) -> &'_ str {
         self.0.reborrow().text
     }
-    /// How long this stretch of reasoning took: from the output before it (the
+    /// How long this reasoning item took: from the output before it (the
     /// request's start for a step's first) to its last streamed text, as core
-    /// measured it; unset in journals written before it was recorded, and on a
-    /// live entry until the step's usage arrives (see StepUsage.thinking_ms).
+    /// measured it. Unset for an item with no streamed text of its own (redacted
+    /// thinking), in journals written before it was recorded, and on a live entry
+    /// until its step's usage arrives (see StepUsage.reasoning_times).
     ///
     /// Field 2: `thinking_ms`
     #[must_use]
@@ -31050,6 +31115,11 @@ pub struct ReasoningTimeView<'a> {
     ///
     /// Field 1: `ms`
     pub ms: ::core::option::Option<u64>,
+    /// The index, in the agent's whole transcript, of the reasoning entry it
+    /// belongs to; that entry's `thinking_ms` is now `ms`.
+    ///
+    /// Field 2: `entry`
+    pub entry: u64,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ReasoningTimeView<'a> {
@@ -31089,6 +31159,13 @@ impl<'a> ::buffa::MessageView<'a> for ReasoningTimeView<'a> {
                 )?;
                 view.ms = Some(::buffa::types::decode_uint64(&mut cur)?);
             }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.entry = ::buffa::types::decode_uint64(&mut cur)?;
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -31112,6 +31189,7 @@ impl<'a> ::buffa::MessageView<'a> for ReasoningTimeView<'a> {
         let _ = __buffa_src;
         ::core::result::Result::Ok(super::super::ReasoningTime {
             ms: self.ms,
+            entry: self.entry,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -31126,6 +31204,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ReasoningTimeView<'a> {
         if let Some(v) = self.ms {
             size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
+        if self.entry != 0u64 {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(self.entry) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -31139,6 +31220,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ReasoningTimeView<'a> {
         use ::buffa::Enumeration as _;
         if let Some(v) = self.ms {
             ::buffa::types::put_uint64_field(1u32, v, buf);
+        }
+        if self.entry != 0u64 {
+            ::buffa::types::put_uint64_field(2u32, self.entry, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -31163,6 +31247,13 @@ impl<'__a> ::serde::Serialize for ReasoningTimeView<'__a> {
         let mut __map = __s.serialize_map(::core::option::Option::None)?;
         if let ::core::option::Option::Some(__v) = self.ms {
             __map.serialize_entry("ms", &::buffa::json_helpers::ProtoJson(&__v))?;
+        }
+        if !::buffa::json_helpers::skip_if::is_zero_u64(&self.entry) {
+            __map
+                .serialize_entry(
+                    "entry",
+                    &::buffa::json_helpers::ProtoJson(&self.entry),
+                )?;
         }
         __map.end()
     }
@@ -31263,6 +31354,14 @@ impl ReasoningTimeOwnedView {
     #[must_use]
     pub fn ms(&self) -> ::core::option::Option<u64> {
         self.0.reborrow().ms
+    }
+    /// The index, in the agent's whole transcript, of the reasoning entry it
+    /// belongs to; that entry's `thinking_ms` is now `ms`.
+    ///
+    /// Field 2: `entry`
+    #[must_use]
+    pub fn entry(&self) -> u64 {
+        self.0.reborrow().entry
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ReasoningTimeView<'static>>>

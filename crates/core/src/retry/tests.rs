@@ -354,8 +354,18 @@ fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
         thinking_times(&items, &stretches),
         [None, Some(Duration::from_millis(1500)), Some(Duration::from_millis(400)), None, None]
     );
-    // Nothing streamed: nothing is timed.
-    assert_eq!(thinking_times(&items[1..2], &[]), [None]);
+    // Nothing streamed: nothing is timed, and there are no times at all.
+    assert!(thinking_times(&items[1..2], &[]).is_empty());
+    // One item gathering a response's reasoning, written around a text reply,
+    // covers both stretches and takes their summed time.
+    let gathered = [crate::Item::Reasoning {
+        text: "Plan the change.\nCheck tests.".into(),
+        opaque: None,
+    }];
+    assert_eq!(
+        thinking_times(&gathered, &[stretch(1500, "Plan the change."), stretch(400, "Check tests.")]),
+        [Some(Duration::from_millis(1900))]
+    );
 }
 
 #[tokio::test(start_paused = true)]

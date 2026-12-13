@@ -31,10 +31,13 @@ before it (the request's start for a step's first) to its last streamed text, so
 a model that thinks again after writing shows two times, not one twice. Core
 records a step's times beside its usage, one per reasoning item (none for a
 redacted one), so they survive reload. The server stamps them one-for-one on the
-reasoning entries that settled since the step before, bumping the snapshot
-revision when it does; live clients get them with the step's usage and stamp
-only that step's blocks, so a block left without a time is never handed a later
-step's. Journals from before the measurement read "Thought". Always closed until the reader opens it,
+reasoning entries that settled since the step before, and the step's usage names
+each entry it stamped by its transcript index. The transcript revision does not
+move for it, since no entry is published: the browser's transcript cache stamps
+its copies by those indices, live and from the last step's usage when it
+resumes. The live view stamps only that step's blocks, so a block left without a
+time is never handed a later step's; a snapshot lists the entries still waiting
+for their step's times, so a tab that joins mid-step stamps the right ones. Journals from before the measurement read "Thought". Always closed until the reader opens it,
 so streaming never moves the transcript), tool status/results, stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.

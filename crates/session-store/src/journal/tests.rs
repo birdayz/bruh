@@ -196,13 +196,13 @@ fn usage_timing_sits_beside_the_counts_and_is_optional_both_ways() {
 #[test]
 fn thinking_times_round_trip_per_item_and_older_forms_still_read() {
     use std::time::Duration;
-    let stretches = vec![Some(Duration::from_millis(1500)), None, Some(Duration::from_millis(250))];
+    let times = vec![Some(Duration::from_millis(1500)), None, Some(Duration::from_millis(250))];
     let sample = UsageSample::timed(Usage::default(), Duration::from_secs(2), None)
-        .thinking(stretches.clone());
+        .thinking(times.clone());
     let stored = serde_json::to_value(super::StoredUsage::from(sample)).unwrap();
     assert_eq!(stored["thinking_ms"], serde_json::json!([1500, null, 250]));
     let back = UsageSample::from(serde_json::from_value::<super::StoredUsage>(stored).unwrap());
-    assert_eq!(back.thinking, stretches);
+    assert_eq!(back.thinking, times);
     // Written briefly before a step's stretches were timed apart.
     let old: super::StoredUsage =
         serde_json::from_value(serde_json::json!({"input":1,"output":1,"thinking_ms":900})).unwrap();

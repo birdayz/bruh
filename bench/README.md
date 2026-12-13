@@ -245,7 +245,7 @@ output in `agent/bruh.txt`; the adapter's numbers are in `result.json` under
 The adapter's offline tests run against the real Harbor from uv's cache:
 
 ```
-uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
+just bench-test   # uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
 ```
 
 ## Using a custom provider

@@ -364,20 +364,24 @@ async fn an_oversized_host_result_names_its_limit_and_is_stored() {
 }
 #[tokio::test]
 async fn export_limits_name_the_limit_and_count_exports_in_the_size() {
-    let error = execute(
-        "export const a = 'x'.repeat(20); export default 1",
-        host(),
-        small(),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.to_string(), "export byte limit of 16 bytes exceeded");
-    // Each fits alone; together they do not, and the size says so.
     let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(Scratch {
         inner: host(),
         scratchpad: scratchpad(&dir),
     });
+    let (head, path) = stored(
+        execute(
+            "export const a = 'x'.repeat(20); export default 1",
+            host.clone(),
+            small(),
+        )
+        .await
+        .unwrap_err(),
+    );
+    assert_eq!(head, "export byte limit of 16 bytes exceeded (22 bytes)");
+    let exports: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(exports, json!({"a": "x".repeat(20)}));
+    // Each fits alone; together they do not, and the size says so.
     let (head, path) = stored(
         execute("export const a = 'xxxxxxxx'; export default 'yyyyyyyy'", host, small())
             .await

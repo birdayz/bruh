@@ -35,6 +35,25 @@ function settledAgent(agent: Agent): Agent {
   });
 }
 
+/**
+ * Stamps the reasoning entries a main step's usage names with their thinking
+ * times, as the server stamped its own: the revision does not move for it.
+ */
+function thought(agent: Agent): Agent {
+  const usage = agent.status?.lastStepUsage;
+  if (!usage || usage.auxiliary || !usage.reasoningTimes.length) return agent;
+  let transcript = agent.transcript;
+  for (const time of usage.reasoningTimes) {
+    if (time.ms === undefined) continue;
+    const i = Number(time.entry - agent.transcriptStart);
+    const entry = transcript[i];
+    if (time.entry < agent.transcriptStart || entry?.kind.case !== "reasoning" || entry.kind.value.thinkingMs === time.ms) continue;
+    if (transcript === agent.transcript) transcript = [...transcript];
+    transcript[i] = create(EntrySchema, { ...entry, kind: { case: "reasoning", value: { ...entry.kind.value, thinkingMs: time.ms } } });
+  }
+  return transcript === agent.transcript ? agent : { ...agent, transcript };
+}
+
 /** Latest contiguous suffix that fits, without orphaning any tool result. */
 function tail(entries: Entry[], count: number, budget: number): number {
   const calls = new Map<string, number>();
@@ -136,7 +155,9 @@ export class TranscriptLog {
       const cached = offered?.agents.find(old => old.status?.name === agent.status?.name);
       if (!cached || cached.transcriptEpoch !== agent.transcriptEpoch || cached.transcriptRevision !== agent.transcriptRevision || cached.transcriptStart + BigInt(cached.transcript.length) !== agent.transcriptStart)
         throw new Error("Transcript cache changed while reconnecting.");
-      return { ...agent, transcript: [...cached.transcript, ...agent.transcript], transcriptStart: cached.transcriptStart, transcriptResumed: false };
+      // Times stamped while away are not in the cached copies; the last step's
+      // are on its usage.
+      return thought({ ...agent, transcript: [...cached.transcript, ...agent.transcript], transcriptStart: cached.transcriptStart, transcriptResumed: false });
     });
     const merged = { ...snapshot, agents };
     this.snapshot = boundedSnapshot(merged);
@@ -151,7 +172,7 @@ export class TranscriptLog {
       agents = [...agents, create(AgentSchema, { status: change.value })];
     this.snapshot = { ...this.snapshot, agents: agents.map(agent => {
       if (agent.status?.name !== name) return agent;
-      if (change.case === "status") return { ...agent, status: change.value };
+      if (change.case === "status") return thought({ ...agent, status: change.value });
       if (change.case !== "entry") return agent;
       const entry = change.value;
       const kind = entry.kind;

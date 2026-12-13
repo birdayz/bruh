@@ -100,6 +100,27 @@ describe("transcript resume", () => {
     expect(log.offer().transcriptCache[0]).toMatchObject({ revision: 2n, end: 3n });
   });
 
+  it("stamps cached reasoning from the step's usage without losing the next entry or moving the revision", () => {
+    const reasoning = (text: string): Entry => create(EntrySchema, { kind: { case: "reasoning", value: { text } } });
+    const usage = (times: { entry: bigint; ms?: bigint }[]) => log.update(create(AgentUpdateSchema, {
+      agent: "root", change: { case: "status", value: { name: "root", lastStepUsage: { reasoningTimes: times } } },
+    }));
+    const thinking = (a: Agent) => a.transcript.map(e => e.kind.case === "reasoning" ? e.kind.value.thinkingMs : null);
+    const log = new TranscriptLog("c1", snapshot([agent("root", { transcript: [message("go"), reasoning("[Reasoning redacted]"), reasoning("plan")] })]));
+    usage([{ entry: 1n }, { entry: 2n, ms: 2400n }]);
+    // The step's next entry, at the unchanged revision, still appends.
+    entry(log, call("a"));
+    const offered = log.offer();
+    expect(offered.transcriptCache[0]).toMatchObject({ revision: 0n, end: 4n });
+    expect(thinking(cached(log).agents[0])).toEqual([null, undefined, 2400n, null]);
+    // Reconnected after stamps made while away: the last step's usage restamps.
+    const fresh = snapshot([agent("root", {
+      status: { name: "root", lastStepUsage: { reasoningTimes: [{ entry: 1n, ms: 900n }] } },
+      transcript: [], transcriptStart: 4n, transcriptResumed: true,
+    })]);
+    expect(thinking(log.accept(fresh, offered).agents[0])).toEqual([null, 900n, 2400n, null]);
+  });
+
   it("extends earlier pages only for matching epochs and contiguous boundaries", () => {
     const log = new TranscriptLog("c1", snapshot([agent("root", { transcriptStart: 10n })]));
     log.earlier("root", 41n, 10n, 9n, [message("wrong epoch")], 0n);

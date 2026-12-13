@@ -503,7 +503,11 @@ remains an error, for the default export and for each host result. The error
 names the bound and the size and stores the whole value in a new file under the
 session scratchpad's `outputs/` (the temporary directory without one): "result
 byte limit of 1.0 MiB exceeded (1.3 MiB); output stored in <path>", so the model
-reads the file instead of running the work again.
+reads the file instead of running the work again. Named exports count toward
+the same bound: exports alone over it say "export byte limit …" and store the
+exports as one JSON object; a default value that fits only without them says
+"result with its exports byte limit …", gives their combined size, and stores
+the default value.
 
 A coordinator chooses this text through `Coordinator::model_text`; core keeps
 the `{result, error}` envelope for renderers and for coordinators that do not

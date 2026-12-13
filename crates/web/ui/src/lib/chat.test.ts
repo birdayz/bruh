@@ -135,6 +135,58 @@ describe("thinking time", () => {
   });
 });
 
+describe("thinking time, joined or streamed", () => {
+  const reasoning = (text: string): EntryInit => ({ kind: { case: "reasoning", value: { text } } });
+  const usage = (...times: (bigint | undefined)[]) =>
+    update("root", { case: "status", value: status("root", { lastStepUsage: { reasoningTimes: times.map((ms) => ({ ms })) } }) });
+
+  it("a client joining mid-step takes the waiting entries from the snapshot", () => {
+    const state = reduceBatch(initialState, [
+      { type: "opening", id: "c1" },
+      // "first" settled before this client joined, "second" after.
+      { type: "snapshot", snapshot: create(SnapshotSchema, { conversationId: "c1", agents: [create(AgentSchema, {
+        status: status("root"),
+        transcript: [user("go"), reasoning("done earlier"), reasoning("first")],
+        transcriptStart: 10n,
+        unthought: [12n],
+      })] }) },
+      entry("root", reasoning("second")),
+      usage(1200n, 800n),
+    ]);
+    expect(blocks(state).map((b) => [b.text, b.thinkingMs])).toEqual([
+      ["go", undefined], ["done earlier", undefined], ["first", 1200], ["second", 800],
+    ]);
+  });
+
+  it("a streamed draft takes the time of the entry that settles it", () => {
+    const state = reduceBatch(opened(), [
+      entry("root", user("go")),
+      delta("root", "Plan", Delta_Kind.REASONING),
+      delta("root", ".", Delta_Kind.REASONING),
+      entry("root", reasoning("Plan.")),
+      delta("root", "Then", Delta_Kind.REASONING),
+      entry("root", reasoning("Then")),
+      usage(1500n, 300n),
+    ]);
+    expect(blocks(state).map((b) => [b.text, b.thinkingMs, b.streaming ?? false])).toEqual([
+      ["go", undefined, false], ["Plan.", 1500, false], ["Then", 300, false],
+    ]);
+  });
+
+  it("a redacted item settling over a draft keeps none, and the streamed text its own", () => {
+    const state = reduceBatch(opened(), [
+      entry("root", user("go")),
+      delta("root", "Plan.", Delta_Kind.REASONING),
+      entry("root", reasoning("[Reasoning redacted]")),
+      entry("root", reasoning("Plan.")),
+      usage(undefined, 2400n),
+    ]);
+    expect(blocks(state).filter((b) => b.kind === "reasoning").map((b) => [b.text, b.thinkingMs])).toEqual([
+      ["[Reasoning redacted]", undefined], ["Plan.", 2400],
+    ]);
+  });
+});
+
 describe("snapshot", () => {
   it("replaces everything, including output still being written", () => {
     let state = reduceBatch(opened(), [
