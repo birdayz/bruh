@@ -218,7 +218,6 @@ impl AgentView {
     fn thought(&mut self, thinking: &[Option<std::time::Duration>]) -> Vec<pb::ReasoningTime> {
         let unthought = std::mem::take(&mut self.unthought);
         let mut times = Vec::new();
-        let mut stamped = false;
         for (index, time) in unthought.into_iter().zip(thinking) {
             let ms = time.map(|time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
             if let Some(ms) = ms
@@ -226,7 +225,6 @@ impl AgentView {
                     self.transcript.get_mut(index).and_then(|entry| entry.kind.as_mut())
             {
                 reasoning.thinking_ms = Some(ms);
-                stamped = true;
             }
             times.push(pb::ReasoningTime {
                 ms,
@@ -234,7 +232,9 @@ impl AgentView {
                 ..Default::default()
             });
         }
-        if stamped {
+        // The same rule [`stamps`] reads off the status that publishes them:
+        // a time is only ever for one of the entries just stamped.
+        if times.iter().any(|time| time.ms.is_some()) {
             self.revision += 1;
         }
         times

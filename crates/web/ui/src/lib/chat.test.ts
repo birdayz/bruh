@@ -139,23 +139,30 @@ describe("thinking time", () => {
     ]);
   });
 
-  it("a client joining mid-step, or with a window starting mid-step, stamps the named entries", () => {
-    const state = reduceBatch(initialState, [
+  it("a client joining mid-step, with a window starting mid-step, stamps the named entries", () => {
+    const join = reduceBatch(initialState, [
       { type: "opening", id: "c1" },
-      // Entry 11 settled before this client joined, outside its window; 12
-      // settled before it joined; 13 after.
+      // The step's entry 10 is before this window; 11 already has a time; 12
+      // settled before the client joined, 13 after.
       { type: "snapshot", snapshot: create(SnapshotSchema, { conversationId: "c1", agents: [create(AgentSchema, {
         status: status("root"),
         transcript: [
-          { kind: { case: "reasoning", value: { text: "timed earlier", index: 10n, thinkingMs: 5n } } },
+          { kind: { case: "reasoning", value: { text: "timed earlier", index: 11n, thinkingMs: 5n } } },
           reasoning("first", 12),
         ],
-        transcriptStart: 10n,
+        transcriptStart: 11n,
+        transcriptEpoch: 1n,
       })] }) },
       entry("root", reasoning("second", 13)),
-      usage([11, 900n], [12, 1200n], [13, 800n]),
     ]);
+    const state = reduce(join, usage([10, 700n], [11, 900n], [12, 1200n], [13, 800n]));
     expect(timed(state)).toEqual([["timed earlier", 5], ["first", 1200], ["second", 800]]);
+    // Entry 10, loaded as an earlier page before the usage, gets its time too.
+    const paged = reduceBatch(join, [
+      { type: "earlier", agent: "root", epoch: 1n, before: 11n, start: 10n, entries: [create(EntrySchema, reasoning("zeroth", 10))] },
+      usage([10, 700n], [11, 900n], [12, 1200n], [13, 800n]),
+    ]);
+    expect(timed(paged)).toEqual([["zeroth", 700], ["timed earlier", 5], ["first", 1200], ["second", 800]]);
   });
 
   it("a streamed draft takes the time of the entry that settles it", () => {

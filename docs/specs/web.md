@@ -270,9 +270,10 @@ agent has `transcript_resumed` set, `transcript_start` equal to the requested en
 and only its missing entries.
 The client joins these to exactly the cached window it offered. No missing
 entries means no transcript payload. Other agents independently receive normal
-windows. A transcript revision changes whenever an existing tool result is
-enriched in place; snapshots and entry updates carry it, so a disconnect cannot
-hide an enrichment behind an unchanged entry count. Reopening a server-side
+windows. A transcript revision changes whenever a settled entry is enriched in
+place (a tool result, or reasoning stamped with its thinking time); snapshots,
+entry updates and the status whose step's usage stamped reasoning carry it, so a
+disconnect cannot hide an enrichment behind an unchanged entry count. Reopening a server-side
 conversation changes its epoch and therefore falls back to a normal window.
 
 Every snapshot still replaces the agent tree, status, delivery, last prompt and

@@ -619,6 +619,8 @@ message Agent {
   // Changes when an existing settled entry is enriched, not when one appends.
   // Stamping reasoning entries with their thinking times is an enrichment.
   uint64 transcript_revision = 10;
+  reserved 11;
+  reserved "unthought";
 }
 
 // Ephemeral runtime state, not conversation entries or model read receipts.

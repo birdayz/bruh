@@ -14,6 +14,7 @@ import {
   type AgentUpdate,
   type BrowserStatus,
   type Entry,
+  type Reasoning,
   type Delivery,
   type Message,
   type SecretState,
@@ -505,7 +506,7 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
       // The block a reasoning entry settles, for its step's usage to name.
       let unthought = agent.unthought;
       const e = c.case === "entry" ? c.value : undefined;
-      if (e?.kind.case === "reasoning" && !e.failedAttempt && e.kind.value.thinkingMs === undefined) {
+      if (e && awaitsTime(e)) {
         const draft = agent.blocks.findLast((b) => b.kind === "reasoning" && b.streaming);
         const key = draft ? draft.key : next.nextKey > state.nextKey ? state.nextKey : undefined;
         if (key !== undefined) unthought = new Map(unthought).set(e.kind.value.index, key);
@@ -557,15 +558,28 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
 }
 
 /** Blocks for entries that come before everything shown. */
-export function blocksOf(entries: Entry[], firstKey: number): Blocks {
+export function blocksOf(entries: Entry[], firstKey: number): Blocks & { unthought: Map<bigint, number> } {
   let acc: Blocks = { blocks: [], nextKey: 0 };
-  for (const entry of entries) acc = applyEntry(acc, entry);
+  // Keys count up from zero here, so a block's provisional key is its place.
+  const waiting = new Map<bigint, number>();
+  for (const entry of entries) {
+    const before = acc.nextKey;
+    acc = applyEntry(acc, entry);
+    if (acc.nextKey > before && awaitsTime(entry)) waiting.set(entry.kind.value.index, before);
+  }
   // Keyed from `firstKey` down, oldest lowest.
   const count = acc.blocks.length;
+  const key = (i: number) => firstKey - (count - 1 - i);
   return {
-    blocks: acc.blocks.map((b, i) => ({ ...b, key: firstKey - (count - 1 - i) })),
+    blocks: acc.blocks.map((b, i) => ({ ...b, key: key(i) })),
     nextKey: firstKey - count,
+    unthought: new Map([...waiting].map(([index, i]) => [index, key(i)])),
   };
+}
+
+/** A reasoning entry its step's usage may still bring a time for. */
+function awaitsTime(entry: Entry): entry is Entry & { kind: { case: "reasoning"; value: Reasoning } } {
+  return entry.kind.case === "reasoning" && !entry.failedAttempt && entry.kind.value.thinkingMs === undefined;
 }
 
 function withEarlier(
@@ -582,6 +596,8 @@ function withEarlier(
       ...a,
       blocks: [...earlier.blocks, ...a.blocks],
       start: event.start,
+      // A page loaded mid-step holds some of the reasoning its usage will name.
+      unthought: earlier.unthought.size ? new Map([...earlier.unthought, ...(a.unthought ?? [])]) : a.unthought,
     })),
     earlierKey: earlier.nextKey,
   };
@@ -682,9 +698,7 @@ function fromSnapshot(state: ChatState, snapshot: Snapshot): ChatState {
     for (const entry of agent.transcript) {
       const before = acc.nextKey;
       acc = applyEntry(acc, entry);
-      const e = entry.kind;
-      if (e.case === "reasoning" && !entry.failedAttempt && e.value.thinkingMs === undefined && acc.nextKey > before)
-        unthought.set(e.value.index, before);
+      if (acc.nextKey > before && awaitsTime(entry)) unthought.set(entry.kind.value.index, before);
     }
     acc = applyDelta(acc, "reasoning", agent.streamingReasoning);
     acc = applyDelta(acc, "assistant", agent.streamingText);
