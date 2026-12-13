@@ -1405,23 +1405,27 @@ mod tests {
         // Nor is more than a description.
         let flood = format!("head -c {} /dev/zero", super::super::commit::MAX_SHOW_BYTES + 1);
         assert!(describe_commit(flood, dir.path(), None, left).await.is_none());
-        // It finds the git the command found, on the command's PATH.
-        let bin = dir.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let stub = bin.join("git");
-        std::fs::write(&stub, "#!/bin/sh\necho stub git\n").unwrap();
+        // It finds the git the command found, on the command's PATH. Both
+        // stubs are written before either runs: a child forked while one is
+        // still open for writing would make running it fail (ETXTBSY).
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
-        let found = describe_commit("git show".into(), dir.path(), Some(path), left).await;
+        let stub = |name: &str, script: &str| {
+            let bin = dir.path().join(name);
+            std::fs::create_dir(&bin).unwrap();
+            let git = bin.join("git");
+            std::fs::write(&git, script).unwrap();
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()))
+        };
+        let plain = stub("plain", "#!/bin/sh\necho stub git\n");
+        let tool = stub(
+            "tool",
+            "#!/bin/sh\nfor a in \"$@\"; do case $a in commit) echo '[main 1a2b3c4] Stubbed'; exit 0;; -s) printf '1a2b3c4d\\0Stub Git\\0s@g\\0d\\0Stubbed'; exit 0;; esac; done\n",
+        );
+        let found = describe_commit("git show".into(), dir.path(), Some(plain), left).await;
         assert_eq!(found.as_deref(), Some("stub git\n"));
         // And through the tool: the git the command ran describes the commit.
-        std::fs::write(
-            &stub,
-            "#!/bin/sh\nfor a in \"$@\"; do case $a in commit) echo '[main 1a2b3c4] Stubbed'; exit 0;; -s) printf '1a2b3c4d\\0Stub Git\\0s@g\\0d\\0Stubbed'; exit 0;; esac; done\n",
-        )
-        .unwrap();
-        let bash = Bash::default().with_path(Some(std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()))));
+        let bash = Bash::default().with_path(Some(tool));
         let ctx = ToolCtx { cwd: dir.path().to_path_buf() };
         let out = run(&bash, &ctx, json!({ "command": "git commit -m Stubbed" })).await;
         let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };

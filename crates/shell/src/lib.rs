@@ -123,6 +123,48 @@ pub fn describe(command: &str) -> Shell {
     }
 }
 
+/// One simple command somewhere in a command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// The program, as a reader names it: `/usr/bin/git` is `git`, a
+    /// script by path (`./git`) has none.
+    pub name: Option<String>,
+    /// Its arguments, unquoted; `None` for one that is not literal (an
+    /// expansion or substitution).
+    pub args: Vec<Option<String>>,
+}
+
+/// Every simple command in `command`, wherever it runs (lists, pipelines,
+/// subshells, `if`, loops, substitutions), in source order, its `NAME=value`
+/// assignments left out. Empty for a command that does not parse.
+pub fn invocations(command: &str) -> Vec<Invocation> {
+    let Some(tree) = parse(command) else {
+        return Vec::new();
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return Vec::new();
+    }
+    let src = command.as_bytes();
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "command" && node.child_by_field_name("name").is_some() {
+            found.push((
+                node.start_byte(),
+                Invocation {
+                    name: command_name(node, src),
+                    args: arguments(node).into_iter().map(|arg| literal(arg, src)).collect(),
+                },
+            ));
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+    }
+    found.sort_by_key(|(at, _)| *at);
+    found.into_iter().map(|(_, invocation)| invocation).collect()
+}
+
 thread_local! {
     static PARSER: RefCell<Option<Parser>> = const { RefCell::new(None) };
 }

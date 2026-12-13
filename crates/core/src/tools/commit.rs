@@ -54,98 +54,76 @@ pub(crate) fn made(command: &str, output: &str) -> Vec<Made> {
 const COMMITTING: [&str; 7] = ["commit", "cherry-pick", "revert", "merge", "am", "pull", "rebase"];
 
 /// When `command` runs `git <subcommand>` for one of [`COMMITTING`], after any
-/// of git's own options (`git -c user.name=x -C repo cherry-pick …`): the
-/// directory its `-C` options name together, if any. Words are split as a
-/// shell would, quotes kept together.
+/// of git's own options (`git -c user.name=x -C repo cherry-pick …`), anywhere
+/// in it and through a launcher (`sudo`, `env`, `timeout`, …): the directory
+/// its `-C` options name together, if any. The shell parse decides what is a
+/// command, so `echo git commit` is not one.
 fn committing_git(command: &str) -> Option<Option<String>> {
+    bruh_shell::invocations(command)
+        .iter()
+        .find_map(|invocation| git_directory(invocation.name.as_deref()?, &invocation.args))
+}
+
+/// Programs that run the command after their own options, and those options
+/// that take the next word as a value.
+const LAUNCHERS: [(&str, &[&str]); 8] = [
+    ("sudo", &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"]),
+    ("env", &["-u", "-C", "-S"]),
+    ("timeout", &["-s", "-k"]),
+    ("nice", &["-n"]),
+    ("xargs", &["-n", "-I", "-L", "-P", "-s", "-d", "-E"]),
+    ("command", &[]),
+    ("exec", &["-a"]),
+    ("nohup", &[]),
+];
+
+fn git_directory(name: &str, args: &[Option<String>]) -> Option<Option<String>> {
+    if let Some((launcher, valued)) = LAUNCHERS.iter().find(|(launcher, _)| *launcher == name) {
+        let mut i = 0;
+        while let Some(arg) = args.get(i).and_then(Option::as_deref) {
+            if arg.starts_with('-') {
+                i += if valued.contains(&arg) { 2 } else { 1 };
+            } else if *launcher == "env" && is_assignment(arg) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if *launcher == "timeout" {
+            i += 1; // its duration
+        }
+        let next = args.get(i)?.as_deref()?;
+        return git_directory(next.rsplit('/').next()?, args.get(i + 1..)?);
+    }
+    if name != "git" {
+        return None;
+    }
     // Options of git itself that take the next word as their value.
     const VALUED: [&str; 6] = ["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
-    let words = words(command);
+    let mut dir: Option<String> = None;
     let mut i = 0;
-    while i < words.len() {
-        // `git` as the command: first, or after a separator and any
-        // `NAME=value` assignments; not an argument of another command.
-        let mut at = i;
-        while at > 0 && is_assignment(&words[at - 1]) {
-            at -= 1;
+    while let Some(arg) = args.get(i).and_then(Option::as_deref) {
+        if !arg.starts_with('-') {
+            return COMMITTING.contains(&arg).then_some(dir);
         }
-        let command_position = at == 0 || words[at - 1] == SEPARATOR || STARTS_COMMAND.contains(&words[at - 1].as_str());
-        if words[i] != "git" || !command_position {
-            i += 1;
-            continue;
+        if arg == "-C"
+            && let Some(next) = args.get(i + 1).and_then(Option::as_deref)
+        {
+            // `git -C a -C b` is `a/b`, as git reads it.
+            dir = Some(match dir {
+                Some(dir) if !next.starts_with('/') => format!("{dir}/{next}"),
+                _ => next.to_owned(),
+            });
         }
-        i += 1;
-        let mut dir: Option<String> = None;
-        while i < words.len() && words[i].starts_with('-') {
-            if words[i] == "-C"
-                && let Some(next) = words.get(i + 1)
-            {
-                // `git -C a -C b` is `a/b`, as git reads it.
-                dir = Some(match dir {
-                    Some(dir) if !next.starts_with('/') => format!("{dir}/{next}"),
-                    _ => next.clone(),
-                });
-            }
-            i += if VALUED.contains(&words[i].as_str()) { 2 } else { 1 };
-        }
-        if words.get(i).is_some_and(|word| COMMITTING.contains(&word.as_str())) {
-            return Some(dir);
-        }
+        i += if VALUED.contains(&arg) { 2 } else { 1 };
     }
     None
 }
-
-/// Stands in [`words`] for any run of `;`, `&`, `|`, `(`, `)` and newlines.
-const SEPARATOR: &str = "\0";
-/// Shell words after which the next word is a command.
-const STARTS_COMMAND: [&str; 10] = ["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"];
 
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !name.as_bytes()[0].is_ascii_digit()
     })
-}
-
-/// A command's words, unquoted, with each run of `;`, `&`, `|`, `(`, `)`
-/// and unquoted newlines as one [`SEPARATOR`]: enough to find a command and its
-/// subcommand, not a shell parser.
-fn words(command: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut chars = command.chars();
-    let flush = |word: &mut String, words: &mut Vec<String>| {
-        if !word.is_empty() {
-            words.push(std::mem::take(word));
-        }
-    };
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') => {
-                if let Some(next) = chars.next() {
-                    word.push(next);
-                }
-            }
-            (Some(_), c) => word.push(c),
-            (None, '\'' | '"') => quote = Some(c),
-            (None, '\\') => {
-                if let Some(next) = chars.next() {
-                    word.push(next);
-                }
-            }
-            (None, c) if c.is_whitespace() && c != '\n' => flush(&mut word, &mut words),
-            (None, ';' | '&' | '|' | '(' | ')' | '\n') => {
-                flush(&mut word, &mut words);
-                if words.last().is_some_and(|w| w != SEPARATOR) {
-                    words.push(SEPARATOR.into());
-                }
-            }
-            (None, c) => word.push(c),
-        }
-    }
-    flush(&mut word, &mut words);
-    words
 }
 
 /// `[main abc1234] subject`, `[main (root-commit) abc1234] subject`,
@@ -451,6 +429,11 @@ mod tests {
             "if true; then git commit -m x; fi",
             "for f in a b; do git commit -m \"$f\"; done",
             "{ git commit -m x; }",
+            "sudo -u me git commit -m x",
+            "env -i GIT_AUTHOR_NAME=x git commit -m x",
+            "timeout -s KILL 60 git commit -m x",
+            "/usr/bin/git revert HEAD",
+            "nice -n 5 git cherry-pick abc",
             "make && git commit -m x",
         ] {
             assert!(committing_git(command).is_some(), "{command}");

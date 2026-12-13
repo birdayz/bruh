@@ -222,9 +222,11 @@ hash, `detached HEAD` as the branch), made that commit. `git commit`,
 conflict), so a plain merge, rebase, `am` or `pull` is not seen. The summary line alone is not
 proof — `git log` with a custom format or a printed file can contain one — so
 the command must also run `git` with one of those subcommands, after any of
-git's own options (`git -c k=v -C repo cherry-pick …`); words are split with
-quotes kept together, and a subcommand's name inside an argument does not count.
-`bash` then runs one read-only describing script per commit (three `git show`
+git's own options (`git -c k=v -C repo cherry-pick …`), as a command the shell
+parse finds (anywhere in it: after `&&`, on a later line, inside `if` or a
+loop; `/usr/bin/git` too; through `sudo`, `env`, `timeout`, `nice`, `xargs`,
+`command`, `exec` or `nohup`), not as another command's words (`echo git
+commit`). `bash` then runs one read-only describing script per commit (three `git show`
 calls: header, statuses, counts; the hash as a commit, past any file or ref of
 that name; a merge's files and counts both against its first parent; no pager,
 colour or external diff; git's stderr discarded; at most 4 MiB on every computer,
