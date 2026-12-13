@@ -150,7 +150,9 @@ pub enum Item {
         #[serde(default)]
         is_error: bool,
         /// Optional semantic presentation supplied by the tool. Rebuilt from
-        /// the durable call and result on resume rather than serialized twice.
+        /// the durable call and result on resume rather than serialized twice,
+        /// or restored from the call's execution record when that keeps one
+        /// (a script's, or a command's commits).
         #[serde(skip)]
         presentation: Option<crate::tool::ToolPresentation>,
         /// Set when nothing actually reported this result. `None` means a tool

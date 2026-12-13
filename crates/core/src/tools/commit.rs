@@ -63,7 +63,14 @@ fn committing_git(command: &str) -> Option<Option<String>> {
     let words = words(command);
     let mut i = 0;
     while i < words.len() {
-        if words[i] != "git" {
+        // `git` as the command: first, or after a separator and any
+        // `NAME=value` assignments; not an argument of another command.
+        let mut at = i;
+        while at > 0 && is_assignment(&words[at - 1]) {
+            at -= 1;
+        }
+        let command_position = at == 0 || words[at - 1] == SEPARATOR;
+        if words[i] != "git" || !command_position {
             i += 1;
             continue;
         }
@@ -88,8 +95,18 @@ fn committing_git(command: &str) -> Option<Option<String>> {
     None
 }
 
-/// A command's words, unquoted, with `;`, `&`, `|`, `(` and `)` as
-/// separators of their own: enough to find a subcommand, not a shell parser.
+/// Stands in [`words`] for any run of `;`, `&`, `|`, `(` and `)`.
+const SEPARATOR: &str = "\0";
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !name.as_bytes()[0].is_ascii_digit()
+    })
+}
+
+/// A command's words, unquoted, with each run of `;`, `&`, `|`, `(` and
+/// `)` as one [`SEPARATOR`]: enough to find a command and its subcommand, not
+/// a shell parser.
 fn words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -115,8 +132,12 @@ fn words(command: &str) -> Vec<String> {
                     word.push(next);
                 }
             }
-            (None, c) if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')') => {
+            (None, c) if c.is_whitespace() => flush(&mut word, &mut words),
+            (None, ';' | '&' | '|' | '(' | ')') => {
                 flush(&mut word, &mut words);
+                if words.last().is_some_and(|w| w != SEPARATOR) {
+                    words.push(SEPARATOR.into());
+                }
             }
             (None, c) => word.push(c),
         }
@@ -134,7 +155,12 @@ fn summary(line: &str) -> Option<Made> {
     if !(7..=40).contains(&short.len()) || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let branch = head.strip_suffix(" (root-commit)").unwrap_or(head).trim();
+    // A first commit's marker, in whatever language git speaks here.
+    let branch = match head.strip_suffix(')').and_then(|h| h.rsplit_once(" (")) {
+        Some((branch, _)) => branch,
+        None => head,
+    }
+    .trim();
     if branch.is_empty() || subject.trim().is_empty() {
         return None;
     }
@@ -229,7 +255,9 @@ pub(crate) fn show_command(hash: &str) -> String {
     // A user's log.showSignature would print a signature check into the lists.
     let git = "git -c core.quotepath=off -c color.ui=false -c log.showSignature=false --no-pager";
     let rev = format!("{hash}^{{commit}}");
-    let first = "--diff-merges=first-parent";
+    // `-m --first-parent` rather than `--diff-merges`, which git before 2.31
+    // does not know.
+    let first = "-m --first-parent";
     format!(
         "{git} show -s --format='%H%x00%an%x00%ae%x00%aI%x00%B' {rev} -- 2>/dev/null && printf '\\036' && \
          {git} show --format= -z --no-ext-diff -M {first} --name-status {rev} -- 2>/dev/null && printf '\\036' && \
@@ -379,11 +407,11 @@ mod tests {
     #[test]
     fn finds_what_git_commit_cherry_pick_and_a_first_commit_print() {
         let out = "[main 1a2b3c4] Add the parser\n 2 files changed, 10 insertions(+)\n\
-                   [feat/x (root-commit) deadbeef01] First\n[detached HEAD 0123abc] Pick";
+                   [feat/x (root-commit) deadbeef01] First\n[dev (Basis-Commit) 1234abc] Erste\n[detached HEAD 0123abc] Pick";
         let made = made("git add -A && git commit -m 'Add the parser'", out);
         assert_eq!(
             made.iter().map(|m| (m.branch.as_str(), m.short.as_str(), m.subject.as_str())).collect::<Vec<_>>(),
-            [("main", "1a2b3c4", "Add the parser"), ("feat/x", "deadbeef01", "First"), ("detached HEAD", "0123abc", "Pick")]
+            [("main", "1a2b3c4", "Add the parser"), ("feat/x", "deadbeef01", "First"), ("dev", "1234abc", "Erste"), ("detached HEAD", "0123abc", "Pick")]
         );
         assert_eq!(super::made("cd repo && git cherry-pick abc", "[main 1234567] x").len(), 1);
     }
@@ -395,6 +423,9 @@ mod tests {
         // " commit" in an argument is not the subcommand.
         assert!(made("git log --format='[%D %h] %s' --grep=' commit'", "[main 1a2b3c4] subject").is_empty());
         assert!(made("echo 'git commit'", "[main 1a2b3c4] subject").is_empty());
+        // Words of another command are not git running.
+        assert!(made("echo git commit", "[main 1a2b3c4] subject").is_empty());
+        assert!(made("true git commit", "[main 1a2b3c4] subject").is_empty());
         assert!(made("git commit -m x", "[main zzzzzzz] not hex").is_empty());
         assert!(made("git commit -m x", "[main 1a2b3] too short").is_empty());
     }
@@ -407,6 +438,8 @@ mod tests {
             "git -c 'user.name=Ada Lovelace' --no-pager -C \"my repo\" merge --no-ff b",
             "GIT_CONFIG_GLOBAL=/dev/null git --git-dir .git commit -m x",
             "cd a && (git am < p.mbox)",
+            "X=1 Y=2 git commit -m x",
+            "make && git commit -m x",
         ] {
             assert!(committing_git(command).is_some(), "{command}");
         }

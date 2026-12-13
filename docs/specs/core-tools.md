@@ -255,7 +255,7 @@ resume, as a script's is. A presentation carries at most 128 KiB of commit text:
 each commit keeps its header, its body clipped to what is left, then the files
 that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. A
 script's nested calls' commits gather on its `CodeExecution::commits`, in call
-order. The web transcript shows each as AI Elements' Commit card under the tool
+order (a counted call's, past the itemized ones, after them). The web transcript shows each as AI Elements' Commit card under the tool
 call (a command's or a script's): author initials, subject, short hash, branch, author, relative date and
 total counts, opening to the body and the files with their status and counts.
 

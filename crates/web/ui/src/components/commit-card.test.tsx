@@ -114,3 +114,22 @@ it("still counts a commit's files and totals when none of them could be listed",
   await act(async () => (header as HTMLElement).click());
   expect(card.textContent).toContain("305 files not listed");
 });
+
+it("dates a commit relatively: minutes, hours, then days", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const shown = async (date: string) => {
+      vi.setSystemTime(new Date("2026-12-13T12:00:00Z"));
+      await act(async () => root.render(
+        <TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "bash", args: '{"command":"git commit"}', output: "", commits: [{ ...commit, date }] }}
+          onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+      ));
+      return el.querySelector(".commit-card time")?.textContent;
+    };
+    expect(await shown("2026-12-13T11:55:00Z")).toBe("5 minutes ago");
+    expect(await shown("2026-12-13T09:00:00Z")).toBe("3 hours ago");
+    expect(await shown("2026-12-10T12:00:00Z")).toBe("3 days ago");
+  } finally {
+    vi.useRealTimers();
+  }
+});

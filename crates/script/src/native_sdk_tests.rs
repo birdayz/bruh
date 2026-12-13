@@ -805,16 +805,17 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
     registry
         .register(script.clone(), script.definition())
         .unwrap();
-    // Two repositories, so two commits can run at once: the first called is
-    // slower and settles second, and still comes first.
+    // Two repositories, so two commits can run at once: the first called
+    // waits for the second to have committed, so it settles second, and still
+    // comes first.
     let source = r#"
         const git = 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com';
         const init = (repo) => 'mkdir ' + repo + ' && cd ' + repo + ' && GIT_CONFIG_GLOBAL=/dev/null git init -q -b main';
         await bash(init('one') + ' && printf one > a.txt && git add a.txt && ' + git + " commit -q -m 'Quiet'");
         await bash(init('two'));
         await Promise.all([
-            bash("cd one && sleep 0.5 && printf two > b.txt && git add b.txt && " + git + " commit -m 'Slow first'"),
-            bash("cd two && printf x > x.txt && git add x.txt && " + git + " commit -m 'Fast second'"),
+            bash("cd one && while [ ! -e ../two-done ]; do sleep 0.01; done && printf two > b.txt && git add b.txt && " + git + " commit -m 'Slow first'"),
+            bash("cd two && printf x > x.txt && git add x.txt && " + git + " commit -m 'Fast second' && touch ../two-done"),
         ]);
         await bash("cd two && printf y > y.txt && git add y.txt && " + git + " commit -m 'Last'");
         return 'ok';

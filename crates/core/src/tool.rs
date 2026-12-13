@@ -151,7 +151,8 @@ pub struct CodeExecution {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Diff>,
     /// Commits its nested commands made, in the order their calls were made
-    /// (not the order they finished).
+    /// (not the order they finished); a counted call's after every itemized
+    /// one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
 }

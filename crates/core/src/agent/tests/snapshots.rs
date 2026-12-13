@@ -512,7 +512,7 @@ fn replayed_historical_usage_can_be_invalidated_without_losing_accounting() {
 async fn a_commit_card_survives_resume() {
     let dir = tempfile::tempdir().unwrap();
     // No repository: git cannot describe it, so the summary line stands alone.
-    let command = "echo '[main 1a2b3c4] Kept across resume'; true git commit";
+    let command = "git() { echo '[main 1a2b3c4] Kept across resume'; }; git commit";
     let spec: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": [
         {"calls": [{"id": "b", "name": "bash", "args": serde_json::json!({ "command": command }).to_string()}]},
         {"text": "done"}

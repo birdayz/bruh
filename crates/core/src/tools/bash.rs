@@ -1356,7 +1356,7 @@ mod tests {
         let fallback = run(
             &Bash::default(),
             &ctx,
-            json!({ "command": "echo '[main 1a2b3c4] Summary only'; true git commit" }),
+            json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" }),
         )
         .await;
         let [commit] = fallback.commits() else {
@@ -1384,7 +1384,7 @@ mod tests {
         assert_eq!(described[1].0, "In other");
         assert!(described[1].1 < 40, "looked for in the first directory: {described:?}");
         // No leading cd and no exploration: presented because it committed.
-        let args = json!({ "command": "echo '[main 1a2b3c4] Summary only'; true git commit" });
+        let args = json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" });
         let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback) else {
             panic!("a commit alone is presented");
         };
@@ -1403,6 +1403,16 @@ mod tests {
         // Nor is more than a description.
         let flood = format!("head -c {} /dev/zero", super::super::commit::MAX_SHOW_BYTES + 1);
         assert!(describe_commit(flood, dir.path(), None, left).await.is_none());
+        // It finds the git the command found, on the command's PATH.
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let stub = bin.join("git");
+        std::fs::write(&stub, "#!/bin/sh\necho stub git\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+        let found = describe_commit("git show".into(), dir.path(), Some(path), left).await;
+        assert_eq!(found.as_deref(), Some("stub git\n"));
     }
 
     #[tokio::test]
