@@ -409,7 +409,7 @@ impl Tool for Bash {
         let work = async move {
             // Authentication UIs are singular. Even if the provider asks for two
             // elevated calls together, never race two desktop prompts.
-            let _elevation_permit = match elevation_lock {
+            let elevation_permit = match elevation_lock {
                 Some(lock) => match lock.await {
                     Ok(permit) => Some(permit),
                     Err(_) => return Done::err("sudo coordinator is unavailable"),
@@ -546,6 +546,8 @@ impl Tool for Bash {
                     _ => None,
                 };
             }
+            // Describing runs as the user; the sudo lock is for the next.
+            drop(elevation_permit);
             let commits = super::commit::describe(&command, &done.text, |script, left| {
                 describe_commit(script, &cwd, describe_path.clone(), left)
             })
@@ -1413,6 +1415,17 @@ mod tests {
         let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
         let found = describe_commit("git show".into(), dir.path(), Some(path), left).await;
         assert_eq!(found.as_deref(), Some("stub git\n"));
+        // And through the tool: the git the command ran describes the commit.
+        std::fs::write(
+            &stub,
+            "#!/bin/sh\nfor a in \"$@\"; do case $a in commit) echo '[main 1a2b3c4] Stubbed'; exit 0;; -s) printf '1a2b3c4d\\0Stub Git\\0s@g\\0d\\0Stubbed'; exit 0;; esac; done\n",
+        )
+        .unwrap();
+        let bash = Bash::default().with_path(Some(std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()))));
+        let ctx = ToolCtx { cwd: dir.path().to_path_buf() };
+        let out = run(&bash, &ctx, json!({ "command": "git commit -m Stubbed" })).await;
+        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        assert_eq!(commit.author, "Stub Git");
     }
 
     #[tokio::test]

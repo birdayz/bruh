@@ -69,7 +69,7 @@ fn committing_git(command: &str) -> Option<Option<String>> {
         while at > 0 && is_assignment(&words[at - 1]) {
             at -= 1;
         }
-        let command_position = at == 0 || words[at - 1] == SEPARATOR;
+        let command_position = at == 0 || words[at - 1] == SEPARATOR || STARTS_COMMAND.contains(&words[at - 1].as_str());
         if words[i] != "git" || !command_position {
             i += 1;
             continue;
@@ -95,8 +95,10 @@ fn committing_git(command: &str) -> Option<Option<String>> {
     None
 }
 
-/// Stands in [`words`] for any run of `;`, `&`, `|`, `(` and `)`.
+/// Stands in [`words`] for any run of `;`, `&`, `|`, `(`, `)` and newlines.
 const SEPARATOR: &str = "\0";
+/// Shell words after which the next word is a command.
+const STARTS_COMMAND: [&str; 10] = ["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"];
 
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
@@ -104,9 +106,9 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// A command's words, unquoted, with each run of `;`, `&`, `|`, `(` and
-/// `)` as one [`SEPARATOR`]: enough to find a command and its subcommand, not
-/// a shell parser.
+/// A command's words, unquoted, with each run of `;`, `&`, `|`, `(`, `)`
+/// and unquoted newlines as one [`SEPARATOR`]: enough to find a command and its
+/// subcommand, not a shell parser.
 fn words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
@@ -132,8 +134,8 @@ fn words(command: &str) -> Vec<String> {
                     word.push(next);
                 }
             }
-            (None, c) if c.is_whitespace() => flush(&mut word, &mut words),
-            (None, ';' | '&' | '|' | '(' | ')') => {
+            (None, c) if c.is_whitespace() && c != '\n' => flush(&mut word, &mut words),
+            (None, ';' | '&' | '|' | '(' | ')' | '\n') => {
                 flush(&mut word, &mut words);
                 if words.last().is_some_and(|w| w != SEPARATOR) {
                     words.push(SEPARATOR.into());
@@ -303,13 +305,19 @@ pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     let index: std::collections::HashMap<String, usize> =
         files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
     let (mut total_added, mut total_removed) = (0, 0);
+    let mut counted = vec![false; files.len()];
     for (path, added, removed) in counts_of(counts) {
         total_added += added.unwrap_or(0);
         total_removed += removed.unwrap_or(0);
         if let Some(&i) = index.get(&path) {
             files[i].added = added;
             files[i].removed = removed;
+            counted[i] = true;
         }
+    }
+    // Counts cut off part way would leave later files reading as binary.
+    if counted.contains(&false) {
+        files.clear();
     }
     Some(Commit {
         hash,
@@ -439,6 +447,10 @@ mod tests {
             "GIT_CONFIG_GLOBAL=/dev/null git --git-dir .git commit -m x",
             "cd a && (git am < p.mbox)",
             "X=1 Y=2 git commit -m x",
+            "printf x > a\ngit commit -am x",
+            "if true; then git commit -m x; fi",
+            "for f in a b; do git commit -m \"$f\"; done",
+            "{ git commit -m x; }",
             "make && git commit -m x",
         ] {
             assert!(committing_git(command).is_some(), "{command}");
@@ -474,6 +486,10 @@ mod tests {
         let noisy = "Welcome to the box\n1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0\x1e1\t0\tf\0";
         let commit = parse(&made, noisy).unwrap();
         assert_eq!((commit.subject.as_str(), commit.files.len()), ("Subject", 1));
+        // Stopped inside the counts: no files either, rather than some read
+        // as binary.
+        let short = "1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0M\0g\0\x1e1\t0\tf\0";
+        assert_eq!(parse(&made, short).unwrap().files.len(), 0);
         // Stopped inside the statuses: the header, but no files to misread.
         let cut = "1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0M\0g";
         let commit = parse(&made, cut).unwrap();
