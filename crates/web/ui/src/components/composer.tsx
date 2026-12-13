@@ -133,6 +133,8 @@ function ComposerInner({
       textarea.current?.focus();
     }
   }, [suggestion]);
+  const drafted = !!(controller.textInput.value.trim() || controller.attachments.files.length || steps);
+  const stopping = busy && !drafted && !uploading;
   const submit = async (message: PromptInputMessage) => {
     // Send while dictating does what Enter does: stop, and send the final
     // text once it is in. Rejected, so the box keeps what it holds now.
@@ -241,8 +243,6 @@ function ComposerInner({
         </PromptInputBody>
         <PromptInputFooter className="composer-footer">
           <PromptInputTools className="composer-settings">
-            <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
-            <span className="composer-divider" aria-hidden="true" />
             {/* AI Elements' ModelSelector trigger, as in its prompt-input
                 examples: the vendor's logo and the model, then the effort. */}
             <button
@@ -269,6 +269,7 @@ function ComposerInner({
             {uploading && (
               <span className="upload-label">Uploading files…</span>
             )}
+            <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
             <MicButton
               state={dictation.state}
               holding={dictation.holding}
@@ -278,45 +279,37 @@ function ComposerInner({
               disabled={!connected || uploading}
               onClick={dictation.toggle}
             />
-            {busy && (
-              <button
-                type="button"
-                className="stop-button"
-                onClick={onStop}
-                disabled={!connected}
-                aria-label="Stop response"
-                title="Stop this turn"
-              >
-                <Square size={13} fill="currentColor" aria-hidden="true" />
-                <span>Stop</span>
-              </button>
-            )}
+            {/* One button: while a turn runs, Stop until something is typed,
+                then Send, which adds it to the running turn. */}
             <PromptInputSubmit
-              className="send-button"
-              status="ready"
+              className={stopping ? "send-button is-stop" : "send-button"}
+              status={stopping ? "streaming" : "ready"}
+              onStop={onStop}
               disabled={
-                uploading ||
-                loading ||
-                !connected ||
-                !ready ||
-                (!controller.textInput.value.trim() &&
-                  !controller.attachments.files.length &&
-                  !steps)
+                stopping
+                  ? !connected
+                  : uploading || loading || !connected || !ready || !drafted
               }
               aria-label={
-                !ready
-                  ? "Loading conversation"
-                  : busy
-                    ? "Add to the running turn"
-                    : "Send message"
+                stopping
+                  ? "Stop response"
+                  : !ready
+                    ? "Loading conversation"
+                    : busy
+                      ? "Add to the running turn"
+                      : "Send message"
               }
               title={
-                busy
-                  ? "Add to the running turn · Enter"
-                  : "Send · Enter, or Shift+Enter for a new line"
+                stopping
+                  ? "Stop this turn"
+                  : busy
+                    ? "Add to the running turn · Enter"
+                    : "Send · Enter, or Shift+Enter for a new line"
               }
             >
-              {uploading || loading || (!ready && connected) ? (
+              {stopping ? (
+                <Square className="size-4" fill="currentColor" />
+              ) : uploading || loading || (!ready && connected) ? (
                 <LoaderCircle className="size-5 animate-spin" />
               ) : (
                 <ArrowUp className="size-5" />

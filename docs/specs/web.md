@@ -116,9 +116,10 @@ The transcript scrolls vertically, not horizontally. Wide code, tables and tool
 output stay within their message or card, with horizontal scrolling local to the
 content that needs it; expanding script calls must not widen the transcript.
 The composer groups context usage immediately to the right of the reasoning/model
-settings, with a separate action area on the far right. Send has a 44 × 44 CSS-pixel
-target in both desktop and mobile layouts; Stop remains a distinct action while a
-turn is running, and Send can still add input to that turn.
+settings, with a separate action area on the far right: attach, dictate, then
+Send. Send has a 44 × 44 CSS-pixel target in both desktop and mobile layouts.
+While a turn is running it is Stop until something is typed or attached, and then
+Send again, adding the input to that turn.
 Context uses core's latest measured prompt level, not cumulative input spend;
 capacity comes from the provider. Unknown capacity/usage is labeled unknown.
 Replay selects the latest main-request usage, never an auxiliary summarizer sample;
