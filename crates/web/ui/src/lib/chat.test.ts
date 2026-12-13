@@ -625,6 +625,12 @@ describe("notices and turn endings", () => {
     ]);
     expect(state.agents[0].notice).toBeNull();
     expect(blocks(state)[0].streaming).toBe(false);
+    // A notice the turn gave before keeps standing: the stop adds nothing.
+    const noticed = reduceBatch(opened(), [
+      update("root", { case: "notice", value: { level: Notice_Level.INFO, text: "Compacted the context" } }),
+      update("root", { case: "turnEnded", value: { reason: TurnEnded_Reason.STOPPED } }),
+    ]);
+    expect(noticed.agents[0].notice).toBe("Compacted the context");
   });
   it("discards uncommitted streaming drafts when a turn completes silently", () => {
     const state = reduceBatch(opened(), [
