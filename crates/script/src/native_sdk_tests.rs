@@ -805,11 +805,18 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
     registry
         .register(script.clone(), script.definition())
         .unwrap();
+    // Two repositories, so two commits can run at once: the first called is
+    // slower and settles second, and still comes first.
     let source = r#"
         const git = 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com';
-        await bash('git init -q -b main && printf one > a.txt && git add a.txt');
-        await bash(git + " commit -q -m 'First'");
-        await bash('printf two > b.txt && git add b.txt && ' + git + " commit -m 'Second'");
+        const init = (repo) => 'mkdir ' + repo + ' && cd ' + repo + ' && GIT_CONFIG_GLOBAL=/dev/null git init -q -b main';
+        await bash(init('one') + ' && printf one > a.txt && git add a.txt && ' + git + " commit -q -m 'Quiet'");
+        await bash(init('two'));
+        await Promise.all([
+            bash("cd one && sleep 0.5 && printf two > b.txt && git add b.txt && " + git + " commit -m 'Slow first'"),
+            bash("cd two && printf x > x.txt && git add x.txt && " + git + " commit -m 'Fast second'"),
+        ]);
+        await bash("cd two && printf y > y.txt && git add y.txt && " + git + " commit -m 'Last'");
         return 'ok';
     "#;
     let spec: Script = serde_json::from_value(json!({"steps": [
@@ -832,8 +839,9 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
         }
     }
     let exec = shown.expect("the script is presented");
-    // `-q` prints no summary line, so only the second commit is seen.
+    // `-q` prints no summary line, so that commit is not seen; the rest come
+    // in call order, not the order they finished.
     let subjects: Vec<_> = exec.commits.iter().map(|c| c.subject.as_str()).collect();
-    assert_eq!(subjects, ["Second"]);
+    assert_eq!(subjects, ["Slow first", "Fast second", "Last"]);
     assert_eq!(exec.commits[0].files[0].path, "b.txt");
 }

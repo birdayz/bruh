@@ -544,13 +544,11 @@ impl Tool for Bash {
                     _ => None,
                 };
             }
-            let made = super::commit::made(&command, &done.text);
-            if !made.is_empty() {
-                let dir = super::commit::directory(&command, &cwd);
-                let mut commits = Vec::with_capacity(made.len());
-                for made in &made {
-                    commits.push(describe_commit(made, &dir).await);
-                }
+            let commits = super::commit::describe(&command, &done.text, |script| {
+                describe_commit(script, &cwd)
+            })
+            .await;
+            if !commits.is_empty() {
                 done = done.with_commits(commits);
             }
             done
@@ -569,23 +567,30 @@ impl Tool for Bash {
     }
 }
 
-/// One commit, as `git show` in `dir` describes it; its summary line alone
-/// when git cannot say more in time.
-async fn describe_commit(made: &super::commit::Made, dir: &Path) -> crate::tool::Commit {
+/// What a describing script printed in `cwd`, for [`super::commit::describe`]:
+/// `None` when it failed, took longer than [`super::commit::SHOW_TIMEOUT`] or
+/// printed more than [`super::commit::MAX_SHOW_BYTES`].
+async fn describe_commit(script: String, cwd: &Path) -> Option<String> {
+    use super::commit::{MAX_SHOW_BYTES, SHOW_TIMEOUT};
     let mut cmd = tokio::process::Command::new("bash");
     cmd.arg("-c")
-        .arg(super::commit::show_command(&made.short))
-        .current_dir(dir)
+        .arg(script)
+        .current_dir(cwd)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    match tokio::time::timeout(super::commit::SHOW_TIMEOUT, cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => {
-            super::commit::parse(made, &String::from_utf8_lossy(&out.stdout))
-                .unwrap_or_else(|| super::commit::summary_only(made))
+    let read = async {
+        let mut child = cmd.spawn().ok()?;
+        let mut stdout = child.stdout.take()?;
+        let mut bytes = Vec::new();
+        (&mut stdout).take(MAX_SHOW_BYTES as u64 + 1).read_to_end(&mut bytes).await.ok()?;
+        if bytes.len() > MAX_SHOW_BYTES {
+            return None;
         }
-        _ => super::commit::summary_only(made),
-    }
+        child.wait().await.ok()?.success().then(|| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    tokio::time::timeout(SHOW_TIMEOUT, read).await.ok().flatten()
 }
 
 /// An explicit detached launch owns no process or output pipes after spawn.
@@ -1142,7 +1147,8 @@ async fn run_bounded_inner(
 
 /// A command as a person reads it: without the `cd` into the directory it
 /// already ran in, and as the files it read and searched when that is all it
-/// did. A command neither applies to is left to the frontend as written.
+/// did, with the commits it made. A command none of these applies to is left to
+/// the frontend as written.
 impl ToolRenderer for Bash {
     fn render(&self, args: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
         let command = args.get("command")?.as_str()?;
@@ -1329,9 +1335,10 @@ mod tests {
     async fn a_commit_the_command_made_comes_with_its_details_and_a_presentation() {
         let (_d, ctx) = fixture();
         std::fs::create_dir(ctx.cwd.join("repo")).unwrap();
-        let git = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com";
+        let git = "git -c user.name=Ada -c user.email=ada@example.com";
         let command = format!(
-            "cd repo && git init -q -b main && printf 'x\\n' > a.txt && git add a.txt && {git} commit -m 'Add a' -m 'Body.'"
+            "cd repo && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && git init -q -b main && \
+             printf 'x\\n' > a.txt && git add a.txt && {git} commit -m 'Add a' -m 'Body.'"
         );
         let args = json!({ "command": command });
         let out = run(&Bash::default(), &ctx, args.clone()).await;
@@ -1353,6 +1360,17 @@ mod tests {
         // A command that merely prints such a line commits nothing.
         let echo = run(&Bash::default(), &ctx, json!({ "command": "echo '[main 1a2b3c4] fake'" })).await;
         assert!(echo.commits().is_empty());
+        // One git cannot describe (here: no repository) keeps its summary line.
+        let fallback = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo '[main 1a2b3c4] Summary only'; true git commit" }),
+        )
+        .await;
+        let [commit] = fallback.commits() else {
+            panic!("one commit: {:?}", fallback.commits());
+        };
+        assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Summary only", ""));
     }
 
     #[tokio::test]

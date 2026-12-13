@@ -186,8 +186,9 @@ impl Diff {
     }
 }
 
-/// A shell command: the directory it changed into first, the rest of it, and
-/// what it read, listed and searched when that is all it did.
+/// A shell command: the directory it changed into first, the rest of it, what
+/// it read, listed and searched when that is all it did, and the commits it
+/// made.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command {
     pub shell: bruh_shell::Shell,
@@ -205,7 +206,8 @@ pub struct Command {
 /// A commit a command made, as `git show` describes it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Commit {
-    /// The full object name.
+    /// The full object name; the summary line's abbreviation when `git show`
+    /// could not describe it.
     pub hash: String,
     /// The branch git named in its summary line, when it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

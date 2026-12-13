@@ -1654,28 +1654,24 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
             Err(error) => Done::err(bruh_core::diagnostics::model_error(&error)),
         };
         // Commits it made, described by the same read-only `git show` the
-        // local shell runs, through this computer's transport.
+        // local shell runs, through this computer's transport and shell (which
+        // expands its own `~`). Cut-off output is no description.
         use bruh_core::tools::commit;
-        let made = commit::made(&command, &done.text);
-        if made.is_empty() {
-            return done;
-        }
-        let mut commits = Vec::with_capacity(made.len());
-        for made in &made {
-            let request = ExecRequest {
-                command: commit::show_command(&made.short),
-                cwd: commit::directory(&command, &cwd),
-                timeout: commit::SHOW_TIMEOUT,
-            };
-            commits.push(match computer.exec(request).await {
-                Ok(out) if out.exit_code == 0 => {
-                    commit::parse(made, &String::from_utf8_lossy(&out.output))
-                        .unwrap_or_else(|| commit::summary_only(made))
+        let commits = commit::describe(&command, &done.text, |script| {
+            let computer = computer.clone();
+            let cwd = cwd.clone();
+            async move {
+                let request = ExecRequest { command: script, cwd, timeout: commit::SHOW_TIMEOUT };
+                match computer.exec(request).await {
+                    Ok(out) if out.exit_code == 0 && !out.truncated => {
+                        Some(String::from_utf8_lossy(&out.output).into_owned())
+                    }
+                    _ => None,
                 }
-                _ => commit::summary_only(made),
-            });
-        }
-        done.with_commits(commits)
+            }
+        })
+        .await;
+        if commits.is_empty() { done } else { done.with_commits(commits) }
     };
     if args.background {
         ToolOut::deferred(work)
@@ -1691,6 +1687,7 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
+    mod commits;
     mod diagnostics;
     mod scopes;
 

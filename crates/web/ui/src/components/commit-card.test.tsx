@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { parseCommits, type Commit } from "@/lib/chat";
+import { create } from "@bufbuild/protobuf";
+import { EntrySchema } from "@/gen/bruh/web/v1/web_pb";
+import { blocksOf, parseCommits, type Commit } from "@/lib/chat";
 import { TranscriptBlock } from "./transcript";
 
 let root: Root;
@@ -57,4 +59,19 @@ it("shows each commit under its tool call: subject, short hash, branch, author, 
   expect(files).toEqual(["a.ts", "old.ts → b.ts", "logo.png"]);
   expect(card.textContent).toContain("binary");
   expect(card.textContent).toContain("Close only when focus leaves.");
+});
+
+it("shows a script's commits under the script, from its presentation", async () => {
+  const entries = [
+    create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "script", args: JSON.stringify({ source: "await bash('git commit -m x')" }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "ok", presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source: "await bash('git commit -m x')", calls: [], commits: [commit],
+    }) } } }),
+  ];
+  const [block] = blocksOf(entries, 0).blocks;
+  await act(async () => root.render(
+    <TranscriptBlock block={block} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+  ));
+  expect(el.querySelector(".script-workbench")).not.toBeNull();
+  expect(el.querySelector('.tool-commits [aria-label^="Commit 4f1c2ab"]')?.textContent).toContain("Keep the panel open");
 });

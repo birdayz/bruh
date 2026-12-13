@@ -5,8 +5,9 @@
 //! `(root-commit)` before the hash for a repository's first. That line names
 //! the commit; one read-only `git show` in the same directory then says the rest
 //! (author, date, the whole message, each file's status and counts). The
-//! command that asks is the same for every computer, so a remote shell tool runs
-//! it through its own transport.
+//! command that asks is the same for every computer, `cd` and all, so a remote
+//! shell tool runs it through its own transport and its own shell expands `~`
+//! ([`describe`]).
 
 use crate::tool::{Commit, CommitFile, CommitFileStatus, MAX_COMMITS};
 
@@ -23,19 +24,12 @@ pub struct Made {
     pub subject: String,
 }
 
-/// The commits a command's output says it made, in order, when the command
-/// runs git at all. Output that merely contains such a line (a `git log` with
-/// a custom format, a file being printed) is not proof, so the command must
-/// also be one that commits.
+/// The commits a command's output says it made, in order. Output that merely
+/// contains such a line (a `git log` with a custom format, a file being
+/// printed) is not proof, so the command must also run a git subcommand that
+/// commits ([`runs_committing_git`]).
 pub fn made(command: &str, output: &str) -> Vec<Made> {
-    let commits = ["commit", "cherry-pick", "revert", "merge", "am", "pull", "rebase"];
-    let runs_git = command
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')'))
-        .collect::<Vec<_>>()
-        .windows(2)
-        .any(|w| w[0] == "git" && commits.contains(&w[1]))
-        || command.split_whitespace().any(|w| w == "git") && command.contains(" commit");
-    if !runs_git {
+    if !runs_committing_git(command) {
         return Vec::new();
     }
     let mut found: Vec<Made> = Vec::new();
@@ -50,6 +44,70 @@ pub fn made(command: &str, output: &str) -> Vec<Made> {
         }
     }
     found
+}
+
+/// Git's subcommands that make commits and print a summary line for each.
+const COMMITTING: [&str; 7] = ["commit", "cherry-pick", "revert", "merge", "am", "pull", "rebase"];
+
+/// Whether `command` runs `git <subcommand>` for one of [`COMMITTING`], after
+/// any of git's own options (`git -c user.name=x -C repo cherry-pick …`).
+/// Words are split as a shell would, quotes kept together.
+pub fn runs_committing_git(command: &str) -> bool {
+    // Options of git itself that take the next word as their value.
+    const VALUED: [&str; 6] = ["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
+    let words = words(command);
+    let mut i = 0;
+    while i < words.len() {
+        if words[i] != "git" {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        while i < words.len() && words[i].starts_with('-') {
+            i += if VALUED.contains(&words[i].as_str()) { 2 } else { 1 };
+        }
+        if words.get(i).is_some_and(|word| COMMITTING.contains(&word.as_str())) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A command's words, unquoted, with `;`, `&`, `|`, `(` and `)` as
+/// separators of their own: enough to find a subcommand, not a shell parser.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut chars = command.chars();
+    let flush = |word: &mut String, words: &mut Vec<String>| {
+        if !word.is_empty() {
+            words.push(std::mem::take(word));
+        }
+    };
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') => {
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+            }
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => {
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+            }
+            (None, c) if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')') => {
+                flush(&mut word, &mut words);
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    flush(&mut word, &mut words);
+    words
 }
 
 /// `[main abc1234] subject`, `[main (root-commit) abc1234] subject`,
@@ -72,16 +130,50 @@ fn summary(line: &str) -> Option<Made> {
     })
 }
 
-/// Where the command made its commits: the directory it changed into first,
-/// relative to `cwd`, or `cwd` itself.
-pub fn directory(command: &str, cwd: &std::path::Path) -> std::path::PathBuf {
-    match bruh_shell::describe(command).cd {
-        Some(dir) if dir == "~" || dir.starts_with("~/") => match std::env::var_os("HOME") {
-            Some(home) => std::path::Path::new(&home).join(dir.trim_start_matches('~').trim_start_matches('/')),
-            None => cwd.to_path_buf(),
-        },
-        Some(dir) => cwd.join(dir),
-        None => cwd.to_path_buf(),
+/// The commits `command` made, each described by `run`: it runs a shell script
+/// in the command's working directory on the same computer and gives back
+/// what it printed when it exited 0 with all of its output, else `None`. A
+/// commit git cannot describe in time keeps what its summary line says.
+pub async fn describe<F, Fut>(command: &str, output: &str, run: F) -> Vec<Commit>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let made = made(command, output);
+    if made.is_empty() {
+        return Vec::new();
+    }
+    let cd = bruh_shell::describe(command).cd;
+    let mut commits = Vec::with_capacity(made.len());
+    for made in &made {
+        let described = run(show_in(cd.as_deref(), &made.short)).await;
+        commits.push(
+            described
+                .and_then(|out| parse(made, &out))
+                .unwrap_or_else(|| summary_only(made)),
+        );
+    }
+    commits
+}
+
+/// [`show_command`] in the directory the command changed into first: a
+/// relative one from where it ran, and `~` as that computer's shell expands it.
+pub fn show_in(cd: Option<&str>, hash: &str) -> String {
+    match cd {
+        Some(dir) => format!("cd {} && {}", shell_dir(dir), show_command(hash)),
+        None => show_command(hash),
+    }
+}
+
+/// `dir` for a shell: quoted, with a leading `~` left for it to expand.
+fn shell_dir(dir: &str) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    if dir == "~" {
+        "~".into()
+    } else if let Some(rest) = dir.strip_prefix("~/") {
+        format!("~/{}", quote(rest))
+    } else {
+        quote(dir)
     }
 }
 
@@ -89,29 +181,42 @@ pub fn directory(command: &str, cwd: &std::path::Path) -> std::path::PathBuf {
 /// is shown.
 pub const SHOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// What a describing `git show` may print before the summary line alone is
+/// shown instead: enough for [`MAX_COMMIT_FILES`] files' worth many times over.
+pub const MAX_SHOW_BYTES: usize = 4 * 1024 * 1024;
+
 /// Separates the three parts of what [`show_command`] prints.
 const PART: char = '\u{1e}';
 
 /// The shell command that describes `hash` for [`parse`]: the header, then
 /// each file's status, then each file's counts, NUL-separated so any path
-/// survives. Read-only, with no pager, colour or external diff.
+/// survives. Read-only, with no pager, colour or external diff; git's own
+/// complaints are discarded, since a transport may mix them into the output.
 pub fn show_command(hash: &str) -> String {
     debug_assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
     let git = "git -c core.quotepath=off -c color.ui=false --no-pager";
     format!(
-        "{git} show -s --format='%H%x00%an%x00%ae%x00%aI%x00%B' {hash} && printf '\\036' && \
-         {git} show --format= -z --no-ext-diff -M --name-status {hash} && printf '\\036' && \
-         {git} show --format= -z --no-ext-diff -M --numstat {hash}"
+        "{git} show -s --format='%H%x00%an%x00%ae%x00%aI%x00%B' {hash} 2>/dev/null && printf '\\036' && \
+         {git} show --format= -z --no-ext-diff -M --name-status {hash} 2>/dev/null && printf '\\036' && \
+         {git} show --format= -z --no-ext-diff -M --numstat {hash} 2>/dev/null"
     )
 }
 
 /// The commit [`show_command`]'s output describes, or `None` when it is not
-/// that output (git failed, the hash was not found there).
+/// that output (git failed, the hash was not found there). Text a login shell
+/// printed first is skipped. Output that stops short of its file counts gives
+/// the commit without files rather than files that would read as binary.
 pub fn parse(made: &Made, output: &str) -> Option<Commit> {
-    let mut parts = output.splitn(3, PART);
+    let start = output
+        .match_indices(&made.short)
+        .map(|(at, _)| at)
+        .find(|&at| at == 0 || output.as_bytes()[at - 1] == b'\n')?;
+    let mut parts = output[start..].splitn(3, PART);
     let header = parts.next()?;
-    let statuses = parts.next().unwrap_or_default();
-    let counts = parts.next().unwrap_or_default();
+    let (statuses, counts) = match (parts.next(), parts.next()) {
+        (Some(statuses), Some(counts)) => (statuses, counts),
+        _ => ("", ""),
+    };
     let mut fields = header.splitn(5, '\0');
     let hash = fields.next()?.trim().to_owned();
     if !hash.starts_with(&made.short) {
@@ -126,14 +231,16 @@ pub fn parse(made: &Made, output: &str) -> Option<Commit> {
         None => (message, ""),
     };
     let mut files = statuses_of(statuses);
-    for (path, added, removed) in counts_of(counts) {
-        if let Some(file) = files.iter_mut().find(|f| f.path == path) {
-            file.added = added;
-            file.removed = removed;
-        }
-    }
     let files_omitted = files.len().saturating_sub(MAX_COMMIT_FILES);
     files.truncate(MAX_COMMIT_FILES);
+    let index: std::collections::HashMap<String, usize> =
+        files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+    for (path, added, removed) in counts_of(counts) {
+        if let Some(&i) = index.get(&path) {
+            files[i].added = added;
+            files[i].removed = removed;
+        }
+    }
     Some(Commit {
         hash,
         branch: Some(made.branch.clone()),
@@ -147,7 +254,8 @@ pub fn parse(made: &Made, output: &str) -> Option<Commit> {
     })
 }
 
-/// What the summary line alone says, when `git show` could not be asked.
+/// What the summary line alone says, when `git show` could not be asked; its
+/// hash is the line's abbreviation.
 pub fn summary_only(made: &Made) -> Commit {
     Commit {
         hash: made.short.clone(),
@@ -240,8 +348,64 @@ mod tests {
     fn needs_a_committing_git_command_not_just_the_line() {
         assert!(made("cat notes.txt", "[main 1a2b3c4] looks like a commit").is_empty());
         assert!(made("git log --format='[%D %h] %s'", "[main 1a2b3c4] subject").is_empty());
+        // " commit" in an argument is not the subcommand.
+        assert!(made("git log --format='[%D %h] %s' --grep=' commit'", "[main 1a2b3c4] subject").is_empty());
+        assert!(made("echo 'git commit'", "[main 1a2b3c4] subject").is_empty());
         assert!(made("git commit -m x", "[main zzzzzzz] not hex").is_empty());
         assert!(made("git commit -m x", "[main 1a2b3] too short").is_empty());
+    }
+
+    #[test]
+    fn git_options_before_the_subcommand_are_skipped() {
+        for command in [
+            "git -c user.name=x cherry-pick abc",
+            "git -C repo revert HEAD",
+            "git -c 'user.name=Ada Lovelace' --no-pager -C \"my repo\" merge --no-ff b",
+            "GIT_CONFIG_GLOBAL=/dev/null git --git-dir .git commit -m x",
+            "cd a && (git am < p.mbox)",
+        ] {
+            assert!(runs_committing_git(command), "{command}");
+        }
+        assert!(!runs_committing_git("git -C repo log"));
+        assert!(!runs_committing_git("git -c commit.gpgsign=false status"));
+    }
+
+    #[test]
+    fn at_most_sixteen_commits_three_hundred_files_and_eight_kib_of_message() {
+        let out: String = (0..17).map(|i| format!("[main {:07x}] c{i}\n", 0x1000000 + i)).collect();
+        assert_eq!(made("git rebase main", &out).len(), crate::tool::MAX_COMMITS);
+
+        let made = Made { branch: "main".into(), short: "1a2b3c4".into(), subject: "s".into() };
+        let statuses: String = (0..301).map(|i| format!("M\0f{i}\0")).collect();
+        let counts: String = (0..301).map(|i| format!("1\t0\tf{i}\0")).collect();
+        // The body ends in multibyte text across the cut.
+        let body = format!("{}{}", "x".repeat(MAX_MESSAGE_BYTES - 1), "é".repeat(10));
+        let output = format!("1a2b3c4d\0A\0a@b\0d\0subject\n\n{body}\x1e{statuses}\x1e{counts}");
+        let commit = parse(&made, &output).unwrap();
+        assert_eq!((commit.files.len(), commit.files_omitted), (MAX_COMMIT_FILES, 1));
+        assert_eq!(commit.files[299].added, Some(1));
+        assert!(commit.body.len() <= MAX_MESSAGE_BYTES);
+        assert!(commit.body.starts_with("xxx"));
+    }
+
+    #[test]
+    fn login_noise_is_skipped_and_cut_off_output_lists_no_files() {
+        let made = Made { branch: "main".into(), short: "1a2b3c4".into(), subject: "s".into() };
+        let noisy = "Welcome to the box\n1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0\x1e1\t0\tf\0";
+        let commit = parse(&made, noisy).unwrap();
+        assert_eq!((commit.subject.as_str(), commit.files.len()), ("Subject", 1));
+        // Stopped inside the statuses: the header, but no files to misread.
+        let cut = "1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0M\0g";
+        let commit = parse(&made, cut).unwrap();
+        assert_eq!((commit.subject.as_str(), commit.files.len()), ("Subject", 0));
+    }
+
+    #[test]
+    fn the_describing_script_changes_into_the_commands_directory() {
+        assert!(show_in(None, "abc1234").starts_with("git "));
+        assert!(show_in(Some("repo"), "abc1234").starts_with("cd 'repo' && git "));
+        assert!(show_in(Some("~/my repo"), "abc1234").starts_with("cd ~/'my repo' && git "));
+        assert!(show_in(Some("it's"), "abc1234").starts_with(r"cd 'it'\''s' && git "));
     }
 
     #[test]
