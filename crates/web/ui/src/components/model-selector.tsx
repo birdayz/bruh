@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { RadioGroup } from "radix-ui";
-import { Check, ChevronDown, LoaderCircle, X } from "lucide-react";
+import { Check, LoaderCircle, X } from "lucide-react";
 import { DialogClose } from "@/components/ui/dialog";
 import {
   ModelSelector as Selector,
@@ -12,7 +12,6 @@ import {
   ModelSelectorList,
   ModelSelectorLogo,
   ModelSelectorName,
-  ModelSelectorTrigger,
 } from "./ai-elements/model-selector";
 import { client, errorMessage } from "@/lib/rpc";
 import type { Info } from "@/lib/chat";
@@ -29,8 +28,6 @@ type Props = Selection & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   disabled: boolean;
-  /** A model switch or compaction is queued until the turn ends. */
-  pending: boolean;
   canCompact: boolean;
   onApply: (selection: Selection) => void;
   onCompact: () => void;
@@ -66,7 +63,8 @@ const rowValue = (provider: ProviderId, model: string) => `${providerKey(provide
 /**
  * AI Elements' ModelSelector: one searchable list of every configured
  * provider's models, grouped by provider. Below it, what applies to the chosen
- * model: reasoning effort, context, quota, and the actions.
+ * model: reasoning effort, context, quota, and the actions. It has no trigger
+ * of its own: the composer's model button and the workspace menu open it.
  *
  * Memoized: a streamed frame changes nothing it shows.
  */
@@ -191,18 +189,6 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
 
   return (
     <Selector open={open} onOpenChange={onOpenChange}>
-      <ModelSelectorTrigger asChild>
-        <button className="model-picker" disabled={disabled} aria-label={`Choose model: ${model || "bruh"}`}>
-          {provider && <ModelSelectorLogo provider={providerLogo(provider.type)} className="model-picker-logo" />}
-          <span>{model || "bruh"}</span>
-          {props.pending && (
-            <em className="model-pending" title="Applies when the current turn ends">
-              pending
-            </em>
-          )}
-          <ChevronDown size={14} />
-        </button>
-      </ModelSelectorTrigger>
       <ModelSelectorContent
         ref={content}
         title="Model settings"
@@ -215,9 +201,7 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
           // to give it back when this closes.
           const active = document.activeElement;
           returnTo.current =
-            active instanceof HTMLElement && active !== document.body && !active.classList.contains("model-picker")
-              ? active
-              : null;
+            active instanceof HTMLElement && active !== document.body ? active : null;
           outside.current = false;
           // Type to find a model; a touchscreen would raise its keyboard, so
           // there the dialog itself takes the focus.

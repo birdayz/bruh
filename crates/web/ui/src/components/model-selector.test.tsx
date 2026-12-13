@@ -86,7 +86,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 function button(label: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll<HTMLButtonElement>("button:not(.model-picker)")].find(b => b.textContent?.trim() === label);
+  const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === label);
   if (!found) throw new Error(`Missing button ${label}`);
   return found;
 }
@@ -103,7 +103,7 @@ const choose = (provider: ProviderId, model: string) => act(async () => row(prov
 const checked = () => [...el.querySelectorAll<HTMLElement>(".model-option[data-checked]")].map(r => [r.closest("[data-provider]")!.getAttribute("data-provider"), r.textContent]);
 const picker = (props: Partial<Parameters<typeof ModelSelector>[0]> = {}) => (
   <ModelSelector provider={{ ...firstProvider }} model="model-a" effort={null} open onOpenChange={() => {}}
-    disabled={false} pending={false} canCompact onCompact={() => {}} onApply={() => {}} {...props} />
+    disabled={false} canCompact onCompact={() => {}} onApply={() => {}} {...props} />
 );
 const lists = () => vi.mocked(client.getModelInfo).mock.calls.filter(([request]) => !request.model).map(([request]) => request.provider);
 const details = () => vi.mocked(client.getModelInfo).mock.calls.filter(([request]) => request.model).map(([request]) => [request.provider, request.model]);

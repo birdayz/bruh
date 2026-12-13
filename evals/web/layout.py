@@ -6,6 +6,7 @@
 """Run the fictional demo in a browser and check its layout. See docs/web.md."""
 import argparse
 import json
+import re
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -123,7 +124,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     if width <= 850:
         page.get_by_label("Collapse sidebar", exact=True).click()
     page.locator(".board-head").first.click()
-    expect(page.locator(".model-picker")).to_be_enabled()
+    expect(page.locator(".effort-button")).to_be_enabled()
     column(".welcome:not(.home-page)", ".composer", ".project-schedules")
     page.locator(".composer-textarea").fill("Check the settings panel.")
     page.locator(".send-button").click()
@@ -152,11 +153,9 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     column(".script-workbench")
 
     visit("/c/agents?phones&pending&noEffort", ".agents-heading")
-    expect(page.locator(".effort-button")).to_have_accessible_name("Model settings")
-    if 280 <= box(".composer")["width"] < 460:
-        assert box(".effort-value > span")["width"] <= 1
+    expect(page.locator(".effort-button")).to_have_accessible_name(re.compile(r"^Model settings: "))
     expect(page.locator(".model-pending")).to_be_visible()
-    if width == 600:
+    if box(".composer")["width"] < 460:
         assert box(".model-pending")["width"] <= 8
     if width <= 540:
         page.locator(".topbar-more").click()
@@ -197,8 +196,6 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     )
     page.locator(".agent-name").nth(1).evaluate('el => el.textContent = "investigate-mobile-navigation"')
     assert page.locator(".agent-select").nth(1).evaluate("el => el.scrollWidth <= el.clientWidth + 1")
-    name = box(".model-picker > span:not([role='img'])")
-    assert name["width"] >= 12, (box(".model-picker"), name)
     meta, actions = box(".topbar-meta"), box(".topbar-actions")
     assert meta["top"] >= actions["bottom"] or meta["right"] <= actions["left"], (meta, actions)
     assert page.locator(".topbar-meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1")

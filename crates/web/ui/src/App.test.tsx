@@ -336,7 +336,7 @@ it("applies a non-default same-type provider from Watch through the picker into 
   Element.prototype.scrollIntoView = vi.fn();
   await renderNew();
   await snapshot([{ status: status("root", { provider: current, effort: "low" }) }]);
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Choose model: mock-1"]')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('.effort-button[aria-label="Model settings: mock-1, low reasoning"]')!.click());
   const picker = document.querySelector<HTMLDivElement>('[aria-label="Model settings"]')!;
   const groups = () => [...picker.querySelectorAll("[data-provider]")].map(group => group.getAttribute("data-provider"));
   expect(groups()).toEqual([providerKey(current), providerKey(work)]);

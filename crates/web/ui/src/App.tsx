@@ -1144,8 +1144,8 @@ export default function App() {
   );
   const openSettings = useCallback(() => setSettings(true), []);
   /**
-   * The workspace menu's Model settings. The picker opens from the top bar, so
-   * a phone's drawer, which would stay open over it, goes first.
+   * The workspace menu's Model settings. A phone's drawer would stay open over
+   * the picker, so it goes first.
    */
   const openModelSettings = useCallback(() => {
     if (isMobileLayout()) setSidebar(false);
@@ -1472,7 +1472,6 @@ export default function App() {
                   model={root?.status.model ?? ""}
                   effort={root?.status.effort || null}
                   disabled={!state.ready || !root || connection !== "online"}
-                  pending={!!root?.status.pendingActions}
                   canCompact={!!root?.blocks.length}
                   onApply={applyModel}
                   onCompact={compact}
@@ -1900,7 +1899,6 @@ export default function App() {
                       <here.icon size={14} strokeWidth={2} />
                       <span>{here.name}</span>
                     </button>
-                    {modelSelector}
                     {agent && state.agents.length > 1 && (
                       <span
                         className="talking-to"
@@ -2015,6 +2013,7 @@ export default function App() {
           {dropOverlay}
         </div>
       )}
+      {modelSelector}
       <SecretsDialog
         open={secretsOpen}
         onOpenChange={setSecretsOpen}

@@ -486,8 +486,10 @@ grouped by instance under its vendor's logo (bundled, never fetched), the
 current instance first; below it the chosen model's reasoning effort, context
 window and quota, and Compact / Use model. It loads each available instance's
 list when it opens, and the chosen model's details once a model is known. Its
-height is fixed so filtering never moves it. Open it from the model name or the
-composer's reasoning control. Focus search on a fine pointer, not
+height is fixed so filtering never moves it. It has no trigger in the top bar:
+the composer's model button opens it (AI Elements' trigger: the vendor's logo,
+the model, then its effort, and "pending" while a change waits for the turn to
+end), as does the workspace menu's Model settings. Focus search on a fine pointer, not
 on touch where doing so would raise a keyboard. Closing with Escape returns
 focus to the opening control. Unconfigured providers are shown as unavailable;
 credentials remain on the host. Validate provider readiness, model and effort

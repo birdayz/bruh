@@ -152,18 +152,26 @@ it("says recorded browser steps go with the message, which may then be empty", a
   expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(true);
 });
 
-it("names the reasoning setting as a key and a value, and falls back to Model settings", async () => {
-  await act(async () => root.render(<Composer {...props()} effort="xhigh" />));
+it("is the model selector's trigger: the vendor's logo, the model and its effort", async () => {
+  const status = create(AgentStatusSchema, {
+    provider: { type: "claude-subscription", name: "default" },
+    model: "claude-opus-5-5",
+  });
+  await act(async () => root.render(<Composer {...props()} status={status} effort="xhigh" />));
   const chip = container.querySelector<HTMLButtonElement>(".effort-button")!;
-  expect(chip.querySelector(".effort-key")!.textContent).toBe("Reasoning");
+  expect(chip.querySelector("[data-provider]")?.getAttribute("data-provider")).toBe("anthropic");
+  expect(chip.querySelector(".effort-model")!.textContent).toBe("claude-opus-5-5");
   expect(chip.querySelector(".effort-value")!.textContent).toBe("xhigh");
-  // The key may be clipped in a narrow composer, never dropped from the name.
-  expect(chip.textContent).toBe("Reasoning xhigh");
+  // Parts may be clipped in a narrow composer, never dropped from the name.
+  expect(chip.getAttribute("aria-label")).toBe("Model settings: claude-opus-5-5, xhigh reasoning");
   expect(chip.getAttribute("aria-haspopup")).toBe("dialog");
+  expect(chip.querySelector(".model-pending")).toBeNull();
 
-  await act(async () => root.render(<Composer {...props()} effort="" />));
-  expect(chip.querySelector(".effort-key")).toBeNull();
-  expect(chip.textContent).toBe("Model settings");
+  await act(async () => root.render(<Composer {...props()} status={create(AgentStatusSchema, { pendingActions: 1 })} effort="" />));
+  expect(chip.querySelector(".effort-value")).toBeNull();
+  expect(chip.querySelector("[data-provider]")).toBeNull();
+  expect(chip.getAttribute("aria-label")).toBe("Model settings: default model");
+  expect(chip.querySelector(".model-pending")?.textContent).toBe("pending");
 });
 
 it("has no caption under the box; the keys are in Send's tooltip", async () => {

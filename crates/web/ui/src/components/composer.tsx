@@ -22,6 +22,8 @@ import {
   usePromptInputController,
   type PromptInputMessage,
 } from "./ai-elements/prompt-input";
+import { ModelSelectorLogo, ModelSelectorName } from "./ai-elements/model-selector";
+import { providerLogo } from "./model-selector";
 import { ContextMeter } from "./context-meter";
 import type { AgentStatus } from "@/gen/bruh/web/v1/web_pb";
 
@@ -241,21 +243,24 @@ function ComposerInner({
           <PromptInputTools className="composer-settings">
             <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
             <span className="composer-divider" aria-hidden="true" />
+            {/* AI Elements' ModelSelector trigger, as in its prompt-input
+                examples: the vendor's logo and the model, then the effort. */}
             <button
               type="button"
               className="effort-button"
               onClick={onSettings}
               disabled={!ready}
               aria-haspopup="dialog"
+              aria-label={`Model settings: ${[status?.model || "default model", effort && `${effort} reasoning`].filter(Boolean).join(", ")}`}
               title="Model and reasoning settings"
             >
-              {effort ? (
-                <>
-                  <span className="effort-key">Reasoning</span>{" "}
-                  <span className="effort-value">{effort}</span>
-                </>
-              ) : (
-                <span className="effort-value">Model<span> settings</span></span>
+              {status?.provider && <ModelSelectorLogo provider={providerLogo(status.provider.type)} />}
+              <ModelSelectorName className="effort-model">{status?.model || "Model"}</ModelSelectorName>
+              {effort && <span className="effort-value">{effort}</span>}
+              {!!status?.pendingActions && (
+                <em className="model-pending" title="Applies when the current turn ends">
+                  pending
+                </em>
               )}
             </button>
             <ContextMeter status={status} />
