@@ -1616,13 +1616,15 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
     if args.sudo {
         return ToolOut::err("native sudo authentication is not supported on remote computers");
     }
+    let command = args.command.clone();
+    let cwd = ctx.cwd.clone();
     let request = ExecRequest {
         command: args.command,
         cwd: ctx.cwd.clone(),
         timeout: Duration::from_millis(args.timeout_ms.unwrap_or(120_000)),
     };
     let work = async move {
-        match computer.exec(request).await {
+        let done = match computer.exec(request).await {
             Ok(out) => {
                 let mut text = String::from_utf8_lossy(&out.output).into_owned();
                 let truncated = out.truncated || text.len() > 60_000;
@@ -1650,7 +1652,26 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
                 }
             }
             Err(error) => Done::err(bruh_core::diagnostics::model_error(&error)),
-        }
+        };
+        // Commits it made, described by the same read-only `git show` the
+        // local shell runs, through this computer's transport and shell (which
+        // expands its own `~`). Cut-off output is no description.
+        use bruh_core::tools::commit;
+        let commits = commit::describe(&command, &done.text, |script, left| {
+            let computer = computer.clone();
+            let cwd = cwd.clone();
+            async move {
+                let request = ExecRequest { command: script, cwd, timeout: left };
+                match computer.exec(request).await {
+                    Ok(out) if out.exit_code == 0 && !out.truncated => {
+                        Some(String::from_utf8_lossy(&out.output).into_owned())
+                    }
+                    _ => None,
+                }
+            }
+        })
+        .await;
+        done.with_commits(commits)
     };
     if args.background {
         ToolOut::deferred(work)
@@ -1666,6 +1687,7 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
 
+    mod commits;
     mod diagnostics;
     mod scopes;
 

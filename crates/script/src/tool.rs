@@ -102,6 +102,7 @@ impl bruh_core::tool::ToolRenderer for TypeScriptTool {
             calls,
             omitted: done.execution_omitted(),
             files: done.file_changes().to_vec(),
+            commits: done.commits().to_vec(),
         })))
     }
 }

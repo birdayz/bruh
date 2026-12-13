@@ -67,6 +67,8 @@ pub struct Meta {
 /// Host-observed nested operations, associated with their outer tool call.
 /// This audit is replayed as data only: it is never provider-facing conversation
 /// and loading it must not execute the source or repeat any nested operation.
+/// It also keeps a presentation its call and result cannot rebuild (a shell
+/// command's commits), then with no calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionTrace {
     pub call_id: String,
@@ -75,7 +77,9 @@ pub struct ExecutionTrace {
     #[serde(default, skip_serializing_if = "crate::tool::OmittedCalls::is_empty")]
     pub omitted: crate::tool::OmittedCalls,
     /// Completed presentation, including source, retained when the outer result
-    /// is observed through a task collector rather than its original tool.
+    /// is observed through a task collector rather than its original tool, and
+    /// for a call whose presentation shows what it did (commits it made) that
+    /// its call and result alone cannot rebuild on resume; then `calls` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::tool::ToolPresentation>,
 }

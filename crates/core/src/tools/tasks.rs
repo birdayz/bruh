@@ -391,6 +391,20 @@ mod tests {
             lines: Vec::new(),
             path: None,
         }));
+        // What it did comes along too: a background command's commits.
+        let mut original = original.with_commits(vec![crate::tool::Commit {
+            hash: "1a2b3c4".into(),
+            branch: Some("main".into()),
+            subject: "Made in the background".into(),
+            body: String::new(),
+            author: String::new(),
+            email: String::new(),
+            date: String::new(),
+            files: Vec::new(),
+            files_omitted: 0,
+            added: 0,
+            removed: 0,
+        }]);
         let result = original.clone();
         let id = tasks.spawn("draw", "{}", async move {
             wait.await.unwrap();

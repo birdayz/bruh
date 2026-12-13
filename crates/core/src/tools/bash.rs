@@ -409,7 +409,7 @@ impl Tool for Bash {
         let work = async move {
             // Authentication UIs are singular. Even if the provider asks for two
             // elevated calls together, never race two desktop prompts.
-            let _elevation_permit = match elevation_lock {
+            let elevation_permit = match elevation_lock {
                 Some(lock) => match lock.await {
                     Ok(permit) => Some(permit),
                     Err(_) => return Done::err("sudo coordinator is unavailable"),
@@ -425,6 +425,8 @@ impl Tool for Bash {
             } else {
                 None
             };
+            // The describing git runs with the same PATH as the command's.
+            let describe_path = path.clone();
             // The agent whose call this is, read where the command starts, as
             // its process scope is.
             let journal = crate::process::Journal::current();
@@ -544,7 +546,13 @@ impl Tool for Bash {
                     _ => None,
                 };
             }
-            done
+            // Describing runs as the user; the sudo lock is for the next.
+            drop(elevation_permit);
+            let commits = super::commit::describe(&command, &done.text, |script, left| {
+                describe_commit(script, &cwd, describe_path.clone(), left)
+            })
+            .await;
+            done.with_commits(commits)
         };
 
         if args.background {
@@ -558,6 +566,25 @@ impl Tool for Bash {
             ToolOut::foreground(work)
         }
     }
+}
+
+/// What a describing script printed in `cwd` within `left`, for
+/// [`super::commit::describe`]: `None` when it failed, ran out of time or
+/// printed more than [`super::commit::MAX_SHOW_BYTES`]. Its whole process
+/// group is stopped then, or when this is dropped.
+async fn describe_commit(script: String, cwd: &Path, path: Option<std::ffi::OsString>, left: Duration) -> Option<String> {
+    let request = crate::process_run::Request {
+        file: "bash".into(),
+        args: vec!["-c".into(), script],
+        cwd: None,
+        env: None,
+        input: None,
+        timeout: Some(left),
+        kill_signal: libc::SIGTERM,
+        max_buffer: super::commit::MAX_SHOW_BYTES,
+    };
+    let out = crate::process_run::run(request, cwd, path).await;
+    out.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// An explicit detached launch owns no process or output pipes after spawn.
@@ -1114,12 +1141,14 @@ async fn run_bounded_inner(
 
 /// A command as a person reads it: without the `cd` into the directory it
 /// already ran in, and as the files it read and searched when that is all it
-/// did. A command neither applies to is left to the frontend as written.
+/// did, with the commits it made. A command none of these applies to is left to
+/// the frontend as written.
 impl ToolRenderer for Bash {
     fn render(&self, args: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
         let command = args.get("command")?.as_str()?;
         let shell = bruh_shell::describe(command);
-        if shell.cd.is_none() && shell.actions.is_empty() {
+        let commits = done.commits().to_vec();
+        if shell.cd.is_none() && shell.actions.is_empty() && commits.is_empty() {
             return None;
         }
         let (output_lines, exit) = output_shape(&done.text, done.is_error);
@@ -1127,6 +1156,7 @@ impl ToolRenderer for Bash {
             shell,
             output_lines,
             exit,
+            commits,
         }))
     }
 }
@@ -1292,6 +1322,114 @@ mod tests {
 
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.contains("marker.txt"), "{}", out.text);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_commit_the_command_made_comes_with_its_details_and_a_presentation() {
+        let (_d, ctx) = fixture();
+        std::fs::create_dir(ctx.cwd.join("repo")).unwrap();
+        let git = "git -c user.name=Ada -c user.email=ada@example.com";
+        let command = format!(
+            "cd repo && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && git init -q -b main && \
+             printf 'x\\n' > a.txt && git add a.txt && {git} commit -m 'Add a' -m 'Body.'"
+        );
+        let args = json!({ "command": command });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+        assert!(!out.is_error, "{}", out.text);
+        let [commit] = out.commits() else {
+            panic!("one commit: {:?}", out.commits());
+        };
+        assert_eq!(commit.subject, "Add a");
+        assert_eq!(commit.body, "Body.");
+        assert_eq!(commit.author, "Ada");
+        assert_eq!(commit.branch.as_deref(), Some("main"));
+        assert_eq!(commit.hash.len(), 40);
+        assert_eq!(commit.files.len(), 1);
+        assert_eq!((commit.files[0].added, commit.files[0].removed), (Some(1), Some(0)));
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
+            panic!("a commit is presented");
+        };
+        assert_eq!(shown.commits, out.commits());
+        // A command that merely prints such a line commits nothing.
+        let echo = run(&Bash::default(), &ctx, json!({ "command": "echo '[main 1a2b3c4] fake'" })).await;
+        assert!(echo.commits().is_empty());
+        // One git cannot describe (here: no repository) keeps its summary line.
+        let fallback = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" }),
+        )
+        .await;
+        let [commit] = fallback.commits() else {
+            panic!("one commit: {:?}", fallback.commits());
+        };
+        assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Summary only", ""));
+        // `git -C` from outside the repository is described there; a commit
+        // after a later `cd` is looked for in the first directory only.
+        let git_c = format!(
+            "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && printf 'y\\n' > repo/b.txt && \
+             {git} -C repo add b.txt && {git} -C repo commit -m 'Add b'"
+        );
+        let out = run(&Bash::default(), &ctx, json!({ "command": git_c })).await;
+        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        assert_eq!((commit.subject.as_str(), commit.hash.len()), ("Add b", 40));
+        std::fs::create_dir(ctx.cwd.join("other")).unwrap();
+        let later = format!(
+            "cd repo && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && printf 'z\\n' > c.txt && git add c.txt && \
+             {git} commit -m 'In repo' && cd ../other && git init -q -b main && printf 'w\\n' > d.txt && git add d.txt && \
+             {git} commit -m 'In other'"
+        );
+        let out = run(&Bash::default(), &ctx, json!({ "command": later })).await;
+        let described: Vec<_> = out.commits().iter().map(|c| (c.subject.as_str(), c.hash.len())).collect();
+        assert_eq!(described[0], ("In repo", 40));
+        assert_eq!(described[1].0, "In other");
+        assert!(described[1].1 < 40, "looked for in the first directory: {described:?}");
+        // No leading cd and no exploration: presented because it committed.
+        let args = json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" });
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback) else {
+            panic!("a commit alone is presented");
+        };
+        assert_eq!(shown.commits, fallback.commits());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_describing_script_must_succeed_within_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = Duration::from_secs(5);
+        let ok = describe_commit("printf described".into(), dir.path(), None, left).await;
+        assert_eq!(ok.as_deref(), Some("described"));
+        // A description that then fails is none.
+        assert!(describe_commit("printf described; exit 1".into(), dir.path(), None, left).await.is_none());
+        // Nor is more than a description.
+        let flood = format!("head -c {} /dev/zero", super::super::commit::MAX_SHOW_BYTES + 1);
+        assert!(describe_commit(flood, dir.path(), None, left).await.is_none());
+        // It finds the git the command found, on the command's PATH. Both
+        // stubs are written before either runs: a child forked while one is
+        // still open for writing would make running it fail (ETXTBSY).
+        use std::os::unix::fs::PermissionsExt;
+        let stub = |name: &str, script: &str| {
+            let bin = dir.path().join(name);
+            std::fs::create_dir(&bin).unwrap();
+            let git = bin.join("git");
+            std::fs::write(&git, script).unwrap();
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()))
+        };
+        let plain = stub("plain", "#!/bin/sh\necho stub git\n");
+        let tool = stub(
+            "tool",
+            "#!/bin/sh\nfor a in \"$@\"; do case $a in commit) echo '[main 1a2b3c4] Stubbed'; exit 0;; -s) printf '1a2b3c4d\\0Stub Git\\0s@g\\0d\\0Stubbed'; exit 0;; esac; done\n",
+        );
+        let found = describe_commit("git show".into(), dir.path(), Some(plain), left).await;
+        assert_eq!(found.as_deref(), Some("stub git\n"));
+        // And through the tool: the git the command ran describes the commit.
+        let bash = Bash::default().with_path(Some(tool));
+        let ctx = ToolCtx { cwd: dir.path().to_path_buf() };
+        let out = run(&bash, &ctx, json!({ "command": "git commit -m Stubbed" })).await;
+        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        assert_eq!(commit.author, "Stub Git");
     }
 
     #[tokio::test]

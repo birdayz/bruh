@@ -506,3 +506,50 @@ fn replayed_historical_usage_can_be_invalidated_without_losing_accounting() {
     assert_eq!(preserved.context, cost.context);
     assert_eq!(destination.records().len(), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commit_card_survives_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    // No repository: git cannot describe it, so the summary line stands alone.
+    let command = "git() { echo '[main 1a2b3c4] Kept across resume'; }; git commit";
+    let spec: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": [
+        {"calls": [{"id": "b", "name": "bash", "args": serde_json::json!({ "command": command }).to_string()}]},
+        {"text": "done"}
+    ]}))
+    .unwrap();
+    let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
+    let mut agent = Agent::new(Arc::new(crate::mock::Mock::new(spec)), crate::tools::builtin(), ctx());
+    let (tx, _rx) = crate::event::channel();
+    agent.run("commit", &tx).await.unwrap();
+    let commits = |items: &[Item]| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                Item::ToolResult { presentation: Some(crate::tool::ToolPresentation::Command(command)), .. } => {
+                    Some(command.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(commits(agent.items()), ["Kept across resume"]);
+    let empty: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": []})).unwrap();
+    let mut resumed = Agent::new(Arc::new(crate::mock::Mock::new(empty)), crate::tools::builtin(), ctx());
+    // As a journal gives them back: items and traces through their codecs,
+    // which keep no presentation of a result.
+    fn stored<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+        serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
+    }
+    let records = agent
+        .records()
+        .iter()
+        .map(|record| match record {
+            SessionRecord::Item(item) => SessionRecord::Item(stored(item)),
+            SessionRecord::Execution(trace) => SessionRecord::Execution(stored(trace)),
+            other => other.clone(),
+        })
+        .collect();
+    resumed.resume(records).unwrap();
+    assert_eq!(commits(resumed.items()), ["Kept across resume"]);
+}

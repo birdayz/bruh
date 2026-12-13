@@ -72,7 +72,10 @@ A tool may implement the frontend-neutral `ToolRenderer` seam and return a
 structured presentation alongside its ordinary text result. The text remains the
 authoritative answer sent to the model. Presentation is derived from the durable
 request and response both when the tool finishes and when a session resumes, so
-it adds no second copy of large edit or write bodies to JSONL. There are two
+it adds no second copy of large edit or write bodies to JSONL. A presentation
+its call and result cannot rebuild (a script's execution, a command's commits)
+is the exception: it is journaled in the call's execution record and restored
+from there. There are two
 kinds: a *diff* (`edit`, `write`), whose lines carry semantic kinds (context,
 added, removed, hunk, summary), and a *command* (`bash`; see [Shell
 commands](#shell-commands)). Neither carries terminal colours or escape codes.
@@ -82,7 +85,8 @@ when no presentation exists.
 A presentation is bounded however much its tool wrote: a diff line is clipped at
 1 KiB with `…`, and one presentation carries at most 256 KiB of diff text over
 all its files; the lines past that become a `… N more lines` summary, and the
-added/removed counts stay whole. Core applies this wherever a presentation is
+added/removed counts stay whole. Commits have their own 128 KiB bound (§
+Commits). Core applies this wherever a presentation is
 made or restored, so a journal written before the bound opens within it too. A
 transcript page has to carry at least one whole result; an unbounded one could
 outgrow what a client accepts and leave it unable to load the conversation.
@@ -188,7 +192,7 @@ its range (`nl -ba f | sed -n 30,60p` reads lines 30–60 of `f`). A `for` loop
 over literal values describes its body once per value.
 
 The bash renderer presents a command only when it has something to say — a
-leading `cd` or actions — with the number of lines printed and the exit status
+leading `cd`, actions, or commits it made (§ Commits) — with the number of lines printed and the exit status
 it failed with, read from the notes the tool itself appends. Describing a call
 takes about 75 µs, so replaying a long session's retained history is not
 noticeably slower.
@@ -211,6 +215,55 @@ not exploration keeps its literal line and output, without a `cd` into the
 session's directory, and with `· in DIR` when it ran elsewhere; the running
 spinner line drops that `cd` too. That literal command is syntax-coloured as bash
 and keeps its line breaks, as [markdown.md](markdown.md) specifies for tool rows.
+
+### Commits
+
+**implemented.** A command that commits and whose output carries git's summary
+line, `[branch abc1234] subject` (with `(root-commit)` before a first commit's
+hash, `detached HEAD` as the branch), made that commit. `git commit`,
+`cherry-pick` and `revert` print one per commit; `merge`, `am`, `pull` and
+`rebase` print one only on a path that runs `git commit` (`--continue` after a
+conflict), so a plain merge, rebase, `am` or `pull` is not seen. The summary line alone is not
+proof — `git log` with a custom format or a printed file can contain one — so
+the command must also run `git` with one of those subcommands, after any of
+git's own options (`git -c k=v -C repo cherry-pick …`), as a command the shell
+parse finds (anywhere in it: after `&&`, on a later line, inside `if` or a
+loop; `/usr/bin/git` too; through `sudo`, `env`, `timeout`, `nice`, `xargs`,
+`command`, `exec` or `nohup`), not as another command's words (`echo git
+commit`). `bash` then runs one read-only describing script per commit (three `git show`
+calls: header, statuses, counts; the hash as a commit, past any file or ref of
+that name; a merge's files and counts both against its first parent; no pager,
+colour or external diff; git's stderr discarded; at most 4 MiB on every computer,
+and 10 s for all of a call's commits together), on the
+same computer and from where the command ran, first changing into the directory
+a leading `cd` of the command changed into and then the one its committing
+`git -C` named:
+local shells run it themselves, remote ones through their transport, with the
+same script and parser (`bruh_core::tools::commit`), so each computer's own
+shell expands `~`. A commit made after a later or non-leading `cd` in the
+same command is looked for in the leading one's directory (or where the command
+ran) and, not found there, keeps its summary line. Text a login shell prints first is
+skipped. It yields the full hash, author, email, author date, the whole message
+(8 KiB), each file's status (added, modified, deleted, renamed or copied, with
+the old path) and line counts (none for a binary), up to 300 files and the rest
+counted, and the lines added and removed over all of them; at most 16 commits
+per call, more not listed. Output that stops short of the
+counts lists no files rather than files that would read as binary. When git
+cannot say more (it failed, ran out of time or bytes, or a transport cut its
+output off), the summary line's branch, abbreviated hash and subject stand
+alone. `git commit -q` prints no summary line and is not seen.
+
+The commits ride on the tool result and its presentation (`Command::commits`),
+so a command that is not exploration is still presented when it committed.
+That presentation cannot be rebuilt from the call and its result, so it is
+journaled with them (an execution record with no nested calls) and restored on
+resume, as a script's is. A presentation carries at most 128 KiB of commit text:
+each commit keeps its header, its body clipped to what is left, then the files
+that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. A
+script's nested calls' commits gather on its `CodeExecution::commits`, in call
+order (a counted call's, past the itemized ones, after them). The web transcript shows each as AI Elements' Commit card under the tool
+call (a command's or a script's): author initials, subject, short hash, branch, author, relative date and
+total counts, opening to the body and the files with their status and counts.
 
 Status markers: **implemented** — the code does this and there is a test.
 **intended** — specified, not yet built.

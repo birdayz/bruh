@@ -1,3 +1,5 @@
 blocking: medium
 ignore:
   - "Cargo.lock"
+  # Vite's build of crates/web/ui/src, embedded in the binary; review the source.
+  - "crates/web/ui/dist/**"

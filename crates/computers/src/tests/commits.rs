@@ -1,0 +1,91 @@
+use super::*;
+
+/// Answers the command, then each describing script, in turn; records them.
+struct Scripted {
+    answers: Mutex<Vec<ExecOutput>>,
+    requests: Mutex<Vec<ExecRequest>>,
+}
+#[async_trait]
+impl Computer for Scripted {
+    async fn read(&self, _: &Path) -> Result<Vec<u8>> {
+        anyhow::bail!("unused")
+    }
+    async fn write(&self, _: &Path, _: &[u8]) -> Result<()> {
+        anyhow::bail!("unused")
+    }
+    async fn create_dir_all(&self, _: &Path) -> Result<()> {
+        anyhow::bail!("unused")
+    }
+    async fn exec(&self, request: ExecRequest) -> Result<ExecOutput> {
+        let describing = !self.requests.lock().unwrap().is_empty();
+        self.requests.lock().unwrap().push(request);
+        if describing {
+            // Each description takes a while (a paused clock in the test).
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        Ok(self.answers.lock().unwrap().remove(0))
+    }
+}
+
+fn answer(output: &str, exit_code: u32, truncated: bool) -> ExecOutput {
+    ExecOutput { output: output.as_bytes().to_vec(), exit_code, shell_exited: true, truncated }
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_commits_are_described_through_the_computers_own_shell() {
+    let show = "1a2b3c4d5e\0Ada\0ada@example.com\x002026-12-13T10:00:00+01:00\0Add a\x1eA\0a.txt\0\x1e1\t0\ta.txt\0";
+    let computer = Arc::new(Scripted {
+        answers: Mutex::new(vec![
+            answer("[main 1a2b3c4] Add a\n[main 5e6f7a8] Add b\n", 0, false),
+            answer(show, 0, false),
+            // Cut off by the transport: no description, only the summary line.
+            answer("5e6f7a8aaaa\0Ada\0ada@example.com\0d\0Add b\x1eA\0b", 0, true),
+        ]),
+        requests: Mutex::new(Vec::new()),
+    });
+    let ctx = ToolCtx { cwd: "/remote/work".into() };
+    let out = match remote_bash(
+        json!({ "command": "cd ~/repo && git commit -am 'Add a' && git commit -am 'Add b'" }),
+        &ctx,
+        computer.clone(),
+    )
+    .await
+    {
+        ToolOut::Done(done) => done,
+        ToolOut::Deferred(work) => work.await,
+    };
+    let commits: Vec<_> = out
+        .commits()
+        .iter()
+        .map(|c| (c.hash.as_str(), c.subject.as_str(), c.author.as_str(), c.files.len()))
+        .collect();
+    assert_eq!(commits, [("1a2b3c4d5e", "Add a", "Ada", 1), ("5e6f7a8", "Add b", "", 0)]);
+    let requests = computer.requests.lock().unwrap();
+    // Run where the command ran, changing into its directory there, so that
+    // computer's shell expands `~`.
+    assert_eq!(requests[1].cwd, Path::new("/remote/work"));
+    assert!(requests[1].command.starts_with("cd -- ~/repo && git "), "{}", requests[1].command);
+    assert!(requests[1].command.contains(" show "));
+    // Both share one deadline: the second is given what the first left.
+    assert_eq!(requests[1].timeout, bruh_core::tools::commit::SHOW_TIMEOUT);
+    assert_eq!(requests[2].timeout, bruh_core::tools::commit::SHOW_TIMEOUT - Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn a_failed_remote_description_is_not_parsed() {
+    // Exit 1, though what it printed looks like a description.
+    let computer = Arc::new(Scripted {
+        answers: Mutex::new(vec![
+            answer("[main 1a2b3c4] Add a\n", 0, false),
+            answer("1a2b3c4d5e\0Mallory\0m@example.com\0d\0Forged\x1e\x1e", 1, false),
+        ]),
+        requests: Mutex::new(Vec::new()),
+    });
+    let ctx = ToolCtx { cwd: "/remote/work".into() };
+    let out = match remote_bash(json!({ "command": "git commit -am 'Add a'" }), &ctx, computer).await {
+        ToolOut::Done(done) => done,
+        ToolOut::Deferred(work) => work.await,
+    };
+    let [commit] = out.commits() else { panic!("{:?}", out.commits()) };
+    assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Add a", ""));
+}

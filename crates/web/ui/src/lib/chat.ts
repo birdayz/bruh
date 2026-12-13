@@ -48,7 +48,39 @@ export type CodeExecution = {
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
+  /** Commits its commands made, in call order (read by `parseCommits`). */
+  commits?: Commit[];
 };
+/** A commit a command made, as core's `git show` described it. */
+export type Commit = {
+  hash: string;
+  branch?: string;
+  subject: string;
+  body?: string;
+  author: string;
+  email?: string;
+  /** ISO 8601; empty when only git's summary line was seen. */
+  date: string;
+  files?: { path: string; status: "added" | "modified" | "deleted" | "renamed" | "copied"; from?: string; added?: number; removed?: number }[];
+  files_omitted?: number;
+  /** Lines added and removed over all its files, listed or not. */
+  added?: number;
+  removed?: number;
+};
+/** Commits a shell command or a script's commands made, from the presentation. */
+export function parseCommits(text?: string): Commit[] | undefined {
+  try {
+    const p = JSON.parse(text ?? "");
+    if ((p?.kind !== "command" && p?.kind !== "code_execution") || !Array.isArray(p.commits)) return undefined;
+    const commits = (p.commits as unknown[]).filter((c): c is Commit => {
+      const x = c as Commit;
+      return !!x && typeof x.hash === "string" && typeof x.subject === "string" && typeof x.author === "string" && typeof x.date === "string"
+        && (x.files == null || (Array.isArray(x.files) && x.files.every((f) => f && typeof f.path === "string" && typeof f.status === "string")));
+    });
+    return commits.length ? commits : undefined;
+  } catch { /* Unknown presentation: no commits. */ }
+  return undefined;
+}
 export type FileDiff = {
   path?: string;
   added: number;
@@ -147,6 +179,8 @@ export type Block = {
   presentation?: CodeExecution;
   /** Single-file diff presentation from direct `edit` / `write` tools. */
   diff?: FileDiff;
+  /** Commits the call (or a script's nested calls) made. */
+  commits?: Commit[];
 };
 export type Info = {
   default_model?: string;
@@ -341,6 +375,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             metadata: parseResultMetadata(e.value.metadataJson),
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
+            commits: parseCommits(e.value.presentationJson) ?? old.commits,
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:

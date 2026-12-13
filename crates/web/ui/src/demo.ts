@@ -184,6 +184,26 @@ The locale list is one line, which the code block scrolls instead of wrapping:
 ${fence}ts
 export const SUPPORTED_LOCALES = ["de-DE", "en-GB", "en-US", "es-ES", "fr-FR", "it-IT", "ja-JP", "ko-KR", "nl-NL", "pl-PL", "pt-BR", "sv-SE", "tr-TR"] as const;
 ${fence}`),
+  user("Commit it."),
+  call("4", "bash", { command: "git add -A && git commit -m 'Keep the settings panel open while focus moves inside it'" }),
+  { kind: { case: "toolResult", value: {
+    id: "4", elapsedMs: 240n,
+    output: "[main 4f1c2ab] Keep the settings panel open while focus moves inside it\n 2 files changed, 18 insertions(+), 1 deletion(-)",
+    presentationJson: JSON.stringify({
+      kind: "command", shell: { command: "git add -A && git commit -m '…'" }, output_lines: 2,
+      commits: [{
+        hash: "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b", branch: "main",
+        subject: "Keep the settings panel open while focus moves inside it",
+        body: "The form's blur handler closed the panel whenever focus moved to the\ndropdown trigger. Close only when focus leaves the form.",
+        author: "Demo Person", email: "demo@example.com", date: new Date(at(-3)).toISOString(),
+        files: [
+          { path, status: "modified", added: 6, removed: 1 },
+          { path: "src/components/settings.test.tsx", status: "added", added: 12, removed: 0 },
+        ],
+        added: 18, removed: 1,
+      }],
+    }),
+  } } },
 ];
 
 // The agents page: a busy root with three sub-agents and background tasks.

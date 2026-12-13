@@ -794,3 +794,55 @@ async fn browser_is_a_page_api_not_an_action_tool() {
     assert_eq!(rest[14], json!({ "action": "close" }));
     assert_eq!(rest.len(), 15);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn commits_a_scripts_commands_made_reach_its_presentation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    // Two repositories, so two commits can run at once: the first called
+    // waits for the second to have committed, so it settles second, and still
+    // comes first.
+    let source = r#"
+        const git = 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com';
+        const init = (repo) => 'mkdir ' + repo + ' && cd ' + repo + ' && GIT_CONFIG_GLOBAL=/dev/null git init -q -b main';
+        await bash(init('one') + ' && printf one > a.txt && git add a.txt && ' + git + " commit -q -m 'Quiet'");
+        await bash(init('two'));
+        await Promise.all([
+            bash("cd one && while [ ! -e ../two-done ]; do sleep 0.01; done && printf two > b.txt && git add b.txt && " + git + " commit -m 'Slow first'"),
+            bash("cd two && printf x > x.txt && git add x.txt && " + git + " commit -m 'Fast second' && touch ../two-done"),
+        ]);
+        await bash("cd two && printf y > y.txt && git add y.txt && " + git + " commit -m 'Last'");
+        return 'ok';
+    "#;
+    let spec: Script = serde_json::from_value(json!({"steps": [
+        {"calls": [{"id": "s", "name": "script", "args": json!({ "source": source }).to_string()}]},
+        {"text": "done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("commit", &tx).await.unwrap();
+    drop(tx);
+    let mut shown = None;
+    while let Ok(event) = rx.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            presentation: Some(ToolPresentation::CodeExecution(exec)),
+            ..
+        } = event
+        {
+            shown = Some(exec);
+        }
+    }
+    let exec = shown.expect("the script is presented");
+    // `-q` prints no summary line, so that commit is not seen; the rest come
+    // in call order, not the order they finished.
+    let subjects: Vec<_> = exec.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["Slow first", "Fast second", "Last"]);
+    assert_eq!(exec.commits[0].files[0].path, "b.txt");
+}

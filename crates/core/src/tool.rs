@@ -56,6 +56,11 @@ pub const PRESENTATION_LINE_BYTES: usize = 1024;
 /// transcript page and snapshot has to carry a whole result, so this bounds
 /// what a frontend is sent, whatever a tool wrote.
 pub const PRESENTATION_DIFF_BYTES: usize = 256 * 1024;
+/// Commit text (bodies, paths) one presentation carries at most, over all its
+/// commits; files past it are counted in `files_omitted`. Each commit's header
+/// (subject, author, email, branch, each at most [`PRESENTATION_LINE_BYTES`]) is
+/// kept beyond it, so at most [`MAX_COMMITS`] of those come on top.
+pub const PRESENTATION_COMMIT_BYTES: usize = 128 * 1024;
 
 impl ToolPresentation {
     pub fn diff(&self) -> Option<&Diff> {
@@ -65,8 +70,9 @@ impl ToolPresentation {
         }
     }
 
-    /// Within [`PRESENTATION_LINE_BYTES`] per line and
-    /// [`PRESENTATION_DIFF_BYTES`] of diff text; counts stay whole.
+    /// Within [`PRESENTATION_LINE_BYTES`] per line, [`PRESENTATION_DIFF_BYTES`]
+    /// of diff text and [`PRESENTATION_COMMIT_BYTES`] of commits; counts stay
+    /// whole.
     pub fn bounded(mut self) -> Self {
         let mut budget = PRESENTATION_DIFF_BYTES;
         match &mut self {
@@ -75,10 +81,53 @@ impl ToolPresentation {
                 for diff in &mut execution.files {
                     diff.bound(&mut budget);
                 }
+                bound_commits(&mut execution.commits);
             }
-            ToolPresentation::Command(_) => {}
+            ToolPresentation::Command(command) => bound_commits(&mut command.commits),
         }
         self
+    }
+}
+
+/// Each commit keeps its header (its body clipped to what is left), then as
+/// many files as fit, each path at most [`PRESENTATION_LINE_BYTES`]; the rest
+/// are counted. Totals stay whole.
+fn bound_commits(commits: &mut [Commit]) {
+    let mut budget = PRESENTATION_COMMIT_BYTES;
+    for commit in commits {
+        for field in [&mut commit.subject, &mut commit.author, &mut commit.email] {
+            clip_to(field, PRESENTATION_LINE_BYTES);
+        }
+        if let Some(branch) = &mut commit.branch {
+            clip_to(branch, PRESENTATION_LINE_BYTES);
+        }
+        let branch = commit.branch.as_ref().map_or(0, String::len);
+        let header = commit.subject.len() + commit.author.len() + commit.email.len() + commit.date.len() + branch + 128;
+        budget = budget.saturating_sub(header);
+        clip_to(&mut commit.body, budget);
+        budget -= commit.body.len();
+        let mut kept = 0;
+        for file in &mut commit.files {
+            clip_to(&mut file.path, PRESENTATION_LINE_BYTES);
+            if let Some(from) = &mut file.from {
+                clip_to(from, PRESENTATION_LINE_BYTES);
+            }
+            let cost = file.path.len() + file.from.as_ref().map_or(0, String::len) + 48;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            kept += 1;
+        }
+        commit.files_omitted += commit.files.len() - kept;
+        commit.files.truncate(kept);
+    }
+}
+
+/// `text` cut to at most `max` bytes, on a character boundary.
+pub(crate) fn clip_to(text: &mut String, max: usize) {
+    if text.len() > max {
+        text.truncate(text.floor_char_boundary(max));
     }
 }
 
@@ -101,6 +150,11 @@ pub struct CodeExecution {
     /// its change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Diff>,
+    /// Commits its nested commands made, in the order their calls were made
+    /// (not the order they finished); a counted call's after every itemized
+    /// one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<Commit>,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -183,8 +237,9 @@ impl Diff {
     }
 }
 
-/// A shell command: the directory it changed into first, the rest of it, and
-/// what it read, listed and searched when that is all it did.
+/// A shell command: the directory it changed into first, the rest of it, what
+/// it read, listed and searched when that is all it did, and the commits it
+/// made.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Command {
     pub shell: bruh_shell::Shell,
@@ -194,6 +249,75 @@ pub struct Command {
     /// The exit status of a command that failed with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i32>,
+    /// Commits the command made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<Commit>,
+}
+
+/// A commit a command made, as `git show` describes it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Commit {
+    /// The full object name; the summary line's abbreviation when `git show`
+    /// could not describe it.
+    pub hash: String,
+    /// The branch git named in its summary line, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub subject: String,
+    /// The message after the subject, trimmed; empty when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    pub author: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    /// The author date, ISO 8601 with offset.
+    pub date: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CommitFile>,
+    /// Files past the listed ones; their counts are not in `files`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub files_omitted: usize,
+    /// Lines added and removed over all its files, listed or not (binaries
+    /// count none).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub added: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub removed: usize,
+}
+
+/// One file a commit changed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommitFile {
+    pub path: String,
+    pub status: CommitFileStatus,
+    /// The old path of a renamed or copied file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Lines added and removed; `None` for a binary file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitFileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+}
+
+/// Commits one result carries at most; more are not listed.
+pub const MAX_COMMITS: usize = 16;
+
+/// What a call did beyond its text; see [`Done::file_changes`], [`Done::commits`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Effects {
+    pub(crate) files: Vec<Diff>,
+    pub(crate) commits: Vec<Commit>,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -395,9 +519,10 @@ pub struct Done {
     pub(crate) records_owner: Option<String>,
     pub(crate) execution_trace: Vec<ExecutionCall>,
     pub(crate) execution_omitted: OmittedCalls,
-    /// Files a coordinator's execution changed, as diffs.
-    /// Boxed: most results have none, and `ToolOut` stays small.
-    pub(crate) file_changes: Option<Box<[Diff]>>,
+    /// What the call did beyond its text: files a coordinator's execution
+    /// changed, commits a shell command (or a coordinator's nested calls)
+    /// made. Boxed: most results have none, and `ToolOut` stays small.
+    pub(crate) effects: Option<Box<Effects>>,
     /// The value code receives when it is not what the body decodes to; see
     /// [`Done::code_value`]. Ephemeral: never journaled or sent to a model.
     pub(crate) value: Option<Box<serde_json::Value>>,
@@ -596,7 +721,42 @@ impl Done {
 
     /// Files a coordinator's execution changed, one diff per file.
     pub fn file_changes(&self) -> &[Diff] {
-        self.file_changes.as_deref().unwrap_or_default()
+        self.effects.as_deref().map_or(&[], |e| &e.files)
+    }
+
+    /// Commits the call made.
+    pub fn commits(&self) -> &[Commit] {
+        self.effects.as_deref().map_or(&[], |e| &e.commits)
+    }
+
+    /// The same result, carrying the commits it made (at most [`MAX_COMMITS`]).
+    pub fn with_commits(mut self, mut commits: Vec<Commit>) -> Self {
+        commits.truncate(MAX_COMMITS);
+        self.effects_mut().commits = commits;
+        self.tidy_effects();
+        self
+    }
+
+    pub(crate) fn set_file_changes(&mut self, files: Vec<Diff>) {
+        self.effects_mut().files = files;
+        self.tidy_effects();
+    }
+
+    /// Takes the commits out, leaving the result without them.
+    pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
+        let commits = self.effects.as_deref_mut().map(|e| std::mem::take(&mut e.commits));
+        self.tidy_effects();
+        commits.unwrap_or_default()
+    }
+
+    fn effects_mut(&mut self) -> &mut Effects {
+        self.effects.get_or_insert_with(Default::default)
+    }
+
+    fn tidy_effects(&mut self) {
+        if self.effects.as_deref().is_some_and(|e| e.files.is_empty() && e.commits.is_empty()) {
+            self.effects = None;
+        }
     }
 
     pub fn ok(text: impl Into<String>) -> Self {
@@ -608,7 +768,7 @@ impl Done {
             records_owner: None,
             execution_trace: Vec::new(),
             execution_omitted: OmittedCalls::default(),
-            file_changes: None,
+            effects: None,
             value: None,
             shell_exit: None,
             protocol_error: None,
@@ -628,7 +788,7 @@ impl Done {
             records_owner: None,
             execution_trace: Vec::new(),
             execution_omitted: OmittedCalls::default(),
-            file_changes: None,
+            effects: None,
             value: None,
             shell_exit: None,
             protocol_error: None,
@@ -1652,6 +1812,145 @@ mod tests {
         }
     }
 
+    /// The JSON the web reads commits from (`parseCommits`, the commit card),
+    /// pinned by one fixture both sides test against.
+    #[test]
+    fn commits_serialize_as_the_web_reads_them() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../web/ui/src/components/commit-presentation.json"
+        ))
+        .unwrap();
+        let file = |path: &str, status, from: Option<&str>, counts: Option<(usize, usize)>| CommitFile {
+            path: path.into(),
+            status,
+            from: from.map(Into::into),
+            added: counts.map(|c| c.0),
+            removed: counts.map(|c| c.1),
+        };
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("git commit -am 'Add the parser'"),
+            output_lines: 2,
+            exit: None,
+            commits: vec![
+                Commit {
+                    hash: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into(),
+                    branch: Some("main".into()),
+                    subject: "Add the parser".into(),
+                    body: "It reads tokens.".into(),
+                    author: "Ada Lovelace".into(),
+                    email: "ada@example.com".into(),
+                    date: "2026-12-13T02:30:00+01:00".into(),
+                    files: vec![
+                        file("src/lib.rs", CommitFileStatus::Modified, None, Some((7, 2))),
+                        file("moved.rs", CommitFileStatus::Renamed, Some("old.rs"), Some((1, 1))),
+                        file("logo.png", CommitFileStatus::Added, None, None),
+                    ],
+                    files_omitted: 2,
+                    added: 30,
+                    removed: 5,
+                },
+                Commit {
+                    hash: "5e6f7a8".into(),
+                    branch: Some("main".into()),
+                    subject: "Summary only".into(),
+                    body: String::new(),
+                    author: String::new(),
+                    email: String::new(),
+                    date: String::new(),
+                    files: Vec::new(),
+                    files_omitted: 0,
+                    added: 0,
+                    removed: 0,
+                },
+            ],
+        });
+        let json = serde_json::to_value(&presentation).unwrap();
+        assert_eq!(json["commits"], fixture["commits"]);
+        assert_eq!(json["kind"], fixture["kind"]);
+        // And back, as a journal reads it.
+        let back: ToolPresentation = serde_json::from_value(json).unwrap();
+        assert_eq!(back, presentation);
+    }
+
+    #[test]
+    fn a_result_carries_at_most_sixteen_commits_and_a_scripts_are_bounded_too() {
+        let commit = |n: usize| Commit {
+            hash: format!("{n:07x}"),
+            branch: Some("b".repeat(5000)),
+            subject: "s".repeat(5000),
+            body: String::new(),
+            author: "a".repeat(5000),
+            email: String::new(),
+            date: String::new(),
+            files: Vec::new(),
+            files_omitted: 0,
+            added: 0,
+            removed: 0,
+        };
+        let done = Done::ok("").with_commits((0..17).map(commit).collect());
+        assert_eq!(done.commits().len(), MAX_COMMITS);
+        let execution = CodeExecution {
+            language: "typescript".into(),
+            source: String::new(),
+            value: None,
+            logs: Vec::new(),
+            error: None,
+            calls: Vec::new(),
+            omitted: Default::default(),
+            files: Vec::new(),
+            commits: done.commits().to_vec(),
+        };
+        let ToolPresentation::CodeExecution(bounded) = ToolPresentation::CodeExecution(Box::new(execution)).bounded() else {
+            unreachable!()
+        };
+        let first = &bounded.commits[0];
+        assert!(first.subject.len() <= PRESENTATION_LINE_BYTES);
+        assert!(first.author.len() <= PRESENTATION_LINE_BYTES);
+        assert!(first.branch.as_ref().unwrap().len() <= PRESENTATION_LINE_BYTES);
+    }
+
+    #[test]
+    fn commits_are_bounded_files_counted_and_totals_kept() {
+        let commit = |n: usize| Commit {
+            hash: format!("{n:040x}"),
+            branch: None,
+            subject: "s".into(),
+            body: "b".repeat(8 * 1024),
+            author: "a".into(),
+            email: String::new(),
+            date: String::new(),
+            files: (0..300)
+                .map(|i| CommitFile {
+                    path: format!("{}/{i}", "p".repeat(2000)),
+                    status: CommitFileStatus::Renamed,
+                    from: Some("f".repeat(2000)),
+                    added: Some(1),
+                    removed: Some(1),
+                })
+                .collect(),
+            files_omitted: 5,
+            added: 999,
+            removed: 7,
+        };
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("git cherry-pick a..b"),
+            output_lines: 0,
+            exit: None,
+            commits: (0..MAX_COMMITS).map(commit).collect(),
+        })
+        .bounded();
+        let ToolPresentation::Command(command) = &presentation else { unreachable!() };
+        assert!(serde_json::to_string(&presentation).unwrap().len() < PRESENTATION_COMMIT_BYTES + 16 * 1024);
+        let first = &command.commits[0];
+        assert!(first.files.iter().all(|f| f.path.len() <= PRESENTATION_LINE_BYTES));
+        assert_eq!(first.files.len() + first.files_omitted, 305);
+        assert_eq!((first.added, first.removed), (999, 7));
+        // Every commit keeps its header, past the budget too.
+        assert_eq!(command.commits.len(), MAX_COMMITS);
+        assert_eq!(command.commits[15].files.len(), 0);
+        assert_eq!(command.commits[15].files_omitted, 305);
+    }
+
     #[test]
     fn a_presentation_is_bounded_however_much_a_script_wrote() {
         let execution = CodeExecution {
@@ -1665,6 +1964,7 @@ mod tests {
             files: std::iter::once(added("é".repeat(350_000), 1))
                 .chain((1..56).map(|_| added("é".repeat(600), 10)))
                 .collect(),
+            commits: Vec::new(),
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

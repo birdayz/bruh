@@ -810,7 +810,7 @@ impl Agent {
                         protocol_error: None,
                         execution_trace,
                         execution_omitted,
-                        file_changes: None,
+                        effects: None,
                         value: None,
                         shell_exit: None,
                         is_error: *is_error,
@@ -1644,6 +1644,10 @@ impl Agent {
                     // failure.
                     let mut out = out.expect("a tool call produced no result");
                     let trace_presentation = out.presentation.clone();
+                    // A presentation built from what the call did (the commits
+                    // it made) cannot be rebuilt from its call and result on
+                    // resume, so it is kept, as a script's is.
+                    let unrebuildable = !out.commits().is_empty();
                     let trace = std::mem::take(&mut out.execution_trace);
                     let omitted = std::mem::take(&mut out.execution_omitted);
                     let facts = std::mem::take(&mut out.records);
@@ -1655,7 +1659,7 @@ impl Agent {
                         .cloned()
                         .map(SessionRecord::Item)
                         .collect();
-                    if !trace.is_empty() || !omitted.is_empty() {
+                    if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
                         records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
                             call_id: c.id.clone(),
                             calls: trace,
@@ -5903,6 +5907,59 @@ mod tests {
             "waited for the backgrounded call: {took:?}"
         );
         assert_eq!(a.tasks().running(), 1);
+    }
+
+    /// A command run in the background describes its commits there; collected,
+    /// the result carries them, and resume restores them from the journal.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_commands_commits_survive_collect_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = "git() { echo '[main 1a2b3c4] Made in the background'; }; git commit";
+        let p = Script::new(vec![
+            vec![call("c1", "bash", &serde_json::json!({ "command": command, "background": true }).to_string())],
+            vec![],
+            vec![Item::assistant("done")],
+        ]);
+        let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
+        let mut a = Agent::new(p.clone(), crate::tools::builtin(), ctx());
+        let id = a.tasks().public_id(1);
+        p.steps.lock().unwrap()[1] = vec![call(
+            "c2",
+            "tasks",
+            &serde_json::json!({ "action": "collect", "id": id }).to_string(),
+        )];
+        let (tx, _rx) = crate::event::channel();
+        a.run("commit in the background", &tx).await.unwrap();
+        let collected = |items: &[Item]| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    Item::ToolResult { id, presentation: Some(crate::tool::ToolPresentation::Command(command)), .. }
+                        if id == "c2" =>
+                    {
+                        Some(command.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(collected(a.items()), ["Made in the background"]);
+        fn stored<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
+            serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
+        }
+        let records = a
+            .records()
+            .iter()
+            .map(|record| match record {
+                SessionRecord::Item(item) => SessionRecord::Item(stored(item)),
+                SessionRecord::Execution(trace) => SessionRecord::Execution(stored(trace)),
+                other => other.clone(),
+            })
+            .collect();
+        let mut resumed = Agent::new(Script::new(Vec::new()), crate::tools::builtin(), ctx());
+        resumed.resume(records).unwrap();
+        assert_eq!(collected(resumed.items()), ["Made in the background"]);
     }
 
     /// The whole point, end to end: the model backgrounds a tool, is handed an

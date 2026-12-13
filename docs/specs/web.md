@@ -10,7 +10,7 @@ frontend-specific inference API.
 ## Client and build
 
 React, Tailwind and current Vercel AI Elements registry sources (including Context,
-Conversation, Message, Reasoning, Tool and PromptInput). Sources and lockfile are
+Conversation, Message, Reasoning, Tool, PromptInput, ModelSelector and Commit). Sources and lockfile are
 versioned; registry provenance is recorded beside them. Production assets are
 versioned and embedded at compile time. `cargo build` never invokes npm or downloads
 frontend packages. After changing UI source, run `npm ci && npm run build` in
@@ -40,7 +40,9 @@ status no longer matches and is sent a fresh window. The live view stamps only
 the blocks the usage names, so a block left without a time is never handed a
 later step's, and a tab that joined mid-step, or whose window starts mid-step,
 stamps the right ones. Journals from before the measurement read "Thought". Always closed until the reader opens it,
-so streaming never moves the transcript), tool status/results, stop,
+so streaming never moves the transcript), tool status/results (with a card for
+each commit a command or script made, AI Elements' Commit; see
+[core tools § Commits](core-tools.md#commits)), stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.
 Switch themes in the sidebar's **Workspace menu**, not in the home or

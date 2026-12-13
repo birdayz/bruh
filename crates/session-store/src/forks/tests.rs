@@ -60,6 +60,7 @@ fn presentation() -> ToolPresentation {
         }],
         omitted: Default::default(),
         files: Vec::new(),
+        commits: Vec::new(),
     }))
 }
 

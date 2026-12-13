@@ -11,6 +11,7 @@ import {
   ReasoningTrigger,
 } from "./ai-elements/reasoning";
 import { Shimmer } from "./ai-elements/shimmer";
+import { CommitCard } from "./commit-card";
 import { Tool, ToolContent } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
 import { ScriptSection, ScriptWorkbench, parseScriptResult, prettyJson } from "./script-tool";
@@ -205,6 +206,12 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           ? "output-error"
           : "output-available";
     const widgets = toolWidgets(block);
+    // Commits a command made, or a script's commands: under the call either way.
+    const commits = block.commits && block.commits.length > 0 && (
+      <div className="tool-commits">
+        {block.commits.map((commit) => <CommitCard key={commit.hash} commit={commit} />)}
+      </div>
+    );
     const sharedMedia = (
       <>
         {block.images && <ToolImages images={block.images} />}
@@ -245,6 +252,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
               ))}
             </div>
           )}
+          {commits}
         </div>
       );
     }
@@ -302,6 +310,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {widgets.length > 0 && <div className="tool-widgets">
           {widgets.map((widget, index) => <WidgetView key={index} widget={widget} />)}
         </div>}
+        {commits}
       </div>
     );
   }

@@ -2378,6 +2378,29 @@ button.history-heading:hover {
   color: var(--foreground);
   font-size: 12px;
 }
+.tool-commits {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.commit-card-author {
+  min-width: 0;
+}
+.commit-card-branch {
+  font-family: var(--font-mono);
+}
+.commit-card-body {
+  margin: 0 0 8px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+.commit-card-more {
+  padding: 2px 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
 .tool-widgets {
   min-width: 0;
 }
