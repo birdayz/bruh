@@ -38,7 +38,6 @@ function props(overrides: Partial<Parameters<typeof HomePage>[0]> = {}): Paramet
   return {
     inert: false,
     sidebar: true,
-    onOpenSidebar: vi.fn(),
     cwd: "/home/demo/projects/bruh",
     mcp: [],
     projects: toProjects(chats, "/home/demo/projects/bruh"),
@@ -154,8 +153,19 @@ it("offers a new conversation in the top bar only while the sidebar is hidden", 
   expect(button.textContent).toBe("New conversation");
   await act(async () => button.click());
   expect(p.onNewChat).toHaveBeenCalledOnce();
-  await act(async () => q<HTMLButtonElement>('[aria-label="Open sidebar"]')!.click());
-  expect(p.onOpenSidebar).toHaveBeenCalledOnce();
+  // The sidebar's toggle is the app bar's, not the page's.
+  expect(q('[aria-label="Open sidebar"]')).toBeNull();
+});
+
+it("puts its heading in the app bar when given one", async () => {
+  const bar = document.createElement("div");
+  document.body.append(bar);
+  await render(props({ bar }));
+  expect(bar.querySelector(".topbar .topbar-title")?.textContent).toBe("Home");
+  expect(container.querySelector(".topbar")).toBeNull();
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  bar.remove();
 });
 
 it("says which project the new conversation starts in, and can be disabled", async () => {

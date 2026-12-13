@@ -102,7 +102,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     if width <= 850:
         # With room to spare, Home should still sit beside the sidebar button.
         title_left = box(".topbar-title")["left"]
-        assert abs(title_left - box('.topbar [aria-label="Open sidebar"]')["right"] - 8) < 1, title_left
+        assert abs(title_left - box('.app-bar [aria-label="Open sidebar"]')["right"] - 8) < 1, title_left
         # The selected project's name can be much wider than the screen.
         page.locator(".home-new-chat span").evaluate('el => el.textContent += " in " + "long-project-".repeat(10)')
         title, new_chat = box(".topbar-title"), box(".home-new-chat")
@@ -110,7 +110,10 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
         assert title["right"] < new_chat["left"] and new_chat["top"] <= title["top"] < new_chat["bottom"], title
         assert page.locator(".topbar-title").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert abs(width - new_chat["right"] - page_inset) < 1, new_chat
+        # The bar shows only the toggle; the brand is in the drawer's row.
+        expect(page.locator(".app-bar .wordmark")).to_be_hidden()
         page.get_by_label("Open sidebar", exact=True).click()
+        expect(page.locator(".sidebar-brand .wordmark")).to_be_visible()
         drawer, search = box(".sidebar"), box(".search-box")
         assert search["left"] >= 9 and drawer["right"] - search["right"] >= 9, search
     page.get_by_label("Workspace menu", exact=True).click()
@@ -132,6 +135,18 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
 
     visit("/c/long", "table")
     expect(page.locator("html")).to_contain_class("dark")
+    if width > 850:
+        # One bar across the top: the brand as wide as the sidebar below it,
+        # the heading starting where the page does, and the brand and toggle
+        # where they were once the sidebar collapses.
+        assert abs(box(".app-brand")["width"] - box(".sidebar")["width"]) < 1, box(".app-brand")
+        assert box(".app-bar-page .topbar")["left"] >= box(".main-panel")["left"] - 1
+        brand, toggle = box(".app-brand .wordmark"), box('.app-brand [aria-label="Collapse sidebar"]')
+        page.get_by_label("Collapse sidebar", exact=True).click()
+        assert box(".app-brand .wordmark") == brand
+        moved = box('.app-brand [aria-label="Open sidebar"]')
+        assert (moved["left"], moved["top"]) == (toggle["left"], toggle["top"]), moved
+        page.get_by_label("Open sidebar", exact=True).click()
     assert page.locator(".transcript-scroll").evaluate("el => el.scrollHeight > el.clientHeight")
     error = '.tool-card[data-status="output-error"]'
     page.locator(error + " button").first.click()
@@ -160,6 +175,9 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     expect(page.get_by_label("Fork conversation", exact=True)).to_be_in_viewport(ratio=1)
     page.get_by_role("button", name="Show browser").click()
     expect(page.get_by_label("Close browser", exact=True)).to_be_in_viewport(ratio=1)
+    # Beside the page, below the app bar, and no taller than the window.
+    if width > 850:
+        assert box(".browser-pane")["bottom"] <= height + 1, box(".browser-pane")
     page.get_by_label("Close browser", exact=True).click()
     page.locator(".browser-pane").wait_for(state="detached")
     header_height = box(".topbar")["height"]
@@ -172,7 +190,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     if width <= 850:
         assert field.evaluate("el => parseFloat(getComputedStyle(el).fontSize)") >= 16
     else:
-        # Opening a pane may put the conversation header on two rows.
+        # The pane's first row is as tall as the app bar.
         assert box(".phone-header")["height"] == header_height
     expect(page.locator(".phone-control")).to_be_in_viewport(ratio=1)
     page.get_by_label("Close phone", exact=True).click()

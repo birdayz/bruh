@@ -1,7 +1,8 @@
 import { useId } from "react";
-import { PanelLeft, Plus, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import type { McpServer } from "@/gen/bruh/web/v1/web_pb";
 import { colorStyle, type Project } from "@/lib/projects";
+import { inBar } from "@/lib/in-bar";
 import { DiagnosticMessage } from "./diagnostic-message";
 import { HomeStatus } from "./home-status";
 import { Landscape } from "./landscape";
@@ -16,9 +17,9 @@ import "./home-page.css";
  * conversation there.
  */
 export function HomePage({
+  bar,
   inert,
   sidebar,
-  onOpenSidebar,
   cwd,
   mcp,
   projects,
@@ -30,10 +31,11 @@ export function HomePage({
   error,
   onDismissError,
 }: {
+  /** The app bar, where its heading goes; inline without one. */
+  bar?: HTMLElement | null;
   inert: boolean;
-  /** Whether the sidebar shows; if not, the top bar offers to open it. */
+  /** Whether the sidebar shows; if not, the heading offers a new conversation. */
   sidebar: boolean;
-  onOpenSidebar: () => void;
   /** Where the server works. */
   cwd: string;
   mcp: McpServer[] | null;
@@ -52,13 +54,8 @@ export function HomePage({
   const projectsId = useId();
   return (
     <main className="main-panel home-panel" inert={inert}>
-      <header className="topbar">
+      {inBar(bar, <header className="topbar home-topbar">
         <div className="topbar-left">
-          {!sidebar && (
-            <button className="icon-button" onClick={onOpenSidebar} aria-label="Open sidebar">
-              <PanelLeft size={19} />
-            </button>
-          )}
           <span className="topbar-title">Home</span>
         </div>
         {!sidebar && (
@@ -70,7 +67,7 @@ export function HomePage({
             </span>
           </button>
         )}
-      </header>
+      </header>)}
       <div className="welcome-scroll">
         <section className="welcome home-page">
           <header className="home-hero">
