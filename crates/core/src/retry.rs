@@ -219,9 +219,10 @@ pub(crate) fn thinking_times(items: &[crate::Item], stretches: &[Stretch]) -> Ve
     times
 }
 
-/// How many of `stretches`, skipping some first, an item's text is the whole
-/// of, consecutively, counted from the first stretch, and their summed time.
-/// At least two: one stretch alone is the ordinary match.
+/// Finds the first run of two or more consecutive stretches whose texts
+/// together make up `text`. Returns how far past `stretches[0]` the run ends
+/// (skipped stretches included), and the run's summed time. One stretch alone
+/// is the ordinary match.
 fn covering(text: &str, stretches: &[Stretch]) -> Option<(usize, Duration)> {
     (0..stretches.len()).find_map(|first| {
         let mut rest = text;

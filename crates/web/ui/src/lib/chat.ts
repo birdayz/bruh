@@ -179,10 +179,11 @@ export type AgentView = {
   retryNotice: string | null;
   error: string | null;
   /**
-   * Keys of reasoning blocks settled since its last main step's usage: the
-   * blocks that usage's times belong to, one for one.
+   * The block each settled reasoning entry without a time became, by the
+   * entry's transcript index (`Reasoning.index`): what a step's usage names
+   * when it brings their times.
    */
-  unthought?: number[];
+  unthought?: ReadonlyMap<bigint, number>;
 };
 export type ChatState = {
   /** The conversation being watched. */
@@ -408,19 +409,27 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
 }
 
 /**
- * A main step's usage carries one time per reasoning item of that step, in
- * order (`undefined` for one without a time of its own); `keys` are the
- * reasoning blocks that settled in that step. Only those are stamped, so a
- * block an earlier step left without a time keeps none.
+ * A main step's usage names each of its reasoning entries by transcript index,
+ * with its time when it has one; `unthought` says which block each became.
+ * Only the named blocks are stamped, and they wait no longer.
  */
-export function stampThinking(blocks: Block[], keys: number[], times: (number | undefined)[]): Block[] {
+export function stampThinking(
+  blocks: Block[],
+  unthought: ReadonlyMap<bigint, number> | undefined,
+  times: { entry: bigint; ms?: bigint }[],
+): { blocks: Block[]; unthought: ReadonlyMap<bigint, number> | undefined } {
+  if (!unthought?.size || !times.length) return { blocks, unthought };
   const at = new Map<number, number>();
-  keys.forEach((key, i) => {
-    const time = times[i];
-    if (time !== undefined) at.set(key, time);
-  });
-  if (!at.size) return blocks;
-  return blocks.map((b) => (at.has(b.key) ? { ...b, thinkingMs: at.get(b.key) } : b));
+  const waiting = new Map(unthought);
+  for (const time of times) {
+    const key = waiting.get(time.entry);
+    waiting.delete(time.entry);
+    if (key !== undefined && time.ms !== undefined) at.set(key, Number(time.ms));
+  }
+  return {
+    blocks: at.size ? blocks.map((b) => (at.has(b.key) ? { ...b, thinkingMs: at.get(b.key) } : b)) : blocks,
+    unthought: waiting,
+  };
 }
 
 function updateAgent(
@@ -468,14 +477,11 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
           }),
         };
       const usage = c.value.lastStepUsage;
-      // Every main usage closes its step, times or not.
       if (!usage || usage.auxiliary) return updateAgent(state, name, (a) => ({ ...a, status: c.value }));
-      const times = usage.reasoningTimes.map((t) => (t.ms === undefined ? undefined : Number(t.ms)));
       return updateAgent(state, name, (a) => ({
         ...a,
         status: c.value,
-        blocks: stampThinking(a.blocks, a.unthought ?? [], times),
-        unthought: [],
+        ...stampThinking(a.blocks, a.unthought, usage.reasoningTimes),
       }));
     }
     case "delivery":
@@ -496,13 +502,13 @@ function applyUpdate(state: ChatState, update: AgentUpdate): ChatState {
               c.value.text,
             )
           : applyEntry({ blocks: agent.blocks, nextKey: state.nextKey }, c.value);
-      // A main step's reasoning, in item order, for its usage's times. An entry
-      // that makes no block (no text) still takes its place in that order.
+      // The block a reasoning entry settles, for its step's usage to name.
       let unthought = agent.unthought;
-      if (c.case === "entry" && c.value.kind.case === "reasoning" && !c.value.failedAttempt) {
+      const e = c.case === "entry" ? c.value : undefined;
+      if (e?.kind.case === "reasoning" && !e.failedAttempt && e.kind.value.thinkingMs === undefined) {
         const draft = agent.blocks.findLast((b) => b.kind === "reasoning" && b.streaming);
-        const key = draft ? draft.key : next.nextKey > state.nextKey ? state.nextKey : -1;
-        unthought = [...(unthought ?? []), key];
+        const key = draft ? draft.key : next.nextKey > state.nextKey ? state.nextKey : undefined;
+        if (key !== undefined) unthought = new Map(unthought).set(e.kind.value.index, key);
       }
       return {
         ...updateAgent(state, name, (a) => ({
@@ -671,14 +677,15 @@ function fromSnapshot(state: ChatState, snapshot: Snapshot): ChatState {
   const agents = snapshot.agents.flatMap((agent): AgentView[] => {
     if (!agent.status) return [];
     let acc: Blocks = { blocks: [], nextKey };
-    // The reasoning still waiting for its step's times, as the server counts it.
-    const waiting = new Set(agent.unthought);
-    const unthought: number[] = [];
-    agent.transcript.forEach((entry, i) => {
+    // Reasoning without a time may still get one from its step's usage.
+    const unthought = new Map<bigint, number>();
+    for (const entry of agent.transcript) {
       const before = acc.nextKey;
       acc = applyEntry(acc, entry);
-      if (waiting.has(agent.transcriptStart + BigInt(i))) unthought.push(acc.nextKey > before ? before : -1);
-    });
+      const e = entry.kind;
+      if (e.case === "reasoning" && !entry.failedAttempt && e.value.thinkingMs === undefined && acc.nextKey > before)
+        unthought.set(e.value.index, before);
+    }
     acc = applyDelta(acc, "reasoning", agent.streamingReasoning);
     acc = applyDelta(acc, "assistant", agent.streamingText);
     nextKey = acc.nextKey;

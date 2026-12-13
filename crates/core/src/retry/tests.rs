@@ -366,6 +366,23 @@ fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
         thinking_times(&gathered, &[stretch(1500, "Plan the change."), stretch(400, "Check tests.")]),
         [Some(Duration::from_millis(1900))]
     );
+    // Skipping an unmatched stretch first, and the next item matching the
+    // stretch after the run.
+    let items = [
+        reasoning("Plan the change.\nCheck tests."),
+        crate::Item::assistant("Writing."),
+        reasoning("Then lint."),
+    ];
+    let stretches = [
+        stretch(50, "Something no item kept."),
+        stretch(1500, "Plan the change."),
+        stretch(400, "Check tests."),
+        stretch(70, "Then lint."),
+    ];
+    assert_eq!(
+        thinking_times(&items, &stretches),
+        [Some(Duration::from_millis(1900)), Some(Duration::from_millis(70))]
+    );
 }
 
 #[tokio::test(start_paused = true)]

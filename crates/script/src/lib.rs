@@ -1480,7 +1480,7 @@ fn run(
             accepting.set(false);
             let namespace = module.namespace().map_err(|e| js_error(&ctx, e))?;
             let mut exported_bytes = 0usize;
-            // Kept until they fit, so an overflow can store them.
+            // Kept, so an overflow can store all of them.
             let mut exports: Vec<(String, String)> = Vec::new();
             for key in namespace.keys::<String>() {
                 let key = key.map_err(|e| js_error(&ctx, e))?;
@@ -1496,21 +1496,21 @@ fn run(
                 if let Some(encoded) = encoded {
                     exports.push((key, encoded));
                 }
-                if exported_bytes > limits.output_bytes {
-                    // The named exports so far, as one JSON object.
-                    let object = exports
-                        .iter()
-                        .map(|(key, value)| format!("{}:{value}", Value::String(key.clone())))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    return Err(over_limit(
-                        "export",
-                        limits.output_bytes,
-                        exported_bytes,
-                        &format!("{{{object}}}"),
-                        scratchpad.as_deref(),
-                    ));
-                }
+            }
+            if exported_bytes > limits.output_bytes {
+                // Every named export, as one JSON object.
+                let object = exports
+                    .iter()
+                    .map(|(key, value)| format!("{}:{value}", Value::String(key.clone())))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                return Err(over_limit(
+                    "export",
+                    limits.output_bytes,
+                    exported_bytes,
+                    &format!("{{{object}}}"),
+                    scratchpad.as_deref(),
+                ));
             }
             let value: JsValue = namespace.get("default").map_err(|e| js_error(&ctx, e))?;
             let text: Option<String> = serialize.call((value,)).map_err(|e| js_error(&ctx, e))?;

@@ -361,9 +361,6 @@ fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
     assert_eq!(view.fold(&Event::Item(reasoning("[Reasoning redacted]"))).len(), 1);
     assert_eq!(view.fold(&Event::Item(reasoning("plan"))).len(), 1);
     assert_eq!(view.fold(&Event::Item(answer.clone())).len(), 1);
-    // A client joining now learns which entries the coming times will name.
-    // (The failed attempt left two sealed entries before them.)
-    assert_eq!(view.snapshot(usize::MAX).unthought, [2, 3]);
     let revision = view.revision;
     let changes = view.fold(&usage(vec![None, Some(Duration::from_millis(2400))]));
     let Some(Change::Status(status)) = changes.last() else {
@@ -377,18 +374,31 @@ fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
         .iter()
         .map(|time| (time.entry, time.ms))
         .collect();
+    // Each names its entry by index (the failed attempt left two sealed
+    // entries before them), and the entries say theirs.
     assert_eq!(times, [(2, None), (3, Some(2400))]);
-    assert!(view.snapshot(usize::MAX).unthought.is_empty());
+    let indices: Vec<_> = view
+        .transcript
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            Some(Kind::Reasoning(reasoning)) => Some(reasoning.index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(indices, [0, 2, 3]);
     // The failed attempt's partial keeps none; the redacted item has none of
     // its own; the streamed one has its time.
     assert_eq!(thought(&view.transcript), [None, None, Some(2400)]);
-    // No entry was published, so the revision stays: clients stamp their
-    // copies, cached ones too, by the entries the times name.
-    assert_eq!(view.revision, revision);
+    // Stamping enriched settled entries: the revision moves, and the status
+    // that names them carries it, so a cache that sees it stays valid.
+    assert_eq!(view.revision, revision + 1);
+    let published = view.update(Change::Status(status.clone()));
+    let Some(Update::Agent(update)) = &published.update else { panic!() };
+    assert_eq!(update.transcript_revision, Some(revision + 1));
     // The next step's usage does not reach back.
     view.fold(&usage(vec![Some(Duration::from_millis(10))]));
     assert_eq!(thought(&view.transcript), [None, None, Some(2400)]);
-    assert_eq!(view.revision, revision);
+    assert_eq!(view.revision, revision + 1);
 
     // Reloaded from the journal, the step's usage record gives the same times;
     // a journal from before the measurement gives none.

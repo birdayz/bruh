@@ -617,12 +617,8 @@ message Agent {
   // continues it at the cursor's end, rather than replacing the cache.
   bool transcript_resumed = 9;
   // Changes when an existing settled entry is enriched, not when one appends.
-  // Stamping a reasoning entry's thinking time does not change it: the usage
-  // that carries the time names the entry (`ReasoningTime.entry`).
+  // Stamping reasoning entries with their thinking times is an enrichment.
   uint64 transcript_revision = 10;
-  // Indices of the settled reasoning entries whose step's usage has not
-  // arrived yet, oldest first: the entries that usage's times will name.
-  repeated uint64 unthought = 11;
 }
 
 // Ephemeral runtime state, not conversation entries or model read receipts.
@@ -838,8 +834,10 @@ message AgentUpdate {
     // script's result carries the record.
     NestedCall nested_call = 10;
   }
-  // Present on every entry change, including append-only changes. Absent on
-  // other changes, which must not reset the client's revision.
+  // Present on every entry change, including append-only changes, and on a
+  // status whose step's usage stamped reasoning entries with their times
+  // (`StepUsage.reasoning_times` names them): that enriched settled entries.
+  // Absent on other changes, which must not reset the client's revision.
   optional uint64 transcript_revision = 8;
 }
 
@@ -929,6 +927,9 @@ message Reasoning {
   // thinking), in journals written before it was recorded, and on a live entry
   // until its step's usage arrives (see StepUsage.reasoning_times).
   optional uint64 thinking_ms = 2;
+  // Its index in the agent's whole transcript, which `ReasoningTime.entry`
+  // names.
+  uint64 index = 3;
 }
 
 message ToolCall {
@@ -1036,8 +1037,8 @@ message ReasoningTime {
   // step's first) to that reasoning's last text; unset for an item that
   // streamed no text of its own, such as redacted thinking.
   optional uint64 ms = 1;
-  // The index, in the agent's whole transcript, of the reasoning entry it
-  // belongs to; that entry's `thinking_ms` is now `ms`.
+  // The `Reasoning.index` of the entry it belongs to; that entry's
+  // `thinking_ms` is now `ms`.
   uint64 entry = 2;
 }
 

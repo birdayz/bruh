@@ -381,6 +381,19 @@ async fn export_limits_name_the_limit_and_count_exports_in_the_size() {
     assert_eq!(head, "export byte limit of 16 bytes exceeded (22 bytes)");
     let exports: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(exports, json!({"a": "x".repeat(20)}));
+    // Every export is stored and counted, not only those up to the overflow.
+    let (head, path) = stored(
+        execute(
+            "export const a = 'xx'; export const b = 'x'.repeat(20); export const c = 3; export default 1",
+            host.clone(),
+            small(),
+        )
+        .await
+        .unwrap_err(),
+    );
+    assert_eq!(head, "export byte limit of 16 bytes exceeded (27 bytes)");
+    let exports: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(exports, json!({"a": "xx", "b": "x".repeat(20), "c": 3}));
     // Each fits alone; together they do not, and the size says so.
     let (head, path) = stored(
         execute("export const a = 'xxxxxxxx'; export default 'yyyyyyyy'", host, small())

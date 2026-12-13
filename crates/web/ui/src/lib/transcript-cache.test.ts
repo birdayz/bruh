@@ -100,25 +100,24 @@ describe("transcript resume", () => {
     expect(log.offer().transcriptCache[0]).toMatchObject({ revision: 2n, end: 3n });
   });
 
-  it("stamps cached reasoning from the step's usage without losing the next entry or moving the revision", () => {
-    const reasoning = (text: string): Entry => create(EntrySchema, { kind: { case: "reasoning", value: { text } } });
-    const usage = (times: { entry: bigint; ms?: bigint }[]) => log.update(create(AgentUpdateSchema, {
-      agent: "root", change: { case: "status", value: { name: "root", lastStepUsage: { reasoningTimes: times } } },
+  it("stamps cached reasoning from the step's usage and keeps the next entry", () => {
+    const reasoning = (text: string, index: bigint): Entry => create(EntrySchema, { kind: { case: "reasoning", value: { text, index } } });
+    const usage = (revision: bigint, times: { entry: bigint; ms?: bigint }[]) => log.update(create(AgentUpdateSchema, {
+      agent: "root", transcriptRevision: revision,
+      change: { case: "status", value: { name: "root", lastStepUsage: { reasoningTimes: times } } },
     }));
     const thinking = (a: Agent) => a.transcript.map(e => e.kind.case === "reasoning" ? e.kind.value.thinkingMs : null);
-    const log = new TranscriptLog("c1", snapshot([agent("root", { transcript: [message("go"), reasoning("[Reasoning redacted]"), reasoning("plan")] })]));
-    usage([{ entry: 1n }, { entry: 2n, ms: 2400n }]);
-    // The step's next entry, at the unchanged revision, still appends.
-    entry(log, call("a"));
-    const offered = log.offer();
-    expect(offered.transcriptCache[0]).toMatchObject({ revision: 0n, end: 4n });
+    const log = new TranscriptLog("c1", snapshot([agent("root", { transcript: [message("go"), reasoning("[Reasoning redacted]", 1n), reasoning("plan", 2n)] })]));
+    // The stamping status carries the revision after it.
+    usage(1n, [{ entry: 1n }, { entry: 2n, ms: 2400n }]);
+    // The step's next entry, at that revision, appends rather than being taken
+    // for an out-of-window replacement.
+    entry(log, call("a"), 1n);
+    expect(log.offer().transcriptCache[0]).toMatchObject({ revision: 1n, end: 4n });
     expect(thinking(cached(log).agents[0])).toEqual([null, undefined, 2400n, null]);
-    // Reconnected after stamps made while away: the last step's usage restamps.
-    const fresh = snapshot([agent("root", {
-      status: { name: "root", lastStepUsage: { reasoningTimes: [{ entry: 1n, ms: 900n }] } },
-      transcript: [], transcriptStart: 4n, transcriptResumed: true,
-    })]);
-    expect(thinking(log.accept(fresh, offered).agents[0])).toEqual([null, 900n, 2400n, null]);
+    // A status that stamped nothing leaves the revision alone.
+    log.update(create(AgentUpdateSchema, { agent: "root", change: { case: "status", value: { name: "root" } } }));
+    expect(log.offer().transcriptCache[0].revision).toBe(1n);
   });
 
   it("extends earlier pages only for matching epochs and contiguous boundaries", () => {

@@ -91,36 +91,41 @@ const blocks = (state: ChatState, name = "root") =>
   state.agents.find((a) => a.name === name)!.blocks;
 
 describe("thinking time", () => {
-  it("reaches the step's reasoning from its usage, not a retried attempt's or an earlier step's", () => {
-    const reasoning = (text: string, failedAttempt?: boolean): EntryInit => ({
-      kind: { case: "reasoning", value: { text } },
-      ...(failedAttempt ? { failedAttempt } : {}),
-    });
-    const usage = (...times: (bigint | undefined)[]) =>
-      update("root", { case: "status", value: status("root", { lastStepUsage: { reasoningTimes: times.map((ms) => ({ ms })) } }) });
+  /** A reasoning entry at transcript index `index`. */
+  const reasoning = (text: string, index: number, failedAttempt?: boolean): EntryInit => ({
+    kind: { case: "reasoning", value: { text, index: BigInt(index) } },
+    ...(failedAttempt ? { failedAttempt } : {}),
+  });
+  /** A main step's usage: `[entry index, ms]` per reasoning item. */
+  const usage = (...times: [number, bigint?][]) =>
+    update("root", { case: "status", value: status("root", { lastStepUsage: {
+      reasoningTimes: times.map(([entry, ms]) => ({ entry: BigInt(entry), ms })),
+    } }) });
+  const timed = (state: ChatState) => blocks(state).map((b) => [b.text, b.thinkingMs]);
+
+  it("stamps the entries a step's usage names, never a retried attempt's or another step's", () => {
     const state = reduceBatch(opened(), [
       entry("root", user("go")),
-      entry("root", reasoning("first")),
-      usage(1500n),
-      entry("root", reasoning("failed", true)),
-      entry("root", reasoning("second")),
+      entry("root", reasoning("first", 1)),
+      usage([1, 1500n]),
+      entry("root", reasoning("failed", 2, true)),
+      entry("root", reasoning("second", 3)),
       entry("root", assistant("writing")),
       // Thinking again before a tool call: an item of its own.
-      entry("root", reasoning("third")),
-      usage(25700n, 400n),
-      // A redacted item has no time, and an empty one makes no block but keeps
-      // its place in the step's order.
-      entry("root", reasoning("[Reasoning redacted]")),
-      entry("root", reasoning("")),
-      entry("root", reasoning("fourth")),
-      usage(undefined, undefined, 90n),
+      entry("root", reasoning("third", 5)),
+      usage([3, 25700n], [5, 400n]),
+      // A redacted item has no time; an empty one makes no block.
+      entry("root", reasoning("[Reasoning redacted]", 6)),
+      entry("root", reasoning("", 7)),
+      entry("root", reasoning("fourth", 8)),
+      usage([6], [7], [8, 90n]),
       // A later step's time never reaches back to an earlier step's block.
-      entry("root", reasoning("fifth")),
+      entry("root", reasoning("fifth", 9)),
       usage(),
-      entry("root", reasoning("sixth")),
-      usage(70n),
+      entry("root", reasoning("sixth", 10)),
+      usage([10, 70n]),
     ]);
-    expect(blocks(state).map((b) => [b.text, b.thinkingMs])).toEqual([
+    expect(timed(state)).toEqual([
       ["go", undefined],
       ["first", 1500],
       ["failed", undefined],
@@ -133,29 +138,24 @@ describe("thinking time", () => {
       ["sixth", 70],
     ]);
   });
-});
 
-describe("thinking time, joined or streamed", () => {
-  const reasoning = (text: string): EntryInit => ({ kind: { case: "reasoning", value: { text } } });
-  const usage = (...times: (bigint | undefined)[]) =>
-    update("root", { case: "status", value: status("root", { lastStepUsage: { reasoningTimes: times.map((ms) => ({ ms })) } }) });
-
-  it("a client joining mid-step takes the waiting entries from the snapshot", () => {
+  it("a client joining mid-step, or with a window starting mid-step, stamps the named entries", () => {
     const state = reduceBatch(initialState, [
       { type: "opening", id: "c1" },
-      // "first" settled before this client joined, "second" after.
+      // Entry 11 settled before this client joined, outside its window; 12
+      // settled before it joined; 13 after.
       { type: "snapshot", snapshot: create(SnapshotSchema, { conversationId: "c1", agents: [create(AgentSchema, {
         status: status("root"),
-        transcript: [user("go"), reasoning("done earlier"), reasoning("first")],
+        transcript: [
+          { kind: { case: "reasoning", value: { text: "timed earlier", index: 10n, thinkingMs: 5n } } },
+          reasoning("first", 12),
+        ],
         transcriptStart: 10n,
-        unthought: [12n],
       })] }) },
-      entry("root", reasoning("second")),
-      usage(1200n, 800n),
+      entry("root", reasoning("second", 13)),
+      usage([11, 900n], [12, 1200n], [13, 800n]),
     ]);
-    expect(blocks(state).map((b) => [b.text, b.thinkingMs])).toEqual([
-      ["go", undefined], ["done earlier", undefined], ["first", 1200], ["second", 800],
-    ]);
+    expect(timed(state)).toEqual([["timed earlier", 5], ["first", 1200], ["second", 800]]);
   });
 
   it("a streamed draft takes the time of the entry that settles it", () => {
@@ -163,10 +163,10 @@ describe("thinking time, joined or streamed", () => {
       entry("root", user("go")),
       delta("root", "Plan", Delta_Kind.REASONING),
       delta("root", ".", Delta_Kind.REASONING),
-      entry("root", reasoning("Plan.")),
+      entry("root", reasoning("Plan.", 1)),
       delta("root", "Then", Delta_Kind.REASONING),
-      entry("root", reasoning("Then")),
-      usage(1500n, 300n),
+      entry("root", reasoning("Then", 2)),
+      usage([1, 1500n], [2, 300n]),
     ]);
     expect(blocks(state).map((b) => [b.text, b.thinkingMs, b.streaming ?? false])).toEqual([
       ["go", undefined, false], ["Plan.", 1500, false], ["Then", 300, false],
@@ -177,9 +177,9 @@ describe("thinking time, joined or streamed", () => {
     const state = reduceBatch(opened(), [
       entry("root", user("go")),
       delta("root", "Plan.", Delta_Kind.REASONING),
-      entry("root", reasoning("[Reasoning redacted]")),
-      entry("root", reasoning("Plan.")),
-      usage(undefined, 2400n),
+      entry("root", reasoning("[Reasoning redacted]", 1)),
+      entry("root", reasoning("Plan.", 2)),
+      usage([1], [2, 2400n]),
     ]);
     expect(blocks(state).filter((b) => b.kind === "reasoning").map((b) => [b.text, b.thinkingMs])).toEqual([
       ["[Reasoning redacted]", undefined], ["Plan.", 2400],

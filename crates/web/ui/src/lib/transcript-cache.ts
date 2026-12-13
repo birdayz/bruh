@@ -37,7 +37,7 @@ function settledAgent(agent: Agent): Agent {
 
 /**
  * Stamps the reasoning entries a main step's usage names with their thinking
- * times, as the server stamped its own: the revision does not move for it.
+ * times, as the server stamped its own.
  */
 function thought(agent: Agent): Agent {
   const usage = agent.status?.lastStepUsage;
@@ -155,9 +155,7 @@ export class TranscriptLog {
       const cached = offered?.agents.find(old => old.status?.name === agent.status?.name);
       if (!cached || cached.transcriptEpoch !== agent.transcriptEpoch || cached.transcriptRevision !== agent.transcriptRevision || cached.transcriptStart + BigInt(cached.transcript.length) !== agent.transcriptStart)
         throw new Error("Transcript cache changed while reconnecting.");
-      // Times stamped while away are not in the cached copies; the last step's
-      // are on its usage.
-      return thought({ ...agent, transcript: [...cached.transcript, ...agent.transcript], transcriptStart: cached.transcriptStart, transcriptResumed: false });
+      return { ...agent, transcript: [...cached.transcript, ...agent.transcript], transcriptStart: cached.transcriptStart, transcriptResumed: false };
     });
     const merged = { ...snapshot, agents };
     this.snapshot = boundedSnapshot(merged);
@@ -172,7 +170,12 @@ export class TranscriptLog {
       agents = [...agents, create(AgentSchema, { status: change.value })];
     this.snapshot = { ...this.snapshot, agents: agents.map(agent => {
       if (agent.status?.name !== name) return agent;
-      if (change.case === "status") return thought({ ...agent, status: change.value });
+      // A status that stamped reasoning enriched settled entries, and says so
+      // with the revision after it; one without a revision stamped nothing.
+      if (change.case === "status")
+        return update.transcriptRevision === undefined
+          ? { ...agent, status: change.value }
+          : { ...thought({ ...agent, status: change.value }), transcriptRevision: update.transcriptRevision };
       if (change.case !== "entry") return agent;
       const entry = change.value;
       const kind = entry.kind;
