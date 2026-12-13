@@ -215,7 +215,9 @@ export const ModelSelector = memo(function ModelSelector(props: Props) {
           // A press on what it grows from is that button's to handle (it
           // closes the picker), not a dismissal that it would then reopen.
           const target = event.target;
-          if (target instanceof Node && props.anchor?.current?.contains(target)) {
+          const anchor = props.anchor?.current;
+          const usable = !(anchor instanceof HTMLButtonElement && anchor.disabled);
+          if (target instanceof Node && usable && anchor?.contains(target)) {
             event.preventDefault();
             return;
           }

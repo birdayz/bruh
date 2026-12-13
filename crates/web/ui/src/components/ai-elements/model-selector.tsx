@@ -3,8 +3,8 @@
 // content passes props through to its Command (to keep cmdk's highlight on the
 // current model) and takes focus hooks; the logo is bundled (no models.dev
 // fetch) and drawn in the current text colour; no ModelSelectorDialog; a
-// popover beside what opened it (growing up from the composer) rather than a
-// centred dialog, with an anchor and a close.
+// popover above its anchor (the composer's model button, whatever opened it)
+// rather than a centred dialog, with an anchor and a close.
 
 import {
   Command,

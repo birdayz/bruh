@@ -229,6 +229,9 @@ const streams = () => rpc.streams as Stream[];
 const live = () => streams().filter((s) => !s.signal.aborted && !s.error);
 
 beforeEach(() => {
+  anchors.length = 0;
+});
+beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");
@@ -2801,7 +2804,9 @@ it("offers Model settings in the workspace menu only where there is a model pick
   expect(document.querySelector(".model-popover")).not.toBeNull();
   expect(document.activeElement).not.toBe(menu);
   // From the workspace menu it still grows from the composer's model button.
-  expect(anchors.at(-1)?.current).toBe(container.querySelector(".effort-button"));
+  const modelButton = container.querySelector(".effort-button");
+  expect(modelButton).not.toBeNull();
+  expect(anchors.at(-1)?.current).toBe(modelButton);
 });
 
 it("tells a new conversation's project by its name, not by a line that moves the sidebar", async () => {
