@@ -130,8 +130,9 @@ still frames over the same HTTP connection instead.
 - Expand **Reasoning** or a tool card to see reasoning and tool results.
 - **Stop** (the Send button while a response runs and nothing is typed) cancels
   the response and interrupts tools. It cannot undo side effects. Type something
-  and the button sends it into the running turn instead; Escape in the box still
-  stops.
+  (or attach, record browser steps or dictate) and the button sends it into the
+  running turn instead; Escape in the box still stops (while dictating, the first
+  Escape ends the dictation).
 - **Try again** appears when a turn fails and explicitly sends the last message
   again, with a warning about repeating tool actions. Reconnect never silently
   retries a prompt.

@@ -120,8 +120,10 @@ settings, with a separate action area on the far right: attach, dictate, then
 Send. Send has a 44 × 44 CSS-pixel target in both desktop and mobile layouts.
 While a turn is running it is Stop until something is typed, attached, recorded
 in the browser or being dictated, and then Send again, adding the input to that
-turn; Escape in the box stops the turn either way. Just after such a send it stays
-Send for 1.5 s, so a second tap cannot land on Stop.
+turn; Escape in the box stops the turn either way (while dictating, the first
+Escape ends the dictation; one that closes an input method's candidates stops
+nothing). Just after any send it stays Send for 1.5 s, so a second tap cannot
+land on Stop.
 Context uses core's latest measured prompt level, not cumulative input spend;
 capacity comes from the provider. Unknown capacity/usage is labeled unknown.
 Replay selects the latest main-request usage, never an auxiliary summarizer sample;

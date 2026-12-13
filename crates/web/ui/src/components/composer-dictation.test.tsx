@@ -248,3 +248,17 @@ it("reports a failed dictation and leaves the box editable", async () => {
   expect(options.onError).toHaveBeenCalledWith("Dictation: Microphone access was refused");
   expect(box().readOnly).toBe(false);
 });
+
+it("while a turn runs, dictating keeps the button Send, and its Escape ends the dictation, not the turn", async () => {
+  const options = { ...props(), busy: true };
+  await act(async () => root.render(<Composer {...options} />));
+  const send = () => container.querySelector<HTMLButtonElement>(".send-button")!;
+  expect(send().getAttribute("aria-label")).toBe("Stop response");
+  await act(async () => mic().click());
+  const [session] = sessions;
+  expect(send().type).toBe("submit");
+  expect(send().getAttribute("aria-label")).toBe("Add to the running turn");
+  await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(session.stopped).toBe(true);
+  expect(options.onStop).not.toHaveBeenCalled();
+});

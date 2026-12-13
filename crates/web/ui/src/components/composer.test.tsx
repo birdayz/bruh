@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentStatusSchema } from "@/gen/bruh/web/v1/web_pb";
-import { Composer, type ComposerProps } from "./composer";
+import { Composer, SENT_GRACE_MS, type ComposerProps } from "./composer";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -93,16 +93,67 @@ it("turns Send into Stop while a response runs, and back into Send once somethin
   // Escape stops the turn though the button is Send now.
   await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   expect(options.onStop).toHaveBeenCalledTimes(2);
-  await act(async () => button().click());
-  expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
-  // Sent and the box is empty again, but a second tap on the same spot still
-  // sends, never stops, for a moment.
-  expect(button().type).toBe("submit");
-  await act(async () => button().click());
+  // An input method's Escape closes its candidates; it stops nothing.
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing: true })));
   expect(options.onStop).toHaveBeenCalledTimes(2);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 1600)));
-  expect(button().getAttribute("aria-label")).toBe("Stop response");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await act(async () => button().click());
+    expect(options.onSend).toHaveBeenCalledWith({ text: "One more thing", files: [] });
+    // Sent and the box is empty again, but a second tap on the same spot
+    // cannot land on Stop for a moment: the button is a (disabled) Send.
+    expect(button().type).toBe("submit");
+    await act(async () => button().click());
+    expect(options.onStop).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTime(SENT_GRACE_MS));
+    expect(button().getAttribute("aria-label")).toBe("Stop response");
+  } finally {
+    vi.useRealTimers();
+  }
   expect(options.onError).not.toHaveBeenCalled();
+});
+
+it("keeps Stop away from a double tap that started the turn, and while an upload is in flight", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const options = props();
+    await act(async () => root.render(<Composer {...options} />));
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Go");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const button = () => container.querySelector<HTMLButtonElement>(".send-button")!;
+    await act(async () => button().click());
+    // The turn it started is now running; the second tap is not a Stop.
+    await act(async () => root.render(<Composer {...options} busy />));
+    expect(button().getAttribute("aria-label")).not.toBe("Stop response");
+    await act(async () => button().click());
+    expect(options.onStop).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(SENT_GRACE_MS));
+    expect(button().getAttribute("aria-label")).toBe("Stop response");
+  } finally {
+    vi.useRealTimers();
+  }
+  // Escape with no connection, or no turn, stops nothing.
+  const options = props();
+  await act(async () => root.render(<Composer {...options} busy connected={false} />));
+  const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await act(async () => root.render(<Composer {...options} />));
+  await act(async () => textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(options.onStop).not.toHaveBeenCalled();
+  // While an add-to-turn upload is in flight the button is not Stop.
+  let finish!: () => void;
+  const pending = { ...props(), busy: true, onSend: vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })) };
+  await act(async () => root.render(<Composer {...pending} />));
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Later");
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { container.querySelector<HTMLButtonElement>(".send-button")!.click(); });
+  expect(container.querySelector(".send-button")!.getAttribute("aria-label")).not.toBe("Stop response");
+  await act(async () => finish());
 });
 
 it("is Send, not Stop, for an attachment or recorded browser steps alone, and Stop waits for a connection", async () => {

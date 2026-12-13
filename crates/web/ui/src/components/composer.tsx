@@ -140,14 +140,17 @@ function ComposerInner({
     steps ||
     dictation.state !== null
   );
-  // Just after an add-to-turn send the box is empty again; a second tap on the
-  // same spot must not land on Stop.
+  // Just after a send the box is empty again (and the turn it started may now
+  // be running): a second tap on the same spot must not land on Stop. Each
+  // send restarts the wait.
+  const [sent, setSent] = useState(0);
   const [justSent, setJustSent] = useState(false);
   useEffect(() => {
-    if (!justSent) return;
+    if (!sent) return;
+    setJustSent(true);
     const timer = setTimeout(() => setJustSent(false), SENT_GRACE_MS);
     return () => clearTimeout(timer);
-  }, [justSent]);
+  }, [sent]);
   const stopping = busy && !drafted && !uploading && !justSent;
   const submit = async (message: PromptInputMessage) => {
     // Send while dictating does what Enter does: stop, and send the final
@@ -171,7 +174,7 @@ function ComposerInner({
     setUploading(true);
     try {
       await onSend(message);
-      if (busy) setJustSent(true);
+      setSent((n) => n + 1);
       sessionStorage.removeItem(draftKey);
     } catch (error) {
       onError(String(error instanceof Error ? error.message : error));
@@ -247,8 +250,11 @@ function ComposerInner({
             aria-busy={uploading}
             onKeyDown={(e) => {
               dictation.onKeyDown(e);
-              // With something drafted the button is Send; Escape still stops.
-              if (!e.defaultPrevented && e.key === "Escape" && busy && connected) {
+              // With something drafted the button is Send; Escape still stops
+              // (while dictating, the first Escape ends the dictation), but
+              // not one that only closes an input method's candidates.
+              const composingText = e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+              if (!e.defaultPrevented && !composingText && e.key === "Escape" && busy && connected) {
                 e.preventDefault();
                 onStop();
               }
@@ -659,6 +665,6 @@ function AttachmentDrafts({ disabled }: { disabled: boolean }) {
       ))}
     </div>
   );
-}/** How long Send stays Send after an add-to-turn send, before Stop returns. */
-const SENT_GRACE_MS = 1500;
+}/** How long the button stays Send after a send, before Stop can return. */
+export const SENT_GRACE_MS = 1500;
 
