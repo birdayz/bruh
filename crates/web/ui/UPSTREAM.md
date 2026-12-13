@@ -26,6 +26,12 @@ in minutes and hours as well as days. It uses shadcn's `avatar` (registry
 picker sits on shadcn's `popover` (registry `new-york-v4`, 2026-12-13),
 unmodified.
 
+`agent` was added the same way from the same revision
+(`packages/elements/src/agent.tsx`): imports from this repository's ui components;
+an agent's tools are names (a subset of its creator's), so they are badges
+rather than an accordion of schemas, and there is no output schema; the header
+takes the agent's colour and a status.
+
 `test-results` was added the same way from the same revision
 (`packages/elements/src/test-results.tsx`): imports from this repository's ui
 components, and React's node type imported by name.
