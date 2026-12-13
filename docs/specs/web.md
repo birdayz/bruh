@@ -89,10 +89,11 @@ the project's conversations, latest first (the first twelve, then all on
 request). Picking a project anywhere opens it; **All**, or the bruh wordmark,
 goes home.
 
-The conversation header identifies the chat, project, model and, when there
-are several agents, the one receiving input. At narrow widths (including the
-browser split view), **More actions** groups Fork and Download. These
-actions must remain reachable without widening the chat.
+The conversation header names the chat and its project (and an attached
+computer); the agents panel, not the header, says which agent receives input.
+Its actions are the task, browser and phone pills and Fork, an icon button at
+every width; there is no export. These actions must remain reachable without
+widening the chat.
 
 Pending tool cards show an increasing elapsed time in their headings after one
 second, using the same duration format as completed calls. Each call counts from

@@ -100,8 +100,6 @@ import {
 import { TooltipProvider } from "./components/ui/tooltip";
 import {
   appendUserGeoloc,
-  blocksOf,
-  exportMarkdown,
   formatUserGeoloc,
   initialState,
   isBusy,
@@ -116,16 +114,6 @@ import {
 } from "./lib/chat";
 import type { PromptInputMessage } from "./components/ai-elements/prompt-input";
 
-function saveFile(text: string, name: string) {
-  const url = URL.createObjectURL(
-    new Blob([text], { type: "text/markdown;charset=utf-8" }),
-  );
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-}
 function toAccount(data: { cwd: string; maxUploadBytes: bigint }) {
   return {
     cwd: data.cwd,
@@ -1052,19 +1040,6 @@ export default function App() {
     [],
   );
   /** The whole conversation as Markdown, loading what is not shown yet. */
-  const download = useCallback(
-    async (of: AgentView, name: string) => {
-      const entries = [];
-      for (let before = of.start; before > 0n; ) {
-        const page = await earlier(of, before);
-        entries.unshift(...page.entries);
-        before = page.start;
-      }
-      const blocks = [...blocksOf(entries, -1).blocks, ...of.blocks];
-      saveFile(exportMarkdown(blocks), name);
-    },
-    [earlier],
-  );
   const transcriptGeoloc = lastGeolocOf(agent);
   const speakerName = atRoot ? null : agent.name;
   /** Stable while it streams, so settled blocks stay memoized. */
@@ -1414,13 +1389,6 @@ export default function App() {
     },
     onDrop: () => setDragging(false),
   };
-  const downloadConversation = () =>
-    command(() =>
-      download(
-        agent,
-        `${title.replace(/[^\p{L}\p{N} _-]/gu, "").slice(0, 80) || "conversation"}.md`,
-      ),
-    );
   const secretsPill = (
                 <SecretsPill
                   secrets={state.secrets}
@@ -1899,32 +1867,6 @@ export default function App() {
                       <here.icon size={14} strokeWidth={2} />
                       <span>{here.name}</span>
                     </button>
-                    {agent && state.agents.length > 1 && (
-                      <span
-                        className="talking-to"
-                        title={`Talking to ${agent.name}${agent.status.parent ? ` · created by ${agent.status.parent}` : ""}`}
-                        style={
-                          {
-                            "--agent-color": colorOf(agent.name),
-                          } as React.CSSProperties
-                        }
-                      >
-                        <i className="agent-dot" />
-                        <span className="talking-to-label">Talking to </span>
-                        <strong>{agent.name}</strong>
-                        {agent.status.parent && (
-                          <span className="talking-to-parent"> · created by {agent.status.parent}</span>
-                        )}
-                        {agent.status.lastError && !busy && (
-                          <em
-                            className="talking-to-error"
-                            title={agent.status.lastError}
-                          >
-                            · last turn failed
-                          </em>
-                        )}
-                      </span>
-                    )}
                     {computerPill}
                   </div>
                 </div>
@@ -1958,52 +1900,15 @@ export default function App() {
                   {browserToggle}
                   {phoneToggle}
                 </div>
-                <div className="topbar-utility">
-                  <button
-                    className="fork-button"
-                    aria-label="Fork conversation"
-                    title="Fork committed history. The original keeps running."
-                    disabled={forkDisabled}
-                    onClick={startFork}
-                  >
-                    <GitFork size={15} />
-                    <span className="pill-label">Fork</span>
-                  </button>
-                  {blocks.length > 0 && (
-                    <button
-                      className="icon-button"
-                      title="Download conversation"
-                      aria-label="Download conversation"
-                      onClick={downloadConversation}
-                    >
-                      <Download size={16} />
-                    </button>
-                  )}
-                </div>
-                {/* The same actions, where the header is too narrow for them. */}
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      className="icon-button topbar-more"
-                      aria-label="More actions"
-                      title="More actions"
-                    >
-                      <Ellipsis size={18} />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" collisionPadding={12}>
-                    <DropdownMenuItem disabled={forkDisabled} onClick={startFork}>
-                      <GitFork size={15} />
-                      Fork conversation
-                    </DropdownMenuItem>
-                    {blocks.length > 0 && (
-                      <DropdownMenuItem onClick={downloadConversation}>
-                        <Download size={15} />
-                        Download conversation
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <button
+                  className="icon-button topbar-fork"
+                  aria-label="Fork conversation"
+                  title="Fork conversation: a new one from this one's committed history. This one keeps running."
+                  disabled={forkDisabled}
+                  onClick={startFork}
+                >
+                  <GitFork size={16} />
+                </button>
               </div>
             </header>
             {body}

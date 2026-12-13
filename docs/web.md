@@ -92,8 +92,8 @@ still frames over the same HTTP connection instead.
   refine an automatic name. New input never waits for naming. Renaming or **Clear
   name** makes the name your choice and disables further automatic changes for
   that conversation, including after reopening.
-- In narrow windows, **More actions** (the three dots in the conversation
-  header) holds **Fork** and **Download conversation**.
+- **Fork** (the branch icon in the conversation header) starts a new
+  conversation from this one's committed history.
 - To switch between light and dark themes, open the **Workspace menu**
   at the bottom of the sidebar.
 - **Fork** opens an independent conversation from the root's committed history,
@@ -164,8 +164,8 @@ still frames over the same HTTP connection instead.
   use host tools such as `pdftotext` for PDFs. Arbitrary document formats are not
   guaranteed to be understood. Uploaded files live under `~/.bruh/web-uploads`;
   the initial shared quota is 1 GiB. Hosts can remove unused uploads manually.
-- **Download conversation** exports readable Markdown. Copy buttons work on plain
-  Tailscale HTTP using a clipboard fallback where necessary.
+- Copy buttons work on plain Tailscale HTTP using a clipboard fallback where
+  necessary.
 - The address bar names the open conversation (`/c/{id}`): bookmark it or open
   it in another tab to come back to that conversation, and use Back and Forward
   to move between the ones you opened.

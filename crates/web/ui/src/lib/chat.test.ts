@@ -24,7 +24,6 @@ import {
 import {
   appendUserGeoloc,
   contextLevel,
-  exportMarkdown,
   formatUserGeoloc,
   initialState,
   isBusy,
@@ -347,7 +346,6 @@ describe("streaming transcript", () => {
       size: 100,
       media_type: "image/jpeg",
     });
-    expect(exportMarkdown(blocks(state))).toContain("Attachment: photo.png");
   });
 });
 
@@ -403,7 +401,6 @@ describe("agents", () => {
       sender: { name: "scout", kind: "reply" },
       text: "Done **once**.",
     });
-    expect(exportMarkdown([reply])).toContain("## Reply from scout");
     expect(request).toMatchObject({
       origin: "agent",
       sender: { name: "lead", kind: "request", number: 3 },
@@ -417,7 +414,6 @@ describe("agents", () => {
     expect(compaction.origin).toBe("compaction");
     expect(human.origin).toBeUndefined();
     expect(human.sender).toBeUndefined();
-    expect(exportMarkdown([request])).toContain("## Request #3 from lead");
     expect(parseAgentMessage("no header")).toBeNull();
   });
 });
@@ -782,10 +778,9 @@ describe("browsers", () => {
       ["", { agent: "root", steps: ["Clicked button \"Pay\"", "Typed \"SAVE20\""], total: 60 }],
       ["it fails here", { agent: "root", steps: ["Navigated to https://example.com"], total: 1 }],
     ]);
-    expect(exportMarkdown(blocks(state))).toContain("Browser activity (1 step):\n- Navigated to https://example.com");
   });
 
-  it("counts at least the steps it lists, keeps a count without steps, and exports both", () => {
+  it("counts at least the steps it lists and keeps a count without steps", () => {
     const state = reduceBatch(opened(), [
       entry("root", { kind: { case: "message", value: { role: Message_Role.USER, text: "a", browserActivity: { agent: "root", steps: ["one", "two", "three"], total: 1 } } } }),
       entry("root", { kind: { case: "message", value: { role: Message_Role.USER, text: "", browserActivity: { agent: "root", steps: [], total: 60 } } } }),
@@ -794,9 +789,6 @@ describe("browsers", () => {
       { agent: "root", steps: ["one", "two", "three"], total: 3 },
       { agent: "root", steps: [], total: 60 },
     ]);
-    const markdown = exportMarkdown(blocks(state));
-    expect(markdown).toContain("Browser activity (3 steps):\n- one\n- two\n- three");
-    expect(markdown).toContain("Browser activity (60 steps):\n");
   });
 
   it("ignores an empty activity and never gives one to the agent's messages", () => {

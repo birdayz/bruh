@@ -800,28 +800,3 @@ export function contextLevel(status: AgentStatus | undefined): number | null {
   if (status?.contextTokens === undefined) return null;
   return Number(status.contextTokens);
 }
-
-export function exportMarkdown(blocks: Block[]) {
-  return blocks
-    .map((b) => {
-      if (b.kind === "tool")
-        return `### Tool: ${b.name}\n\n\`\`\`\n${b.args ?? ""}\n\n${b.output ?? ""}\n\`\`\``;
-      const who =
-        b.kind === "reasoning"
-          ? "Reasoning"
-          : b.kind === "assistant"
-            ? "bruh"
-            : b.sender
-              ? `${b.sender.kind === "request" ? `Request #${b.sender.number}` : b.sender.kind === "handoff" ? "Handoff" : b.sender.kind === "reply" ? "Reply" : "Note"} from ${b.sender.name}`
-              : b.origin === "runtime"
-                ? "bruh runtime"
-                : b.origin === "compaction"
-                  ? "Summary"
-                  : "You";
-      const activity = b.browserActivity
-        ? `\n\nBrowser activity (${b.browserActivity.total} step${b.browserActivity.total === 1 ? "" : "s"}):\n${b.browserActivity.steps.map((s) => `- ${s}`).join("\n")}`
-        : "";
-      return `## ${who}\n\n${b.text}${b.attachments?.length ? "\n\n" + b.attachments.map((a) => `Attachment: ${a.name}`).join("\n") : ""}${activity}`;
-    })
-    .join("\n\n---\n\n");
-}

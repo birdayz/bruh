@@ -906,26 +906,13 @@ button.history-heading:hover {
   flex-shrink: 0;
   gap: 8px;
 }
-.topbar-pills,
-.topbar-utility {
+.topbar-pills {
   display: flex;
   align-items: center;
-}
-.topbar-pills {
   gap: 4px;
 }
-.topbar-utility {
-  gap: 2px;
-}
-.topbar-pills:not(:empty) + .topbar-utility::before {
-  content: "";
-  width: 1px;
-  height: 16px;
-  margin-right: 6px;
-  background: var(--border-strong);
-}
-.topbar-more {
-  display: none;
+.topbar-fork {
+  flex: none;
 }
 
 .project-pill {
@@ -954,43 +941,6 @@ button.history-heading:hover {
 }
 .project-pill:hover {
   background: var(--tint-strong);
-}
-.talking-to {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 1 auto;
-  min-width: 56px;
-  max-width: 240px;
-  height: 24px;
-  padding: 0 8px;
-  overflow: hidden;
-  border-radius: 7px;
-  background: color-mix(in oklab, var(--agent-color) 11%, transparent);
-  color: var(--muted-foreground);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.talking-to > * {
-  flex-shrink: 0;
-}
-.talking-to strong {
-  flex-shrink: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--foreground);
-  font-weight: 600;
-}
-.talking-to-parent,
-.talking-to-error {
-  flex-shrink: 2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.talking-to-error {
-  color: var(--destructive);
-  font-style: normal;
 }
 .connection-status {
   display: inline-flex;
@@ -1132,16 +1082,8 @@ button.history-heading:hover {
   }
   .pill-label,
   .pill-sep,
-  .pill-note,
-  .talking-to-parent {
+  .pill-note {
     display: none;
-  }
-  .talking-to-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
   .fork-button {
     min-width: 28px;
@@ -1229,22 +1171,13 @@ button.history-heading:hover {
     max-width: 42%;
     padding: 0 6px;
   }
-  .topbar-meta:has(.talking-to, .computer-pill) .project-pill span {
+  .topbar-meta:has(.computer-pill) .project-pill span {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-  .talking-to {
-    max-width: 45%;
-  }
-  .topbar-utility {
-    display: none;
-  }
-  .topbar-more {
-    display: inline-flex;
   }
 }
 

@@ -798,9 +798,9 @@ it("lists agents, switches the transcript to one, and sends to it while it runs"
   expect(row.textContent).toContain("bash · cargo test");
   expect(row.querySelectorAll(".agent-model")[1].textContent).toBe(status("lead").model);
   await act(async () => row.querySelectorAll<HTMLButtonElement>(".agent-select")[1].click());
-  expect(container.querySelector(".talking-to")?.textContent).toBe(
-    "Talking to lead · created by root",
-  );
+  // The agents panel says whom input goes to; the header does not repeat it.
+  expect(row.querySelectorAll(".agent-select")[1].getAttribute("aria-current")).toBe("true");
+  expect(container.querySelector(".talking-to")).toBeNull();
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   expect(textarea.disabled).toBe(false);
   expect(container.querySelector('[aria-label="Stop response"]')).not.toBeNull();
@@ -1638,25 +1638,24 @@ it("leaves the level-one heading to a new conversation's start page, and names i
   expect(container.querySelector("h1")?.closest(".project-hero")).not.toBeNull();
 });
 
-it("keeps fork and download in the narrow header menu and the theme in the workspace menu", async () => {
+it("offers fork as one header button, no download, and the theme in the workspace menu", async () => {
   localStorage.setItem("bruh-theme", "light");
   window.history.replaceState(null, "", "/c/saved");
   await act(async () => root.render(<App />));
   await settle();
   await snapshot([{ status: status("root"), transcript: [cachedMessage("Earlier reply")] }] as never, "Saved", 1n);
   const menu = container.querySelector(".topbar-actions")!;
-  expect(menu.querySelector('[aria-label="More actions"]')).not.toBeNull();
-  expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual([
-    "Fork conversation",
-    "Download conversation",
-  ]);
+  expect(menu.querySelector('[aria-label="More actions"]')).toBeNull();
+  expect(menu.querySelector('[aria-label="Download conversation"]')).toBeNull();
+  const fork = menu.querySelector<HTMLButtonElement>('[aria-label="Fork conversation"]')!;
+  expect(fork.textContent).toBe("");
   expect(menu.querySelector('[aria-label*="theme"]')).toBeNull();
   const toggle = button("Switch to dark theme");
   expect(toggle.closest(".workspace-row")).not.toBeNull();
   await act(async () => toggle.click());
   expect(document.documentElement.classList.contains("dark")).toBe(true);
   expect(localStorage.getItem("bruh-theme")).toBe("dark");
-  await act(async () => menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+  await act(async () => fork.click());
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Fork and open");
 });
 
@@ -1832,7 +1831,7 @@ it("offers only the messaged agent's steps, and hands its browser back through t
 
   await act(async () => button("lead").click());
   await settle();
-  expect(container.querySelector(".talking-to")?.textContent).toContain("Talking to lead");
+  expect(container.querySelector(".agent-select[aria-current='true']")?.textContent).toContain("lead");
   expect(container.querySelector(".browser-steps-chip")?.textContent).toContain("3 steps will be sent with your message");
   // Viewing lead shows lead's browser.
   expect(shownAgent()).toBe("lead");

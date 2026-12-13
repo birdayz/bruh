@@ -157,11 +157,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     expect(page.locator(".model-pending")).to_be_visible()
     if box(".composer")["width"] < 460:
         assert box(".model-pending")["width"] <= 8
-    if width <= 540:
-        page.locator(".topbar-more").click()
-        inset('[role="menu"]')
-        expect(page.get_by_role("menuitem")).to_have_text(["Fork conversation", "Download conversation"])
-        page.keyboard.press("Escape")
+    expect(page.get_by_label("Fork conversation", exact=True)).to_be_in_viewport(ratio=1)
     page.get_by_role("button", name="Show browser").click()
     expect(page.get_by_label("Close browser", exact=True)).to_be_in_viewport(ratio=1)
     page.get_by_label("Close browser", exact=True).click()
@@ -191,7 +187,7 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     page.locator(".context-close").click()
 
     # Stress the header between breakpoints without changing the saved conversations.
-    page.locator(".project-pill span, .talking-to strong, .computer-pill-name").evaluate_all(
+    page.locator(".project-pill span, .computer-pill-name").evaluate_all(
         'items => items.forEach(el => el.textContent = "long-name-".repeat(8))'
     )
     page.locator(".agent-name").nth(1).evaluate('el => el.textContent = "investigate-mobile-navigation"')
