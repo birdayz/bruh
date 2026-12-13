@@ -826,9 +826,10 @@ button.history-heading:hover {
 /* The header of a conversation and of the home page. Its layout answers to its own
    width (the `topbar` container), not the window's: next to the browser pane a
    conversation can be as narrow as 267px at any window size. */
+/* One line of 28px controls: no taller than that needs. */
 .main-panel,
 .browser-pane {
-  --topbar-height: 60px;
+  --topbar-height: 44px;
 }
 .topbar {
   container-type: inline-size;
@@ -1125,6 +1126,11 @@ button.history-heading:hover {
   }
 }
 @media (pointer: coarse) {
+  /* Room for 36px touch targets. */
+  .main-panel,
+  .browser-pane {
+    --topbar-height: 48px;
+  }
   .topbar {
     --icon-outset: -8px;
   }
@@ -6065,7 +6071,7 @@ i.agent-state.idle {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px var(--page-gutter);
+  padding: 6px var(--page-gutter);
   border-bottom: 1px solid var(--border);
   font-size: 13px;
 }
