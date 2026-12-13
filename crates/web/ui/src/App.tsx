@@ -1846,12 +1846,6 @@ export default function App() {
                   </button>
                 )}
                 <div className="topbar-heading">
-                  <Heading
-                    className={`topbar-title ${named ? "" : "is-empty"}`}
-                    title={named || undefined}
-                  >
-                    {named || "New conversation"}
-                  </Heading>
                   <div className="topbar-meta">
                     <button
                       className="project-pill"
@@ -1869,6 +1863,12 @@ export default function App() {
                     </button>
                     {computerPill}
                   </div>
+                  <Heading
+                    className={`topbar-title ${named ? "" : "is-empty"}`}
+                    title={named || undefined}
+                  >
+                    {named || "New conversation"}
+                  </Heading>
                 </div>
               </div>
               <div className="topbar-actions">

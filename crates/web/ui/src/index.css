@@ -839,7 +839,7 @@ button.history-heading:hover {
   container-name: topbar;
   --icon-outset: -5px;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   align-content: center;
   justify-content: space-between;
@@ -870,11 +870,19 @@ button.history-heading:hover {
 .topbar-left > .icon-button {
   margin-left: var(--icon-outset);
 }
+/* One line: where (project, computer), then what (the conversation's name). */
 .topbar-heading {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+}
+.topbar-heading > .topbar-title {
+  flex: 1 1 auto;
+}
+/* Pills shrink, names ellipsized, before the title is squeezed out. */
+.topbar-heading > .topbar-meta {
+  flex: 0 1 auto;
 }
 .topbar-title {
   min-width: 0;
@@ -1144,34 +1152,27 @@ button.history-heading:hover {
     padding: 0 8px;
   }
 }
-/* Two rows: the name with the pills that carry state, then the meta line across.
-   Fork and download move into the menu. */
+/* Still one line: the project and computer pills keep their icons and give
+   their names to the conversation's. */
 @container topbar (width < 560px) {
-  .topbar-left,
-  .topbar-heading {
-    display: contents;
-  }
-  .topbar-title {
-    flex: 1 1 0;
-  }
   .topbar-actions {
-    order: 2;
     gap: 4px;
-    min-height: 30px;
   }
   .pill-count {
     top: 0;
     right: 0;
   }
-  .topbar-meta {
-    order: 3;
-    flex: 0 0 100%;
+  /* Icons only, at their size; the title takes what is left. */
+  .topbar-heading > .topbar-meta {
+    flex: none;
   }
-  .project-pill {
-    max-width: 42%;
+  .topbar-meta .project-pill,
+  .topbar-meta .computer-pill {
+    min-width: 0;
     padding: 0 6px;
   }
-  .topbar-meta:has(.computer-pill) .project-pill span {
+  .project-pill span,
+  .computer-pill-name {
     position: absolute;
     width: 1px;
     height: 1px;

@@ -89,8 +89,8 @@ the project's conversations, latest first (the first twelve, then all on
 request). Picking a project anywhere opens it; **All**, or the bruh wordmark,
 goes home.
 
-The conversation header names the chat and its project (and an attached
-computer); the agents panel, not the header, says which agent receives input.
+The conversation header is one line: the project (and an attached computer),
+then the chat's name; on a narrow header the pills keep only their icons; the agents panel, not the header, says which agent receives input.
 Its actions are the task, browser and phone pills and Fork, an icon button at
 every width; there is no export. These actions must remain reachable without
 widening the chat.
