@@ -1859,26 +1859,14 @@ export default function App() {
               toggle stay at its left whether the sidebar shows or not; the
               page's heading follows. The sidebar and the page are below it. */}
           <header className="app-bar" inert={pageInert}>
-            <div className="app-brand">
-              <button
-                className="wordmark"
-                onClick={() => selectProject(null)}
-                disabled={blocked}
-                title="Home"
-              >
-                <Wordmark />
-              </button>
-              {/* On a phone it only opens the drawer, which closes itself. */}
-              <button
-                className="icon-button"
-                onClick={sidebar && !mobile ? closeSidebar : openSidebar}
-                aria-label={sidebar && !mobile ? "Collapse sidebar" : "Open sidebar"}
-                title={sidebar && !mobile ? "Collapse sidebar" : "Open sidebar"}
-                aria-expanded={sidebar}
-              >
-                <PanelLeft size={18} strokeWidth={1.9} />
-              </button>
-            </div>
+            {/* On a phone it only opens the drawer, which closes itself. */}
+            <BrandRow
+              className="app-brand"
+              blocked={blocked}
+              onHome={() => selectProject(null)}
+              open={sidebar && !mobile}
+              onToggle={sidebar && !mobile ? closeSidebar : openSidebar}
+            />
             <div className="app-bar-page" ref={setBarSlot} />
           </header>
           {/* On a phone it stays, faded out, for a swipe to fade it in. */}
@@ -2085,6 +2073,28 @@ export default function App() {
  * Projects, search and every saved conversation. Memoized with stable
  * callbacks: a streamed frame re-renders the transcript, never this list.
  */
+/** The brand (Home) and the sidebar's toggle: in the app bar, and in a phone's drawer. */
+function BrandRow({ className, blocked, onHome, open, onToggle }: {
+  className: string;
+  blocked: boolean;
+  onHome: () => void;
+  /** The sidebar shows, so the toggle collapses it. */
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const label = open ? "Collapse sidebar" : "Open sidebar";
+  return (
+    <div className={className}>
+      <button className="wordmark" onClick={onHome} disabled={blocked} title="Home">
+        <Wordmark />
+      </button>
+      <button className="icon-button" onClick={onToggle} aria-label={label} title={label} aria-expanded={open}>
+        <PanelLeft size={18} strokeWidth={1.9} />
+      </button>
+    </div>
+  );
+}
+
 const Sidebar = memo(function Sidebar({
   drawer,
   inert,
@@ -2204,24 +2214,9 @@ const Sidebar = memo(function Sidebar({
     <aside className="sidebar" aria-label="Conversation sidebar" inert={inert}>
       {/* On a wide screen the brand and the toggle are in the app bar; a
           phone's drawer covers that bar, so it brings its own. */}
-      {drawer && <div className="sidebar-brand">
-        <button
-          className="wordmark"
-          onClick={() => onSelectProject(null)}
-          disabled={blocked}
-          title="Home"
-        >
-          <Wordmark />
-        </button>
-        <button
-          className="icon-button"
-          onClick={onClose}
-          aria-label="Collapse sidebar"
-          title="Collapse sidebar"
-        >
-          <PanelLeft size={18} strokeWidth={1.9} />
-        </button>
-      </div>}
+      {drawer && (
+        <BrandRow className="sidebar-brand" blocked={blocked} onHome={() => onSelectProject(null)} open onToggle={onClose} />
+      )}
       {/* Always the same: where it starts is in its name and tooltip, and in
           the picked tile, never in a line of its own that moves what follows. */}
       <button

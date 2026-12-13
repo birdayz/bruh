@@ -110,7 +110,10 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
         assert title["right"] < new_chat["left"] and new_chat["top"] <= title["top"] < new_chat["bottom"], title
         assert page.locator(".topbar-title").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert abs(width - new_chat["right"] - page_inset) < 1, new_chat
+        # The bar shows only the toggle; the brand is in the drawer's row.
+        expect(page.locator(".app-bar .wordmark")).to_be_hidden()
         page.get_by_label("Open sidebar", exact=True).click()
+        expect(page.locator(".sidebar-brand .wordmark")).to_be_visible()
         drawer, search = box(".sidebar"), box(".search-box")
         assert search["left"] >= 9 and drawer["right"] - search["right"] >= 9, search
     page.get_by_label("Workspace menu", exact=True).click()
