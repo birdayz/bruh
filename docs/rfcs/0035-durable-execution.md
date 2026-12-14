@@ -185,13 +185,14 @@ anything else (they are killed, possibly after doing their work). Results
 
 | Model | Distinct states | Depth | Result |
 |---|---|---|---|
-| `SafetyTui` (3 exits) | SAFETY_TUI |
-| `SafetyDaemon` (3 exits) | SAFETY_DAEMON |
-| `LivenessTui` (2 exits) | LIVE_TUI |
-| `LivenessDaemon` (1 exit) | LIVE_DAEMON |
+| `SafetyTui` (3 exits) | 7,113,535 | 54 | no error |
+| `SafetyDaemon` (3 exits) | 32,516,745 | 54 | no error |
+| `LivenessTui` (2 exits) | 2,892,514 | 49 | no error |
+| `LivenessDaemon` (1 exit) | 3,377,509 | 44 | no error |
 
 The properties are not vacuous. Each of these deliberate bugs produces a
-counterexample:
+counterexample (daemon + TUI, 2 exits; the attempt bound needs 3 exits to be
+exceeded, so that mutation is checked with 3):
 
 | Mutation | Caught by |
 |---|---|
