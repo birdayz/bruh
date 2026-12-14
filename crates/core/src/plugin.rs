@@ -801,6 +801,10 @@ struct OwnedTool {
 
 #[async_trait]
 impl Tool for OwnedTool {
+    fn effect(&self) -> crate::tool::Effect {
+        self.inner.effect()
+    }
+
     fn plugin_namespace(&self) -> Option<&str> {
         Some(&self.owner)
     }
@@ -1365,6 +1369,34 @@ mod pending_tests {
         async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
             ToolOut::Deferred(self.0.lock().unwrap().take().unwrap())
         }
+    }
+
+    #[test]
+    fn an_owned_tool_keeps_the_effect_of_its_tool() {
+        struct Observer;
+        #[async_trait]
+        impl Tool for Observer {
+            fn effect(&self) -> crate::tool::Effect {
+                crate::tool::Effect::ReadOnly
+            }
+            async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
+                ToolOut::ok("seen")
+            }
+        }
+        let owned = |inner: Arc<dyn Tool>| OwnedTool {
+            owner: "test".into(),
+            inner,
+            immediate: false,
+            reject_machine_arg: false,
+        };
+        assert_eq!(
+            owned(Arc::new(Observer)).effect(),
+            crate::tool::Effect::ReadOnly
+        );
+        assert_eq!(
+            owned(Arc::new(Once(Mutex::new(None)))).effect(),
+            crate::tool::Effect::Effectful
+        );
     }
 
     async fn wrapped(out: ToolOut) -> Pending {

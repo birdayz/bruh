@@ -60,6 +60,10 @@ fn which(program: &str) -> Option<String> {
 
 #[async_trait]
 impl Tool for SpeechTool {
+    fn effect(&self) -> bruh_core::tool::Effect {
+        bruh_core::tool::Effect::ReadOnly
+    }
+
     async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
         match args.get("action").and_then(Value::as_str) {
             Some("status") => {

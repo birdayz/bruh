@@ -51,6 +51,10 @@ impl Sleep {
 
 #[async_trait]
 impl Tool for Sleep {
+    fn effect(&self) -> crate::tool::Effect {
+        crate::tool::Effect::ReadOnly
+    }
+
     async fn run(&self, args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
         let args: Args = match serde_json::from_value(args) {
             Ok(a) => a,

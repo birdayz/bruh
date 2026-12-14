@@ -38,6 +38,10 @@ impl SecretToolWrapper {
 
 #[async_trait]
 impl Tool for SecretToolWrapper {
+    fn effect(&self) -> bruh_core::tool::Effect {
+        self.inner.effect()
+    }
+
     fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
         let inner = self
             .inner
@@ -237,6 +241,33 @@ mod tests {
                 ToolOut::Done(reply)
             }
         }
+    }
+
+    #[test]
+    fn the_wrapper_keeps_the_effect_of_its_tool() {
+        struct Observer;
+        #[async_trait]
+        impl Tool for Observer {
+            fn effect(&self) -> bruh_core::tool::Effect {
+                bruh_core::tool::Effect::ReadOnly
+            }
+            async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
+                ToolOut::ok("seen")
+            }
+        }
+        let broker = Arc::new(SecretBroker::new(Arc::new(VaultHub::new())));
+        let wrap =
+            |inner: Arc<dyn Tool>| SecretToolWrapper::new("t", inner, broker.clone(), "root");
+        assert_eq!(
+            wrap(Arc::new(Observer)).effect(),
+            bruh_core::tool::Effect::ReadOnly
+        );
+        let echo = Arc::new(EchoTool {
+            seen_args: Arc::default(),
+            deferred: false,
+            echo_secret: false,
+        });
+        assert_eq!(wrap(echo).effect(), bruh_core::tool::Effect::Effectful);
     }
 
     async fn setup_broker() -> (Arc<SecretBroker>, String, String) {

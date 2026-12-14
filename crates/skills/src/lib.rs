@@ -663,6 +663,13 @@ struct SkillsTool {
 
 #[async_trait]
 impl Tool for SkillsTool {
+    /// `list` observes. `load` changes nothing outside its own result: the
+    /// session record it asks for is written with that result, so a call cut
+    /// off before it was journaled left no record to repeat.
+    fn effect(&self) -> bruh_core::tool::Effect {
+        bruh_core::tool::Effect::Idempotent
+    }
+
     async fn run(&self, args: serde_json::Value, _: &ToolCtx) -> ToolOut {
         let result = (|| -> Result<Done> {
             match args

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use bruh_config::McpServer;
 #[cfg(test)]
 use bruh_config::StdioMcpServer;
-use bruh_core::tool::{Async, Concurrency, Done};
+use bruh_core::tool::{Async, Concurrency, Done, Effect};
 use bruh_core::{Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
 use rmcp::{
     RoleClient, ServiceExt,
@@ -328,6 +328,28 @@ pub(crate) struct ListedTool {
     pub(crate) def: ToolDef,
     /// The server's `outputSchema`, when core's validator can compile it.
     pub(crate) output_schema: Option<Value>,
+    /// What running a call again would do, from the server's annotations.
+    pub(crate) effect: Effect,
+}
+
+/// The re-run safety a server's tool `annotations` claim. The hints are
+/// optional and untrusted, so only an explicit claim relaxes the default:
+/// `readOnlyHint: true` is read-only; `idempotentHint: true` with
+/// `destructiveHint: false` (which defaults to true) is idempotent; anything
+/// else may repeat its effect.
+pub(crate) fn annotated_effect(tool: &Value) -> Effect {
+    let hint = |name: &str| {
+        tool.get("annotations")
+            .and_then(|annotations| annotations.get(name))
+            .and_then(Value::as_bool)
+    };
+    if hint("readOnlyHint") == Some(true) {
+        Effect::ReadOnly
+    } else if hint("idempotentHint") == Some(true) && hint("destructiveHint") == Some(false) {
+        Effect::Idempotent
+    } else {
+        Effect::Effectful
+    }
 }
 
 pub(crate) fn translate_list_page(
@@ -375,6 +397,7 @@ pub(crate) fn translate_list_page(
         out.push(ListedTool {
             remote_name: remote_name.to_string(),
             output_schema,
+            effect: annotated_effect(value),
             def: ToolDef {
                 name: visible,
                 description,
@@ -420,6 +443,7 @@ impl StdioConnection {
                 Arc::new(RemoteTool {
                     remote_name: definition.remote_name,
                     output_schema: definition.output_schema,
+                    effect: definition.effect,
                     connection: self.clone(),
                 }),
                 definition.def,
@@ -547,11 +571,16 @@ impl Connection for StdioConnection {
 struct RemoteTool {
     remote_name: String,
     output_schema: Option<Value>,
+    effect: Effect,
     connection: Arc<StdioConnection>,
 }
 
 #[async_trait]
 impl Tool for RemoteTool {
+    fn effect(&self) -> Effect {
+        self.effect
+    }
+
     fn output_schema(&self) -> Option<Value> {
         self.output_schema.clone()
     }
@@ -1043,6 +1072,52 @@ wait
             .unwrap()
             .to_string();
         assert!(oversized.contains("too large"), "{oversized}");
+    }
+
+    /// A recorded `tools/list` result: only explicit, well-formed hints relax
+    /// the effectful default.
+    const ANNOTATED: &str = include_str!("../tests/fixtures/tools-list-annotations.json");
+
+    fn effects(result: Value) -> Vec<(String, Effect)> {
+        let (tools, _) = translate_list_page("demo", result).unwrap();
+        tools
+            .into_iter()
+            .map(|tool| (tool.remote_name, tool.effect))
+            .collect()
+    }
+
+    #[test]
+    fn tool_annotations_decide_whether_a_call_is_safe_to_rerun() {
+        let expected = [
+            ("read_file", Effect::ReadOnly),
+            ("list_directory", Effect::ReadOnly),
+            ("write_file", Effect::Idempotent),
+            ("delete_file", Effect::Effectful),
+            ("idempotent_default_destructive", Effect::Effectful),
+            ("append_log", Effect::Effectful),
+            ("read_but_not_a_bool", Effect::Effectful),
+            ("unannotated", Effect::Effectful),
+            ("empty_annotations", Effect::Effectful),
+        ]
+        .map(|(name, effect)| (name.to_string(), effect));
+        let recorded: Value = serde_json::from_str(ANNOTATED).unwrap();
+        assert_eq!(effects(recorded.clone()), expected);
+
+        // HTTP/SSE reaches the translator through rmcp's typed result, which
+        // must keep the hints: it is the same mapping on a different path.
+        // The typed parser refuses a non-boolean hint outright, so that one
+        // tool is only meaningful to the raw stdio path.
+        let mut recorded = recorded;
+        recorded["tools"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|tool| tool["name"] != "read_but_not_a_bool");
+        let typed: rmcp::model::ListToolsResult = serde_json::from_value(recorded).unwrap();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .filter(|(name, _)| name != "read_but_not_a_bool")
+            .collect();
+        assert_eq!(effects(serde_json::to_value(typed).unwrap()), expected);
     }
 
     #[test]

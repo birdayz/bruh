@@ -11,6 +11,31 @@ parallel and background calls (`Parallel`, `Async::Sometimes`, no resources
 held), registered only beside a mock script (`BRUH_MOCK_SCRIPT`), through
 `bruh_core::mock::register_tools`.
 
+## Effect class
+
+Each tool declares an `Effect` ([RFC 0035](../rfcs/0035-durable-execution.md)):
+what running a call again after an exit would do. Recovery reruns a call that
+may have started only for `ReadOnly` and `Idempotent` tools (and `Detached`
+ones, which reattach); an `Effectful` call cut off while running is reported
+lost, never repeated. The default is `Effectful`; a tool is relaxed only on
+purpose. The class is per tool, not per call, so a tool with any repeating action
+stays `Effectful`.
+
+| Tool | Class | Why |
+| --- | --- | --- |
+| `read`, `sleep` | ReadOnly | Observe or wait. |
+| `speech` | ReadOnly | Its only action is `status`. |
+| `write` | Idempotent | The whole content is in the call. |
+| `skills` | Idempotent | `list` observes; `load`'s session record is written with its result, so a call that was not journaled left nothing to repeat. |
+| `edit` | Effectful | A search/replace may apply twice. |
+| `tasks` | Effectful | `collect` consumes a result, `cancel` stops work. |
+| `bash`, `script`, `agents`, `browser`, `desktop`, `phone`, `compute`, `review`, `widgets`, `secrets`, elicitation | Effectful | Run code, send, spawn, drive something or mint new state. |
+| MCP tools | from annotations | [MCP](mcp.md#calls-and-names). |
+
+A wrapper (computer routing, plugin binding, secret substitution, MCP output
+cap, no-sudo projection) forwards the class of the tool it wraps, so wrapping
+never changes what recovery does.
+
 For first-class local/SSH execution targets and target selection, see
 [Computers](computers.md). File-tool matching and formatting remain shared.
 
