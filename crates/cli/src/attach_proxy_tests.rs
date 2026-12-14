@@ -2285,6 +2285,7 @@ fn opts() -> Opts {
         no_browser: true,
         no_desktop: true,
         no_phone: true,
+        no_resume: false,
         no_secrets: false,
         only: None,
         no_context_files: true,

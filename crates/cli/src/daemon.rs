@@ -45,6 +45,7 @@ pub async fn run(
     };
     let mut options = bruh_web::Options::new(listen, cwd, default_sessions_dir(), token)?;
     options.allowed_hosts.extend(opts.allow_hosts.clone());
+    options.adopt = !opts.no_resume;
     let config = bruh_config::load(&bruh_config::default_path())?;
     if let Some(selection) = &config.selection
         && !opts.provider_explicit

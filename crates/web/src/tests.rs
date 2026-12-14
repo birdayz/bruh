@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
+mod adoption;
 mod browser;
 mod cache;
 mod cache_lifecycle;

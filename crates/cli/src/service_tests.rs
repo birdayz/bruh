@@ -269,6 +269,19 @@ fn daemon_options_are_validated_and_paths_made_absolute() {
 }
 
 #[test]
+fn no_resume_is_forwarded_to_the_daemon() {
+    let planned = plan(&mut Fake::new(), &args(&["install", "--no-resume"])).unwrap();
+    assert!(
+        planned
+            .service
+            .1
+            .contains(" daemon --web --no-resume --cwd "),
+        "{}",
+        planned.service.1
+    );
+}
+
+#[test]
 fn exec_words_escape_specifiers_variables_and_spaces() {
     assert_eq!(exec_arg("/plain/path"), "/plain/path");
     assert_eq!(exec_arg("100%"), "100%%");
