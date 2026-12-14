@@ -38,7 +38,12 @@ export function TestResultsCard({ report }: { report: TestReport }) {
   const unitWord = unit === "tests" ? "test" : unit === "packages" ? "package" : "target";
   const summary = { passed: report.passed, failed: report.failed, skipped: report.skipped, total, duration: report.duration_ms };
   const failures = report.failures ?? [];
-  const suites = report.suites ?? [];
+  const listed = report.suites ?? [];
+  // A runner's output may not name what it ran (`cargo test -q` prints no
+  // `Running` lines): such a suite is numbered, and a lone one is not listed
+  // at all, since it would only repeat the totals above.
+  const suites = listed.length === 1 && !listed[0].name && !report.suites_omitted ? [] : listed;
+  const suiteName = (name: string, index: number) => name || `${RUNNERS[report.runner] ?? report.runner} run ${index + 1}`;
   return (
     <TestResults className="test-results-card" summary={summary} data-failed={report.failed > 0 || undefined}>
       <TestResultsHeader className="test-results-header">
@@ -84,9 +89,9 @@ export function TestResultsCard({ report }: { report: TestReport }) {
               <TestSuiteName />
               <TestSuiteContent>
                 {suites.map((suite, index) => (
-                  <Test key={`${index}\u0000${suite.name}`} name={suite.name || "unnamed"} status={suite.failed ? "failed" : "passed"} duration={suite.duration_ms}>
+                  <Test key={`${index}\u0000${suite.name}`} name={suiteName(suite.name, index)} status={suite.failed ? "failed" : "passed"} duration={suite.duration_ms}>
                     <span className={suite.failed ? "test-suite-status failed" : "test-suite-status"} aria-hidden />
-                    <span className="test-suite-name">{suite.name || "unnamed"}</span>
+                    <span className="test-suite-name" title={suite.name ? undefined : "The output did not name this suite"}>{suiteName(suite.name, index)}</span>
                     {suite.counts && <TestSuiteStats className="test-suite-stats" {...suite.counts} />}
                   </Test>
                 ))}

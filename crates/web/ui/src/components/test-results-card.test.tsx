@@ -87,6 +87,25 @@ it("shows a script's runs under the script, and counts packages as packages", as
   expect(cards[0].textContent).toContain("2/3 packages passed");
 });
 
+it("lists no lone unnamed suite, and numbers several (cargo test -q names none)", async () => {
+  const run = (suites: TestReport["suites"]) => render([
+    create(EntrySchema, { kind: { case: "toolCall", value: { id: "q", name: "bash", args: JSON.stringify({ command: "cargo test -q" }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "q", output: "", presentationJson: JSON.stringify({ kind: "command", shell: { command: "cargo test -q" }, output_lines: 1, tests: { runner: "cargo", passed: 9, failed: 0, skipped: 0, suites } }) } } }),
+  ]);
+  await run([{ name: "", failed: false, counts: { passed: 9, failed: 0, skipped: 0 } }]);
+  let card = el.querySelector(".test-results-card")!;
+  expect(card.textContent).toContain("9/9 tests passed");
+  expect(card.textContent).not.toContain("suite");
+  expect(card.textContent).not.toContain("unnamed");
+  await run([
+    { name: "", failed: false, counts: { passed: 5, failed: 0, skipped: 0 } },
+    { name: "", failed: false, counts: { passed: 4, failed: 0, skipped: 0 } },
+  ]);
+  card = el.querySelector(".test-results-card")!;
+  await act(async () => [...card.querySelectorAll("button")].find((b) => b.textContent?.includes("2 suites"))!.click());
+  expect([...card.querySelectorAll(".test-suite-name")].map((n) => n.textContent)).toEqual(["cargo test run 1", "cargo test run 2"]);
+});
+
 it("reads core's own JSON, with omitted suites and failures counted", async () => {
   const [run] = parseTests(JSON.stringify(presentation))!;
   expect(run.runner).toBe("cargo");

@@ -297,7 +297,9 @@ execution record with no nested calls) and restored on resume; a script's nested
 `CodeExecution::tests` in call order (at most 8). The web transcript shows each
 as AI Elements' TestResults under the call: runner and total, passed/failed/
 skipped badges, duration, a bar, each failure with its suite and output, then
-the suites, closed.
+the suites, closed. A suite the output did not name (`cargo test -q` prints no
+`Running` lines) is numbered by its runner ("cargo test run 2"); a lone one is
+not listed, since it would only repeat the totals.
 
 Status markers: **implemented** — the code does this and there is a test.
 **intended** — specified, not yet built.
