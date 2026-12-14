@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long` and `/c/agents`. Layout checks use
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards` and `/c/agents`. Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
  * see each vendor's logo (the models stay invented). Flags are read once at load. Sending
@@ -17,6 +17,7 @@ import {
   type AgentStatusSchema, type AgentUpdateSchema, type EntrySchema, type QuotaReportSchema, type SnapshotSchema,
   type WatchResponseSchema,
 } from "@/gen/bruh/web/v1/web_pb";
+import type { TestReport } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
 
 type Entry = MessageInitShape<typeof EntrySchema>;
@@ -69,7 +70,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", agents: "Polish the settings panel" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", agents: "Polish the settings panel" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -232,6 +233,71 @@ ${fence}`),
   } } },
 ];
 
+const reviewers = [
+  { name: "accessibility", task: "Check focus order and screen reader labels." },
+  { name: "visuals", model: "aurora-2-lite", task: "Compare the dropdown in both themes." },
+  { name: "mobile", model: "no-such-model", task: "Check the settings panel on a phone." },
+  { name: "regressions", task: "Find missing regression tests." },
+  { name: "docs", task: "Update the keyboard shortcuts in the guide." },
+];
+const reviewSource = `const team = ${JSON.stringify(reviewers, null, 2)};
+return Promise.allSettled(team.map(agent => agents.spawn(agent)));`;
+const run = (command: string, tests: TestReport, output: string): Entry[] => [
+  call(command, "bash", { command }),
+  { kind: { case: "toolResult", value: {
+    id: command, output, isError: tests.failed > 0, elapsedMs: BigInt((tests.duration_ms ?? 0) + 360),
+    presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: output.split("\n").length, tests }),
+  } } },
+];
+const cardTurn: Entry[] = [
+  user("Review the settings panel and check for regressions."),
+  call("review", "agents", {
+    action: "create", name: "reviewer", provider: picked.provider, model: "aurora-2-pro", effort: "high",
+    computer: "build-machine", cwd: "/workspace/packages/settings", tools: ["bash", "read", "write"],
+    task: "Review the changes to the settings panel.\nFocus on keyboard interactions inside the form.\nCheck that the dropdown closes when focus leaves the panel.\nCompare the behavior with a pointer and a touch screen.\nList any regressions with reproduction steps and file names. Do not edit the source.",
+  }),
+  result("review", "Created reviewer; its task is queued.", 170n),
+  call("check", "agents", { action: "create", name: "checker", task: "Verify the fix on Firefox." }),
+  result("check", "Created checker; its task is queued.", 95n),
+  call("duplicate", "agents", { action: "create", name: "checker" }),
+  result("duplicate", "An agent named checker already exists.", 20n, true),
+  call("team", "script", { source: reviewSource }),
+  { kind: { case: "toolResult", value: {
+    id: "team", output: "4 started, 1 failed", elapsedMs: 260n,
+    presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source: reviewSource, logs: [],
+      calls: reviewers.map((agent) => ({
+        name: "agents.spawn", arguments: JSON.stringify(agent), is_error: agent.name === "mobile",
+        result: agent.name === "mobile"
+          ? `${picked.provider.type}/default has no model \`no-such-model\` (have: aurora-2-pro, aurora-2-lite, aurora-2-fast, aurora-2-preview, aurora-2-thinking, aurora-2-experimental, aurora-1-pro, aurora-1-lite, aurora-1-fast)`
+          : `Created ${agent.name}; its task is queued.`,
+      })),
+    }),
+  } } },
+  user("Run the tests."),
+  ...run("cargo test dropdown", { runner: "cargo", passed: 0, failed: 0, skipped: 0, filtered: 150, duration_ms: 0 },
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 150 filtered out; finished in 0.00s"),
+  ...run("cargo test closes_on_blur", { runner: "cargo", passed: 1, failed: 0, skipped: 0, filtered: 149, duration_ms: 20 },
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 0.02s"),
+  ...run("cargo test -q", {
+    runner: "cargo", passed: 150, failed: 0, skipped: 0, duration_ms: 1280,
+    suites: Array.from({ length: 15 }, () => ({ name: "", failed: false, counts: { passed: 10, failed: 0, skipped: 0 } })),
+  }, "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n".repeat(15)),
+  ...run("npx vitest run", {
+    runner: "vitest", passed: 47, failed: 2, skipped: 3, duration_ms: 1340,
+    suites: [
+      { name: "src/lib/chat.test.ts", failed: false, counts: { passed: 42, failed: 0, skipped: 0 } },
+      { name: "src/components/settings/keyboard-navigation.test.tsx", failed: true, counts: { passed: 5, failed: 2, skipped: 3 } },
+    ],
+    failures: [
+      { name: "Settings > closes when focus leaves the form", suite: "src/components/settings/keyboard-navigation.test.tsx",
+        message: "AssertionError: expected true to be false\n ❯ src/components/settings/keyboard-navigation.test.tsx:41:22" },
+      { name: "Settings > restores focus on Escape", suite: "src/components/settings/keyboard-navigation.test.tsx",
+        message: "AssertionError: expected button to have focus\n\nExpected: <button>Settings</button>\nReceived: <body>\n  <div>…</div>\n</body>\n ❯ src/components/settings/keyboard-navigation.test.tsx:62:12" },
+    ],
+  }, "Tests  2 failed | 47 passed | 3 skipped (52)\nDuration  1.34s"),
+];
+
 // The agents page: a busy root with three sub-agents and background tasks.
 const crew = [
   { name: "visuals", model: "aurora-2-lite", request: "Tidy spacing in the sidebar and check both themes.", said: "Spacing and contrast are updated in both themes." },
@@ -260,7 +326,7 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : turn;
   const team = !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
     status: statusOf(id, {
       name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,

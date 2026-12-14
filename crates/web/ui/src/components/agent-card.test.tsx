@@ -41,7 +41,7 @@ it("reads an agents create call and a script's spawns, and nothing else", () => 
       { name: "agents.spawn", arguments: JSON.stringify({ name: "b" }), result: "taken", is_error: true },
     ],
   });
-  expect(agentSpawns(script)).toEqual([{ name: "a", task: "one" }, { name: "b", failed: true }]);
+  expect(agentSpawns(script)).toEqual([{ name: "a", task: "one" }, { name: "b", failed: true, error: "taken" }]);
 });
 
 it("shows the agent under its call: name in its colour, model, instructions, tools", async () => {
@@ -56,10 +56,11 @@ it("shows the agent under its call: name in its colour, model, instructions, too
 });
 
 it("says when the start failed, and when the agent runs on its creator's model", async () => {
-  await render(block("agents", { action: "create", name: "helper" }, undefined, true));
+  await render({ ...block("agents", { action: "create", name: "helper" }, undefined, true), output: "Name already taken" });
   const card = el.querySelector(".agent-card")!;
   expect(card.getAttribute("data-failed")).toBe("true");
-  expect(card.textContent).toContain("did not start");
+  expect(card.textContent).toContain("Start failed");
+  expect(card.querySelector(".agent-card-error")?.textContent).toBe("Name already taken");
   await render(block("agents", { action: "create", name: "helper" }));
   expect(el.querySelector(".agent-card")?.textContent).toContain("creator's model");
   // Knowing the creator's model, the card names it, marked inherited.
@@ -68,6 +69,45 @@ it("says when the start failed, and when the agent runs on its creator's model",
   ));
   const text = el.querySelector(".agent-card")?.textContent ?? "";
   expect(text).toContain("claude-opus-5");
-  expect(text).toContain("high effort · inherited");
+  expect(text).toContain("inherited");
+  expect(text).toContain("high effort");
   expect(text).not.toContain("creator's model");
+});
+
+it("keeps a failed start's reason next to the right agent even when the script succeeds", async () => {
+  const reason = "plan/default has no model `no-such-model`";
+  const error = reason + " (have: " + "model-a, ".repeat(40) + "model-z)";
+  await render(block("script", { source: "x" }, {
+    kind: "code_execution", language: "typescript", source: "x", logs: [], calls: [
+      { name: "agents.spawn", arguments: JSON.stringify({ name: "a" }), result: "queued", is_error: false },
+      { name: "agents.spawn", arguments: JSON.stringify({ name: "b" }), result: error, is_error: true },
+      { name: "agents", arguments: JSON.stringify({ action: "create", name: "c" }), result: "bad name", is_error: true },
+    ],
+  }));
+  expect(el.querySelectorAll(".tool-agents")).toHaveLength(1);
+  const [a, b, c] = el.querySelectorAll(".agent-card");
+  expect(a.querySelector(".agent-card-error")).toBeNull();
+  expect(c.querySelector(".agent-card-error")?.textContent).toBe("bad name");
+  const detail = b.querySelector(".agent-card-error p")!;
+  expect(detail.textContent).toBe(reason + "…");
+  const toggle = b.querySelector("button")!;
+  expect(toggle.textContent).toBe("Show full error");
+  await act(async () => toggle.click());
+  expect(detail.textContent).toBe(error);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => toggle.click());
+  expect(detail.textContent).not.toContain("model-z");
+});
+
+it("previews long tasks and keeps settings separate", async () => {
+  const task = "One\nTwo\nThree\nFour";
+  await render(block("agents", { action: "create", name: "worker", task, provider: { type: "plan" }, model: "m", computer: "builder", cwd: "/workspace", tools: [] }));
+  const card = el.querySelector(".agent-card")!;
+  expect(card.textContent).toContain("plan/default");
+  expect(card.textContent).not.toContain("Four");
+  expect(card.textContent).toContain("builder");
+  expect(card.textContent).toContain("/workspace");
+  expect(card.textContent).toContain("No inherited tools");
+  await act(async () => card.querySelector("button")!.click());
+  expect(card.querySelector(".agent-card-task p")?.textContent).toBe(task);
 });
