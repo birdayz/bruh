@@ -81,7 +81,10 @@ async fn capture_during_generation_excludes_deltas_and_pending_input() {
     let captured = handle.capture().unwrap();
     assert_eq!(
         *captured.records,
-        [SessionRecord::Item(Item::user("accepted question"))]
+        [
+            SessionRecord::Durable(crate::durable::Fact::TurnStarted),
+            SessionRecord::Item(Item::user("accepted question"))
+        ]
     );
     assert_eq!(captured.settings.effort, None);
     assert!(captured.publication > initial.publication);
@@ -97,7 +100,10 @@ async fn capture_during_generation_excludes_deltas_and_pending_input() {
     assert!(handle.capture().unwrap().records.len() > captured.records.len());
     assert_eq!(
         *captured.records,
-        [SessionRecord::Item(Item::user("accepted question"))]
+        [
+            SessionRecord::Durable(crate::durable::Fact::TurnStarted),
+            SessionRecord::Item(Item::user("accepted question"))
+        ]
     );
 }
 

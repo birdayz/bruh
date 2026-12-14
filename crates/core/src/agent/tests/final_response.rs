@@ -221,7 +221,11 @@ async fn measured_failure_does_not_replace_the_previous_final_response() {
         .unwrap();
     assert!(agent.run("next", &tx).await.is_err());
     assert!(matches!(
-        agent.records().last(),
+        agent
+            .records()
+            .iter()
+            .rev()
+            .find(|record| !matches!(record, SessionRecord::Durable(_))),
         Some(SessionRecord::Usage(_))
     ));
     assert_eq!(agent.last_final_response(), Some("previous answer"));
