@@ -77,7 +77,7 @@ An executor that takes an agent acts only on the fold:
 | call `Started`, read-only | run it again |
 | call `Started`, idempotent | run it again with the call id as idempotency key |
 | call `Started`, effectful | answer `lost: may have partly run`; the model decides |
-| call `Started`, detached | reattach to its supervisor; spawn it if it never started |
+| call `Started`, detached | reattach to its supervisor (its recorded exit, or wait for it); spawn it if it never started; answer `lost` if it was killed before it recorded an exit |
 | `Waiting` | nothing: the reply arrives through the inbox |
 | outbox not acknowledged | deliver again; the recipient deduplicates |
 
@@ -88,10 +88,12 @@ Each tool declares one, defaulting to effectful:
 - **read-only** — `read`, `grep`, listing, fetching a page: rerun freely.
 - **idempotent** — writing known content, keyed API calls: rerun with the key.
 - **effectful** — `bash` in-process, deploys: never rerun.
-- **detached** — long commands under a supervisor that outlives bruh. The
-  supervisor writes a spool (`<session>/calls/<id>/{pid,stdout,stderr,exit}`)
-  *before* exec, so "no spool" proves "never started". The new executor reads
-  the real exit status instead of reporting an interruption.
+- **detached** — local commands under a supervisor. The supervisor writes a
+  spool (`<journal>.calls/<id>/{pid,stdout,stderr,exit}`) *before* exec, so
+  "no spool" proves "never started". A daemon handing its work to the next one
+  leaves the command running; the next one reattaches and reads the real exit
+  status. Any other exit (a crash, the TUI) still kills it, and a command killed
+  before it recorded an exit is reported lost.
 
 ## Messaging: transactional outbox, keyed inbox
 
@@ -163,7 +165,8 @@ may exit at any point (crash, kill, quit or upgrade look the same). TLC checks:
 - `AtMostOnce` — effectful, idempotent and detached effects happen at most once.
 - `WriteAhead` — no effect without its `CallStarted`.
 - `HonestOk` — `ok` means the tool ran or the reply arrived.
-- `LostOnlyEffectful` — every other class returns its real result after a crash.
+- `LostOnlyEffectful` — only an effectful call, or a supervised command that was
+  killed, comes back lost; every other call returns its real result.
 - `AcceptedOnce`, `SentOnce` — each input and message is accepted once and sent once.
 - `LeaseLive` — only a live executor holds a lease.
 - `AttemptsBounded` — crash loops are bounded.
@@ -176,14 +179,16 @@ finitely many exits):
 - `Settles` — eventually nothing is working, queued or unsent.
 - `InputsAccepted`, `RequestAnswered`, `CallsAnswered`.
 
-Results (TLC 1.8.0, `MaxAttempts = 2`):
+Exits are modelled as a daemon hand-off (supervised processes survive) or
+anything else (they are killed, possibly after doing their work). Results
+(TLC 1.8.0, `MaxAttempts = 2`):
 
 | Model | Distinct states | Depth | Result |
 |---|---|---|---|
-| `SafetyTui` (3 exits) | 4,133,629 | 53 | no error |
-| `SafetyDaemon` (3 exits) | 17,817,585 | 53 | no error |
-| `LivenessTui` (2 exits) | 1,717,454 | 48 | no error |
-| `LivenessDaemon` (1 exit) | LIVE_DAEMON | | |
+| `SafetyTui` (3 exits) | SAFETY_TUI |
+| `SafetyDaemon` (3 exits) | SAFETY_DAEMON |
+| `LivenessTui` (2 exits) | LIVE_TUI |
+| `LivenessDaemon` (1 exit) | LIVE_DAEMON |
 
 The properties are not vacuous. Each of these deliberate bugs produces a
 counterexample:
@@ -191,7 +196,8 @@ counterexample:
 | Mutation | Caught by |
 |---|---|
 | rerun an effectful call after an exit | `AtMostOnce` |
-| respawn a detached call without checking its spool | `AtMostOnce` |
+| respawn a killed detached call instead of reporting it lost | `AtMostOnce` |
+| report a killed detached call as finished | `HonestOk` |
 | end a child's turn without committing its reply | `ParentNotStranded` |
 | resume without the attempt bound | `AttemptsBounded` |
 | treat an unsent outbox as no work | `RequestAnswered` (liveness) |

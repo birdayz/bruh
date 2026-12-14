@@ -10,7 +10,7 @@
 (*                                                                         *)
 (* The model: a root agent and one child. A human types into the root. The *)
 (* root's first step schedules three calls: an effectful in-process tool   *)
-(* (r1, e.g. bash), a detached supervised process (r2, e.g. cargo test) and *)
+(* (r1), a detached supervised process (r2, e.g. local bash) and           *)
 (* a request to the child (ask). The child's first step schedules a        *)
 (* read-only tool (k1) and an idempotent keyed tool (k2). Executors (the   *)
 (* daemon and/or an in-process TUI) may exit at any point: crash, SIGKILL, *)
@@ -59,7 +59,7 @@ VARIABLES
     running,    \* [Calls -> BOOLEAN]      in-process tool executing
     effected,   \* [Calls -> BOOLEAN]      in-process tool finished, result in memory
     \* ---- the outside world ---------------------------------------------
-    proc,       \* [Calls -> {"none","running","exited","killed"}] supervised process
+    proc,       \* [Calls -> {"none","running","effected","exited","killed"}] supervised process
     execs,      \* [Calls -> Nat]          real-world effects performed
     keyed,      \* [Calls -> BOOLEAN]      idempotency key already applied
     \* ---- history, for properties only ----------------------------------
@@ -101,7 +101,7 @@ TypeOK ==
     /\ owner \in [Agents -> Executors \cup {Nobody}]
     /\ running \in [Calls -> BOOLEAN]
     /\ effected \in [Calls -> BOOLEAN]
-    /\ proc \in [Calls -> {"none", "running", "exited", "killed"}]
+    /\ proc \in [Calls -> {"none", "running", "effected", "exited", "killed"}]
     /\ execs \in [Calls -> Nat]
     /\ keyed \in [Calls -> BOOLEAN]
     /\ acceptCount \in [Msgs -> Nat]
@@ -122,7 +122,7 @@ EndTurn(a, why) ==
     /\ result'   = [c \in Calls |-> IF c \in open THEN "cancelled" ELSE result[c]]
     /\ running'  = [c \in Calls |-> IF c \in CallsOf(a) THEN FALSE ELSE running[c]]
     /\ effected' = [c \in Calls |-> IF c \in CallsOf(a) THEN FALSE ELSE effected[c]]
-    /\ proc'     = [c \in Calls |-> IF c \in open /\ proc[c] = "running" THEN "killed" ELSE proc[c]]
+    /\ proc'     = [c \in Calls |-> IF c \in open /\ proc[c] \in {"running", "effected"} THEN "killed" ELSE proc[c]]
     /\ Progress(a)
     /\ outbox'   = IF owes THEN [outbox EXCEPT ![a] = @ \cup {"rep"}] ELSE outbox
     /\ sends'    = IF owes THEN [sends EXCEPT !["rep"] = @ + 1] ELSE sends
@@ -190,16 +190,22 @@ Acquire(e, a) ==
          ELSE UNCHANGED <<durable, alive, running, effected, world, history>>
 
 \* Crash, SIGKILL, OOM, upgrade or quit: volatile state is lost, leases are
-\* released by the kernel, in-process tools die with the process group.
-\* Supervised processes and the journal survive.
-Exit(e) ==
+\* released by the kernel, in-process tools die with the process group. The
+\* journal survives. A supervised process survives only a graceful hand-off,
+\* which only the daemon makes (it suspends detached processes before it
+\* exits); any other exit kills it through the reaper.
+Exit(e, handoff) ==
     /\ alive[e] /\ exits < MaxExits
+    /\ handoff => e = "daemon"
     /\ alive' = [alive EXCEPT ![e] = FALSE]
     /\ owner' = [a \in Agents |-> IF owner[a] = e THEN Nobody ELSE owner[a]]
     /\ running'  = [c \in Calls |-> IF owner[AgentOf(c)] = e THEN FALSE ELSE running[c]]
     /\ effected' = [c \in Calls |-> IF owner[AgentOf(c)] = e THEN FALSE ELSE effected[c]]
+    /\ proc' = [c \in Calls |->
+                  IF ~handoff /\ owner[AgentOf(c)] = e /\ proc[c] \in {"running", "effected"}
+                    THEN "killed" ELSE proc[c]]
     /\ exits' = exits + 1
-    /\ UNCHANGED <<durable, world, acceptCount, sends>>
+    /\ UNCHANGED <<durable, execs, keyed, acceptCount, sends>>
 
 Restart(e) ==
     /\ ~alive[e]
@@ -305,11 +311,28 @@ Spawn(e, a, c) ==
     /\ proc' = [proc EXCEPT ![c] = "running"]
     /\ UNCHANGED <<durable, volatile, execs, keyed, history>>
 
+\* The command does its work, then exits and records it in the spool. It can
+\* be killed in between: then it ran, but nothing says so.
 ProcRun(c) ==
     /\ proc[c] = "running"
-    /\ proc' = [proc EXCEPT ![c] = "exited"]
+    /\ proc' = [proc EXCEPT ![c] = "effected"]
     /\ execs' = [execs EXCEPT ![c] = @ + 1]
     /\ UNCHANGED <<durable, volatile, keyed, history>>
+
+ProcExit(c) ==
+    /\ proc[c] = "effected"
+    /\ proc' = [proc EXCEPT ![c] = "exited"]
+    /\ UNCHANGED <<durable, volatile, execs, keyed, history>>
+
+\* A supervised process killed before it finished left a spool with no exit:
+\* it may have partly run, so it is answered lost, like an effectful call.
+CutOff(e, a, c) ==
+    /\ Owned(e, a) /\ c \in CallsOf(a) /\ Kind[c] = "Detached"
+    /\ call[c] = "started" /\ proc[c] = "killed"
+    /\ call' = [call EXCEPT ![c] = "done"]
+    /\ result' = [result EXCEPT ![c] = "lost"]
+    /\ Progress(a)
+    /\ UNCHANGED <<phase, outcome, issued, queued, accepted, outbox, acked, volatile, world, history>>
 
 Collect(e, a, c) ==
     /\ Owned(e, a) /\ c \in CallsOf(a) /\ Kind[c] = "Detached"
@@ -352,16 +375,17 @@ Executor(e) ==
           \/ Sample(e, a) \/ Complete(e, a) \/ Advance(e, a)
           \/ \E c \in Calls : StartCall(e, a, c) \/ Finish(e, a, c) \/ Retry(e, a, c)
                               \/ GiveUp(e, a, c) \/ Spawn(e, a, c) \/ Collect(e, a, c)
+                              \/ CutOff(e, a, c)
     \/ \E m \in Msgs : Deliver(e, m) \/ Ack(e, m)
 
 \* Nothing left to do: stutter rather than deadlock.
 Quiet == (\A a \in Agents : ~NeedsWork(a)) /\ UNCHANGED vars
 
 Next ==
-    \/ \E e \in Executors : Executor(e) \/ Exit(e) \/ Restart(e)
+    \/ \E e \in Executors : Executor(e) \/ Restart(e) \/ \E h \in BOOLEAN : Exit(e, h)
     \/ \E h \in Human : Type(h)
     \/ \E a \in Agents : Stop(a)
-    \/ \E c \in Calls : Execute(c) \/ ProcRun(c)
+    \/ \E c \in Calls : Execute(c) \/ ProcRun(c) \/ ProcExit(c)
     \/ Quiet
 
 \* Executors, tools and processes make progress; a dead executor is
@@ -369,7 +393,7 @@ Next ==
 \* Exits, typing and stopping are never forced.
 Fairness ==
     /\ \A e \in Executors : WF_vars(Executor(e)) /\ WF_vars(Restart(e))
-    /\ \A c \in Calls : WF_vars(Execute(c)) /\ WF_vars(ProcRun(c))
+    /\ \A c \in Calls : WF_vars(Execute(c)) /\ WF_vars(ProcRun(c)) /\ WF_vars(ProcExit(c))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -389,9 +413,14 @@ HonestOk ==
     \A c \in Calls : result[c] = "ok" =>
         IF Kind[c] = "Ask" THEN "rep" \in accepted["root"] ELSE execs[c] >= 1
 
-\* Only an effectful in-process call can come back "lost"; everything else
-\* gets its real result after a restart.
-LostOnlyEffectful == \A c \in Calls : result[c] = "lost" => Kind[c] = "Effectful"
+\* Only a call that may have partly run comes back "lost": an effectful
+\* in-process call, or a supervised one whose process was killed. Read-only
+\* and idempotent calls, and supervised ones that survived a hand-off, get
+\* their real result after a restart.
+LostOnlyEffectful ==
+    \A c \in Calls : result[c] = "lost" =>
+        \/ Kind[c] = "Effectful"
+        \/ Kind[c] = "Detached" /\ proc[c] = "killed"
 
 \* Inputs and messages are delivered at least once and accepted exactly once.
 AcceptedOnce == \A m \in Msgs : acceptCount[m] <= 1
