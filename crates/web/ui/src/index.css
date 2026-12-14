@@ -677,6 +677,25 @@ button.history-heading:hover {
 .chat-menu[data-state="open"] {
   opacity: 1;
 }
+/* The pin, beside the options on hover; it fits between the title and them. */
+.chat-row .chat-pin {
+  position: absolute;
+  top: 0;
+  right: 30px;
+  bottom: 0;
+  width: 20px;
+  height: 24px;
+  margin-block: auto;
+  border-radius: 6px;
+  opacity: 0;
+}
+.chat-row:hover .chat-pin,
+.chat-row:focus-within .chat-pin {
+  opacity: 1;
+}
+.chat-pin.pinned {
+  color: var(--ink);
+}
 /* Touch has no hover to reveal it: it has a place of its own beside the age. */
 @media (hover: none) {
   .chat-menu {
@@ -691,6 +710,10 @@ button.history-heading:hover {
   }
   .chat-menu {
     right: 1px;
+  }
+  /* Touch pins from the options menu: no room beside them for a second button. */
+  .chat-row .chat-pin {
+    display: none;
   }
   .chat-row:hover .chat-age,
   .chat-row:focus-within .chat-age {

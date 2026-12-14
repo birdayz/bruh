@@ -76,7 +76,7 @@ import {
   ProjectTiles,
 } from "./components/projects";
 import { ProjectSchedules } from "./components/project-schedules";
-import { describe, colorStyle, toProjects, useStarredProjects, type Project } from "./lib/projects";
+import { describe, colorStyle, toProjects, usePinnedChats, useStarredProjects, type Project } from "./lib/projects";
 const TranscriptBlock = lazy(() =>
   import("./components/transcript").then((m) => ({
     default: m.TranscriptBlock,
@@ -314,6 +314,8 @@ export default function App() {
   picked.current = project;
   /** Projects listed first, by directory. */
   const [starred, toggleStar] = useStarredProjects();
+  /** Conversations listed first, by ID. */
+  const [pinned, togglePin] = usePinnedChats();
   const [query, setQuery] = useState("");
   /** The sidebar lists only the open conversation's project's conversations. */
   const [onlyHere, setOnlyHere] = useState(
@@ -1546,7 +1548,9 @@ export default function App() {
                     chats={projects.find((p) => p.cwd === here.cwd)?.chats ?? []}
                     projectOf={projectOf}
                     disabled={blocked}
+                    pinned={pinned}
                     onOpen={openChat}
+                    onPin={togglePin}
                   />
                   <ProjectSchedules project={here.cwd} onOpen={openChat} />
                 </section>
@@ -1894,6 +1898,8 @@ export default function App() {
             onlyHere={onlyHere}
             onOnlyHere={setOnlyHere}
             chats={filtered}
+            pinned={pinned}
+            onPin={togglePin}
             current={state.id}
             projectOf={projectOf}
             cwd={account.cwd}
@@ -2112,6 +2118,8 @@ const Sidebar = memo(function Sidebar({
   onlyHere,
   onOnlyHere,
   chats,
+  pinned,
+  onPin,
   current,
   projectOf,
   cwd,
@@ -2144,6 +2152,9 @@ const Sidebar = memo(function Sidebar({
   onOnlyHere: (only: boolean) => void;
   /** Those matching the filter and search. */
   chats: Chat[];
+  /** Conversations listed first, by ID. */
+  pinned: ReadonlySet<string>;
+  onPin: (id: string) => void;
   current: string | null;
   projectOf: (chat: Chat) => Pick<Project, "name" | "color" | "icon">;
   cwd: string;
@@ -2309,8 +2320,10 @@ const Sidebar = memo(function Sidebar({
           projectOf={projectOf}
           showProject={!onlyHere}
           disabled={blocked}
+          pinned={pinned}
           onOpen={onOpen}
           onRename={onRename}
+          onPin={onPin}
         />
         {!chats.length && (
           <div className="history-empty" role={loading ? "status" : undefined}>

@@ -6,11 +6,13 @@ import {
   Ellipsis,
   LayoutGrid,
   PenLine,
+  Pin,
+  PinOff,
   Plus,
   Star,
 } from "lucide-react";
 import type { Chat } from "@/lib/chat";
-import { ago, colorStyle, period, type Project } from "@/lib/projects";
+import { ago, colorStyle, period, pinnedFirst, type Project } from "@/lib/projects";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -184,12 +186,48 @@ export function ProjectTiles({
   );
 }
 
+/**
+ * A conversation's pin: pinned conversations come first, in the sidebar and on
+ * their project's page. Only this browser keeps it, so it is never disabled.
+ */
+function PinButton({
+  chat,
+  pinned,
+  onPin,
+  tabbable = true,
+  className,
+}: {
+  chat: Chat;
+  pinned: boolean;
+  onPin: (id: string) => void;
+  tabbable?: boolean;
+  className: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`${className} ${pinned ? "pinned" : ""}`}
+      aria-pressed={pinned}
+      aria-label={`Pin ${chat.title}`}
+      title={pinned ? "Unpin" : "Pin to the top"}
+      tabIndex={tabbable ? 0 : -1}
+      onClick={() => onPin(chat.id)}
+    >
+      <Pin size={13} strokeWidth={2} fill={pinned ? "currentColor" : "none"} />
+    </button>
+  );
+}
+
+/** The heading pinned conversations are listed under, above the periods. */
+const PINNED = "Pinned";
+
 /** Rows rendered at first, and how many more each time the end comes near. */
 const FIRST_ROWS = 60;
 const MORE_ROWS = 150;
 
 /**
  * Conversations under Today, Yesterday, …; each in its project's colours.
+ * The pinned come first, under a heading of their own.
  *
  * A host can have a thousand conversations. Rows are rendered as the list is
  * scrolled toward its end rather than all at once, and the list and each row
@@ -205,17 +243,23 @@ export const ChatList = memo(function ChatList({
   projectOf,
   showProject,
   disabled,
+  pinned,
   onOpen,
   onRename,
+  onPin,
 }: {
   chats: Chat[];
   current: string | null;
   projectOf: (chat: Chat) => Look;
   showProject: boolean;
   disabled: boolean;
+  /** Pinned conversations, by ID. */
+  pinned: ReadonlySet<string>;
   onOpen: (id: string) => void;
   onRename: (chat: Chat) => void;
+  onPin: (id: string) => void;
 }) {
+  chats = pinnedFirst(chats, pinned);
   const [limit, setLimit] = useState(FIRST_ROWS);
   const [active, setActive] = useState<string | null>(null);
   const more = useRef<HTMLDivElement>(null);
@@ -248,7 +292,7 @@ export const ChatList = memo(function ChatList({
   const nowMs = now.getTime();
   const groups: [string, Chat[]][] = [];
   for (const chat of rendered) {
-    const name = period(chat.activity, now);
+    const name = pinned.has(chat.id) ? PINNED : period(chat.activity, now);
     const last = groups.at(-1);
     if (last?.[0] === name) last[1].push(chat);
     else groups.push([name, [chat]]);
@@ -267,10 +311,12 @@ export const ChatList = memo(function ChatList({
               project={projectOf(c)}
               showProject={showProject}
               disabled={disabled}
+              pinned={pinned.has(c.id)}
               age={ago(c.activity, nowMs)}
               onOpen={onOpen}
               onActivate={activate}
               onRename={onRename}
+              onPin={onPin}
             />
           ))}
         </div>
@@ -288,11 +334,13 @@ type RowProps = {
   project: Look;
   showProject: boolean;
   disabled: boolean;
+  pinned: boolean;
   age: string;
   onOpen: (id: string) => void;
   /** Focus came to this row. */
   onActivate: (id: string) => void;
   onRename: (chat: Chat) => void;
+  onPin: (id: string) => void;
 };
 
 const ChatRow = memo(
@@ -303,10 +351,12 @@ const ChatRow = memo(
     project,
     showProject,
     disabled,
+    pinned,
     age,
     onOpen,
     onActivate,
     onRename,
+    onPin,
   }: RowProps) {
     return (
       <div
@@ -328,7 +378,8 @@ const ChatRow = memo(
           {showProject && <span className="sr-only">, {project.name}</span>}
           <span className="chat-age">{age}</span>
         </button>
-        <RowMenu chat={c} tabbable={tabbable} onRename={onRename} />
+        <PinButton chat={c} pinned={pinned} onPin={onPin} tabbable={tabbable} className="chat-pin icon-button" />
+        <RowMenu chat={c} tabbable={tabbable} pinned={pinned} onRename={onRename} onPin={onPin} />
       </div>
     );
   },
@@ -340,10 +391,12 @@ const ChatRow = memo(
     a.tabbable === b.tabbable &&
     a.showProject === b.showProject &&
     a.disabled === b.disabled &&
+    a.pinned === b.pinned &&
     a.age === b.age &&
     a.onOpen === b.onOpen &&
     a.onActivate === b.onActivate &&
     a.onRename === b.onRename &&
+    a.onPin === b.onPin &&
     a.project.name === b.project.name &&
     a.project.color === b.project.color &&
     a.project.icon === b.project.icon,
@@ -357,11 +410,15 @@ const ChatRow = memo(
 function RowMenu({
   chat,
   tabbable,
+  pinned,
   onRename,
+  onPin,
 }: {
   chat: Chat;
   tabbable: boolean;
+  pinned: boolean;
   onRename: (chat: Chat) => void;
+  onPin: (id: string) => void;
 }) {
   const [armed, setArmed] = useState(false);
   const trigger = (
@@ -395,6 +452,10 @@ function RowMenu({
         <DropdownMenuItem onClick={() => onRename(chat)}>
           <PenLine size={15} />
           Rename conversation
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onPin(chat.id)}>
+          {pinned ? <PinOff size={15} /> : <Pin size={15} />}
+          {pinned ? "Unpin conversation" : "Pin conversation"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -493,34 +554,45 @@ export function ProjectBoard({
 /** How many of its conversations a project's page lists before "Show all". */
 const FIRST_CHATS = 12;
 
-/** A project's page: its conversations, the latest first, to pick one up again. */
+/**
+ * A project's page: its conversations, the pinned first and then the latest,
+ * to pick one up again. The pinned always show.
+ */
 export function ProjectChats({
   project,
   chats,
   projectOf,
   disabled,
+  pinned = NONE,
   onOpen,
+  onPin,
 }: {
   project: Look;
   chats: Chat[];
   projectOf: (chat: Chat) => Look;
   disabled: boolean;
+  pinned?: ReadonlySet<string>;
   onOpen: (id: string) => void;
+  onPin?: (id: string) => void;
 }) {
   const [all, setAll] = useState(false);
+  chats = pinnedFirst(chats, pinned);
+  const first = Math.max(FIRST_CHATS, chats.filter((c) => pinned.has(c.id)).length);
   return (
     <section aria-label={`Conversations in ${project.name}`}>
       <h2 className="home-heading">
         Conversations in {project.name} <span>{chats.length || ""}</span>
       </h2>
       <RecentChats
-        chats={all ? chats : chats.slice(0, FIRST_CHATS)}
+        chats={all ? chats : chats.slice(0, first)}
         projectOf={projectOf}
         showProject={false}
         disabled={disabled}
+        pinned={pinned}
         onOpen={onOpen}
+        onPin={onPin}
       />
-      {chats.length > FIRST_CHATS && (
+      {chats.length > first && (
         <button className="board-more" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           {all ? "Show fewer conversations" : `Show all ${chats.length} conversations`}
@@ -530,19 +602,25 @@ export function ProjectChats({
   );
 }
 
-/** A project's recent conversations, as rows to pick up again. */
+const NONE: ReadonlySet<string> = new Set();
+
+/** A project's recent conversations, as rows to pick up again; with `onPin`, each with its pin. */
 export function RecentChats({
   chats,
   projectOf,
   showProject,
   disabled,
+  pinned = NONE,
   onOpen,
+  onPin,
 }: {
   chats: Chat[];
   projectOf: (chat: Chat) => Look;
   showProject: boolean;
   disabled: boolean;
+  pinned?: ReadonlySet<string>;
   onOpen: (id: string) => void;
+  onPin?: (id: string) => void;
 }) {
   const now = Date.now();
   if (!chats.length) return <p className="recent-empty">No conversations yet.</p>;
@@ -563,6 +641,9 @@ export function RecentChats({
               {showProject && <b>{project.name}</b>}
               <Age at={c.activity} now={now} />
             </button>
+            {onPin && (
+              <PinButton chat={c} pinned={pinned.has(c.id)} onPin={onPin} className="recent-pin" />
+            )}
           </li>
         );
       })}

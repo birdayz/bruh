@@ -254,16 +254,41 @@ export function toProjects(
 }
 
 const STARRED = "bruh-starred-projects";
+const PINNED = "bruh-pinned-chats";
 
-function readStarred(): Set<string> {
+function readSet(key: string): Set<string> {
   try {
-    const list: unknown = JSON.parse(localStorage.getItem(STARRED) ?? "[]");
+    const list: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     return new Set(
-      Array.isArray(list) ? list.filter((cwd): cwd is string => typeof cwd === "string") : [],
+      Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [],
     );
   } catch {
     return new Set();
   }
+}
+
+/** A set of strings kept in local storage under `key`, and a toggle for one. */
+function useStoredSet(key: string): [ReadonlySet<string>, (item: string) => void] {
+  const [set, setSet] = useState(() => readSet(key));
+  useEffect(() => {
+    const changed = (e: StorageEvent) => {
+      if (e.key === key || e.key === null) setSet(readSet(key));
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [key]);
+  const toggle = useCallback((item: string) => {
+    setSet((old) => {
+      const next = new Set(old);
+      if (!next.delete(item)) next.add(item);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    if (set.size) localStorage.setItem(key, JSON.stringify([...set]));
+    else localStorage.removeItem(key);
+  }, [key, set]);
+  return [set, toggle];
 }
 
 /**
@@ -271,26 +296,21 @@ function readStarred(): Set<string> {
  * browser, like its other choices, and the same in each of its tabs.
  */
 export function useStarredProjects(): [ReadonlySet<string>, (cwd: string) => void] {
-  const [starred, setStarred] = useState(readStarred);
-  useEffect(() => {
-    const changed = (e: StorageEvent) => {
-      if (e.key === STARRED || e.key === null) setStarred(readStarred());
-    };
-    window.addEventListener("storage", changed);
-    return () => window.removeEventListener("storage", changed);
-  }, []);
-  const toggle = useCallback((cwd: string) => {
-    setStarred((old) => {
-      const next = new Set(old);
-      if (!next.delete(cwd)) next.add(cwd);
-      return next;
-    });
-  }, []);
-  useEffect(() => {
-    if (starred.size) localStorage.setItem(STARRED, JSON.stringify([...starred]));
-    else localStorage.removeItem(STARRED);
-  }, [starred]);
-  return [starred, toggle];
+  return useStoredSet(STARRED);
+}
+
+/**
+ * The pinned conversations, by ID, and a toggle for one. Like the stars, this
+ * browser's choice, the same in each of its tabs.
+ */
+export function usePinnedChats(): [ReadonlySet<string>, (id: string) => void] {
+  return useStoredSet(PINNED);
+}
+
+/** The pinned first; a stable sort, so each part keeps its order. */
+export function pinnedFirst(chats: Chat[], pinned: ReadonlySet<string>): Chat[] {
+  if (!pinned.size) return chats;
+  return [...chats].sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
 }
 
 /** Closer than this in OKLab, two colours are easy to mistake. */

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Chat } from "@/lib/chat";
-import { describe as look, toProjects, useStarredProjects } from "@/lib/projects";
+import { describe as look, toProjects, usePinnedChats, useStarredProjects } from "@/lib/projects";
 import { ChatList, ProjectTiles } from "./projects";
 
 // Radix's own focus and portal mechanics are not under test, as in App's tests.
@@ -52,14 +52,41 @@ const chats: Chat[] = Array.from({ length: 200 }, (_, i) => ({
 }));
 const projectOf = () => look("/work");
 
-async function render(onRename = vi.fn()) {
+async function render(onRename = vi.fn(), pinned: ReadonlySet<string> = new Set(), onPin = vi.fn()) {
   await act(async () =>
     root.render(
-      <ChatList chats={chats} current="chat-3" projectOf={projectOf} showProject disabled={false} onOpen={() => {}} onRename={onRename} />,
+      <ChatList chats={chats} current="chat-3" projectOf={projectOf} showProject disabled={false} pinned={pinned} onOpen={() => {}} onRename={onRename} onPin={onPin} />,
     ),
   );
   return onRename;
 }
+
+it("lists the pinned first, under their own heading, and pins from a row", async () => {
+  const onPin = vi.fn();
+  await render(vi.fn(), new Set(["chat-40", "chat-9"]), onPin);
+  const periods = [...container.querySelectorAll(".chat-period")].map((p) => p.textContent);
+  expect(periods[0]).toBe("Pinned");
+  const titles = [...container.querySelectorAll(".chat-title")].map((t) => t.textContent);
+  // Among themselves, the pinned keep their order: the latest first.
+  expect(titles.slice(0, 3)).toEqual(["Conversation 9", "Conversation 40", "Conversation 0"]);
+  const pins = [...container.querySelectorAll<HTMLButtonElement>(".chat-pin")];
+  expect(pins.slice(0, 3).map((p) => p.getAttribute("aria-pressed"))).toEqual(["true", "true", "false"]);
+  await act(async () => pins[2].click());
+  expect(onPin).toHaveBeenCalledWith("chat-0");
+});
+
+it("pins and unpins from a row's menu", async () => {
+  const onPin = vi.fn();
+  await render(vi.fn(), new Set(["chat-9"]), onPin);
+  for (const [title, item] of [["Conversation 9", "Unpin conversation"], ["Conversation 7", "Pin conversation"]]) {
+    const options = container.querySelector<HTMLButtonElement>(`[aria-label="Options for ${title}"]`)!;
+    await act(async () => options.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent === item);
+    expect(entry).toBeDefined();
+    await act(async () => entry!.click());
+  }
+  expect(onPin.mock.calls).toEqual([["chat-9"], ["chat-7"]]);
+});
 
 it("renders the first rows, then more as the end of the list comes near", async () => {
   await render();
@@ -192,5 +219,28 @@ it("keeps the starred projects in this browser, and follows another tab's change
   root = createRoot(container);
   await act(async () => root.render(<Probe />));
   expect(state[0].size).toBe(0);
+  localStorage.clear();
+});
+
+it("keeps the pinned conversations in this browser, apart from the stars", async () => {
+  localStorage.clear();
+  let state: [ReadonlySet<string>, (id: string) => void] = [new Set(), () => {}];
+  function Probe() {
+    state = usePinnedChats();
+    return null;
+  }
+  await act(async () => root.render(<Probe />));
+  await act(async () => state[1]("chat-1"));
+  expect(JSON.parse(localStorage.getItem("bruh-pinned-chats")!)).toEqual(["chat-1"]);
+  expect(localStorage.getItem("bruh-starred-projects")).toBeNull();
+  // Another tab pins one more.
+  await act(async () => {
+    localStorage.setItem("bruh-pinned-chats", JSON.stringify(["chat-1", "chat-2"]));
+    window.dispatchEvent(new StorageEvent("storage", { key: "bruh-pinned-chats" }));
+  });
+  expect([...state[0]]).toEqual(["chat-1", "chat-2"]);
+  await act(async () => state[1]("chat-1"));
+  await act(async () => state[1]("chat-2"));
+  expect(localStorage.getItem("bruh-pinned-chats")).toBeNull();
   localStorage.clear();
 });

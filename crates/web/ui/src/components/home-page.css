@@ -368,6 +368,10 @@
   border-radius: 12px;
   background: var(--card);
 }
+.recent-list > li {
+  display: flex;
+  align-items: center;
+}
 .recent-list > li + li {
   border-top: 1px solid var(--border);
 }
@@ -415,6 +419,38 @@
   text-align: right;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+}
+/* A conversation's pin: shown on hover until set, then always, in its colour. */
+.recent-pin {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  opacity: 0;
+}
+.recent-pin:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.recent-list > li:hover .recent-pin,
+.recent-pin:focus-visible,
+.recent-pin.pinned {
+  opacity: 1;
+}
+.recent-pin.pinned {
+  color: var(--ink);
+}
+@media (hover: none) {
+  .recent-pin {
+    opacity: 0.6;
+  }
 }
 .recent-empty {
   margin: 0;

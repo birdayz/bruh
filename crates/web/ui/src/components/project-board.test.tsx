@@ -71,6 +71,26 @@ it("shows the first twelve and all on request", async () => {
   expect(all(".recent-row")).toHaveLength(12);
 });
 
+it("lists the pinned first, always shown, each row with its pin", async () => {
+  const onPin = vi.fn();
+  const onOpen = vi.fn();
+  const pinned = new Set(["c20", "c2", "c25"]);
+  await act(async () =>
+    root.render(
+      <ProjectChats project={alpha} chats={chats(30)} projectOf={projectOf} disabled={false} pinned={pinned} onOpen={onOpen} onPin={onPin} />,
+    ),
+  );
+  const titles = all(".recent-title").map((t) => t.textContent);
+  expect(titles.slice(0, 4)).toEqual(["Conversation 2", "Conversation 20", "Conversation 25", "Conversation 0"]);
+  expect(titles).toHaveLength(12);
+  const pins = all<HTMLButtonElement>(".recent-pin");
+  expect(pins.map((p) => p.getAttribute("aria-pressed")).slice(0, 4)).toEqual(["true", "true", "true", "false"]);
+  await act(async () => pins[0].click());
+  expect(onPin).toHaveBeenCalledWith("c2");
+  // Pinning opens nothing.
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
 it("does not offer more when twelve conversations are all there are", async () => {
   await page(chats(12));
   expect(all(".recent-row")).toHaveLength(12);

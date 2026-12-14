@@ -495,7 +495,12 @@ card on the home page or its own page: starred projects lead the sidebar's
 tiles and the home page's cards, always shown even while the list is folded,
 and the sidebar's tiles mark them. Starring never changes a project's colour.
 The stars are this browser's choice, kept in local storage like the picked
-project, and followed across its tabs. Expanding the project list never
+project, and followed across its tabs. A conversation can be pinned, from the
+small pin beside its options in the sidebar (on hover; on touch, from the
+options menu) or beside its row on its project's page: pinned conversations
+lead the sidebar's list under a **Pinned** heading of their own, and lead the
+project's page, always shown even while it is folded. Pins are kept like the
+stars, in this browser's local storage. Expanding the project list never
 makes search or conversation history unreachable, even on a short screen.
 Ctrl/Command+K opens and focuses search. With a search query, Enter opens
 the first match. Down focuses the first result; Up and Down move between
