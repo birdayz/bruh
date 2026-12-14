@@ -154,6 +154,7 @@ export type TestReport = {
 const isReport = (r: unknown): r is TestReport => {
   const x = r as TestReport;
   return !!x && typeof x.runner === "string" && typeof x.passed === "number" && typeof x.failed === "number" && typeof x.skipped === "number"
+    && (x.filtered == null || (Number.isSafeInteger(x.filtered) && x.filtered >= 0))
     && (x.suites == null || (Array.isArray(x.suites) && x.suites.every((s) => s && typeof s.name === "string")))
     && (x.failures == null || (Array.isArray(x.failures) && x.failures.every((f) => f && typeof f.name === "string")));
 };

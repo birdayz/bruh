@@ -3,11 +3,11 @@ import { useState, type ReactNode } from "react";
 /** Bound the initial height of a tool card without a nested scroll area. */
 export function CardPreview({ text, label, children }: {
   text: string;
-  label: string;
+  label: "error" | "task" | "output";
   children: (visible: string) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const first = text.slice(0, 200).split("\n").slice(0, 3).join("\n");
+  const first = text.slice(0, 200).split("\n").slice(0, label === "output" ? 5 : 3).join("\n");
   // Don't fill a row with available models after the actual error.
   const list = label === "error" && text.length > 120 ? first.indexOf(" (have:") : -1;
   if (first === text && list < 1) return children(text);

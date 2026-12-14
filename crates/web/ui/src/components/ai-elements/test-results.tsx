@@ -2,7 +2,8 @@
 
 // Modified for bruh; see ../../../UPSTREAM.md for upstream provenance and changes.
 // Changes: imports from this repository's ui components; React's node type
-// imported by name.
+// imported by name. Durations include zero. Suite disclosures can omit the
+// status icon; status and stat colours use the local semantic palette.
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -71,7 +72,7 @@ export const TestResultsDuration = ({
 }: TestResultsDurationProps) => {
   const { summary } = useContext(TestResultsContext);
 
-  if (!summary?.duration) {
+  if (summary?.duration == null) {
     return null;
   }
 
@@ -216,7 +217,7 @@ export const TestResultsContent = ({
 
 interface TestSuiteContextType {
   name: string;
-  status: TestStatus;
+  status?: TestStatus;
 }
 
 const TestSuiteContext = createContext<TestSuiteContextType>({
@@ -225,10 +226,10 @@ const TestSuiteContext = createContext<TestSuiteContextType>({
 });
 
 const statusStyles: Record<TestStatus, string> = {
-  failed: "text-red-600 dark:text-red-400",
-  passed: "text-green-600 dark:text-green-400",
+  failed: "text-destructive",
+  passed: "text-success",
   running: "text-blue-600 dark:text-blue-400",
-  skipped: "text-yellow-600 dark:text-yellow-400",
+  skipped: "text-warning",
 };
 
 const statusIcons: Record<TestStatus, ReactNode> = {
@@ -244,10 +245,7 @@ const TestStatusIcon = ({ status }: { status: TestStatus }) => (
   </span>
 );
 
-export type TestSuiteProps = ComponentProps<typeof Collapsible> & {
-  name: string;
-  status: TestStatus;
-};
+export type TestSuiteProps = ComponentProps<typeof Collapsible> & TestSuiteContextType;
 
 export const TestSuite = ({
   name,
@@ -285,7 +283,7 @@ export const TestSuiteName = ({
       {...props}
     >
       <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
-      <TestStatusIcon status={status} />
+      {status && <TestStatusIcon status={status} />}
       <span className="font-medium text-sm">{children ?? name}</span>
     </CollapsibleTrigger>
   );
@@ -312,17 +310,17 @@ export const TestSuiteStats = ({
     {children ?? (
       <>
         {passed > 0 && (
-          <span className="text-green-600 dark:text-green-400">
+          <span className={statusStyles.passed}>
             {passed} passed
           </span>
         )}
         {failed > 0 && (
-          <span className="text-red-600 dark:text-red-400">
+          <span className={statusStyles.failed}>
             {failed} failed
           </span>
         )}
         {skipped > 0 && (
-          <span className="text-yellow-600 dark:text-yellow-400">
+          <span className={statusStyles.skipped}>
             {skipped} skipped
           </span>
         )}

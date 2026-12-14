@@ -6,6 +6,7 @@ import { create } from "@bufbuild/protobuf";
 import { EntrySchema } from "@/gen/bruh/web/v1/web_pb";
 import { blocksOf, parseTests, type TestReport } from "@/lib/chat";
 import { TranscriptBlock } from "./transcript";
+import { TestResultsCard } from "./test-results-card";
 // The JSON core writes; tool.rs pins its own serialization to the same file.
 import presentation from "./test-report-presentation.json";
 
@@ -60,7 +61,7 @@ it("shows a command's run under it: totals, each failure with its output, the su
   expect(header.textContent).toContain("1 failed");
   expect(header.textContent).toContain("2 skipped");
   expect(header.textContent).toContain("1.75s");
-  expect(card.textContent).toContain("12/15 tests passed");
+  expect([...card.querySelectorAll<HTMLElement>(".test-results-progress span")].map(part => part.style.flexGrow)).toEqual(["12", "1", "2"]);
   const failure = card.querySelector(".test-results-failure")!;
   expect(failure.textContent).toContain("agent::tests::stamps");
   expect(failure.querySelector("pre")?.textContent).toContain("right: 2");
@@ -84,7 +85,8 @@ it("shows a script's runs under the script, and counts packages as packages", as
   const cards = el.querySelectorAll(".tool-tests .test-results-card");
   expect(cards).toHaveLength(2);
   expect(cards[0].querySelector(".test-results-header")?.textContent).toContain("3 packages");
-  expect(cards[0].textContent).toContain("2/3 packages passed");
+  expect(cards[0].textContent).toContain("2 passed");
+  expect(cards[0].textContent).toContain("1 failed");
 });
 
 it("lists no lone unnamed suite, and numbers several (cargo test -q names none)", async () => {
@@ -94,7 +96,7 @@ it("lists no lone unnamed suite, and numbers several (cargo test -q names none)"
   ]);
   await run([{ name: "", failed: false, counts: { passed: 9, failed: 0, skipped: 0 } }]);
   let card = el.querySelector(".test-results-card")!;
-  expect(card.textContent).toContain("9/9 tests passed");
+  expect(card.textContent).toContain("9 tests passed");
   expect(card.textContent).not.toContain("suite");
   expect(card.textContent).not.toContain("unnamed");
   await run([
@@ -116,4 +118,52 @@ it("reads core's own JSON, with omitted suites and failures counted", async () =
   const card = el.querySelector(".test-results-card")!;
   expect(card.textContent).toContain("3 more failures");
   expect(card.textContent).toContain("3 suites");
+  await act(async () => card.querySelector("button")!.click());
+  expect(card.textContent).toContain("1 more suite omitted");
+});
+
+const show = (run: TestReport) => act(async () => root.render(<TestResultsCard report={run} />));
+const empty: TestReport = { runner: "cargo", passed: 0, failed: 0, skipped: 0 };
+
+it("distinguishes no matches from no tests and neither from success", async () => {
+  const [filtered] = parseTests(JSON.stringify({ kind: "command", tests: { ...empty, filtered: 150, duration_ms: 0 } }))!;
+  await show(filtered);
+  expect(el.textContent).toContain("No tests matched");
+  expect(el.textContent).toContain("150 filtered out");
+  expect(el.textContent).toContain("0ms");
+  expect(el.textContent).not.toContain("passed");
+  expect(el.querySelector(".test-results-progress")).toBeNull();
+  await show(empty);
+  expect(el.textContent).toContain("No tests ran");
+  expect(el.textContent).not.toMatch(/matched|filtered|passed|0ms/);
+});
+
+it("summarises uniform results once, respecting unit, number and skipped-only runs", async () => {
+  await show({ ...empty, passed: 1, filtered: 149 });
+  expect(el.textContent).toContain("1 test passed");
+  expect(el.textContent).toContain("149 filtered out");
+  expect(el.querySelector(".test-results-progress")).toBeNull();
+  await show({ ...empty, skipped: 7 });
+  expect(el.textContent).toContain("7 tests skipped");
+  expect(el.textContent).not.toContain("passed");
+  await show({ ...empty, runner: "bazel", unit: "targets", failed: 1 });
+  expect(el.textContent).toContain("1 target failed");
+  expect(el.textContent).not.toContain("passed");
+});
+
+it("expands a long failure list independently from the output of one failed test", async () => {
+  const message = "frame\n".repeat(10) + "last line";
+  const failures = Array.from({ length: 5 }, (_, i) => ({ name: `Test ${i + 1}`, message }));
+  await show({ ...empty, failed: 7, failures, failures_omitted: 2 });
+  expect(el.querySelectorAll(".test-results-failure")).toHaveLength(3);
+  expect(el.textContent).toContain("2 more failures omitted");
+  expect(el.textContent).not.toContain("last line");
+  await act(async () => el.querySelector<HTMLButtonElement>(".card-preview-toggle")!.click());
+  expect(el.querySelector("pre")?.textContent).toBe(message);
+  const toggle = el.querySelector<HTMLButtonElement>(".test-results-toggle")!;
+  await act(async () => toggle.click());
+  expect(el.querySelectorAll(".test-results-failure")).toHaveLength(5);
+  expect(el.querySelector("pre")?.textContent).toBe(message);
+  await act(async () => toggle.click());
+  expect(el.querySelectorAll(".test-results-failure")).toHaveLength(3);
 });

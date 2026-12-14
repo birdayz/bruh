@@ -36,7 +36,9 @@ expandable task without a heading, and shows tools inline with other settings.
 
 `test-results` was added the same way from the same revision
 (`packages/elements/src/test-results.tsx`): imports from this repository's ui
-components, and React's node type imported by name.
+components, React's node type imported by name, reported zero durations
+preserved, optional status icons on suite disclosures, and local semantic
+colours for status icons and per-suite counts.
 
 AI Elements source is **Apache-2.0**, not MIT. Its license was verified against
 `https://raw.githubusercontent.com/vercel/ai-elements/6a9d5b1822ffb10bba4bd97175f01edd7d8651cd/LICENSE`.
