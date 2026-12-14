@@ -30,8 +30,9 @@ unmodified.
 (`packages/elements/src/agent.tsx`): imports from this repository's ui components;
 an agent's tools are names (a subset of its creator's), so they are badges
 rather than an accordion of schemas, and there is no output schema; the header
-takes the agent's colour and a status; header and content share 12px side
-padding, with smaller section labels, to sit among the transcript's tool cards.
+wraps the name in the agent's colour, start status and model details. The
+card controls the shared inset and separators between starts, supplies the
+expandable task without a heading, and shows tools inline with other settings.
 
 `test-results` was added the same way from the same revision
 (`packages/elements/src/test-results.tsx`): imports from this repository's ui

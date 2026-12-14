@@ -2447,39 +2447,73 @@ button.history-heading:hover {
   white-space: pre-wrap;
 }
 .tool-agents {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  min-width: 0;
   margin-top: 6px;
-  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
 }
-/* The agent's own colour on its edge, as beside its name elsewhere. */
 .agent-card {
-  min-width: 0;
-  border-left-width: 3px;
+  padding: 10px 12px 10px 9px;
+  border-left: 3px solid transparent;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-.agent-card[data-failed] {
-  opacity: 0.75;
+.agent-card + .agent-card {
+  border-top: 1px solid var(--border);
 }
-.agent-card-status {
-  flex: none;
+.agent-card-header,
+.agent-card-meta,
+.agent-card-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.agent-card-name,
+.agent-card-failed,
+.agent-card-settings > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.agent-card-failed,
+.agent-card-meta,
+.agent-card-settings {
   color: var(--muted-foreground);
   font-size: 12px;
 }
-.agent-card-status.failed {
+.agent-card-meta {
+  gap: 2px 6px;
+}
+.agent-card-meta > span + span::before {
+  content: "·";
+  margin-right: 6px;
+}
+.agent-card-failed,
+.agent-card-error {
   color: var(--destructive);
 }
-.agent-card-where {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
+.agent-card-content > * {
+  margin-top: 5px;
 }
-.agent-card-task p {
-  max-height: 14em;
-  margin: 0;
-  overflow-y: auto;
+.agent-card-content p {
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+}
+.agent-card-settings {
+  margin-top: 8px;
+}
+.agent-card-settings > span {
+  font-weight: 400;
+}
+.agent-card-settings svg {
+  flex: none;
+}
+.card-preview-toggle {
+  min-height: 24px;
 }
 .tool-tests {
   display: flex;

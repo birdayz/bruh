@@ -66,9 +66,10 @@ export type AgentSpawn = {
   tools?: string[];
   /** The start failed. */
   failed?: boolean;
+  error?: string;
 };
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-function spawnOf(args: unknown, failed: boolean): AgentSpawn | undefined {
+function spawnOf(args: unknown, failed: boolean, output: string): AgentSpawn | undefined {
   const a = args as Record<string, unknown> | null;
   if (!a || typeof a !== "object" || !str(a.name)) return undefined;
   const provider = a.provider as { type?: unknown; name?: unknown } | string | undefined;
@@ -83,6 +84,7 @@ function spawnOf(args: unknown, failed: boolean): AgentSpawn | undefined {
     cwd: str(a.cwd),
     tools: Array.isArray(a.tools) && a.tools.every((t) => typeof t === "string") ? (a.tools as string[]) : undefined,
     failed: failed || undefined,
+    error: failed ? str(output.trim()) : undefined,
   };
 }
 const parse = (text?: string): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
@@ -93,13 +95,13 @@ const parse = (text?: string): unknown => { try { return JSON.parse(text ?? "");
 export function agentSpawns(block: Pick<Block, "name" | "args" | "isError" | "output" | "presentation">): AgentSpawn[] {
   if (block.name === "agents") {
     const args = parse(block.args) as { action?: unknown } | undefined;
-    const spawn = args?.action === "create" && block.output !== undefined ? spawnOf(args, !!block.isError) : undefined;
+    const spawn = args?.action === "create" && block.output !== undefined ? spawnOf(args, !!block.isError, block.output) : undefined;
     return spawn ? [spawn] : [];
   }
   return (block.presentation?.calls ?? []).flatMap((call) => {
     const args = parse(call.arguments) as { action?: unknown } | undefined;
     const spawn = call.name === "agents.spawn" || (call.name === "agents" && args?.action === "create")
-      ? spawnOf(args, call.is_error) : undefined;
+      ? spawnOf(args, call.is_error, call.result) : undefined;
     return spawn ? [spawn] : [];
   });
 }
