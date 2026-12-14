@@ -825,6 +825,22 @@ impl Inbox {
         self.push_stored(Entry::Plugin { input, generation }, stored)
     }
 
+    /// Queued requests kept in the durable inbox: the delivery id of each (when
+    /// it has one) and who is owed its reply. A host that restores agents uses
+    /// it to tell which restored input is a request, since acceptance is what
+    /// records the obligation (RFC 0035).
+    pub fn stored_requests(&self) -> Vec<(Option<u64>, crate::session::StoredRequest)> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue
+            .entries
+            .iter()
+            .filter_map(|envelope| {
+                let request = envelope.stored.as_ref()?.request.clone()?;
+                Some((envelope.input_id, request))
+            })
+            .collect()
+    }
+
     /// Re-queue durable entries a previous executor left unaccepted, in
     /// their original order. Entries the journal already accepted are
     /// forgotten instead: acceptance is keyed by id.
