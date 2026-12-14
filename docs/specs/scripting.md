@@ -1035,8 +1035,10 @@ An attached terminal receives the same reports over `Watch`. The web's script ta
 result), while the top tab bar exposes `script`, `Edits` (all file diffs
 together, active by default when files changed), and individual tabs for
 detected non-edit calls above a single shared panel; a call's tab shows the
-images that call attached, and the `script` tab shows them all. The terminal
-shows eight call rows.
+images that call attached, and the `script` tab shows them all. A collapsed
+script shows the first nonblank line of an uncaught error, or `Script failed`
+for a whitespace-only diagnostic. `Show error` opens the script tab with the
+original diagnostic available to read and copy. The terminal shows eight call rows.
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.

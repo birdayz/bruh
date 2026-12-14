@@ -466,7 +466,7 @@ export function ScriptWorkbench({
 
       {activeTab === null && uncaughtError && (
         <div className="script-error-callout" role="alert">
-          <span>{uncaughtError.split("\n")[0]}</span>
+          <span>{uncaughtError.trimStart().split(/[\r\n]/, 1)[0].trimEnd() || "Script failed"}</span>
           <button type="button" className="text-button" onClick={() => setSelectedTab("script")}>
             Show error
           </button>

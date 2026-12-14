@@ -201,6 +201,25 @@ it("summarizes a collapsed card: arguments as code, a script's calls as prose, a
   expect(container.querySelector(".tool-heading-detail")!.classList).not.toContain("tool-heading-code");
 });
 
+it.each([
+  ["\n  x Unterminated string\n    at script.ts:1:1", "x Unterminated string"],
+  [" \r\n\t\r\n  Syntax error  \r\n    source", "Syntax error"],
+  ["Error: failed", "Error: failed"],
+  [" \t\n", "Script failed"],
+])("summarizes the first nonblank line without changing the script error %j", async (error, summary) => {
+  const source = "return 'oops";
+  const presentation = parsePresentation(JSON.stringify({ kind: "code_execution", language: "typescript", source, logs: [], error, calls: [] }));
+  await act(async () => root.render(<TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "script", args: JSON.stringify({ source }), output: error, isError: true, presentation }} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
+  const callout = () => container.querySelector('[role="alert"] > span')?.textContent;
+  expect(callout()).toBe(summary);
+  await click("Show error");
+  expect(container.querySelector('[aria-label="Error content"]')?.textContent).toBe(error);
+  await click("Copy error");
+  expect(copy).toHaveBeenCalledWith(error);
+  await click("Collapse script");
+  expect(callout()).toBe(summary);
+});
+
 it("shows each file the script changed as a colored diff with line numbers and unified copy", async () => {
   const presentation = parsePresentation(JSON.stringify({
     kind: "code_execution", language: "typescript", source: "writeFileSync('a.ts', 'new')", logs: [], error: null, calls: [],
