@@ -414,3 +414,61 @@ fn input_left_behind_is_restored_once() {
         "the accepted entry is forgotten, the waiting one kept until accepted"
     );
 }
+
+/// A journal that remembers what the working index was told.
+struct Indexed(RecordingSession, Arc<std::sync::Mutex<Vec<bool>>>);
+
+impl SessionWriter for Indexed {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.0.append_records(records)
+    }
+    fn sync(&mut self) -> Result<()> {
+        self.0.sync()
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.1.lock().unwrap().push(working);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_turn_is_listed_in_the_working_index_unless_the_agent_opts_out() {
+    for (listed, expected) in [(true, vec![true, false]), (false, vec![])] {
+        let provider = Script::new(vec![vec![Item::assistant("done")]]);
+        let index = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let session = RecordingSession::default();
+        let mut agent =
+            agent(provider).with_session(Box::new(Indexed(session.clone(), index.clone())));
+        agent.set_working_index(listed);
+        let (tx, _rx) = crate::event::channel();
+        agent.run("go", &tx).await.unwrap();
+        assert_eq!(*index.lock().unwrap(), expected, "listed: {listed}");
+        // Either way the turn is journaled as usual.
+        assert!(facts(&journal(&session)).contains(&Fact::TurnEnded(Outcome::Done)));
+    }
+}
+
+/// A frontend settles idle maintenance before it drives a recovered turn; that
+/// must not take the turn's resting place for damage.
+#[tokio::test]
+async fn a_recovered_turn_waiting_for_its_driver_is_ready() {
+    let records = vec![
+        SessionRecord::Durable(Fact::TurnStarted),
+        SessionRecord::Item(Item::user("go")),
+        SessionRecord::Item(call("c1", "ping", "{}")),
+        SessionRecord::Durable(Fact::CallsStarted {
+            ids: vec!["c1".into()],
+        }),
+    ];
+    let provider = Script::new(vec![vec![Item::assistant("done")]]);
+    let mut agent = agent(provider).with_session(Box::new(RecordingSession::default()));
+    assert!(agent.recover(records).unwrap().resumed());
+    agent.ensure_ready_for_input().unwrap();
+    let (tx, _rx) = crate::event::channel();
+    agent.settle_automatic_names(&tx).unwrap();
+    assert!(agent.run_pending(&tx).await.unwrap());
+    assert!(!agent.is_working());
+}

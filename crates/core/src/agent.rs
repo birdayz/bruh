@@ -193,6 +193,10 @@ pub struct Agent {
     /// A host shutdown suspended this agent: its turn stays running in the
     /// journal for the next executor, and nothing more is committed here.
     suspended: bool,
+    /// Whether a running turn is listed in the store's working index, where
+    /// executors look for work. A one-shot run turns it off: its process is
+    /// the only executor it should ever have.
+    index_working: bool,
     /// Calls a recovered turn runs before its next model step.
     recovering: Option<Vec<crate::state::PendingCall>>,
     /// Why queued input could not be restored, reported on the next drive.
@@ -326,6 +330,7 @@ impl Agent {
             announced_repairs: Vec::new(),
             working: false,
             suspended: false,
+            index_working: true,
             recovering: None,
             durable_error: None,
         };
@@ -765,6 +770,14 @@ impl Agent {
         self.recovering = None;
         self.state.abandon();
         self.inbox.recipient().revoke();
+    }
+
+    /// List (the default) or do not list this agent's running turn in the
+    /// store's working index. Unlisted, no other executor is ever pointed at
+    /// the journal, though it still records every durable fact and can be
+    /// continued by name.
+    pub fn set_working_index(&mut self, on: bool) {
+        self.index_working = on;
     }
 
     /// Whether a host shutdown suspended this agent.
@@ -1503,7 +1516,10 @@ impl Agent {
     /// be reopened/replayed by its owner, not retried when more input arrives.
     pub fn ensure_ready_for_input(&self) -> Result<()> {
         self.plugins.ensure_ready()?;
-        self.state.require_idle("run queued input")?;
+        // A recovered turn waits, mid-conversation, for its driver.
+        if self.recovering.is_none() {
+            self.state.require_idle("run queued input")?;
+        }
         Ok(())
     }
 
@@ -2846,6 +2862,7 @@ impl Agent {
             }
         }
         if before != self.working
+            && self.index_working
             && let Some(session) = &mut self.session
             && let Err(error) = session.set_working(self.working)
         {

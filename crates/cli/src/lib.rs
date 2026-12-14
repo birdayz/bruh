@@ -12,6 +12,7 @@ mod computers;
 mod configuration;
 mod daemon;
 mod forks;
+mod interrupted;
 mod lifecycle;
 mod render;
 mod review_cmd;
@@ -73,7 +74,8 @@ Options:
   -m, --model <name>      Model (default: the provider's)
       --effort <level>    Reasoning effort (available levels depend on the model)
       --session <path>    Session file to write (default: ~/.bruh/sessions/<id>.jsonl)
-      --resume <path>     Load a session file and continue it
+      --resume <path>     Load a session file and continue it, including a turn that
+                          was running when bruh stopped
       --storage <backend>  sqlite-jsonl (default; experimental catalog + names) | jsonl
       --no-session        Do not write a session file
       --think             Show reasoning summaries
@@ -1425,6 +1427,30 @@ async fn app(extensions: Extensions) -> Result<()> {
         }
         Some(store.0)
     };
+    // A turn an earlier bruh left running is continued by a daemon, or by the
+    // human. Say so when there is nobody else to. Before this process takes
+    // any lease of its own, so a scan never makes the session it is about to
+    // resume look held.
+    let daemon_socket = opts.socket.clone().unwrap_or_else(|| {
+        if interactive {
+            bruh_web::socket::discover_socket_path()
+        } else {
+            bruh_web::socket::default_socket_path()
+        }
+    });
+    if interactive
+        && opts.prompt.is_none()
+        && let Some(store) = session_store.clone()
+    {
+        let skip = opts.resume.clone();
+        let (found, daemon) = tokio::join!(
+            tokio::task::spawn_blocking(move || interrupted::find(store.as_ref(), skip.as_deref())),
+            attach::daemon_available(&daemon_socket),
+        );
+        if !daemon && let Some(line) = found.ok().as_deref().and_then(interrupted::notice) {
+            notice(line);
+        }
+    }
     let continue_resume = !opts.no_session
         && opts.resume.as_ref().is_some_and(|resume| {
             opts.session
@@ -1736,6 +1762,12 @@ async fn app(extensions: Extensions) -> Result<()> {
             eprintln!("session {}", bruh_tui::display_path(session.path()));
         }
         session_path = Some(session.path().to_path_buf());
+        // A one-shot run is its own only executor: a daemon must never adopt
+        // it, so its turns stay out of the working index. They are journaled
+        // like any other, and `--resume` can still continue them.
+        if opts.prompt.is_some() {
+            agent.set_working_index(false);
+        }
         agent = agent.with_session(session);
     }
     if let Some(back) = resumed {
@@ -1756,7 +1788,26 @@ async fn app(extensions: Extensions) -> Result<()> {
                 .skip(metadata.provenance.record_count)
                 .any(|record| matches!(record, bruh_core::session::SessionRecord::Usage(_)))
         });
-        let repairs = agent.resume(back.records)?;
+        // An interactive frontend that continues a journal is the executor
+        // of the turn it was running (RFC 0035): that turn goes on once the
+        // frontend is up. A fork copies the journal, so it never continues the
+        // source's turn, and a one-shot run ends it: it was given a new task.
+        let repairs = if continue_resume && opts.prompt.is_none() {
+            let recovery = agent.recover(back.records)?;
+            if recovery.resumed() {
+                notice(format!(
+                    "continuing the turn that was running when bruh stopped (attempt {} of {})",
+                    recovery.attempt,
+                    bruh_core::durable::MAX_ATTEMPTS
+                ));
+            }
+            if let Some(reason) = &recovery.gave_up {
+                notice(format!("a cut-off turn was ended: {reason}"));
+            }
+            recovery.repairs
+        } else {
+            agent.resume(back.records)?
+        };
         if inherited_context {
             agent.invalidate_context_measurement();
         }
@@ -2019,6 +2070,10 @@ async fn app(extensions: Extensions) -> Result<()> {
         };
         let selection_path = config_path.clone();
         let browser_profile = BrowserProfiles::new(opts.browser_profile.as_deref());
+        // How a signal reaches the terminal: it decides whether running turns
+        // are suspended or stopped, which only the terminal's roots can do.
+        let (exit_tx, exit_rx) = bruh_tui::exit_channel();
+        let probe_socket = daemon_socket.clone();
         let hosted = bruh_tui::HostedSession {
             agent,
             options: bruh_tui::Options {
@@ -2052,6 +2107,13 @@ async fn app(extensions: Extensions) -> Result<()> {
                 secrets: secret_control,
                 forks: Some(fork_factory),
                 speech: Some(speech),
+                // Quitting mid-turn offers the background only to a daemon
+                // that is there to adopt the turn.
+                daemon: Some(Arc::new(move || {
+                    let socket = probe_socket.clone();
+                    Box::pin(async move { attach::daemon_available(&socket).await })
+                })),
+                exit: Some(exit_rx),
             },
             resources: Box::new(PrimaryResources {
                 messaging,
@@ -2072,9 +2134,17 @@ async fn app(extensions: Extensions) -> Result<()> {
                 outcome = &mut frontend => outcome.map(Some),
                 signal = signals.recv() => {
                     lifecycle::record(signal);
+                    // The terminal ends its turns itself, before anything is
+                    // killed under them: a hangup or `SIGTERM` suspends them
+                    // (the human did not ask to stop), `SIGINT` stops them.
+                    let _ = exit_tx.send(Some(if lifecycle::suspends(signal) {
+                        bruh_tui::ExitRequest::Suspend
+                    } else {
+                        bruh_tui::ExitRequest::Stop
+                    }));
                     tokio::select! {
-                        () = bruh_core::process::shutdown(bruh_core::process::GRACE) => {}
                         _ = &mut frontend => {}
+                        () = tokio::time::sleep(lifecycle::TEARDOWN) => {}
                     }
                     Ok(None)
                 }
@@ -2100,6 +2170,11 @@ async fn app(extensions: Extensions) -> Result<()> {
         }
         match outcome {
             Ok(Some(final_session)) => {
+                if final_session.suspended && !lifecycle::hung_up() {
+                    eprintln!(
+                        "the running turn was left for the daemon to continue; resume it here with:"
+                    );
+                }
                 if !lifecycle::hung_up()
                     && let Some(path) = final_session.path.as_deref().or(session_path.as_deref())
                 {
@@ -2121,6 +2196,7 @@ async fn app(extensions: Extensions) -> Result<()> {
 
     let mut switched_resources: Option<Box<dyn bruh_tui::SessionResources>> = None;
     let mut session_agents = session_agents;
+    let one_shot = prompt.is_some();
     let frontend = async {
         match prompt {
             Some(p) => match prompt_turn(&mut agent, &p, opts.goal, opts.think).await {
@@ -2149,15 +2225,23 @@ async fn app(extensions: Extensions) -> Result<()> {
             }
         }
     };
+    let mut signalled = None;
     let ran = {
         tokio::pin!(frontend);
         let ran = tokio::select! {
             ran = &mut frontend => ran,
             signal = signals.recv() => {
                 lifecycle::record(signal);
-                tokio::select! {
-                    () = bruh_core::process::shutdown(bruh_core::process::GRACE) => {}
-                    _ = &mut frontend => {}
+                signalled = Some(signal);
+                // A hangup or `SIGTERM` suspends a running turn: the frontend
+                // is dropped here, before anything is killed under it, so no
+                // result of that kill is journaled. Anything else lets the turn
+                // reap what it started while the processes are signalled.
+                if one_shot || !lifecycle::suspends(signal) {
+                    tokio::select! {
+                        () = bruh_core::process::shutdown(bruh_core::process::GRACE) => {}
+                        _ = &mut frontend => {}
+                    }
                 }
                 Ok(())
             }
@@ -2166,8 +2250,21 @@ async fn app(extensions: Extensions) -> Result<()> {
         ran
     };
     signals.arm_hard_exit();
+    // The frontend is gone, and with it the turn it was driving. Say how that
+    // ends in the journal (RFC 0035): suspended for the next executor if the
+    // human did not ask to stop, stopped otherwise. A one-shot run has no next
+    // executor, so a signal always stops it.
+    match signalled {
+        Some(signal) if !one_shot && lifecycle::suspends(signal) => agent.suspend(),
+        Some(_) if agent.is_working() => {
+            if let Err(error) = agent.interrupt("interrupted by a signal") {
+                eprintln!("could not record the interruption: {error:#}");
+            }
+        }
+        _ => {}
+    }
     drop(messaging.take());
-    let ran = if agent.phase() == bruh_core::state::Phase::Idle {
+    let ran = if agent.phase() == bruh_core::state::Phase::Idle && !agent.is_suspended() {
         ran.and(automatic_names::settle(&mut agent))
     } else {
         ran

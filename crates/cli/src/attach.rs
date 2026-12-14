@@ -340,6 +340,9 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
             link: link.clone(),
             source: speech_source,
         })),
+        // The daemon owns the conversation; quitting only detaches.
+        daemon: None,
+        exit: None,
     };
     let result = bruh_tui::run_attached(start, root, options).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
