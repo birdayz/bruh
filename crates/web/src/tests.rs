@@ -21,9 +21,9 @@ mod forks;
 mod lifecycle;
 mod live_fake;
 mod names;
+mod project_schedules;
 mod provider_resume;
 mod providers;
-mod project_schedules;
 mod quota;
 mod scheduling;
 mod secrets;
@@ -828,12 +828,18 @@ async fn embedded_shell_auth_origin_cookie_and_limits() {
         StatusCode::NOT_FOUND
     );
     // A conversation's link is the shell, signed in or not; nothing else under /c/.
-    for link in ["/c/0b9f6d1e-4c1a-4f3e-9a51-2f7c8d9e0a1b", "/c/web-old.session_1"] {
+    for link in [
+        "/c/0b9f6d1e-4c1a-4f3e-9a51-2f7c8d9e0a1b",
+        "/c/web-old.session_1",
+    ] {
         let mut req = request("GET", link);
         req.headers_mut().remove("cookie");
         let response = call(&server, req).await;
         assert_eq!(response.status(), StatusCode::OK, "{link}");
-        assert_eq!(response.headers()["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/html; charset=utf-8"
+        );
         assert!(
             String::from_utf8_lossy(&response.into_body().collect().await.unwrap().to_bytes())
                 .contains("<div id=\"root\"")
@@ -1448,7 +1454,12 @@ async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_t
             },
         )
         .unwrap();
-    let reasoning = |text: &str| SessionRecord::Item(Item::Reasoning { text: text.into(), opaque: None });
+    let reasoning = |text: &str| {
+        SessionRecord::Item(Item::Reasoning {
+            text: text.into(),
+            opaque: None,
+        })
+    };
     writer
         .append_records(&[
             SessionRecord::Item(Item::user("think")),

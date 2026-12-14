@@ -276,8 +276,14 @@ async fn each_stretch_of_reasoning_is_timed_from_the_output_before_it() {
     assert_eq!(
         thinking,
         [
-            Stretch { time: Duration::from_millis(1200), text: "planmore".into() },
-            Stretch { time: Duration::from_millis(700), text: "again and more".into() },
+            Stretch {
+                time: Duration::from_millis(1200),
+                text: "planmore".into()
+            },
+            Stretch {
+                time: Duration::from_millis(700),
+                text: "again and more".into()
+            },
         ]
     );
     // No reasoning text, no thinking time.
@@ -320,7 +326,9 @@ async fn a_retried_requests_first_stretch_counts_from_its_start_and_drops_the_fa
             })
         }
     }
-    let provider = FailsThenThinks { attempts: AtomicUsize::new(0) };
+    let provider = FailsThenThinks {
+        attempts: AtomicUsize::new(0),
+    };
     let (tx, mut rx) = event::channel();
     let (_, thinking) = RetryPolicy::default()
         .stream_observed(&provider, request(), &tx, &tx, || {})
@@ -331,14 +339,23 @@ async fn a_retried_requests_first_stretch_counts_from_its_start_and_drops_the_fa
     // The failed attempt (200 ms), the backoff, then this attempt's 100 ms.
     assert_eq!(
         thinking,
-        [Stretch { time: retry_delay(&notices) + Duration::from_millis(300), text: "kept".into() }]
+        [Stretch {
+            time: retry_delay(&notices) + Duration::from_millis(300),
+            text: "kept".into()
+        }]
     );
 }
 
 #[test]
 fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
-    let reasoning = |text: &str| crate::Item::Reasoning { text: text.into(), opaque: None };
-    let stretch = |ms: u64, text: &str| Stretch { time: Duration::from_millis(ms), text: text.into() };
+    let reasoning = |text: &str| crate::Item::Reasoning {
+        text: text.into(),
+        opaque: None,
+    };
+    let stretch = |ms: u64, text: &str| Stretch {
+        time: Duration::from_millis(ms),
+        text: text.into(),
+    };
     let items = [
         // Redacted thinking streams nothing: no time, and it takes none.
         reasoning("[Reasoning redacted]"),
@@ -349,10 +366,19 @@ fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
         reasoning("Then lint."),
         reasoning(""),
     ];
-    let stretches = [stretch(1500, "Plan the change."), stretch(400, "Check tests.\n\nThen lint.")];
+    let stretches = [
+        stretch(1500, "Plan the change."),
+        stretch(400, "Check tests.\n\nThen lint."),
+    ];
     assert_eq!(
         thinking_times(&items, &stretches),
-        [None, Some(Duration::from_millis(1500)), Some(Duration::from_millis(400)), None, None]
+        [
+            None,
+            Some(Duration::from_millis(1500)),
+            Some(Duration::from_millis(400)),
+            None,
+            None
+        ]
     );
     // Nothing streamed: nothing is timed, and there are no times at all.
     assert!(thinking_times(&items[1..2], &[]).is_empty());
@@ -363,7 +389,13 @@ fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
         opaque: None,
     }];
     assert_eq!(
-        thinking_times(&gathered, &[stretch(1500, "Plan the change."), stretch(400, "Check tests.")]),
+        thinking_times(
+            &gathered,
+            &[
+                stretch(1500, "Plan the change."),
+                stretch(400, "Check tests.")
+            ]
+        ),
         [Some(Duration::from_millis(1900))]
     );
     // Skipping an unmatched stretch first, and the next item matching the
@@ -381,7 +413,10 @@ fn each_reasoning_item_takes_the_time_of_the_stretch_its_text_starts() {
     ];
     assert_eq!(
         thinking_times(&items, &stretches),
-        [Some(Duration::from_millis(1900)), Some(Duration::from_millis(70))]
+        [
+            Some(Duration::from_millis(1900)),
+            Some(Duration::from_millis(70))
+        ]
     );
 }
 

@@ -249,15 +249,21 @@ pub trait Connector: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyState {
     Applying,
-    AuthorizationRequired { summary: String },
-    Authorizing { url: Option<String> },
+    AuthorizationRequired {
+        summary: String,
+    },
+    Authorizing {
+        url: Option<String>,
+    },
     Disabled,
     Ready {
         tools: usize,
         authenticated: bool,
         catalog: Arc<[bruh_core::ToolSummary]>,
     },
-    Degraded { summary: String },
+    Degraded {
+        summary: String,
+    },
     Closed,
 }
 
@@ -1948,7 +1954,8 @@ mod tests {
     #[tokio::test]
     async fn a_server_ttl_shortens_the_configured_one_and_a_missing_one_keeps_it() {
         let (loader, hub, registry, reconciler, mut requests) = fixture().await;
-        let mut desired = configured(&[("fresh", "fresh"), ("pinned", "pinned"), ("plain", "plain")]);
+        let mut desired =
+            configured(&[("fresh", "fresh"), ("pinned", "pinned"), ("plain", "plain")]);
         desired
             .mcp
             .servers

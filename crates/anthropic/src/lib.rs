@@ -1226,10 +1226,7 @@ mod tests {
     ) -> (String, std::sync::mpsc::Receiver<CapturedRequest>) {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!(
-            "http://{}/v1/messages",
-            listener.local_addr().unwrap()
-        );
+        let url = format!("http://{}/v1/messages", listener.local_addr().unwrap());
         let (seen, bodies) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for (status, body) in responses {

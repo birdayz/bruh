@@ -92,12 +92,15 @@ async fn sixteen_ignored_driver_and_resource_closes_share_bounded_graces() {
             let _guard = guard;
             std::future::pending::<Agent>().await
         });
-        host.runners.insert(host.runners.len() as u64 + 1, Runner {
-            driver: Some(driver),
-            resources: Some(held_resources(&closed)),
-            tasks: bruh_core::task::Tasks::new(),
-            agents: None,
-        });
+        host.runners.insert(
+            host.runners.len() as u64 + 1,
+            Runner {
+                driver: Some(driver),
+                resources: Some(held_resources(&closed)),
+                tasks: bruh_core::task::Tasks::new(),
+                agents: None,
+            },
+        );
     }
     ui.live = Some(Box::new(host));
     let started = tokio::time::Instant::now();

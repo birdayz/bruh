@@ -374,7 +374,10 @@ fn snapshot(
                 cwd: "/project".into(),
                 model: "remembered-model".into(),
                 effort: "high".into(),
-                provider: pb::ProviderIdentity::from(&ProviderId::default_instance("openai-compat")).into(),
+                provider: pb::ProviderIdentity::from(&ProviderId::default_instance(
+                    "openai-compat",
+                ))
+                .into(),
                 ..Default::default()
             }
             .into(),

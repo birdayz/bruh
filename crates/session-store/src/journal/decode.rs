@@ -51,6 +51,7 @@ enum Kind {
     Auxiliary,
     Execution,
     Compacted,
+    Durable,
 }
 
 impl<'de> Deserialize<'de> for Fast<Record> {
@@ -105,6 +106,7 @@ impl<'de> Visitor<'de> for Tagged<Record> {
             Kind::AuxiliaryUsage => Record::AuxiliaryUsage(map.next_value()?),
             Kind::Auxiliary => Record::Auxiliary(map.next_value()?),
             Kind::Execution => Record::Execution(map.next_value()?),
+            Kind::Durable => Record::Durable(map.next_value()?),
             Kind::Compacted => Record::Compacted(
                 map.next_value::<Vec<Fast<Item>>>()?
                     .into_iter()

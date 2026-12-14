@@ -51,7 +51,15 @@ pub(crate) fn made(command: &str, output: &str) -> Vec<Made> {
 /// one only on a path that runs `git commit` (`merge --continue`, `rebase
 /// --continue` after a conflict); a plain merge, rebase, `am` or `pull` prints
 /// none, and its commits are not seen.
-const COMMITTING: [&str; 7] = ["commit", "cherry-pick", "revert", "merge", "am", "pull", "rebase"];
+const COMMITTING: [&str; 7] = [
+    "commit",
+    "cherry-pick",
+    "revert",
+    "merge",
+    "am",
+    "pull",
+    "rebase",
+];
 
 /// When `command` runs `git <subcommand>` for one of [`COMMITTING`], after any
 /// of git's own options (`git -c user.name=x -C repo cherry-pick …`), anywhere
@@ -67,7 +75,10 @@ fn committing_git(command: &str) -> Option<Option<String>> {
 /// Programs that run the command after their own options, and those options
 /// that take the next word as a value.
 const LAUNCHERS: [(&str, &[&str]); 8] = [
-    ("sudo", &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"]),
+    (
+        "sudo",
+        &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"],
+    ),
     ("env", &["-u", "-C", "-S"]),
     ("timeout", &["-s", "-k"]),
     ("nice", &["-n"]),
@@ -99,7 +110,14 @@ fn git_directory(name: &str, args: &[Option<String>]) -> Option<Option<String>> 
         return None;
     }
     // Options of git itself that take the next word as their value.
-    const VALUED: [&str; 6] = ["-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"];
+    const VALUED: [&str; 6] = [
+        "-c",
+        "-C",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--exec-path",
+    ];
     let mut dir: Option<String> = None;
     let mut i = 0;
     while let Some(arg) = args.get(i).and_then(Option::as_deref) {
@@ -122,7 +140,9 @@ fn git_directory(name: &str, args: &[Option<String>]) -> Option<Option<String>> 
 
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !name.as_bytes()[0].is_ascii_digit()
+        !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !name.as_bytes()[0].is_ascii_digit()
     })
 }
 
@@ -174,12 +194,18 @@ where
         let described = if left.is_zero() {
             None
         } else {
-            tokio::time::timeout(left, run(show_in(cd.as_deref(), git_dir.as_deref(), &made.short), left))
-                .await
-                .ok()
-                .flatten()
-                // More than a description: whatever the transport allowed.
-                .filter(|out| out.len() <= MAX_SHOW_BYTES)
+            tokio::time::timeout(
+                left,
+                run(
+                    show_in(cd.as_deref(), git_dir.as_deref(), &made.short),
+                    left,
+                ),
+            )
+            .await
+            .ok()
+            .flatten()
+            // More than a description: whatever the transport allowed.
+            .filter(|out| out.len() <= MAX_SHOW_BYTES)
         };
         commits.push(
             described
@@ -276,13 +302,20 @@ pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
         Some((subject, body)) => (subject, body.trim()),
         None => (message, ""),
     };
-    let subject = paragraph.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    let subject = paragraph
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
     let subject = subject.as_str();
     let mut files = statuses_of(statuses);
     let files_omitted = files.len().saturating_sub(MAX_COMMIT_FILES);
     files.truncate(MAX_COMMIT_FILES);
-    let index: std::collections::HashMap<String, usize> =
-        files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+    let index: std::collections::HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.path.clone(), i))
+        .collect();
     let (mut total_added, mut total_removed) = (0, 0);
     let mut counted = vec![false; files.len()];
     for (path, added, removed) in counts_of(counts) {
@@ -301,7 +334,11 @@ pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     Some(Commit {
         hash,
         branch: Some(made.branch.clone()),
-        subject: if subject.is_empty() { made.subject.clone() } else { clip(subject) },
+        subject: if subject.is_empty() {
+            made.subject.clone()
+        } else {
+            clip(subject)
+        },
         body: clip(body),
         author,
         email,
@@ -339,7 +376,10 @@ fn clip(text: &str) -> String {
 
 /// `--name-status -z`: `M\0path\0`, `R100\0old\0new\0`.
 fn statuses_of(text: &str) -> Vec<CommitFile> {
-    let mut fields = text.trim_start_matches('\n').split('\0').filter(|f| !f.is_empty());
+    let mut fields = text
+        .trim_start_matches('\n')
+        .split('\0')
+        .filter(|f| !f.is_empty());
     let mut files = Vec::new();
     while let Some(code) = fields.next() {
         let (status, paired) = match code.as_bytes().first() {
@@ -357,7 +397,13 @@ fn statuses_of(text: &str) -> Vec<CommitFile> {
         } else {
             (None, first.to_owned())
         };
-        files.push(CommitFile { path, status, from, added: None, removed: None });
+        files.push(CommitFile {
+            path,
+            status,
+            from,
+            added: None,
+            removed: None,
+        });
     }
     files
 }
@@ -368,7 +414,8 @@ fn counts_of(text: &str) -> Vec<(String, Option<usize>, Option<usize>)> {
     let mut counts = Vec::new();
     while let Some(field) = fields.next() {
         let mut columns = field.splitn(3, '\t');
-        let (Some(added), Some(removed), Some(path)) = (columns.next(), columns.next(), columns.next())
+        let (Some(added), Some(removed), Some(path)) =
+            (columns.next(), columns.next(), columns.next())
         else {
             continue;
         };
@@ -397,10 +444,20 @@ mod tests {
                    [feat/x (root-commit) deadbeef01] First\n[dev (Basis-Commit) 1234abc] Erste\n[detached HEAD 0123abc] Pick";
         let made = made("git add -A && git commit -m 'Add the parser'", out);
         assert_eq!(
-            made.iter().map(|m| (m.branch.as_str(), m.short.as_str(), m.subject.as_str())).collect::<Vec<_>>(),
-            [("main", "1a2b3c4", "Add the parser"), ("feat/x", "deadbeef01", "First"), ("dev", "1234abc", "Erste"), ("detached HEAD", "0123abc", "Pick")]
+            made.iter()
+                .map(|m| (m.branch.as_str(), m.short.as_str(), m.subject.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("main", "1a2b3c4", "Add the parser"),
+                ("feat/x", "deadbeef01", "First"),
+                ("dev", "1234abc", "Erste"),
+                ("detached HEAD", "0123abc", "Pick")
+            ]
         );
-        assert_eq!(super::made("cd repo && git cherry-pick abc", "[main 1234567] x").len(), 1);
+        assert_eq!(
+            super::made("cd repo && git cherry-pick abc", "[main 1234567] x").len(),
+            1
+        );
     }
 
     #[test]
@@ -408,7 +465,13 @@ mod tests {
         assert!(made("cat notes.txt", "[main 1a2b3c4] looks like a commit").is_empty());
         assert!(made("git log --format='[%D %h] %s'", "[main 1a2b3c4] subject").is_empty());
         // " commit" in an argument is not the subcommand.
-        assert!(made("git log --format='[%D %h] %s' --grep=' commit'", "[main 1a2b3c4] subject").is_empty());
+        assert!(
+            made(
+                "git log --format='[%D %h] %s' --grep=' commit'",
+                "[main 1a2b3c4] subject"
+            )
+            .is_empty()
+        );
         assert!(made("echo 'git commit'", "[main 1a2b3c4] subject").is_empty());
         // Words of another command are not git running.
         assert!(made("echo git commit", "[main 1a2b3c4] subject").is_empty());
@@ -450,23 +513,38 @@ mod tests {
         assert!(committing_git("git -C repo log").is_none());
         assert!(committing_git("git -c commit.gpgsign=false status").is_none());
         // Where the commit is: `-C`s as git composes them.
-        assert_eq!(committing_git("git -C a -C b commit -m x"), Some(Some("a/b".into())));
+        assert_eq!(
+            committing_git("git -C a -C b commit -m x"),
+            Some(Some("a/b".into()))
+        );
         assert_eq!(committing_git("git commit -m x"), Some(None));
     }
 
     #[test]
     fn at_most_sixteen_commits_three_hundred_files_and_eight_kib_of_message() {
-        let out: String = (0..17).map(|i| format!("[main {:07x}] c{i}\n", 0x1000000 + i)).collect();
-        assert_eq!(made("git rebase main", &out).len(), crate::tool::MAX_COMMITS);
+        let out: String = (0..17)
+            .map(|i| format!("[main {:07x}] c{i}\n", 0x1000000 + i))
+            .collect();
+        assert_eq!(
+            made("git rebase main", &out).len(),
+            crate::tool::MAX_COMMITS
+        );
 
-        let made = Made { branch: "main".into(), short: "1a2b3c4".into(), subject: "s".into() };
+        let made = Made {
+            branch: "main".into(),
+            short: "1a2b3c4".into(),
+            subject: "s".into(),
+        };
         let statuses: String = (0..301).map(|i| format!("M\0f{i}\0")).collect();
         let counts: String = (0..301).map(|i| format!("1\t0\tf{i}\0")).collect();
         // The body ends in multibyte text across the cut.
         let body = format!("{}{}", "x".repeat(MAX_MESSAGE_BYTES - 1), "é".repeat(10));
         let output = format!("1a2b3c4d\0A\0a@b\0d\0subject\n\n{body}\x1e{statuses}\x1e{counts}");
         let commit = parse(&made, &output).unwrap();
-        assert_eq!((commit.files.len(), commit.files_omitted), (MAX_COMMIT_FILES, 1));
+        assert_eq!(
+            (commit.files.len(), commit.files_omitted),
+            (MAX_COMMIT_FILES, 1)
+        );
         assert_eq!(commit.files[299].added, Some(1));
         assert!(commit.body.len() <= MAX_MESSAGE_BYTES);
         assert!(commit.body.starts_with("xxx"));
@@ -474,10 +552,17 @@ mod tests {
 
     #[test]
     fn login_noise_is_skipped_and_cut_off_output_lists_no_files() {
-        let made = Made { branch: "main".into(), short: "1a2b3c4".into(), subject: "s".into() };
+        let made = Made {
+            branch: "main".into(),
+            short: "1a2b3c4".into(),
+            subject: "s".into(),
+        };
         let noisy = "Welcome to the box\n1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0\x1e1\t0\tf\0";
         let commit = parse(&made, noisy).unwrap();
-        assert_eq!((commit.subject.as_str(), commit.files.len()), ("Subject", 1));
+        assert_eq!(
+            (commit.subject.as_str(), commit.files.len()),
+            ("Subject", 1)
+        );
         // Stopped inside the counts: no files either, rather than some read
         // as binary.
         let short = "1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0M\0g\0\x1e1\t0\tf\0";
@@ -485,51 +570,87 @@ mod tests {
         // Stopped inside the statuses: the header, but no files to misread.
         let cut = "1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0M\0g";
         let commit = parse(&made, cut).unwrap();
-        assert_eq!((commit.subject.as_str(), commit.files.len()), ("Subject", 0));
+        assert_eq!(
+            (commit.subject.as_str(), commit.files.len()),
+            ("Subject", 0)
+        );
     }
 
     #[test]
     fn the_describing_script_changes_into_the_commands_directory() {
         assert!(show_in(None, None, "abc1234").starts_with("git "));
         assert!(show_in(Some("repo"), None, "abc1234").starts_with("cd -- repo && git "));
-        assert!(show_in(Some("~/my repo"), None, "abc1234").starts_with("cd -- ~/'my repo' && git "));
+        assert!(
+            show_in(Some("~/my repo"), None, "abc1234").starts_with("cd -- ~/'my repo' && git ")
+        );
         assert!(show_in(Some("it's"), None, "abc1234").starts_with(r"cd -- 'it'\''s' && git "));
-        assert!(show_in(Some("a"), Some("sub/repo"), "abc1234").starts_with("cd -- a && cd -- sub/repo && git "));
+        assert!(
+            show_in(Some("a"), Some("sub/repo"), "abc1234")
+                .starts_with("cd -- a && cd -- sub/repo && git ")
+        );
     }
 
     #[test]
     fn parses_header_statuses_counts_renames_and_binaries() {
-        let made = Made { branch: "main".into(), short: "1a2b3c4".into(), subject: "s".into() };
+        let made = Made {
+            branch: "main".into(),
+            short: "1a2b3c4".into(),
+            subject: "s".into(),
+        };
         let output = "1a2b3c4d5e6f\0Ada Lovelace\0ada@example.com\x002026-12-13T02:30:00+01:00\0Add the parser\n\nIt reads tokens.\n\x1e\
              \nM\0src/lib.rs\0A\0src/new file.rs\0R087\0old.rs\0moved.rs\0D\0gone.rs\0A\0logo.png\0\x1e\
              \n7\t2\tsrc/lib.rs\x0010\t0\tsrc/new file.rs\x001\t1\t\0old.rs\0moved.rs\x000\t4\tgone.rs\0-\t-\tlogo.png\0";
         let commit = parse(&made, output).unwrap();
         assert_eq!(commit.hash, "1a2b3c4d5e6f");
-        assert_eq!((commit.author.as_str(), commit.email.as_str()), ("Ada Lovelace", "ada@example.com"));
+        assert_eq!(
+            (commit.author.as_str(), commit.email.as_str()),
+            ("Ada Lovelace", "ada@example.com")
+        );
         assert_eq!(commit.date, "2026-12-13T02:30:00+01:00");
-        assert_eq!((commit.subject.as_str(), commit.body.as_str()), ("Add the parser", "It reads tokens."));
+        assert_eq!(
+            (commit.subject.as_str(), commit.body.as_str()),
+            ("Add the parser", "It reads tokens.")
+        );
         let files: Vec<_> = commit
             .files
             .iter()
-            .map(|f| (f.path.as_str(), f.status, f.from.as_deref(), f.added, f.removed))
+            .map(|f| {
+                (
+                    f.path.as_str(),
+                    f.status,
+                    f.from.as_deref(),
+                    f.added,
+                    f.removed,
+                )
+            })
             .collect();
         use CommitFileStatus::*;
-        assert_eq!(files, [
-            ("src/lib.rs", Modified, None, Some(7), Some(2)),
-            ("src/new file.rs", Added, None, Some(10), Some(0)),
-            ("moved.rs", Renamed, Some("old.rs"), Some(1), Some(1)),
-            ("gone.rs", Deleted, None, Some(0), Some(4)),
-            ("logo.png", Added, None, None, None),
-        ]);
+        assert_eq!(
+            files,
+            [
+                ("src/lib.rs", Modified, None, Some(7), Some(2)),
+                ("src/new file.rs", Added, None, Some(10), Some(0)),
+                ("moved.rs", Renamed, Some("old.rs"), Some(1), Some(1)),
+                ("gone.rs", Deleted, None, Some(0), Some(4)),
+                ("logo.png", Added, None, None, None),
+            ]
+        );
     }
 
     #[test]
     fn output_for_another_commit_or_a_failed_git_is_not_this_commit() {
-        let made = Made { branch: "main".into(), short: "1a2b3c4".into(), subject: "s".into() };
+        let made = Made {
+            branch: "main".into(),
+            short: "1a2b3c4".into(),
+            subject: "s".into(),
+        };
         assert!(parse(&made, "fffffff\0a\0b\0c\0m").is_none());
         assert!(parse(&made, "fatal: bad object 1a2b3c4").is_none());
         let only = summary_only(&made);
-        assert_eq!((only.hash.as_str(), only.subject.as_str()), ("1a2b3c4", "s"));
+        assert_eq!(
+            (only.hash.as_str(), only.subject.as_str()),
+            ("1a2b3c4", "s")
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -546,7 +667,10 @@ mod tests {
         // The first took the whole budget; the second was never asked.
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].1, SHOW_TIMEOUT);
-        let subjects: Vec<_> = commits.iter().map(|c| (c.hash.as_str(), c.author.as_str())).collect();
+        let subjects: Vec<_> = commits
+            .iter()
+            .map(|c| (c.hash.as_str(), c.author.as_str()))
+            .collect();
         assert_eq!(subjects, [("1a2b3c4", ""), ("5e6f7a8", "")]);
     }
 
@@ -577,9 +701,11 @@ mod tests {
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        let printed = sh("git init -q -b main && printf 'a\\nb\\n' > a.txt && git add a.txt && \
+        let printed = sh(
+            "git init -q -b main && printf 'a\\nb\\n' > a.txt && git add a.txt && \
                           git -c user.name=Ada -c user.email=ada@example.com commit -q -m 'First' -m 'Body.' && \
-                          git mv a.txt b.txt && git -c user.name=Ada -c user.email=ada@example.com commit -m Move");
+                          git mv a.txt b.txt && git -c user.name=Ada -c user.email=ada@example.com commit -m Move",
+        );
         let made = made("git commit -m Move", &printed);
         assert_eq!(made.len(), 1, "{printed}");
         let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
@@ -587,7 +713,13 @@ mod tests {
         assert_eq!(commit.author, "Ada");
         assert_eq!(commit.files.len(), 1);
         assert_eq!(commit.files[0].status, CommitFileStatus::Renamed);
-        assert_eq!((commit.files[0].from.as_deref(), commit.files[0].path.as_str()), (Some("a.txt"), "b.txt"));
+        assert_eq!(
+            (
+                commit.files[0].from.as_deref(),
+                commit.files[0].path.as_str()
+            ),
+            (Some("a.txt"), "b.txt")
+        );
         // A conflicted merge, committed, that takes the side's version: its
         // summary line is printed, and its files and counts are both against
         // its first parent (a combined diff would list nothing).
@@ -603,16 +735,31 @@ mod tests {
         // A file named like the hash does not stop it.
         sh(&format!("printf x > {}", made[0].short));
         let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
-        assert_eq!((commit.subject.as_str(), commit.body.as_str()), ("Merge side", "Resolved."));
-        let files: Vec<_> = commit.files.iter().map(|f| (f.path.as_str(), f.added, f.removed)).collect();
-        assert_eq!(files, [("b.txt", Some(1), Some(1)), ("s.txt", Some(1), Some(0))]);
+        assert_eq!(
+            (commit.subject.as_str(), commit.body.as_str()),
+            ("Merge side", "Resolved.")
+        );
+        let files: Vec<_> = commit
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.added, f.removed))
+            .collect();
+        assert_eq!(
+            files,
+            [("b.txt", Some(1), Some(1)), ("s.txt", Some(1), Some(0))]
+        );
         assert_eq!((commit.added, commit.removed), (2, 1));
         // A subject over two lines is one, as git's summary line has it.
-        let two = sh(&format!("printf z > z.txt && git add z.txt && {ada} commit -m \"Fix the parser
-when input is empty\" -m 'Body.'"));
+        let two = sh(&format!(
+            "printf z > z.txt && git add z.txt && {ada} commit -m \"Fix the parser
+when input is empty\" -m 'Body.'"
+        ));
         let made = super::made("git commit", &two);
         assert_eq!(made[0].subject, "Fix the parser when input is empty");
         let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
-        assert_eq!((commit.subject.as_str(), commit.body.as_str()), ("Fix the parser when input is empty", "Body."));
+        assert_eq!(
+            (commit.subject.as_str(), commit.body.as_str()),
+            ("Fix the parser when input is empty", "Body.")
+        );
     }
 }

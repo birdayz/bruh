@@ -3037,19 +3037,19 @@ impl ModelNext for ModelChain<'_, '_> {
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
         let started = std::time::Instant::now();
         let stream = self.cx.retry.stream_observed(
-                self.provider.as_ref(),
-                Request {
-                    conversation_id: Some(&self.cx.conversation_id),
-                    model: &call.model,
-                    effort: call.effort.as_deref(),
-                    system: &call.system,
-                    items: &sendable.items,
-                    tools: &call.tools,
-                    output: Default::default(),
-                },
-                self.tx,
-                self.tx,
-                || self.waiting.submit(&call.model),
+            self.provider.as_ref(),
+            Request {
+                conversation_id: Some(&self.cx.conversation_id),
+                model: &call.model,
+                effort: call.effort.as_deref(),
+                system: &call.system,
+                items: &sendable.items,
+                tools: &call.tools,
+                output: Default::default(),
+            },
+            self.tx,
+            self.tx,
+            || self.waiting.submit(&call.model),
         );
         let (response, thinking) = match match self.cx.turn.clone() {
             Some(turn) => turn.scope(stream).await,
@@ -3506,7 +3506,9 @@ mod tests {
                     }
                     SessionRecord::Auxiliary(call) => stored.auxiliary.push(call.clone()),
                     SessionRecord::Compacted(items) => stored.items = items.clone(),
-                    SessionRecord::Plugin(_) | SessionRecord::Execution(_) => {}
+                    SessionRecord::Plugin(_)
+                    | SessionRecord::Execution(_)
+                    | SessionRecord::Durable(_) => {}
                 }
             }
             Ok(())
@@ -5917,11 +5919,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let command = "git() { echo '[main 1a2b3c4] Made in the background'; }; git commit";
         let p = Script::new(vec![
-            vec![call("c1", "bash", &serde_json::json!({ "command": command, "background": true }).to_string())],
+            vec![call(
+                "c1",
+                "bash",
+                &serde_json::json!({ "command": command, "background": true }).to_string(),
+            )],
             vec![],
             vec![Item::assistant("done")],
         ]);
-        let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
+        let ctx = || ToolCtx {
+            cwd: dir.path().to_path_buf(),
+        };
         let mut a = Agent::new(p.clone(), crate::tools::builtin(), ctx());
         let id = a.tasks().public_id(1);
         p.steps.lock().unwrap()[1] = vec![call(
@@ -5935,11 +5943,17 @@ mod tests {
             items
                 .iter()
                 .find_map(|item| match item {
-                    Item::ToolResult { id, presentation: Some(crate::tool::ToolPresentation::Command(command)), .. }
-                        if id == "c2" =>
-                    {
-                        Some(command.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>())
-                    }
+                    Item::ToolResult {
+                        id,
+                        presentation: Some(crate::tool::ToolPresentation::Command(command)),
+                        ..
+                    } if id == "c2" => Some(
+                        command
+                            .commits
+                            .iter()
+                            .map(|c| c.subject.clone())
+                            .collect::<Vec<_>>(),
+                    ),
                     _ => None,
                 })
                 .unwrap_or_default()

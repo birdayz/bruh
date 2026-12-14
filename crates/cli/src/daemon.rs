@@ -430,7 +430,10 @@ impl CliFactory {
         }
     }
 
-    pub(crate) fn with_provider_login(mut self, login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>) -> Self {
+    pub(crate) fn with_provider_login(
+        mut self,
+        login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>,
+    ) -> Self {
         self.provider_login = login;
         self
     }
@@ -616,7 +619,11 @@ impl CliFactory {
     ) -> Result<TerminalSession> {
         // A frontend can open an unauthenticated account solely to sign in.
         // Other unready providers still fail before constructing resources.
-        if !self.provider_login.as_ref().is_some_and(|login| login.supports(&self.provider.id())) {
+        if !self
+            .provider_login
+            .as_ref()
+            .is_some_and(|login| login.supports(&self.provider.id()))
+        {
             self.provider.ready()?;
         }
         let terminal = terminal_notice.is_some();

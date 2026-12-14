@@ -169,8 +169,6 @@ enum SwitchJob {
     },
 }
 
-
-
 #[derive(Default)]
 pub(super) struct Host {
     views: Vec<Ui>,
@@ -405,10 +403,12 @@ impl Ui {
             model: selected.meta.model,
             project: selected.meta.cwd,
         };
-        self.message = Some(match inbox.queue_switch_for(generation, None, target, None, stops) {
-            Ok(req) => format!("opening {} at the next idle boundary", req.target.label()),
-            Err(error) => error,
-        });
+        self.message = Some(
+            match inbox.queue_switch_for(generation, None, target, None, stops) {
+                Ok(req) => format!("opening {} at the next idle boundary", req.target.label()),
+                Err(error) => error,
+            },
+        );
         self.dirty = true;
     }
 
@@ -484,7 +484,12 @@ impl Ui {
                             close_resources(session.resources).await;
                         }
                     }
-                    SwitchJob::Closing { prepared, kill_now, mut teardown, .. } => {
+                    SwitchJob::Closing {
+                        prepared,
+                        kill_now,
+                        mut teardown,
+                        ..
+                    } => {
                         let _ = kill_now.send(true);
                         let _ = tokio::time::timeout(grace, &mut teardown).await;
                         if let PreparedTarget::Fresh(session) = prepared {
@@ -883,10 +888,16 @@ impl Ui {
         match prepared {
             PreparedTarget::ExistingLive(target_live_id) => {
                 if focused_was_source {
-                    if let Some(idx) = host.views.iter().position(|ui| ui.live_id == target_live_id) {
+                    if let Some(idx) = host
+                        .views
+                        .iter()
+                        .position(|ui| ui.live_id == target_live_id)
+                    {
                         let mut target_ui = host.views.remove(idx);
                         if let Some(msg) = handoff_msg {
-                            target_ui.inbox.push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
+                            target_ui
+                                .inbox
+                                .push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
                         }
                         target_ui.message = Some(format!("switched to {}", req.target.label()));
                         target_ui.rebuild_requested = true;
@@ -896,9 +907,14 @@ impl Ui {
                     host.views.retain(|ui| ui.live_id != source_live_id);
                     if let Some(msg) = handoff_msg {
                         if self.live_id == target_live_id {
-                            self.inbox.push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
-                        } else if let Some(target_ui) = host.views.iter().find(|ui| ui.live_id == target_live_id) {
-                            target_ui.inbox.push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
+                            self.inbox
+                                .push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
+                        } else if let Some(target_ui) =
+                            host.views.iter().find(|ui| ui.live_id == target_live_id)
+                        {
+                            target_ui
+                                .inbox
+                                .push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
                         }
                     }
                 }
@@ -957,7 +973,11 @@ impl Ui {
                     }
                     target_ui.rebuild_requested = true;
                     *self = target_ui;
-                } else if let Some(slot) = host.views.iter_mut().find(|ui| ui.live_id == source_live_id) {
+                } else if let Some(slot) = host
+                    .views
+                    .iter_mut()
+                    .find(|ui| ui.live_id == source_live_id)
+                {
                     *slot = target_ui;
                 } else {
                     host.views.push(target_ui);
@@ -1036,7 +1056,11 @@ pub(super) async fn background(host: &mut Option<Box<Host>>, width: usize) -> Re
     }
 }
 
-async fn background_views(views: &mut [Ui], next_view: &mut usize, width: usize) -> BackgroundEvent {
+async fn background_views(
+    views: &mut [Ui],
+    next_view: &mut usize,
+    width: usize,
+) -> BackgroundEvent {
     if views.is_empty() {
         return std::future::pending().await;
     }

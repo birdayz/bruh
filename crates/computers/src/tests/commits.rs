@@ -28,7 +28,12 @@ impl Computer for Scripted {
 }
 
 fn answer(output: &str, exit_code: u32, truncated: bool) -> ExecOutput {
-    ExecOutput { output: output.as_bytes().to_vec(), exit_code, shell_exited: true, truncated }
+    ExecOutput {
+        output: output.as_bytes().to_vec(),
+        exit_code,
+        shell_exited: true,
+        truncated,
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -39,11 +44,17 @@ async fn remote_commits_are_described_through_the_computers_own_shell() {
             answer("[main 1a2b3c4] Add a\n[main 5e6f7a8] Add b\n", 0, false),
             answer(show, 0, false),
             // Cut off by the transport: no description, only the summary line.
-            answer("5e6f7a8aaaa\0Ada\0ada@example.com\0d\0Add b\x1eA\0b", 0, true),
+            answer(
+                "5e6f7a8aaaa\0Ada\0ada@example.com\0d\0Add b\x1eA\0b",
+                0,
+                true,
+            ),
         ]),
         requests: Mutex::new(Vec::new()),
     });
-    let ctx = ToolCtx { cwd: "/remote/work".into() };
+    let ctx = ToolCtx {
+        cwd: "/remote/work".into(),
+    };
     let out = match remote_bash(
         json!({ "command": "cd ~/repo && git commit -am 'Add a' && git commit -am 'Add b'" }),
         &ctx,
@@ -57,18 +68,38 @@ async fn remote_commits_are_described_through_the_computers_own_shell() {
     let commits: Vec<_> = out
         .commits()
         .iter()
-        .map(|c| (c.hash.as_str(), c.subject.as_str(), c.author.as_str(), c.files.len()))
+        .map(|c| {
+            (
+                c.hash.as_str(),
+                c.subject.as_str(),
+                c.author.as_str(),
+                c.files.len(),
+            )
+        })
         .collect();
-    assert_eq!(commits, [("1a2b3c4d5e", "Add a", "Ada", 1), ("5e6f7a8", "Add b", "", 0)]);
+    assert_eq!(
+        commits,
+        [
+            ("1a2b3c4d5e", "Add a", "Ada", 1),
+            ("5e6f7a8", "Add b", "", 0)
+        ]
+    );
     let requests = computer.requests.lock().unwrap();
     // Run where the command ran, changing into its directory there, so that
     // computer's shell expands `~`.
     assert_eq!(requests[1].cwd, Path::new("/remote/work"));
-    assert!(requests[1].command.starts_with("cd -- ~/repo && git "), "{}", requests[1].command);
+    assert!(
+        requests[1].command.starts_with("cd -- ~/repo && git "),
+        "{}",
+        requests[1].command
+    );
     assert!(requests[1].command.contains(" show "));
     // Both share one deadline: the second is given what the first left.
     assert_eq!(requests[1].timeout, bruh_core::tools::commit::SHOW_TIMEOUT);
-    assert_eq!(requests[2].timeout, bruh_core::tools::commit::SHOW_TIMEOUT - Duration::from_secs(3));
+    assert_eq!(
+        requests[2].timeout,
+        bruh_core::tools::commit::SHOW_TIMEOUT - Duration::from_secs(3)
+    );
 }
 
 #[tokio::test]
@@ -77,17 +108,38 @@ async fn a_failed_remote_description_is_not_parsed() {
     let computer = Arc::new(Scripted {
         answers: Mutex::new(vec![
             answer("[main 1a2b3c4] Add a\n", 0, false),
-            answer("1a2b3c4d5e\0Mallory\0m@example.com\0d\0Forged\x1e\x1e", 1, false),
+            answer(
+                "1a2b3c4d5e\0Mallory\0m@example.com\0d\0Forged\x1e\x1e",
+                1,
+                false,
+            ),
         ]),
         requests: Mutex::new(Vec::new()),
     });
-    let ctx = ToolCtx { cwd: "/remote/work".into() };
-    let out = match remote_bash(json!({ "command": "git commit -am 'Add a'" }), &ctx, computer).await {
+    let ctx = ToolCtx {
+        cwd: "/remote/work".into(),
+    };
+    let out = match remote_bash(
+        json!({ "command": "git commit -am 'Add a'" }),
+        &ctx,
+        computer,
+    )
+    .await
+    {
         ToolOut::Done(done) => done,
         ToolOut::Deferred(work) => work.await,
     };
-    let [commit] = out.commits() else { panic!("{:?}", out.commits()) };
-    assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Add a", ""));
+    let [commit] = out.commits() else {
+        panic!("{:?}", out.commits())
+    };
+    assert_eq!(
+        (
+            commit.hash.as_str(),
+            commit.subject.as_str(),
+            commit.author.as_str()
+        ),
+        ("1a2b3c4", "Add a", "")
+    );
 }
 
 #[tokio::test]
@@ -100,11 +152,18 @@ async fn remote_test_runs_are_read_from_what_came_back() {
         )]),
         requests: Mutex::new(Vec::new()),
     });
-    let ctx = ToolCtx { cwd: "/remote/work".into() };
+    let ctx = ToolCtx {
+        cwd: "/remote/work".into(),
+    };
     let out = match remote_bash(json!({ "command": "cargo test -q" }), &ctx, computer).await {
         ToolOut::Done(done) => done,
         ToolOut::Deferred(work) => work.await,
     };
-    let [report] = out.tests() else { panic!("one run: {:?}", out.tests()) };
-    assert_eq!((report.passed, report.skipped, report.duration_ms), (2, 1, Some(500)));
+    let [report] = out.tests() else {
+        panic!("one run: {:?}", out.tests())
+    };
+    assert_eq!(
+        (report.passed, report.skipped, report.duration_ms),
+        (2, 1, Some(500))
+    );
 }

@@ -484,13 +484,30 @@ fn a_pattern_after_double_dash_is_still_the_pattern() {
 
 #[test]
 fn invocations_are_every_simple_command_wherever_it_runs() {
-    let found = invocations("X=1 /usr/bin/git -c 'a b' commit -m \"$m\" && if true; then\n  ./git x; fi | (sudo make)");
-    let shown: Vec<_> = found.iter().map(|i| (i.name.as_deref(), i.args.clone())).collect();
-    assert_eq!(shown, [
-        (Some("git"), vec![Some("-c".into()), Some("a b".into()), Some("commit".into()), Some("-m".into()), None]),
-        (Some("true"), vec![]),
-        (None, vec![Some("x".into())]),
-        (Some("sudo"), vec![Some("make".into())]),
-    ]);
+    let found = invocations(
+        "X=1 /usr/bin/git -c 'a b' commit -m \"$m\" && if true; then\n  ./git x; fi | (sudo make)",
+    );
+    let shown: Vec<_> = found
+        .iter()
+        .map(|i| (i.name.as_deref(), i.args.clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                Some("git"),
+                vec![
+                    Some("-c".into()),
+                    Some("a b".into()),
+                    Some("commit".into()),
+                    Some("-m".into()),
+                    None
+                ]
+            ),
+            (Some("true"), vec![]),
+            (None, vec![Some("x".into())]),
+            (Some("sudo"), vec![Some("make".into())]),
+        ]
+    );
     assert!(invocations("echo (").is_empty());
 }

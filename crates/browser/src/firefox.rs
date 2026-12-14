@@ -219,10 +219,7 @@ fn kill_group(_pid: u32) {}
 /// behind a lock so one browser at a time uses either.
 pub(crate) enum HeldProfile {
     Temp(tempfile::TempDir),
-    Persistent {
-        path: PathBuf,
-        _lock: std::fs::File,
-    },
+    Persistent { path: PathBuf, _lock: std::fs::File },
 }
 
 impl HeldProfile {
@@ -796,10 +793,7 @@ mod tests {
     fn the_persistent_profile_sits_beside_the_base() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("default");
-        assert_eq!(
-            persistent_dir(&base),
-            dir.path().join("persistent-session")
-        );
+        assert_eq!(persistent_dir(&base), dir.path().join("persistent-session"));
     }
 
     /// The runtime autoconfig is detected next to the binary, nowhere else.

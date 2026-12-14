@@ -111,7 +111,12 @@ fn request<'a>(
 fn summaries_go_out_with_or_without_a_level_and_never_alone_as_an_empty_config() {
     let items = [Item::user("hi")];
     let body = |level, summaries| {
-        crate::generate::request_body(&request("gemini-2.5-pro", &items, &[], None), "gemini", level, summaries)
+        crate::generate::request_body(
+            &request("gemini-2.5-pro", &items, &[], None),
+            "gemini",
+            level,
+            summaries,
+        )
     };
     assert_eq!(
         body(None, true)["generationConfig"],

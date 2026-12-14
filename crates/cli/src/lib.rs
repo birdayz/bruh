@@ -572,7 +572,8 @@ fn looks_like_provider(word: &str) -> bool {
     let part = |s: &str| {
         !s.is_empty()
             && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     };
     part(kind) && part(name)
 }
@@ -1495,7 +1496,11 @@ async fn app(extensions: Extensions) -> Result<()> {
     };
     // An interactive picker can recover an expired sign-in. Plain/headless
     // callers still fail before constructing session resources or sending.
-    if !(interactive && provider_login.as_ref().is_some_and(|login| login.supports(&opts.provider))) {
+    if !(interactive
+        && provider_login
+            .as_ref()
+            .is_some_and(|login| login.supports(&opts.provider)))
+    {
         provider.ready()?;
     }
 
@@ -2388,14 +2393,20 @@ async fn apply_plain_switch(
     };
     let target_label = req.target.label();
     let source_path = agent.session_path().map(Path::to_path_buf);
-    let source_id = source_path.as_deref().map(bruh_core::switching::session_handle);
+    let source_id = source_path
+        .as_deref()
+        .map(bruh_core::switching::session_handle);
     let source_label = source_path
         .as_deref()
         .and_then(|p| p.file_stem())
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "previous session".into());
     // Phase 1: open destination before tearing down source.
-    let next = match (**factory).clone().open_saved(req.target.path.clone()).await {
+    let next = match (**factory)
+        .clone()
+        .open_saved(req.target.path.clone())
+        .await
+    {
         Ok(next) => next,
         Err(error) => {
             eprintln!("switch to {target_label} failed: {error:#}");
@@ -2428,12 +2439,19 @@ async fn apply_plain_switch(
             },
         )
         .await;
-    agent.tasks().finish_shutdown(bruh_core::process::GRACE).await;
+    agent
+        .tasks()
+        .finish_shutdown(bruh_core::process::GRACE)
+        .await;
     if let Some(prev_res) = switched_resources.take() {
         prev_res.shutdown().await;
     }
     // Phase 3: activate destination & deliver optional handoff.
-    let bruh_tui::HostedSession { agent: next_agent, options, resources } = next;
+    let bruh_tui::HostedSession {
+        agent: next_agent,
+        options,
+        resources,
+    } = next;
     *agent = next_agent;
     if let Some(next_agents) = options.agents.as_ref().and_then(|a| a.local()).cloned() {
         *agents = next_agents;
@@ -2441,8 +2459,11 @@ async fn apply_plain_switch(
     *switched_resources = Some(resources);
     eprintln!("switched to {target_label}");
     if let Some(handoff) = req.handoff.as_deref() {
-        let wrapped = bruh_core::switching::format_handoff(&source_label, source_id.as_deref(), handoff);
-        agent.inbox().push_plugin(bruh_core::plugin::PluginInput::handoff(wrapped));
+        let wrapped =
+            bruh_core::switching::format_handoff(&source_label, source_id.as_deref(), handoff);
+        agent
+            .inbox()
+            .push_plugin(bruh_core::plugin::PluginInput::handoff(wrapped));
         let _ = pending_turn(agent, think).await;
     }
     Ok(true)
@@ -2496,7 +2517,9 @@ async fn repl(
                     eprintln!();
                     prompt_visible = false;
                     let _ = pending_turn(agent, think).await;
-                    if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think).await? {
+                    if apply_plain_switch(agent, agents, switched_resources, &fork_factory, think)
+                        .await?
+                    {
                         inbox = agent.inbox();
                     }
                     naming_due = true;
@@ -2680,11 +2703,20 @@ mod prompt_args_tests {
             let error = parse(args).err().unwrap().to_string();
             assert!(error.contains("use `--provider"), "{error}");
         }
-        let error = parse(&["daemon", "-p", "a/b", "--provider", "c/d"]).err().unwrap().to_string();
+        let error = parse(&["daemon", "-p", "a/b", "--provider", "c/d"])
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("both"), "{error}");
         // Not a provider: a path, or more than one word, is still a prompt.
-        assert_eq!(prompt(&["-p", "src/main.rs", "is", "broken"]).as_deref(), Some("src/main.rs is broken"));
-        assert_eq!(prompt(&["-p", "--", "anthropic/work"]).as_deref(), Some("anthropic/work"));
+        assert_eq!(
+            prompt(&["-p", "src/main.rs", "is", "broken"]).as_deref(),
+            Some("src/main.rs is broken")
+        );
+        assert_eq!(
+            prompt(&["-p", "--", "anthropic/work"]).as_deref(),
+            Some("anthropic/work")
+        );
         assert_eq!(prompt(&["-p", "fix this"]).as_deref(), Some("fix this"));
     }
 

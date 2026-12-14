@@ -282,7 +282,10 @@ async fn bounded_output_and_logs() {
         .split_once("; output stored in ")
         .unwrap_or_else(|| panic!("{error}"));
     assert_eq!(head, "result byte limit of 16 bytes exceeded (22 bytes)");
-    assert_eq!(std::fs::read_to_string(path).unwrap(), format!("\"{}\"", "x".repeat(20)));
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        format!("\"{}\"", "x".repeat(20))
+    );
     std::fs::remove_file(path).unwrap();
 }
 /// A host that owns a session scratchpad.
@@ -310,7 +313,10 @@ impl Host for Scratch {
 fn scratchpad(dir: &tempfile::TempDir) -> std::path::PathBuf {
     use std::os::unix::fs::DirBuilderExt;
     let path = dir.path().join("scratch");
-    std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .unwrap();
     path
 }
 fn small() -> Limits {
@@ -356,7 +362,10 @@ async fn an_oversized_host_result_names_its_limit_and_is_stored() {
     });
     let source = "import {tools} from 'bruh'; await tools.echo({repeat: 40}); export default 1";
     let (head, path) = stored(execute(source, host, small()).await.unwrap_err());
-    assert_eq!(head, "host result byte limit of 16 bytes exceeded (42 bytes)");
+    assert_eq!(
+        head,
+        "host result byte limit of 16 bytes exceeded (42 bytes)"
+    );
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
         json!("y".repeat(40)).to_string()
@@ -396,9 +405,13 @@ async fn export_limits_name_the_limit_and_count_exports_in_the_size() {
     assert_eq!(exports, json!({"a": "xx", "b": "x".repeat(20), "c": 3}));
     // Each fits alone; together they do not, and the size says so.
     let (head, path) = stored(
-        execute("export const a = 'xxxxxxxx'; export default 'yyyyyyyy'", host, small())
-            .await
-            .unwrap_err(),
+        execute(
+            "export const a = 'xxxxxxxx'; export default 'yyyyyyyy'",
+            host,
+            small(),
+        )
+        .await
+        .unwrap_err(),
     );
     assert_eq!(
         head,

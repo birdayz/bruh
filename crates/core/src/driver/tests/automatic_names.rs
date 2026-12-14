@@ -453,7 +453,7 @@ async fn turn(root: &mut Root) -> (Vec<Event>, Ended) {
                 return (events, ended);
             }
             News::Started(_) => panic!("a second turn started before the first ended"),
-            News::Switch(_) => {},
+            News::Switch(_) => {}
         }
     }
 }

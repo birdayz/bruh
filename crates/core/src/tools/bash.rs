@@ -573,7 +573,12 @@ impl Tool for Bash {
 /// [`super::commit::describe`]: `None` when it failed, ran out of time or
 /// printed more than [`super::commit::MAX_SHOW_BYTES`]. Its whole process
 /// group is stopped then, or when this is dropped.
-async fn describe_commit(script: String, cwd: &Path, path: Option<std::ffi::OsString>, left: Duration) -> Option<String> {
+async fn describe_commit(
+    script: String,
+    cwd: &Path,
+    path: Option<std::ffi::OsString>,
+    left: Duration,
+) -> Option<String> {
     let request = crate::process_run::Request {
         file: "bash".into(),
         args: vec!["-c".into(), script],
@@ -585,7 +590,8 @@ async fn describe_commit(script: String, cwd: &Path, path: Option<std::ffi::OsSt
         max_buffer: super::commit::MAX_SHOW_BYTES,
     };
     let out = crate::process_run::run(request, cwd, path).await;
-    out.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// An explicit detached launch owns no process or output pipes after spawn.
@@ -1373,13 +1379,21 @@ mod tests {
         assert_eq!(commit.branch.as_deref(), Some("main"));
         assert_eq!(commit.hash.len(), 40);
         assert_eq!(commit.files.len(), 1);
-        assert_eq!((commit.files[0].added, commit.files[0].removed), (Some(1), Some(0)));
+        assert_eq!(
+            (commit.files[0].added, commit.files[0].removed),
+            (Some(1), Some(0))
+        );
         let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
             panic!("a commit is presented");
         };
         assert_eq!(shown.commits, out.commits());
         // A command that merely prints such a line commits nothing.
-        let echo = run(&Bash::default(), &ctx, json!({ "command": "echo '[main 1a2b3c4] fake'" })).await;
+        let echo = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo '[main 1a2b3c4] fake'" }),
+        )
+        .await;
         assert!(echo.commits().is_empty());
         // One git cannot describe (here: no repository) keeps its summary line.
         let fallback = run(
@@ -1391,7 +1405,14 @@ mod tests {
         let [commit] = fallback.commits() else {
             panic!("one commit: {:?}", fallback.commits());
         };
-        assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Summary only", ""));
+        assert_eq!(
+            (
+                commit.hash.as_str(),
+                commit.subject.as_str(),
+                commit.author.as_str()
+            ),
+            ("1a2b3c4", "Summary only", "")
+        );
         // `git -C` from outside the repository is described there; a commit
         // after a later `cd` is looked for in the first directory only.
         let git_c = format!(
@@ -1399,7 +1420,9 @@ mod tests {
              {git} -C repo add b.txt && {git} -C repo commit -m 'Add b'"
         );
         let out = run(&Bash::default(), &ctx, json!({ "command": git_c })).await;
-        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        let [commit] = out.commits() else {
+            panic!("{}: {:?}", out.text, out.commits())
+        };
         assert_eq!((commit.subject.as_str(), commit.hash.len()), ("Add b", 40));
         std::fs::create_dir(ctx.cwd.join("other")).unwrap();
         let later = format!(
@@ -1408,13 +1431,22 @@ mod tests {
              {git} commit -m 'In other'"
         );
         let out = run(&Bash::default(), &ctx, json!({ "command": later })).await;
-        let described: Vec<_> = out.commits().iter().map(|c| (c.subject.as_str(), c.hash.len())).collect();
+        let described: Vec<_> = out
+            .commits()
+            .iter()
+            .map(|c| (c.subject.as_str(), c.hash.len()))
+            .collect();
         assert_eq!(described[0], ("In repo", 40));
         assert_eq!(described[1].0, "In other");
-        assert!(described[1].1 < 40, "looked for in the first directory: {described:?}");
+        assert!(
+            described[1].1 < 40,
+            "looked for in the first directory: {described:?}"
+        );
         // No leading cd and no exploration: presented because it committed.
-        let args = json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" });
-        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback) else {
+        let args =
+            json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" });
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback)
+        else {
             panic!("a commit alone is presented");
         };
         assert_eq!(shown.commits, fallback.commits());
@@ -1428,10 +1460,21 @@ mod tests {
         let ok = describe_commit("printf described".into(), dir.path(), None, left).await;
         assert_eq!(ok.as_deref(), Some("described"));
         // A description that then fails is none.
-        assert!(describe_commit("printf described; exit 1".into(), dir.path(), None, left).await.is_none());
+        assert!(
+            describe_commit("printf described; exit 1".into(), dir.path(), None, left)
+                .await
+                .is_none()
+        );
         // Nor is more than a description.
-        let flood = format!("head -c {} /dev/zero", super::super::commit::MAX_SHOW_BYTES + 1);
-        assert!(describe_commit(flood, dir.path(), None, left).await.is_none());
+        let flood = format!(
+            "head -c {} /dev/zero",
+            super::super::commit::MAX_SHOW_BYTES + 1
+        );
+        assert!(
+            describe_commit(flood, dir.path(), None, left)
+                .await
+                .is_none()
+        );
         // It finds the git the command found, on the command's PATH. Both
         // stubs are written before either runs: a child forked while one is
         // still open for writing would make running it fail (ETXTBSY).
@@ -1453,9 +1496,13 @@ mod tests {
         assert_eq!(found.as_deref(), Some("stub git\n"));
         // And through the tool: the git the command ran describes the commit.
         let bash = Bash::default().with_path(Some(tool));
-        let ctx = ToolCtx { cwd: dir.path().to_path_buf() };
+        let ctx = ToolCtx {
+            cwd: dir.path().to_path_buf(),
+        };
         let out = run(&bash, &ctx, json!({ "command": "git commit -m Stubbed" })).await;
-        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        let [commit] = out.commits() else {
+            panic!("{}: {:?}", out.text, out.commits())
+        };
         assert_eq!(commit.author, "Stub Git");
     }
 
@@ -1471,7 +1518,10 @@ mod tests {
         let args = json!({ "command": command });
         let out = run(&Bash::default(), &ctx, args.clone()).await;
         assert!(!out.is_error, "{}", out.text);
-        assert!(!out.text.contains("test result"), "the totals are past what the text keeps");
+        assert!(
+            !out.text.contains("test result"),
+            "the totals are past what the text keeps"
+        );
         let [report] = out.tests() else {
             panic!("one run: {:?}", out.tests());
         };

@@ -102,7 +102,12 @@ fn bound_commits(commits: &mut [Commit]) {
             clip_to(branch, PRESENTATION_LINE_BYTES);
         }
         let branch = commit.branch.as_ref().map_or(0, String::len);
-        let header = commit.subject.len() + commit.author.len() + commit.email.len() + commit.date.len() + branch + 128;
+        let header = commit.subject.len()
+            + commit.author.len()
+            + commit.email.len()
+            + commit.date.len()
+            + branch
+            + 128;
         budget = budget.saturating_sub(header);
         clip_to(&mut commit.body, budget);
         budget -= commit.body.len();
@@ -474,6 +479,24 @@ pub enum Concurrency {
     /// Forms its own ordered direct-response batch. The conservative default.
     #[default]
     Exclusive,
+}
+
+/// What running a call again after an exit would do (RFC 0035). Recovery
+/// reruns a call that may have started only when its tool says that is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Effect {
+    /// Observes without changing anything: run it again freely.
+    ReadOnly,
+    /// Changes the world, but running it again with the same call id changes
+    /// nothing more (known file content, keyed requests).
+    Idempotent,
+    /// May change the world in ways a second run would repeat. Never rerun:
+    /// a call cut off while running is reported lost. The conservative default.
+    #[default]
+    Effectful,
+    /// Runs under a supervisor that outlives bruh and reattaches by call id;
+    /// running it again reattaches, or starts it if it provably never started.
+    Detached,
 }
 
 /// The argument the host injects into a `Sometimes` tool's schema.
@@ -870,14 +893,20 @@ impl Done {
 
     /// Takes the test reports out, leaving the result without them.
     pub(crate) fn take_tests(&mut self) -> Vec<TestReport> {
-        let tests = self.effects.as_deref_mut().map(|e| std::mem::take(&mut e.tests));
+        let tests = self
+            .effects
+            .as_deref_mut()
+            .map(|e| std::mem::take(&mut e.tests));
         self.tidy_effects();
         tests.unwrap_or_default()
     }
 
     /// Takes the commits out, leaving the result without them.
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
-        let commits = self.effects.as_deref_mut().map(|e| std::mem::take(&mut e.commits));
+        let commits = self
+            .effects
+            .as_deref_mut()
+            .map(|e| std::mem::take(&mut e.commits));
         self.tidy_effects();
         commits.unwrap_or_default()
     }
@@ -1027,6 +1056,11 @@ pub trait Tool: Send + Sync {
     /// agents that use that plugin. Such agents do not inherit this executor.
     fn plugin_namespace(&self) -> Option<&str> {
         None
+    }
+
+    /// What running a call again after an exit would do. Wrappers forward it.
+    fn effect(&self) -> Effect {
+        Effect::Effectful
     }
 
     /// A fresh executor for a child agent, when this tool owns agent-local
@@ -1331,6 +1365,13 @@ impl CatalogSnapshot {
 
     pub fn asyncness(&self, name: &str) -> Option<Async> {
         self.tools.get(name).map(|e| e.asyncness)
+    }
+
+    /// A tool this catalog does not know is effectful.
+    pub fn effect(&self, name: &str) -> Effect {
+        self.tools
+            .get(name)
+            .map_or(Effect::Effectful, |e| e.tool.effect())
     }
 
     pub fn concurrency(&self, name: &str) -> Concurrency {
@@ -1957,7 +1998,13 @@ mod tests {
             "../../web/ui/src/components/test-report-presentation.json"
         ))
         .unwrap();
-        let counts = |passed, failed, skipped| Some(TestCounts { passed, failed, skipped });
+        let counts = |passed, failed, skipped| {
+            Some(TestCounts {
+                passed,
+                failed,
+                skipped,
+            })
+        };
         let presentation = ToolPresentation::Command(Command {
             shell: bruh_shell::describe("cargo test"),
             output_lines: 40,
@@ -1971,8 +2018,18 @@ mod tests {
                 skipped: 2,
                 duration_ms: Some(1750),
                 suites: vec![
-                    TestSuite { name: "bruh_core src/lib.rs".into(), failed: true, counts: counts(10, 1, 2), duration_ms: Some(250) },
-                    TestSuite { name: "attach tests/attach.rs".into(), failed: false, counts: counts(2, 0, 0), duration_ms: None },
+                    TestSuite {
+                        name: "bruh_core src/lib.rs".into(),
+                        failed: true,
+                        counts: counts(10, 1, 2),
+                        duration_ms: Some(250),
+                    },
+                    TestSuite {
+                        name: "attach tests/attach.rs".into(),
+                        failed: false,
+                        counts: counts(2, 0, 0),
+                        duration_ms: None,
+                    },
                 ],
                 suites_omitted: 1,
                 failures: vec![TestFailure {
@@ -1997,13 +2054,14 @@ mod tests {
             "../../web/ui/src/components/commit-presentation.json"
         ))
         .unwrap();
-        let file = |path: &str, status, from: Option<&str>, counts: Option<(usize, usize)>| CommitFile {
-            path: path.into(),
-            status,
-            from: from.map(Into::into),
-            added: counts.map(|c| c.0),
-            removed: counts.map(|c| c.1),
-        };
+        let file =
+            |path: &str, status, from: Option<&str>, counts: Option<(usize, usize)>| CommitFile {
+                path: path.into(),
+                status,
+                from: from.map(Into::into),
+                added: counts.map(|c| c.0),
+                removed: counts.map(|c| c.1),
+            };
         let presentation = ToolPresentation::Command(Command {
             shell: bruh_shell::describe("git commit -am 'Add the parser'"),
             output_lines: 2,
@@ -2020,7 +2078,12 @@ mod tests {
                     date: "2026-12-13T02:30:00+01:00".into(),
                     files: vec![
                         file("src/lib.rs", CommitFileStatus::Modified, None, Some((7, 2))),
-                        file("moved.rs", CommitFileStatus::Renamed, Some("old.rs"), Some((1, 1))),
+                        file(
+                            "moved.rs",
+                            CommitFileStatus::Renamed,
+                            Some("old.rs"),
+                            Some((1, 1)),
+                        ),
                         file("logo.png", CommitFileStatus::Added, None, None),
                     ],
                     files_omitted: 2,
@@ -2098,7 +2161,9 @@ mod tests {
             commits: done.commits().to_vec(),
             tests: Vec::new(),
         };
-        let ToolPresentation::CodeExecution(bounded) = ToolPresentation::CodeExecution(Box::new(execution)).bounded() else {
+        let ToolPresentation::CodeExecution(bounded) =
+            ToolPresentation::CodeExecution(Box::new(execution)).bounded()
+        else {
             unreachable!()
         };
         let first = &bounded.commits[0];
@@ -2138,10 +2203,20 @@ mod tests {
             commits: (0..MAX_COMMITS).map(commit).collect(),
         })
         .bounded();
-        let ToolPresentation::Command(command) = &presentation else { unreachable!() };
-        assert!(serde_json::to_string(&presentation).unwrap().len() < PRESENTATION_COMMIT_BYTES + 16 * 1024);
+        let ToolPresentation::Command(command) = &presentation else {
+            unreachable!()
+        };
+        assert!(
+            serde_json::to_string(&presentation).unwrap().len()
+                < PRESENTATION_COMMIT_BYTES + 16 * 1024
+        );
         let first = &command.commits[0];
-        assert!(first.files.iter().all(|f| f.path.len() <= PRESENTATION_LINE_BYTES));
+        assert!(
+            first
+                .files
+                .iter()
+                .all(|f| f.path.len() <= PRESENTATION_LINE_BYTES)
+        );
         assert_eq!(first.files.len() + first.files_omitted, 305);
         assert_eq!((first.added, first.removed), (999, 7));
         // Every commit keeps its header, past the budget too.

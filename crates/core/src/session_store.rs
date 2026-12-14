@@ -123,6 +123,23 @@ pub trait SessionStore: Send + Sync {
     /// Refresh any maintained catalog from its backing journals.
     /// Returns diagnostics for individual journals that could not be discovered.
     fn reconcile(&self) -> Result<Vec<String>>;
+    /// The durable inbox of the journal at `path`, for a producer that does
+    /// not hold its lease (RFC 0035).
+    fn durable_inbox(
+        &self,
+        _path: &Path,
+    ) -> Option<std::sync::Arc<dyn crate::session::DurableInbox>> {
+        None
+    }
+    /// Journals the index says may need work: candidates for an executor to
+    /// load, fold and drive. Stale entries are expected.
+    fn working(&self) -> Result<Vec<std::path::PathBuf>> {
+        Ok(Vec::new())
+    }
+    /// Drop `path` from that index once a load showed it needs no work.
+    fn forget_working(&self, _path: &Path) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub fn validate_name(name: &str) -> Result<&str> {

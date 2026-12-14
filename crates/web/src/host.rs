@@ -21,9 +21,13 @@ impl Server {
         &self,
         heartbeat: Duration,
     ) -> Result<ServiceStream<pb::WatchHostResponse>, ConnectError> {
-        let permit = self.host_watchers.clone().try_acquire_owned().map_err(|_| {
-            ConnectError::resource_exhausted("Too many home pages open in browsers")
-        })?;
+        let permit = self
+            .host_watchers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                ConnectError::resource_exhausted("Too many home pages open in browsers")
+            })?;
         let mut servers = self.factory.mcp().map(|mcp| mcp.subscribe());
         let first = servers
             .as_mut()

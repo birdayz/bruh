@@ -324,9 +324,9 @@ impl Api {
     async fn summaries(&self) -> Result<Vec<pb::ConversationSummary>, ConnectError> {
         let server = self.0.clone();
         tokio::task::spawn_blocking(move || crate::catalog::summaries(&server))
-        .await
-        .map_err(internal)?
-        .map_err(internal)
+            .await
+            .map_err(internal)?
+            .map_err(internal)
     }
 
     /// An agent's browser in a conversation, the root's when unnamed.
@@ -536,9 +536,14 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         _: ServiceRequest<'_, pb::WatchConversationsRequest>,
     ) -> ServiceResult<ServiceStream<pb::WatchConversationsResponse>> {
         use pb::__buffa::oneof::watch_conversations_response::Update as ListUpdate;
-        let permit = self.0.list_watchers.clone().try_acquire_owned().map_err(|_| {
-            ConnectError::resource_exhausted("Too many conversation lists open in browsers")
-        })?;
+        let permit = self
+            .0
+            .list_watchers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                ConnectError::resource_exhausted("Too many conversation lists open in browsers")
+            })?;
         let changes = self.0.catalog.subscribe(&self.0);
         // The first list is read now, not taken from a poller that may only
         // just have started; everyone following gets it too.
@@ -547,16 +552,16 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         let sent: std::collections::HashMap<_, _> =
             list.iter().map(|s| (s.id.clone(), s.clone())).collect();
         let first = pb::WatchConversationsResponse {
-            update: Some(ListUpdate::Snapshot(Box::new(pb::ListConversationsResponse {
-                conversations: list,
-                ..Default::default()
-            }))),
+            update: Some(ListUpdate::Snapshot(Box::new(
+                pb::ListConversationsResponse {
+                    conversations: list,
+                    ..Default::default()
+                },
+            ))),
             ..Default::default()
         };
-        let heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + HEARTBEAT,
-            HEARTBEAT,
-        );
+        let heartbeat =
+            tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
         let shutdown = self.0.shutdown.clone();
         let state = (Some(first), sent, changes, heartbeat, shutdown, permit);
         let stream = futures_util::stream::unfold(state, |mut state| async move {
@@ -794,7 +799,9 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                     }))),
                     ..Default::default()
                 };
-                return Ok::<_, ConnectError>(futures_util::stream::once(async move { Ok(redirected) }).boxed());
+                return Ok::<_, ConnectError>(
+                    futures_util::stream::once(async move { Ok(redirected) }).boxed(),
+                );
             }
             let lease = Api(server, local)
                 .conversation(&request.conversation_id)
@@ -809,9 +816,18 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 update: Some(Update::Snapshot(Box::new(snapshot))),
                 ..Default::default()
             };
-            let state = (Some(first), updates, conversation, guard, None, false, snapshot_switched);
+            let state = (
+                Some(first),
+                updates,
+                conversation,
+                guard,
+                None,
+                false,
+                snapshot_switched,
+            );
             let stream = futures_util::stream::unfold(state, move |mut state| async move {
-                let (first, updates, conversation, _guard, held, done, snapshot_switched) = &mut state;
+                let (first, updates, conversation, _guard, held, done, snapshot_switched) =
+                    &mut state;
                 if *done {
                     return None;
                 }

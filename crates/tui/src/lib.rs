@@ -1218,7 +1218,10 @@ pub async fn run(agent: &mut Agent, opts: Options) -> Result<()> {
     let start = link::Start::local(agent, opts.sessions.clone(), opts.providers.clone());
     // From here the agent is the root loop's; the terminal only talks to it.
     let (root, driver) = bruh_core::driver::start(agent);
-    let (result, ()) = tokio::join!(terminal(start, root, opts, RootLocation::Local, None), driver);
+    let (result, ()) = tokio::join!(
+        terminal(start, root, opts, RootLocation::Local, None),
+        driver
+    );
     result.map(|_| ())
 }
 
@@ -1235,7 +1238,14 @@ pub async fn run_hosted(mut session: HostedSession) -> Result<FinalSession> {
     let agents = session.options.agents.clone();
     let (root, driver) = bruh_core::driver::start_owned(session.agent);
     let runner = live::Runner::new(tokio::spawn(driver), session.resources, tasks, agents);
-    terminal(start, root, session.options, RootLocation::Local, Some(runner)).await
+    terminal(
+        start,
+        root,
+        session.options,
+        RootLocation::Local,
+        Some(runner),
+    )
+    .await
 }
 
 /// The terminal on a conversation whose loop runs somewhere else: a daemon
@@ -1309,7 +1319,11 @@ async fn terminal(
     drop(bracketed);
     drop(enhanced);
     drop(raw);
-    result.and(finished).and(closed).and(given_back).map(|()| final_session)
+    result
+        .and(finished)
+        .and(closed)
+        .and(given_back)
+        .map(|()| final_session)
 }
 
 impl Ui {
@@ -1987,10 +2001,7 @@ impl Ui {
         }
     }
 
-    fn apply_switch_progress(
-        &mut self,
-        progress: Option<bruh_core::switching::SwitchProgress>,
-    ) {
+    fn apply_switch_progress(&mut self, progress: Option<bruh_core::switching::SwitchProgress>) {
         let now = Instant::now();
         match progress {
             None => {
@@ -2019,9 +2030,9 @@ impl Ui {
     }
 
     fn is_closing_switch(&self) -> bool {
-        self.switch_ui.as_ref().is_some_and(|s| {
-            s.progress.phase == bruh_core::switching::SwitchPhase::Closing
-        })
+        self.switch_ui
+            .as_ref()
+            .is_some_and(|s| s.progress.phase == bruh_core::switching::SwitchPhase::Closing)
     }
 
     fn force_switch_teardown(&self) {
@@ -2495,7 +2506,8 @@ async fn sign_in(
         let dismiss = |key: KeyEvent| {
             key.kind == KeyEventKind::Press
                 && (key.code == KeyCode::Esc
-                    || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)))
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)))
         };
         loop {
             panel.draw(|f| {
@@ -8291,7 +8303,9 @@ mod tests {
         // Hidden before the 300 ms flicker guard.
         assert!(state.banner(t0 + Duration::from_millis(150)).is_none());
         // Visible after 300 ms with reverse countdown.
-        let b1 = state.banner(t0 + COUNTDOWN_DELAY + Duration::from_millis(200)).unwrap();
+        let b1 = state
+            .banner(t0 + COUNTDOWN_DELAY + Duration::from_millis(200))
+            .unwrap();
         assert!(b1.contains("switching to Auth refactor"), "{b1}");
         assert!(b1.contains("2 background jobs"), "{b1}");
         assert!(b1.contains("(10s)"), "{b1}");
@@ -8301,7 +8315,9 @@ mod tests {
         let b3 = state.banner(t0 + Duration::from_secs(10)).unwrap();
         assert!(b3.contains("finishing…"), "{b3}");
 
-        let hdr = agents::header("[session handoff from Auth refactor (s0123456789ab)]\nCheck refresh.").unwrap();
+        let hdr =
+            agents::header("[session handoff from Auth refactor (s0123456789ab)]\nCheck refresh.")
+                .unwrap();
         assert_eq!(hdr.from, "Auth refactor (s0123456789ab)");
         assert_eq!(hdr.body, "Check refresh.");
     }
@@ -9661,7 +9677,10 @@ mod tests {
         let rows = region(&ui(false), 80);
         assert_eq!(rows.len(), BASE_LIVE);
         assert_eq!(rows[0], "> ", "no idle output placeholder");
-        assert!(rows[1].contains("openai-compat"), "the status bar: {rows:?}");
+        assert!(
+            rows[1].contains("openai-compat"),
+            "the status bar: {rows:?}"
+        );
         assert_eq!(rows[2], "", "the command line is normally empty");
     }
 

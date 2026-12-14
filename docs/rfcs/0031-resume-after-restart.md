@@ -1,6 +1,6 @@
 # RFC 0031 — Resume interrupted work after a restart
 
-**Status:** proposed. Supersedes "a restart cancels running turns" in
+**Status:** superseded by [RFC 0035](0035-durable-execution.md). Supersedes "a restart cancels running turns" in
 [daemon](../specs/daemon.md#running-as-a-service) and "the work the restart cut
 off is not resumed" in [RFC 0028](0028-attached-terminal.md). Complements, and
 does not replace, `bruh daemon --drain` ([TODO](../TODO.md)).

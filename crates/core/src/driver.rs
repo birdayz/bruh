@@ -217,9 +217,7 @@ async fn drive(
         // Unlike a model-issued switch, a frontend can request navigation
         // while no turn (and no other input) is waiting. The idle driver is
         // already at the boundary; no synthetic input or turn is necessary.
-        if empty
-            && let Some(req) = inbox.take_and_seal_switch()
-        {
+        if empty && let Some(req) = inbox.take_and_seal_switch() {
             if news.send(News::Switch(req)).is_err() {
                 return;
             }
@@ -333,9 +331,7 @@ async fn drive(
             );
         }
         let clean_end = error.is_none() && interrupted.is_none() && !terminal;
-        if !clean_end
-            && let Some(req) = inbox.cancel_pending_switch()
-        {
+        if !clean_end && let Some(req) = inbox.cancel_pending_switch() {
             let _ = news.send(News::Event(Event::Notice {
                 source: "session".into(),
                 message: format!("cancelled switch to {}", req.target.label()),
@@ -350,9 +346,7 @@ async fn drive(
         if news.send(News::Ended(ended)).is_err() {
             return;
         }
-        if clean_end
-            && let Some(req) = inbox.take_and_seal_switch()
-        {
+        if clean_end && let Some(req) = inbox.take_and_seal_switch() {
             if news.send(News::Switch(req)).is_err() {
                 return;
             }
@@ -519,7 +513,7 @@ mod tests {
                 News::Event(ev) => events.push(ev),
                 News::Ended(ended) => return (n, events, ended),
                 News::Started(_) => panic!("a turn started inside a turn"),
-                News::Switch(_) => {},
+                News::Switch(_) => {}
             }
         }
     }

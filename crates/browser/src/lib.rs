@@ -1727,7 +1727,12 @@ impl Browser {
             }
 
             let (client, previous, note) = self
-                .session(args.headless, args.ignore_https_errors, args.fresh_profile, args.persistent)
+                .session(
+                    args.headless,
+                    args.ignore_https_errors,
+                    args.fresh_profile,
+                    args.persistent,
+                )
                 .await?;
             let context = if matches!(plan, Plan::Tabs) {
                 previous
@@ -1758,7 +1763,12 @@ impl Browser {
                 bail!("{refusal}");
             }
             let (client, _previous, note) = self
-                .session(args.headless, args.ignore_https_errors, args.fresh_profile, args.persistent)
+                .session(
+                    args.headless,
+                    args.ignore_https_errors,
+                    args.fresh_profile,
+                    args.persistent,
+                )
                 .await?;
             let ignore_https_errors = self
                 .live
@@ -1798,7 +1808,12 @@ impl Browser {
             bail!("{refusal}");
         }
         let (client, _previous, note2) = self
-            .session(args.headless, args.ignore_https_errors, args.fresh_profile, args.persistent)
+            .session(
+                args.headless,
+                args.ignore_https_errors,
+                args.fresh_profile,
+                args.persistent,
+            )
             .await?;
         let ignore_https_errors = self
             .live
@@ -4676,7 +4691,7 @@ mod tests {
             headless: false,
             ignore_https_errors: false,
             fresh_profile: false,
-        persistent: false,
+            persistent: false,
             why: Some("the browser connection failed: boom".into()),
         };
         let note = restarted(Some(&died), false, Some("private copy".into())).unwrap();

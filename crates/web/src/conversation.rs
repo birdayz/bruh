@@ -182,13 +182,21 @@ impl AgentView {
 
     #[cfg(test)]
     fn with_history(name: &str, items: impl IntoIterator<Item = Item>) -> Self {
-        Self::with_past(name, items.into_iter().map(|item| Past::Item(Box::new(item))))
+        Self::with_past(
+            name,
+            items.into_iter().map(|item| Past::Item(Box::new(item))),
+        )
     }
 
     /// From a journal: each step's usage record follows its items, so its
     /// thinking time reaches the step's reasoning as it would have live.
     fn with_records<'a>(name: &str, records: impl IntoIterator<Item = &'a SessionRecord>) -> Self {
-        Self::with_past(name, records.into_iter().filter_map(|record| Past::of(record, Item::clone)))
+        Self::with_past(
+            name,
+            records
+                .into_iter()
+                .filter_map(|record| Past::of(record, Item::clone)),
+        )
     }
 
     fn with_past(name: &str, past: impl IntoIterator<Item = Past>) -> Self {
@@ -221,8 +229,10 @@ impl AgentView {
         for (index, time) in unthought.into_iter().zip(thinking) {
             let ms = time.map(|time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
             if let Some(ms) = ms
-                && let Some(Kind::Reasoning(reasoning)) =
-                    self.transcript.get_mut(index).and_then(|entry| entry.kind.as_mut())
+                && let Some(Kind::Reasoning(reasoning)) = self
+                    .transcript
+                    .get_mut(index)
+                    .and_then(|entry| entry.kind.as_mut())
             {
                 reasoning.thinking_ms = Some(ms);
             }
@@ -1553,12 +1563,14 @@ impl Conversation {
             messenger,
             Some(switcher),
         ) {
-            session.agent.set_execution_host(crate::schedules::with_schedules(
-                server,
-                host,
-                inbox.clone(),
-                schedule_project.clone(),
-            ));
+            session
+                .agent
+                .set_execution_host(crate::schedules::with_schedules(
+                    server,
+                    host,
+                    inbox.clone(),
+                    schedule_project.clone(),
+                ));
         }
 
         let presentations: HashMap<&str, &bruh_core::tool::ToolPresentation> = session
@@ -3141,7 +3153,13 @@ impl bruh_core::switching::SessionSwitcher for DaemonSwitcher {
         target_path: &std::path::Path,
         target_id: &str,
         _has_handoff: bool,
-    ) -> std::result::Result<(bruh_core::switching::SwitchTarget, bruh_core::switching::SwitchStops), String> {
+    ) -> std::result::Result<
+        (
+            bruh_core::switching::SwitchTarget,
+            bruh_core::switching::SwitchStops,
+        ),
+        String,
+    > {
         let server = self
             .server
             .upgrade()
@@ -3192,7 +3210,8 @@ impl bruh_core::switching::SessionSwitcher for DaemonSwitcher {
             .factory
             .provider(Some(&provider))
             .map_err(|e| format!("provider_unavailable: {e}"))?;
-        p.ready().map_err(|e| format!("provider_unavailable: {e}"))?;
+        p.ready()
+            .map_err(|e| format!("provider_unavailable: {e}"))?;
         let processes = self.root_scope.group_count()
             + self.agents.as_ref().map_or(0, |a| a.active_process_count());
         let active_agents = self.agents.as_ref().map_or(0, |a| a.active_count());
@@ -3410,12 +3429,7 @@ impl Hub {
 
     /// Live conversation including one currently in its `Switching` phase.
     pub(crate) fn live_any(&self, id: &str) -> Option<Arc<Conversation>> {
-        self.live
-            .lock()
-            .unwrap()
-            .get(id)?
-            .get()
-            .cloned()
+        self.live.lock().unwrap().get(id)?.get().cloned()
     }
 
     /// Recent redirect target for a conversation that just completed `sessions.switch`.
@@ -3436,164 +3450,170 @@ impl Hub {
         req: bruh_core::switching::SwitchRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
         Box::pin(async move {
-        let target_label = req.target.label();
-        let total_ms = u64::try_from(bruh_core::switching::TEARDOWN_TIMEOUT.as_millis())
-            .unwrap_or(u64::MAX);
-        let target_lease = {
-            let _admission = server.hub.switch_lock.lock().await;
-            if source.is_closing() || source.is_switching() {
-                source.inbox.unseal_switch();
-                return;
-            }
-            let target_id = match server.id_for(&req.target.path) {
-                Ok(id) => id,
-                Err(error) => {
-                    source.fail_switch(&target_label, &error.to_string());
+            let target_label = req.target.label();
+            let total_ms = u64::try_from(bruh_core::switching::TEARDOWN_TIMEOUT.as_millis())
+                .unwrap_or(u64::MAX);
+            let target_lease = {
+                let _admission = server.hub.switch_lock.lock().await;
+                if source.is_closing() || source.is_switching() {
+                    source.inbox.unseal_switch();
                     return;
+                }
+                let target_id = match server.id_for(&req.target.path) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        source.fail_switch(&target_label, &error.to_string());
+                        return;
+                    }
+                };
+                if target_id == source.id {
+                    source.fail_switch(&target_label, "self: already in that session");
+                    return;
+                }
+                if server
+                    .hub
+                    .live_any(&target_id)
+                    .is_some_and(|c| c.is_closing() || c.is_switching())
+                {
+                    source.fail_switch(
+                        &target_label,
+                        "busy: target session is closing or switching",
+                    );
+                    return;
+                }
+                source.switching.store(true, Ordering::Release);
+                source.publish_switch(pb::SessionSwitch {
+                    state: pb::SessionSwitchState::SESSION_SWITCH_STATE_PREPARING.into(),
+                    target_conversation_id: target_id.clone(),
+                    target_label: target_label.clone(),
+                    remaining_ms: total_ms,
+                    total_ms,
+                    processes: req.stops.processes as u32,
+                    active_agents: req.stops.active_agents as u32,
+                    error: String::new(),
+                    ..Default::default()
+                });
+                match server
+                    .hub
+                    .acquire_or_with(&server, target_id, None, source.native.clone())
+                    .await
+                {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        source.switching.store(false, Ordering::Release);
+                        source.fail_switch(&target_label, &format!("{error:#}"));
+                        return;
+                    }
                 }
             };
-            if target_id == source.id {
-                source.fail_switch(&target_label, "self: already in that session");
-                return;
-            }
-            if server
-                .hub
-                .live_any(&target_id)
-                .is_some_and(|c| c.is_closing() || c.is_switching())
-            {
-                source.fail_switch(&target_label, "busy: target session is closing or switching");
-                return;
-            }
-            source.switching.store(true, Ordering::Release);
-            source.publish_switch(pb::SessionSwitch {
-                state: pb::SessionSwitchState::SESSION_SWITCH_STATE_PREPARING.into(),
-                target_conversation_id: target_id.clone(),
-                target_label: target_label.clone(),
-                remaining_ms: total_ms,
-                total_ms,
-                processes: req.stops.processes as u32,
-                active_agents: req.stops.active_agents as u32,
-                error: String::new(),
-                ..Default::default()
-            });
-            match server
-                .hub
-                .acquire_or_with(&server, target_id, None, source.native.clone())
-                .await
-            {
-                Ok(lease) => lease,
-                Err(error) => {
-                    source.switching.store(false, Ordering::Release);
-                    source.fail_switch(&target_label, &format!("{error:#}"));
-                    return;
+            let target = target_lease.conversation();
+            let target_conv_id = target.id.clone();
+            let source_title = {
+                let view = source.view.lock().unwrap();
+                if !view.title.trim().is_empty() {
+                    view.title.clone()
+                } else {
+                    source.id.clone()
                 }
-            }
-        };
-        let target = target_lease.conversation();
-        let target_conv_id = target.id.clone();
-        let source_title = {
-            let view = source.view.lock().unwrap();
-            if !view.title.trim().is_empty() {
-                view.title.clone()
-            } else {
-                source.id.clone()
-            }
-        };
-        let source_handle = bruh_core::switching::session_handle(&source.path);
+            };
+            let source_handle = bruh_core::switching::session_handle(&source.path);
 
-        // Phase 2: point of no return — bounded 10 s observed graceful teardown of A.
-        let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
-        *source.switch_kill.lock().unwrap() = Some(kill_tx);
-        let initial_processes = source.processes.group_count()
-            + source.agents.as_ref().map_or(0, |a| a.active_process_count());
-        let initial_agents = source.agents.as_ref().map_or(0, |a| a.active_count());
-        source.publish_switch(pb::SessionSwitch {
-            state: pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING.into(),
-            target_conversation_id: target_conv_id.clone(),
-            target_label: target_label.clone(),
-            remaining_ms: total_ms,
-            total_ms,
-            processes: initial_processes as u32,
-            active_agents: initial_agents as u32,
-            error: String::new(),
-            ..Default::default()
-        });
-        let publish_progress = |processes: usize, active_agents: usize, remaining: Duration| {
+            // Phase 2: point of no return — bounded 10 s observed graceful teardown of A.
+            let (kill_tx, kill_rx) = tokio::sync::watch::channel(false);
+            *source.switch_kill.lock().unwrap() = Some(kill_tx);
+            let initial_processes = source.processes.group_count()
+                + source
+                    .agents
+                    .as_ref()
+                    .map_or(0, |a| a.active_process_count());
+            let initial_agents = source.agents.as_ref().map_or(0, |a| a.active_count());
             source.publish_switch(pb::SessionSwitch {
                 state: pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING.into(),
                 target_conversation_id: target_conv_id.clone(),
                 target_label: target_label.clone(),
-                remaining_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                remaining_ms: total_ms,
                 total_ms,
-                processes: processes as u32,
-                active_agents: active_agents as u32,
+                processes: initial_processes as u32,
+                active_agents: initial_agents as u32,
                 error: String::new(),
                 ..Default::default()
             });
-        };
-        if let Some(agents) = &source.agents {
-            agents
-                .shutdown_observed(
+            let publish_progress = |processes: usize, active_agents: usize, remaining: Duration| {
+                source.publish_switch(pb::SessionSwitch {
+                    state: pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING.into(),
+                    target_conversation_id: target_conv_id.clone(),
+                    target_label: target_label.clone(),
+                    remaining_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                    total_ms,
+                    processes: processes as u32,
+                    active_agents: active_agents as u32,
+                    error: String::new(),
+                    ..Default::default()
+                });
+            };
+            if let Some(agents) = &source.agents {
+                agents
+                    .shutdown_observed(
+                        bruh_core::switching::TEARDOWN_TIMEOUT,
+                        kill_rx,
+                        Some(source.processes.clone()),
+                        publish_progress,
+                    )
+                    .await;
+            } else {
+                bruh_core::process::terminate_scopes_observed(
+                    std::slice::from_ref(&source.processes),
                     bruh_core::switching::TEARDOWN_TIMEOUT,
                     kill_rx,
-                    Some(source.processes.clone()),
-                    publish_progress,
+                    |processes, remaining| publish_progress(processes, 0, remaining),
                 )
                 .await;
-        } else {
-            bruh_core::process::terminate_scopes_observed(
-                std::slice::from_ref(&source.processes),
-                bruh_core::switching::TEARDOWN_TIMEOUT,
-                kill_rx,
-                |processes, remaining| publish_progress(processes, 0, remaining),
-            )
-            .await;
-        }
-        source.switch_kill.lock().unwrap().take();
-
-        // Phase 3: activate B (deliver handoff), publish redirect on A, then close A.
-        if let Some(handoff) = req.handoff.as_deref() {
-            let wrapped = bruh_core::switching::format_handoff(
-                &source_title,
-                Some(&source_handle),
-                handoff,
-            );
-            target
-                .inbox
-                .push_plugin(bruh_core::plugin::PluginInput::handoff(wrapped));
-        }
-        {
-            let mut redirects = server.hub.redirects.lock().unwrap();
-            redirects.insert(
-                source.id.clone(),
-                (target_conv_id.clone(), target_label.clone(), Instant::now()),
-            );
-        }
-        source.publish_switch(pb::SessionSwitch {
-            state: pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED.into(),
-            target_conversation_id: target_conv_id,
-            target_label,
-            remaining_ms: 0,
-            total_ms,
-            processes: 0,
-            active_agents: 0,
-            error: String::new(),
-            ..Default::default()
-        });
-        drop(target_lease);
-        {
-            let mut live = server.hub.live.lock().unwrap();
-            if live
-                .get(&source.id)
-                .and_then(|cell| cell.get())
-                .is_some_and(|c| Arc::ptr_eq(c, &source))
-            {
-                live.remove(&source.id);
             }
-        }
-        tokio::task::yield_now().await;
-        source.close().await;
-        server.catalog.nudge();
+            source.switch_kill.lock().unwrap().take();
+
+            // Phase 3: activate B (deliver handoff), publish redirect on A, then close A.
+            if let Some(handoff) = req.handoff.as_deref() {
+                let wrapped = bruh_core::switching::format_handoff(
+                    &source_title,
+                    Some(&source_handle),
+                    handoff,
+                );
+                target
+                    .inbox
+                    .push_plugin(bruh_core::plugin::PluginInput::handoff(wrapped));
+            }
+            {
+                let mut redirects = server.hub.redirects.lock().unwrap();
+                redirects.insert(
+                    source.id.clone(),
+                    (target_conv_id.clone(), target_label.clone(), Instant::now()),
+                );
+            }
+            source.publish_switch(pb::SessionSwitch {
+                state: pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED.into(),
+                target_conversation_id: target_conv_id,
+                target_label,
+                remaining_ms: 0,
+                total_ms,
+                processes: 0,
+                active_agents: 0,
+                error: String::new(),
+                ..Default::default()
+            });
+            drop(target_lease);
+            {
+                let mut live = server.hub.live.lock().unwrap();
+                if live
+                    .get(&source.id)
+                    .and_then(|cell| cell.get())
+                    .is_some_and(|c| Arc::ptr_eq(c, &source))
+                {
+                    live.remove(&source.id);
+                }
+            }
+            tokio::task::yield_now().await;
+            source.close().await;
+            server.catalog.nudge();
         })
     }
 

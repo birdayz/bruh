@@ -94,7 +94,8 @@ Three kinds of document, three jobs:
   [0026](docs/rfcs/0026-browser-live-view.md) interactive browser live view, takeover, and repro recording,
   [0028](docs/rfcs/0028-attached-terminal.md) the terminal as a client of the bruh daemon,
   [0029](docs/rfcs/0029-secrets.md) password manager integration and out-of-band secret transport,
-  [0031](docs/rfcs/0031-resume-after-restart.md) resuming interrupted work after a restart,
+  [0031](docs/rfcs/0031-resume-after-restart.md) resuming interrupted work after a restart (superseded by 0035),
   [0033](docs/rfcs/0033-benchmark-driven-optimization.md) benchmark-driven optimization: tune/hold-out split, compliance, throughput,
-  [0034](docs/rfcs/0034-terminal-browser-view.md) the browser view in the terminal: frames, kitty/sixel, takeover by click.
+  [0034](docs/rfcs/0034-terminal-browser-view.md) the browser view in the terminal: frames, kitty/sixel, takeover by click,
+  [0035](docs/rfcs/0035-durable-execution.md) durable execution: the journal as a state machine, model checked in TLA+.
 - [`docs/TODO.md`](docs/TODO.md) — the work queue. Not a design anywhere.

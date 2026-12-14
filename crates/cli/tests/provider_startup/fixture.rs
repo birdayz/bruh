@@ -89,9 +89,8 @@ impl Fixture {
         effort: Option<&str>,
         include_second: bool,
     ) {
-        let instance = |origin: &str| {
-            json!({"api_key":"fixture-key","base_url":origin,"model":DEFAULT_MODEL})
-        };
+        let instance =
+            |origin: &str| json!({"api_key":"fixture-key","base_url":origin,"model":DEFAULT_MODEL});
         let mut instances = json!({FIRST: instance(&self.origins[0])});
         if include_second {
             instances[SECOND] = instance(&self.origins[1]);

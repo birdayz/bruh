@@ -958,7 +958,11 @@ mod tests {
                 _ => panic!("unexpected fixture method: {method}"),
             };
             if let (Some((first, second)), "tools/list") = (self.ttls, method) {
-                let ttl = if message["params"]["cursor"] == "next" { second } else { first };
+                let ttl = if message["params"]["cursor"] == "next" {
+                    second
+                } else {
+                    first
+                };
                 result["ttlMs"] = json!(ttl);
             }
             let response = json!({"jsonrpc":"2.0","id":message["id"],"result":result});

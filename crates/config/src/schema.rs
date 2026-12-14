@@ -400,7 +400,11 @@ impl BitwardenVaultSettings {
         }
         // bruh's direct client would have to present Bitwarden's own CLI
         // client identity to the hosted cloud; only self-hosted servers.
-        let host = parsed.host_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+        let host = parsed
+            .host_str()
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
         if ["bitwarden.com", "bitwarden.eu"]
             .iter()
             .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
@@ -2437,8 +2441,7 @@ mod tests {
     fn ssh_providers_validate_ids_remote_cwd_and_controller_paths() {
         let config: Config = serde_yaml::from_str("version: 1\ncomputer_providers:\n  laptop:\n    ssh:\n      host: laptop\n      user: alex\n      cwd: /work\n      identity_file: keys/id_ed25519\n").unwrap();
         let config = validate(config, &ConfigOrigin::rooted("/config")).unwrap();
-        let bruh_computers::ConfiguredProvider::Ssh { ssh } =
-            &config.computer_providers["laptop"]
+        let bruh_computers::ConfiguredProvider::Ssh { ssh } = &config.computer_providers["laptop"]
         else {
             panic!("an ssh entry is an SSH provider");
         };
@@ -2845,7 +2848,10 @@ mod tests {
                 ..Default::default()
             };
             let error = settings.validate("bw").unwrap_err();
-            assert!(error.contains("hosted Bitwarden Cloud"), "{server}: {error}");
+            assert!(
+                error.contains("hosted Bitwarden Cloud"),
+                "{server}: {error}"
+            );
         }
         let settings = BitwardenVaultSettings {
             server: "https://bitwarden.example.org".into(),

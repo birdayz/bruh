@@ -1661,7 +1661,11 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
             let computer = computer.clone();
             let cwd = cwd.clone();
             async move {
-                let request = ExecRequest { command: script, cwd, timeout: left };
+                let request = ExecRequest {
+                    command: script,
+                    cwd,
+                    timeout: left,
+                };
                 match computer.exec(request).await {
                     Ok(out) if out.exit_code == 0 && !out.truncated => {
                         Some(String::from_utf8_lossy(&out.output).into_owned())
@@ -1992,10 +1996,9 @@ mod tests {
 
     #[test]
     fn ssh_providers_are_one_computer_and_never_provision() {
-        let provider: ConfiguredProvider = serde_json::from_value(
-            json!({"ssh":{"host":"laptop","user":"alex","cwd":"/work"}}),
-        )
-        .unwrap();
+        let provider: ConfiguredProvider =
+            serde_json::from_value(json!({"ssh":{"host":"laptop","user":"alex","cwd":"/work"}}))
+                .unwrap();
         provider.validate("laptop").unwrap();
         assert!(provider.validate("local").is_err());
         let Err(error) = provider.build("laptop") else {
@@ -2011,17 +2014,11 @@ mod tests {
         let docker: ConfiguredProvider =
             serde_json::from_value(json!({"docker":{"context":"offline"}})).unwrap();
         let inventory = inventory(
-            &BTreeMap::from([
-                ("laptop".into(), provider),
-                ("workstation".into(), docker),
-            ]),
+            &BTreeMap::from([("laptop".into(), provider), ("workstation".into(), docker)]),
             &BTreeMap::new(),
         );
         assert_eq!(inventory.keys().collect::<Vec<_>>(), ["laptop"]);
-        assert_eq!(
-            inventory["laptop"].endpoint(),
-            "ssh://alex@laptop:22"
-        );
+        assert_eq!(inventory["laptop"].endpoint(), "ssh://alex@laptop:22");
         assert_eq!(inventory["laptop"].working_directory(), "/work");
     }
 

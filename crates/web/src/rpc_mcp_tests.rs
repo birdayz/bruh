@@ -177,7 +177,11 @@ async fn the_home_page_watches_the_hosts_mcp_servers_without_a_conversation() {
             .collect::<Vec<_>>(),
         [("files", 2), ("web", 1)]
     );
-    assert_eq!(factory.builds.load(Ordering::SeqCst), 0, "no conversation was built");
+    assert_eq!(
+        factory.builds.load(Ordering::SeqCst),
+        0,
+        "no conversation was built"
+    );
     drop(host);
     hosted.finish(&server).await;
 }

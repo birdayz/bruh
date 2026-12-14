@@ -120,7 +120,12 @@ impl Factory {
                     snapshot.settings.provider
                 )
             })?;
-        if !self.display.provider_login.as_ref().is_some_and(|login| login.supports(&provider.id())) {
+        if !self
+            .display
+            .provider_login
+            .as_ref()
+            .is_some_and(|login| login.supports(&provider.id()))
+        {
             provider.ready()?;
         }
         let mut opts = self.opts.clone();
@@ -142,7 +147,8 @@ impl Factory {
             opts,
             self.vault_hub.clone(),
             self.vault_settings.clone(),
-        ).with_provider_login(self.display.provider_login.clone());
+        )
+        .with_provider_login(self.display.provider_login.clone());
         let (notice_tx, notices) = tokio::sync::mpsc::unbounded_channel();
         let notice: crate::daemon::Notice = Arc::new(move |message| {
             let _ = notice_tx.send(message);
@@ -355,10 +361,13 @@ impl bruh_core::switching::SessionSwitcher for LocalSessionSwitcher {
         target_path: &std::path::Path,
         target_id: &str,
         _has_handoff: bool,
-    ) -> std::result::Result<(
-        bruh_core::switching::SwitchTarget,
-        bruh_core::switching::SwitchStops,
-    ), String> {
+    ) -> std::result::Result<
+        (
+            bruh_core::switching::SwitchTarget,
+            bruh_core::switching::SwitchStops,
+        ),
+        String,
+    > {
         let store = self.store.clone();
         let path = target_path.to_path_buf();
         let info = tokio::task::spawn_blocking(move || store.metadata(&path))
@@ -372,15 +381,12 @@ impl bruh_core::switching::SessionSwitcher for LocalSessionSwitcher {
                 info.meta.cwd
             ));
         }
-        let provider = self
-            .providers
-            .get(&info.meta.provider)
-            .ok_or_else(|| {
-                format!(
-                    "provider_unavailable: session needs unavailable provider `{}`",
-                    info.meta.provider
-                )
-            })?;
+        let provider = self.providers.get(&info.meta.provider).ok_or_else(|| {
+            format!(
+                "provider_unavailable: session needs unavailable provider `{}`",
+                info.meta.provider
+            )
+        })?;
         provider
             .ready()
             .map_err(|e| format!("provider_unavailable: {e}"))?;
@@ -410,10 +416,7 @@ impl bruh_core::switching::SessionSwitcher for LocalSessionSwitcher {
 
 impl Factory {
     pub(crate) async fn open_saved(self, path: PathBuf) -> Result<HostedSession> {
-        let store = self
-            .store
-            .clone()
-            .context("session storage is disabled")?;
+        let store = self.store.clone().context("session storage is disabled")?;
         let load_store = store.clone();
         let load_path = path.clone();
         let (writer, loaded, saved_effort, context_measurement_start) =
@@ -449,7 +452,12 @@ impl Factory {
                     loaded.meta.provider
                 )
             })?;
-        if !self.display.provider_login.as_ref().is_some_and(|login| login.supports(&provider.id())) {
+        if !self
+            .display
+            .provider_login
+            .as_ref()
+            .is_some_and(|login| login.supports(&provider.id()))
+        {
             provider.ready()?;
         }
         let mut opts = self.opts.clone();
@@ -469,7 +477,8 @@ impl Factory {
             opts,
             self.vault_hub.clone(),
             self.vault_settings.clone(),
-        ).with_provider_login(self.display.provider_login.clone());
+        )
+        .with_provider_login(self.display.provider_login.clone());
         let (notice_tx, notices) = tokio::sync::mpsc::unbounded_channel();
         let notice: crate::daemon::Notice = Arc::new(move |message| {
             let _ = notice_tx.send(message);

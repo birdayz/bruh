@@ -167,8 +167,14 @@ mod tests {
 
     #[test]
     fn labels_omit_only_the_default_instance_name() {
-        assert_eq!(ProviderId::default_instance("openai-compat").label(), "openai-compat");
-        assert_eq!(ProviderId::new("openai-compat", "work").label(), "openai-compat/work");
+        assert_eq!(
+            ProviderId::default_instance("openai-compat").label(),
+            "openai-compat"
+        );
+        assert_eq!(
+            ProviderId::new("openai-compat", "work").label(),
+            "openai-compat/work"
+        );
         assert_eq!(
             ProviderId::default_instance("openai-compat").to_string(),
             "openai-compat/default"

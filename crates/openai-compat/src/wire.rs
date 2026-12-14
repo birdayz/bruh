@@ -629,8 +629,11 @@ mod tests {
     fn an_empty_reasoning_field_does_not_hide_a_filled_reasoning_content() {
         let (tx, mut rx) = bruh_core::event::channel();
         let mut acc = Accumulator::new("qwen", Instant::now());
-        acc.event(&json!({"choices":[{"delta":{"reasoning":"","reasoning_content":"think"}}]}), &tx)
-            .unwrap();
+        acc.event(
+            &json!({"choices":[{"delta":{"reasoning":"","reasoning_content":"think"}}]}),
+            &tx,
+        )
+        .unwrap();
         drop(tx);
         assert!(matches!(rx.try_recv(), Ok(Event::ReasoningDelta(text)) if text == "think"));
         assert_eq!(acc.reasoning, "think");

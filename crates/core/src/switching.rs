@@ -260,7 +260,10 @@ mod tests {
         killer.await.unwrap();
         let _ = child.wait().await;
         let elapsed = started.elapsed();
-        assert!(elapsed < Duration::from_secs(2), "kill_now waited {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "kill_now waited {elapsed:?}"
+        );
         let seen = counts.lock().unwrap();
         assert_eq!(seen.first().copied(), Some(1));
         assert_eq!(seen.last().copied(), Some(0));
@@ -284,21 +287,40 @@ mod tests {
         };
 
         // 1. Clean turn with pending switch emits Ended -> Switch and seals inbox.
-        let provider = Arc::new(Mock::new(serde_json::from_str(r#"{"steps":[{"text":"Switching now."}]}"#).unwrap()));
-        let agent = Agent::new(provider, Registry::new(), ToolCtx { cwd: PathBuf::from("/project") });
+        let provider = Arc::new(Mock::new(
+            serde_json::from_str(r#"{"steps":[{"text":"Switching now."}]}"#).unwrap(),
+        ));
+        let agent = Agent::new(
+            provider,
+            Registry::new(),
+            ToolCtx {
+                cwd: PathBuf::from("/project"),
+            },
+        );
         let inbox = agent.inbox();
         let (mut root, run) = start_owned(agent);
         let driver = tokio::spawn(run);
         inbox
-            .queue_switch_for(inbox.generation(), None, target.clone(), Some("continue".into()), SwitchStops::default())
+            .queue_switch_for(
+                inbox.generation(),
+                None,
+                target.clone(),
+                Some("continue".into()),
+                SwitchStops::default(),
+            )
             .unwrap();
         inbox.push_user("go");
         // Wait: human input accepted in the turn cancels the pre-queued switch!
         let mut saw_cancel_notice = false;
         let mut saw_switch = false;
-        while let Some(news) = tokio::time::timeout(Duration::from_secs(2), root.news.recv()).await.unwrap() {
+        while let Some(news) = tokio::time::timeout(Duration::from_secs(2), root.news.recv())
+            .await
+            .unwrap()
+        {
             match news {
-                News::Event(crate::Event::Notice { source, message }) if source == "session" && message.contains("cancelled switch") => {
+                News::Event(crate::Event::Notice { source, message })
+                    if source == "session" && message.contains("cancelled switch") =>
+                {
                     saw_cancel_notice = true;
                 }
                 News::Switch(_) => saw_switch = true,
@@ -306,20 +328,38 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(saw_cancel_notice, "new human input should cancel pending switch");
+        assert!(
+            saw_cancel_notice,
+            "new human input should cancel pending switch"
+        );
         assert!(!saw_switch);
         assert!(!inbox.is_sealed_for_switch());
 
         // 2. Handoff turn enforces 1-hop limit; human input resets it.
-        let provider2 = Arc::new(Mock::new(serde_json::from_str(r#"{"steps":[{"text":"handled"},{"text":"after human"}]}"#).unwrap()));
-        let mut agent2 = Agent::new(provider2, Registry::new(), ToolCtx { cwd: PathBuf::from("/project") });
+        let provider2 = Arc::new(Mock::new(
+            serde_json::from_str(r#"{"steps":[{"text":"handled"},{"text":"after human"}]}"#)
+                .unwrap(),
+        ));
+        let mut agent2 = Agent::new(
+            provider2,
+            Registry::new(),
+            ToolCtx {
+                cwd: PathBuf::from("/project"),
+            },
+        );
         let inbox2 = agent2.inbox();
         inbox2.push_plugin(PluginInput::handoff("[session handoff from A]\nwork"));
         let (tx, _rx) = crate::event::channel();
         assert!(agent2.run_pending(&tx).await.unwrap());
         assert!(inbox2.is_handoff_turn());
         let err = inbox2
-            .queue_switch_for(inbox2.generation(), None, target.clone(), Some("hop 2".into()), SwitchStops::default())
+            .queue_switch_for(
+                inbox2.generation(),
+                None,
+                target.clone(),
+                Some("hop 2".into()),
+                SwitchStops::default(),
+            )
             .unwrap_err();
         assert!(err.contains("handoff_limit:"), "{err}");
         // Switching WITHOUT handoff is allowed, and human input resets handoff turn.
@@ -327,7 +367,13 @@ mod tests {
         assert!(agent2.run_pending(&tx).await.unwrap());
         assert!(!inbox2.is_handoff_turn());
         inbox2
-            .queue_switch_for(inbox2.generation(), None, target, Some("allowed now".into()), SwitchStops::default())
+            .queue_switch_for(
+                inbox2.generation(),
+                None,
+                target,
+                Some("allowed now".into()),
+                SwitchStops::default(),
+            )
             .unwrap();
 
         drop(root);

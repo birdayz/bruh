@@ -33,7 +33,10 @@ impl LoginFlow {
             reqwest::Url::parse(&url).map_err(|_| anyhow::anyhow!("invalid provider login URL"))?;
         let loopback = parsed.host_str().is_some_and(|host| {
             host == "localhost"
-                || host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
         });
         ensure!(
             (parsed.scheme() == "https" || parsed.scheme() == "http" && loopback)

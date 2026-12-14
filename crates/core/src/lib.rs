@@ -21,6 +21,7 @@ pub mod context;
 pub mod delivery;
 pub mod diagnostics;
 pub mod driver;
+pub mod durable;
 pub mod encode;
 pub mod event;
 pub mod execution;
