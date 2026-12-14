@@ -398,6 +398,15 @@ pub fn render(rep: &Report) -> String {
         b += " **Findings are not verified yet.**";
     }
     b += "\n\n";
+    let incomplete = !rep.verifier_error.is_empty()
+        || rep
+            .lenses
+            .iter()
+            .any(|l| !l.complete || !l.error.is_empty());
+    if incomplete {
+        b += "**Review incomplete.** If the session ended, this run won't resume. \
+              Check the target and any prior posts before starting a fresh review.\n\n";
+    }
     if let Some(spend) = &rep.spend {
         b += &format!("Spend: {spend}.\n\n");
     }
@@ -445,7 +454,7 @@ pub fn render(rep: &Report) -> String {
             .filter(|f| (status == "open" && f.open()) || f.status == status)
             .collect();
         if fs.is_empty() {
-            if status == "open" {
+            if status == "open" && !incomplete {
                 b += "No findings.\n\n";
             }
             continue;

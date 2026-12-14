@@ -27,7 +27,7 @@ fn spend_from_root_journal() {
         cached_input: 800 + 9_000 + 19_000,
         cache_write: 0,
         output: 50 + 20 + 400 + 500 + 100,
-        since: None,
+        ..Usage::default()
     };
     let run = Run {
         id: "ab12".into(),
@@ -71,7 +71,7 @@ fn spend_from_child_journal() {
             cached_input: 1000,
             cache_write: 0,
             output: 40,
-            since: None,
+            ..Usage::default()
         }),
     );
     assert!(
@@ -133,7 +133,7 @@ fn init_and_merge_record_spend() {
             cache_write: 0,
             output: 5,
             agents: 0,
-            since: None,
+            ..Usage::default()
         }),
     )
     .unwrap();
@@ -176,7 +176,7 @@ fn init_and_merge_record_spend() {
             cache_write: 0,
             output: 15,
             agents: 0,
-            since: None,
+            ..Usage::default()
         }),
     )
     .unwrap();
@@ -206,7 +206,7 @@ fn spend_counts_reused_agents() {
             cached_input: 0,
             cache_write: 0,
             output: 1500,
-            since: None,
+            ..Usage::default()
         }),
     )
     .unwrap();
@@ -226,7 +226,7 @@ fn spend_counts_reused_agents() {
         cached_input: 3000,
         cache_write: 0,
         output: 50,
-        since: None,
+        ..Usage::default()
     };
     merge(&[&second], &tooling(), &no_reviewers(), Some(usage)).unwrap();
     let s = read_report(&second).spend.unwrap();

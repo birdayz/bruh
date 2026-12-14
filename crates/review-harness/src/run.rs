@@ -265,6 +265,10 @@ impl Crew {
                 usage.cached_input += cost.cached_input as i64;
                 usage.cache_write += cost.cache_write as i64;
                 usage.output += cost.output as i64;
+            } else {
+                // Shutdown can remove the table before the last answer arrives.
+                // A missing counter is not evidence that no requests ran.
+                usage.incomplete = true;
             }
         }
         usage
@@ -704,6 +708,7 @@ pub async fn run_verifier(caller: &Caller, results: Vec<Reviewed>, env: &Env) ->
             bruh_review::save_outcome(Path::new(&result.run), reviewer)?;
         }
         base.agents += result.usage.agents;
+        base.incomplete |= result.usage.incomplete;
         base.requests += result.usage.requests;
         base.input += result.usage.input;
         base.cached_input += result.usage.cached_input;

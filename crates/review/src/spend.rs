@@ -13,6 +13,10 @@ use crate::model::Run;
 pub struct Usage {
     /// Reviewer and verifier agents of this run.
     pub agents: i64,
+    /// Some started agents' counters were unavailable. The counts below are
+    /// then subtotals, not measurements of the whole review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     /// Model requests.
     pub requests: i64,
     /// Every input token, cached ones included.
@@ -34,7 +38,8 @@ pub struct Usage {
 #[serde(default)]
 pub struct Spend {
     pub seconds: i64,
-    /// False when no token accounting was given: only the time is known.
+    /// False when accounting is absent or partial. Never display partial
+    /// request or token counts as totals.
     pub measured: bool,
     pub agents: i64,
     pub requests: i64,
@@ -61,7 +66,7 @@ impl Spend {
             s.seconds = (ns / 1_000_000_000) as i64;
         }
         if let Some(u) = usage {
-            s.measured = true;
+            s.measured = !u.incomplete;
             s.agents = u.agents;
             s.requests = u.requests;
             s.input = u.input;
@@ -78,7 +83,15 @@ impl std::fmt::Display for Spend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let t = duration(self.seconds);
         if !self.measured {
-            return write!(f, "{t} · tokens not measured (no bruh session journal)");
+            if self.agents == 0 {
+                return write!(f, "{t} · tokens not measured (no bruh session journal)");
+            }
+            let unit = if self.agents == 1 { "agent" } else { "agents" };
+            return write!(
+                f,
+                "{t} · {} {unit} · token and model call totals unavailable",
+                self.agents
+            );
         }
         let cached = if self.input > 0 {
             format!(", {}% cached", self.cached_input * 100 / self.input)

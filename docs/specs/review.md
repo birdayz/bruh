@@ -86,6 +86,11 @@ agent: the agents they start are its children, under the agents limits.
   outcome files retain file-validation behavior. Provider error messages follow the
   normal model-safe diagnostic convention; private diagnostic reports and credential
   material are not exposed by review results or posting.
+- **Interrupted reviews.** [Ending a session](lifecycle.md) also ends its review;
+  a restart does not resume it. If a report can still be written, `report.md` marks
+  missing reviewer coverage or a failed verifier as incomplete, distinct from any
+  findings. It keeps the blocking reasons and verdict, and advises checking the target
+  and prior posts before starting a fresh review. No automatic retry or repost.
 - **Re-reviews and carried coverage.** With `previous` the run is a delta review:
   `delta_base` is the previous report's head, pinned to a full sha, and each reviewer's
   prompt gives the delta since it and the previous report's open findings under its rules
@@ -123,7 +128,10 @@ agent: the agents they start are its children, under the agents limits.
 - **Spend** is wall time from `execute`'s start (for `runVerifier`, from the earliest
   `execute` it merges) and the token accounting the harness keeps for every agent the
   review started — requests, input, cached input, output, summed from the agents table
-  before they are deleted. No journal is read; `BRUH_SESSION` is not involved.
+  before they are deleted. If a started agent is missing from the table (for example,
+  during session teardown), even a merged run records `spend.measured: false`:
+  the time and agent count remain known, but partial token and request counts are
+  not totals. No journal is read; `BRUH_SESSION` is not involved.
 - **Validation without the Go tool.** Prompts tell reviewers to run
   `<bruh> review validate <file>` (the running binary, quoted), and cite the core lenses
   and result schemas in a resource directory bruh writes once per content version under

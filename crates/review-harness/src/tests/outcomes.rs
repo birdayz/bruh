@@ -173,6 +173,21 @@ impl Rig {
         .unwrap()
     }
 
+    async fn interrupt(&self, verify: bool) -> Executed {
+        let review = self.execute(verify);
+        tokio::pin!(review);
+        tokio::select! {
+            _ = &mut review => panic!("expected a pending model call"),
+            _ = self.provider.inner.hung.notified() => {}
+        }
+        // Unlike cancelling the script, session shutdown removes the agents table
+        // while the harness can still receive and persist the rejected answers.
+        self.agents
+            .shutdown(std::time::Duration::from_secs(1))
+            .await;
+        review.await
+    }
+
     fn saved(&self, run: &str) -> AgentResult {
         assert!(self.agents.entries().is_empty(), "agents were not deleted");
         load_outcome(Path::new(run), "core")
@@ -208,6 +223,82 @@ fn assert_failed_report(review: &Decided, outcome: &AgentResult, text: &str) {
         disk["lenses"][0]["outcome"],
         serde_json::to_value(outcome).unwrap()
     );
+}
+
+#[tokio::test]
+async fn session_end_during_review_reports_incomplete_not_zero_calls_or_a_clean_review() {
+    let r = rig(
+        Failure::None,
+        Behaviour {
+            hanging: vec!["-core"],
+            ..Default::default()
+        },
+    );
+    let review = decided(r.interrupt(true).await);
+    let outcome = r.saved(&review.run);
+    assert_failed_report(&review, &outcome, "ended with its session before answering");
+    assert!(!outcome.valid && !outcome.resent);
+    assert_eq!(r.provider.calls.lock().unwrap().len(), 1);
+    let spend = review.report.spend.unwrap();
+    assert_eq!(spend.agents, 1);
+    assert!(!spend.measured, "{spend:?}");
+    assert!(review.report_md.contains("Review incomplete"));
+    assert!(review.report_md.contains("fresh review"));
+    assert!(review.report_md.contains("totals unavailable"));
+    assert!(!review.report_md.contains("0 model calls"));
+    assert!(!review.report_md.contains("No findings."));
+    assert!(review.report_md.trim_end().ends_with(&format!(
+        "bruh-code-review: NAK {}",
+        review.report.target.head
+    )));
+}
+
+#[tokio::test]
+async fn session_end_during_verification_keeps_findings_and_marks_usage_unknown() {
+    let r = rig(
+        Failure::None,
+        Behaviour {
+            finding: Some("high"),
+            hanging: vec!["-verifier"],
+            ..Default::default()
+        },
+    );
+    let review = decided(r.interrupt(true).await);
+    assert_eq!(r.provider.calls.lock().unwrap().len(), 3);
+    assert_eq!(review.verdict, "NAK");
+    assert!(!review.report.verified);
+    assert!(review.report.lenses[0].complete);
+    assert_eq!(review.report.findings[0].status, "unverified");
+    assert!(review.report_md.contains(&review.report.findings[0].title));
+    assert!(review.report_md.contains("Review incomplete"));
+    assert!(!review.report.spend.unwrap().measured);
+}
+
+#[tokio::test]
+async fn interrupted_usage_survives_serialization_and_run_verifier() {
+    let r = rig(
+        Failure::Missing,
+        Behaviour {
+            hanging: vec!["-core"],
+            ..Default::default()
+        },
+    );
+    // A reviewer that answered both requests without writing a file still has
+    // measured usage. Merging it cannot recover the interrupted run's usage.
+    let measured = reviewed(r.execute(false).await);
+    assert_eq!(measured.usage.requests, 2);
+    *r.provider.failure.lock().unwrap() = Failure::None;
+    let failed = reviewed(r.interrupt(false).await);
+    let failed: Reviewed = serde_json::from_value(serde_json::to_value(failed).unwrap()).unwrap();
+    let review = crate::run_verifier(&r.agents.caller(ROOT), vec![failed, measured], &r.env)
+        .await
+        .unwrap();
+    assert_eq!(review.verdict, "NAK");
+    let spend = review.report.spend.unwrap();
+    assert_eq!(spend.agents, 2);
+    assert_eq!(spend.requests, 2, "preserve the known subtotal");
+    assert!(!spend.measured, "a subtotal is not a total");
+    assert!(review.report_md.contains("totals unavailable"));
 }
 
 #[tokio::test]
@@ -376,6 +467,8 @@ async fn valid_complete_and_repaired_results_keep_their_outcomes_without_blockin
         assert!(review.report.lenses[0].complete);
         assert_eq!(review.report.lenses[0].outcome.as_ref(), Some(&outcome));
         assert!(review.report.reasons.is_empty());
+        assert!(!review.report_md.contains("Review incomplete"));
+        assert!(review.report_md.contains("No findings."));
         assert_eq!(
             outcome.attempts.iter().filter(|a| !a.success).count(),
             invalid
