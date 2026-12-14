@@ -777,6 +777,25 @@ impl Agent {
         self.working
     }
 
+    /// Commit one durable fact, for state that is not a turn's own: an agent
+    /// host recording that a reply it owed was delivered (RFC 0035). Refused
+    /// while suspended, like every commit.
+    pub fn record_fact(&mut self, fact: crate::durable::Fact) -> Result<()> {
+        anyhow::ensure!(
+            !self.suspended,
+            "this agent was suspended for a restart; its journal belongs to the next executor"
+        );
+        let (tx, _rx) = crate::event::channel();
+        // Not through `commit_state`: this is no part of a turn and must never
+        // start or end one.
+        commit_records(
+            &mut self.session,
+            &mut self.plugins,
+            &[SessionRecord::Durable(fact)],
+            &tx,
+        )
+    }
+
     /// End the journal's running turn as failed without interrupting
     /// anything, for a turn that failed after it came to rest.
     pub fn fail_turn(&mut self, reason: &str) -> Result<()> {
@@ -1503,7 +1522,10 @@ impl Agent {
     /// be reopened/replayed by its owner, not retried when more input arrives.
     pub fn ensure_ready_for_input(&self) -> Result<()> {
         self.plugins.ensure_ready()?;
-        self.state.require_idle("run queued input")?;
+        // A recovered turn is not at rest: its driver continues it.
+        if self.recovering.is_none() {
+            self.state.require_idle("run queued input")?;
+        }
         Ok(())
     }
 

@@ -1,0 +1,243 @@
+//! Durable agents (RFC 0035): a host shutdown leaves turns running, a restart
+//! continues them, and a request is answered exactly once however many
+//! executors it takes.
+use super::*;
+use bruh_core::durable::Durable;
+
+struct Life {
+    agents: Agents,
+    root: Inbox,
+}
+
+fn life(provider: Arc<dyn bruh_core::Provider>, root: Inbox, journal: &Path) -> Life {
+    let agents = Agents::new(
+        Arc::new(Fixture { provider }),
+        Registry::new(),
+        Vec::new(),
+        Limits::default(),
+    );
+    agents.attach_root(root.clone(), Some(journal));
+    Life { agents, root }
+}
+
+/// A root with a model, whose inbox is where replies arrive.
+fn root_agent() -> Agent {
+    Agent::new(
+        script(serde_json::json!([])),
+        Registry::new(),
+        ToolCtx {
+            cwd: std::env::temp_dir(),
+        },
+    )
+}
+
+fn fold(entry: &Entry) -> Durable {
+    let journal = entry.journal.as_ref().expect("agents have journals");
+    Durable::fold(&bruh_session_store::load(journal).unwrap().records)
+}
+
+fn fold_at(journal: &Path) -> Durable {
+    Durable::fold(&bruh_session_store::load(journal).unwrap().records)
+}
+
+/// Poll until `condition`; only a hang becomes a failure.
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never happened: {what}"));
+}
+
+#[tokio::test]
+async fn a_suspended_child_continues_after_restart_and_replies_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root_agent = root_agent();
+    let root = root_agent.inbox();
+
+    // First life: the worker is in its provider request when the host exits.
+    let first = life(
+        script(serde_json::json!([
+            { "agent": "worker", "delay_ms": 600_000, "text": "never delivered" },
+        ])),
+        root.clone(),
+        &journal,
+    );
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    first.agents.send(ROOT, "worker", "build it").unwrap();
+    let entry = first.agents.entry("worker").unwrap();
+    until("the worker's turn is journaled", || {
+        let fold = fold(&entry);
+        fold.working && fold.owed.contains_key("1")
+    })
+    .await;
+    first.agents.suspend(Duration::from_secs(5)).await;
+    assert!(
+        first.root.pending_users().is_empty(),
+        "a suspension answers nobody: {:?}",
+        first.root.pending_users()
+    );
+    let before = fold(&entry);
+    assert!(before.working, "the journal still says the turn is running");
+    assert_eq!(before.owed.get("1").map(String::as_str), Some(ROOT));
+
+    // Second life: the same journals, a provider that answers.
+    let second = life(
+        script(serde_json::json!([{ "agent": "worker", "text": "all done" }])),
+        root.clone(),
+        &journal,
+    );
+    let (restored, failed) = second.agents.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    idle(&second.agents).await;
+    until("the reply is recorded", || fold(&entry).owed.is_empty()).await;
+    assert_eq!(
+        second.root.pending_users(),
+        ["[reply from worker]\nall done"]
+    );
+    let after = fold(&entry);
+    assert!(!after.working);
+    assert_eq!(after.last, Some(bruh_core::durable::Outcome::Done));
+    assert!(second.agents.entry("worker").unwrap().waiting.is_empty());
+    assert_eq!(
+        second.agents.entry("worker").unwrap().last_reply.as_deref(),
+        Some("all done")
+    );
+
+    // A third life finds nothing owed and says nothing more.
+    second.agents.suspend(Duration::from_secs(5)).await;
+    let third = life(script(serde_json::json!([])), Inbox::new(), &journal);
+    let (restored, failed) = third.agents.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(third.root.pending_users().is_empty());
+    assert_eq!(
+        second.root.pending_users().len(),
+        1,
+        "delivered exactly once"
+    );
+}
+
+#[tokio::test]
+async fn a_child_that_finished_but_owes_its_reply_delivers_it_on_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root_agent = root_agent();
+    let first = life(
+        script(serde_json::json!([{ "agent": "worker", "text": "the answer" }])),
+        root_agent.inbox(),
+        &journal,
+    );
+    first
+        .agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    first.agents.send(ROOT, "worker", "question").unwrap();
+    idle(&first.agents).await;
+    let entry = first.agents.entry("worker").unwrap();
+    let path = entry.journal.clone().unwrap();
+    until("the reply is recorded", || fold(&entry).owed.is_empty()).await;
+    assert_eq!(
+        first.root.pending_users(),
+        ["[reply from worker]\nthe answer"]
+    );
+    first.agents.suspend(Duration::from_secs(5)).await;
+
+    // The host died after the turn ended and before it recorded the reply:
+    // the journal has everything but the `replied` fact.
+    let text = std::fs::read_to_string(&path).unwrap();
+    let kept: Vec<_> = text
+        .lines()
+        .filter(|line| !line.contains("\"replied\""))
+        .collect();
+    assert!(
+        kept.len() < text.lines().count(),
+        "found the fact to remove"
+    );
+    std::fs::write(&path, kept.join("\n") + "\n").unwrap();
+    let owed = fold_at(&path);
+    assert!(!owed.working);
+    assert_eq!(owed.owed.get("1").map(String::as_str), Some(ROOT));
+
+    let second = life(script(serde_json::json!([])), Inbox::new(), &journal);
+    let (restored, failed) = second.agents.restore().await;
+    assert_eq!(restored, ["worker"], "{failed:?}");
+    assert_eq!(
+        second.root.pending_users(),
+        ["[reply from worker]\nthe answer"],
+        "the last final response is delivered again"
+    );
+    assert!(fold_at(&path).owed.is_empty(), "and recorded");
+}
+
+#[tokio::test]
+async fn stopping_an_agent_still_answers_its_requester_and_records_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root_agent = root_agent();
+    let s = life(
+        script(serde_json::json!([
+            { "agent": "worker", "delay_ms": 600_000, "text": "never" },
+        ])),
+        root_agent.inbox(),
+        &journal,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "build it").unwrap();
+    let entry = s.agents.entry("worker").unwrap();
+    until("the worker runs", || {
+        s.agents.entry("worker").unwrap().state == State::Running && fold(&entry).working
+    })
+    .await;
+    s.agents.stop(None, "worker").unwrap();
+    until("the stop is answered", || {
+        !s.root.pending_users().is_empty()
+    })
+    .await;
+    assert_eq!(
+        s.root.pending_users(),
+        ["[reply from worker]\nworker was stopped"]
+    );
+    until("the reply is recorded", || fold(&entry).owed.is_empty()).await;
+    assert_eq!(
+        fold(&entry).last,
+        Some(bruh_core::durable::Outcome::Stopped)
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_agent_still_answers_its_requester() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("sessions").join("root.jsonl");
+    let root_agent = root_agent();
+    let s = life(
+        script(serde_json::json!([
+            { "agent": "worker", "delay_ms": 600_000, "text": "never" },
+        ])),
+        root_agent.inbox(),
+        &journal,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "build it").unwrap();
+    let entry = s.agents.entry("worker").unwrap();
+    until("the worker runs", || fold(&entry).working).await;
+    s.agents.delete(None, "worker").unwrap();
+    assert_eq!(
+        s.root.pending_users(),
+        ["[reply from worker]\nworker was deleted"]
+    );
+}

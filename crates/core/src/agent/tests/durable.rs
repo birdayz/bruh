@@ -414,3 +414,52 @@ fn input_left_behind_is_restored_once() {
         "the accepted entry is forgotten, the waiting one kept until accepted"
     );
 }
+
+#[tokio::test]
+async fn a_host_can_commit_a_fact_unless_suspended() {
+    let session = RecordingSession::default();
+    let mut agent = agent(Script::new(vec![])).with_session(Box::new(session.clone()));
+    agent.record_fact(Fact::Replied { id: "7".into() }).unwrap();
+    assert_eq!(
+        facts(&journal(&session)),
+        [Fact::Replied { id: "7".into() }]
+    );
+    agent.suspend();
+    assert!(agent.record_fact(Fact::Replied { id: "8".into() }).is_err());
+    assert_eq!(facts(&journal(&session)).len(), 1);
+}
+
+#[test]
+fn queued_requests_are_listed_with_their_requesters() {
+    let store = Arc::new(MemoryInbox::default());
+    let request = crate::session::StoredRequest {
+        from: "root".into(),
+        id: "4".into(),
+    };
+    store
+        .put(&StoredInput {
+            id: "r".into(),
+            seq: 1,
+            input: StoredInputKind::Message {
+                text: "[request #4 from root]\nwork".into(),
+                origin: Some(crate::item::MessageOrigin::Agent),
+                answer_optional: false,
+                request: Some(request.clone()),
+            },
+        })
+        .unwrap();
+    store
+        .put(&StoredInput {
+            id: "n".into(),
+            seq: 2,
+            input: StoredInputKind::User { text: "hi".into() },
+        })
+        .unwrap();
+    let mut agent = agent(Script::new(vec![]))
+        .with_session(Box::new(WithInbox(RecordingSession::default(), store)));
+    agent.recover(Vec::new()).unwrap();
+    let queued = agent.inbox().stored_requests();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].1, request);
+    assert!(queued[0].0.is_some());
+}
