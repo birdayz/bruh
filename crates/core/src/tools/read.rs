@@ -72,6 +72,10 @@ impl Read {
 
 #[async_trait]
 impl Tool for Read {
+    fn effect(&self) -> crate::tool::Effect {
+        crate::tool::Effect::ReadOnly
+    }
+
     fn renderer(&self) -> Option<&dyn ToolRenderer> {
         Some(self)
     }

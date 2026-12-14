@@ -1,0 +1,137 @@
+{
+  "tools": [
+    {
+      "name": "read_file",
+      "description": "Read the complete contents of a file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "annotations": {
+        "title": "Read File",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_directory",
+      "description": "List a directory.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "write_file",
+      "description": "Create or overwrite a file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "delete_file",
+      "description": "Delete a file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "idempotentHint": true,
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "idempotent_default_destructive",
+      "description": "idempotentHint alone: destructiveHint defaults to true.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "append_log",
+      "description": "Append a line.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "read_but_not_a_bool",
+      "description": "Malformed hint is ignored.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": "yes"
+      }
+    },
+    {
+      "name": "unannotated",
+      "description": "A server that sends no annotations.",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "empty_annotations",
+      "description": "Annotations without hints.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Empty"
+      }
+    }
+  ]
+}

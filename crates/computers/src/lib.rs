@@ -1417,6 +1417,10 @@ impl ToolRenderer for Routed {
 }
 #[async_trait]
 impl Tool for Routed {
+    /// Where a call runs does not change what running it again would do.
+    fn effect(&self) -> bruh_core::tool::Effect {
+        self.local.effect()
+    }
     /// Every agent gets its own attachment, so attaching never moves another agent.
     fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
         let attachment = self.inner.agent(agent);
@@ -2142,6 +2146,31 @@ mod tests {
         // Every routed tool forks, so each agent has its own attachment.
         let (_dir, plain, _catalog) = fixture(true);
         assert!(plain.get("read").unwrap().fork_for_agent("child").is_some());
+    }
+
+    #[test]
+    fn a_routed_tool_keeps_the_effect_of_its_local_tool() {
+        let (_dir, _registry, catalog) = fixture(true);
+        let routed = |local: Arc<dyn Tool>| Routed {
+            name: "tool".into(),
+            local,
+            inner: catalog.inner.clone(),
+            agent: catalog.root(),
+            scope: None,
+            local_only: false,
+        };
+        assert_eq!(
+            routed(Arc::new(bruh_core::tools::Read)).effect(),
+            bruh_core::tool::Effect::ReadOnly
+        );
+        assert_eq!(
+            routed(Arc::new(bruh_core::tools::Write)).effect(),
+            bruh_core::tool::Effect::Idempotent
+        );
+        assert_eq!(
+            routed(Arc::new(bruh_core::tools::Edit)).effect(),
+            bruh_core::tool::Effect::Effectful
+        );
     }
 
     #[test]

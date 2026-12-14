@@ -5,7 +5,10 @@ use crate::{
 };
 use async_trait::async_trait;
 use bruh_config::{HttpMcpServer, HttpMcpTransport, McpServer};
-use bruh_core::{Tool, ToolCtx, ToolOut, ToolSet, tool::Done};
+use bruh_core::{
+    Tool, ToolCtx, ToolOut, ToolSet,
+    tool::{Done, Effect},
+};
 use rmcp::{
     Peer, RoleClient, ServiceExt,
     model::{CallToolRequestParams, PaginatedRequestParams},
@@ -736,6 +739,7 @@ impl HttpConnection {
                 Arc::new(RemoteTool {
                     name: definition.remote_name,
                     output_schema: definition.output_schema,
+                    effect: definition.effect,
                     connection: self.clone(),
                 }),
                 definition.def,
@@ -799,10 +803,15 @@ impl Drop for HttpConnection {
 struct RemoteTool {
     name: String,
     output_schema: Option<Value>,
+    effect: Effect,
     connection: Arc<HttpConnection>,
 }
 #[async_trait]
 impl Tool for RemoteTool {
+    fn effect(&self) -> Effect {
+        self.effect
+    }
+
     fn output_schema(&self) -> Option<Value> {
         self.output_schema.clone()
     }
