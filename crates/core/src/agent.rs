@@ -766,6 +766,10 @@ impl Agent {
     /// running and the next executor continues it. Nothing more is
     /// committed through this agent.
     pub fn suspend(&mut self) {
+        // Only a process on its way out suspends: from here its teardown
+        // leaves supervised commands running for the next executor to
+        // reattach, instead of killing them (lifecycle.md).
+        crate::process::suspend_detached();
         self.suspended = true;
         self.recovering = None;
         self.state.abandon();
@@ -2076,6 +2080,11 @@ impl Agent {
                     .any(|record| matches!(record, SessionRecord::Execution(_)))
                 {
                     self.execution_audit.remove(self.inbox.generation(), &c.id);
+                }
+                // The journal has the result now: a detached command's spool
+                // has nothing left to tell a later executor.
+                if let Some(journal) = self.session_path() {
+                    crate::spool::collect(journal, std::slice::from_ref(&c.id));
                 }
                 self.announce(tx);
             }

@@ -1417,10 +1417,6 @@ impl ToolRenderer for Routed {
 }
 #[async_trait]
 impl Tool for Routed {
-    /// Where a call runs does not change what running it again would do.
-    fn effect(&self) -> bruh_core::tool::Effect {
-        self.local.effect()
-    }
     /// Every agent gets its own attachment, so attaching never moves another agent.
     fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
         let attachment = self.inner.agent(agent);
