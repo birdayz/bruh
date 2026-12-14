@@ -1086,6 +1086,22 @@ fn two_sites() -> u16 {
                 let body = match head.split_whitespace().nth(1).unwrap_or("/") {
                     "/top" => top,
                     "/frame" => frame.to_string(),
+                    "/tall" => format!(r#"<!doctype html><body style="margin:0">
+                        <iframe src="http://localhost:{port}/form" style="border:0;width:900px;height:1800px"></iframe>
+                        <script>
+                          addEventListener('message', e => document.title = e.data);
+                          addEventListener('scroll', () => {{ if (scrollY !== 900) document.title = 'page ' + scrollY; }});
+                        </script>"#),
+                    "/form" => r#"<!doctype html><body style="margin:0">
+                        <div style="position:absolute;left:100px;top:950px;width:200px;height:100px"
+                          onwheel="event.preventDefault(); parent.postMessage('cancelled', '*')"></div>
+                        <div style="position:absolute;left:100px;top:1550px;width:200px;height:100px;overflow:auto;overscroll-behavior:contain"
+                          onwheel="parent.postMessage('contained', '*')"><div style="height:400px"></div></div>
+                        <input style="position:absolute;left:100px;top:1180px;width:200px;height:40px"
+                          oninput="parent.postMessage(this.value, '*')">
+                        <div style="position:absolute;left:100px;top:1300px;width:200px;height:200px;overflow:auto"
+                          onscroll="parent.postMessage(this.scrollTop > 0 ? 'down' : 'up', '*')">
+                          <div style="height:900px"></div></div>"#.to_string(),
                     "/popup" => r#"<!doctype html><title>pay here</title><body style="margin:0">
                         <button style="width:400px;height:300px" onclick="window.close()">Done</button>"#
                         .to_string(),
@@ -1100,6 +1116,79 @@ fn two_sites() -> u16 {
         }
     });
     port
+}
+
+/// The tab is already scrolled down a tall, cross-site form. Its input at
+/// y=1200 appears at y=300, below the tab's height in frame coordinates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a real Firefox"]
+async fn scrolled_frame_accepts_clicks_text_and_wheel_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = two_sites();
+    let (agent, _catalog, live) = watched(dir.path());
+    let out = run(
+        &agent,
+        json!({
+            "action": "navigate", "url": format!("http://127.0.0.1:{port}/tall"),
+            "fresh_profile": true, "headless": true, "screenshot": false,
+        }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+    // Navigation can return while the child is still loading. Wait for it,
+    // not for a successful click: the very first click must land.
+    until("the form to load", || async {
+        eval(&agent, "document.readyState").await == "complete"
+    })
+    .await;
+    assert_eq!(eval(&agent, "scrollTo(0, 900); scrollY").await, "900");
+    live.take_control().await.unwrap();
+    let title = async |expected: &str| {
+        until(expected, || async {
+            live.status().await.tabs.iter().any(|t| t.title == expected)
+        })
+        .await;
+    };
+    // A busy viewer can send the first keystroke with the click that focuses the field.
+    let mut events = click(150.0, 300.0);
+    events.extend([true, false].map(|down| Input::Key {
+        down,
+        key: "e".into(),
+    }));
+    assert_eq!(live.input(None, events).await.unwrap(), Some(true));
+    live.input(None, vec![Input::Text("xample".into())])
+        .await
+        .unwrap();
+    title("example").await;
+    let wheel = async |y, delta_y| {
+        live.input(
+            None,
+            vec![Input::Wheel {
+                x: 150.0,
+                y,
+                delta_x: 0.0,
+                delta_y,
+            }],
+        )
+        .await
+        .unwrap();
+    };
+    wheel(500.0, 120.0).await;
+    title("down").await;
+    wheel(500.0, -240.0).await;
+    title("up").await;
+    wheel(100.0, -120.0).await;
+    title("cancelled").await;
+    wheel(700.0, -120.0).await;
+    title("contained").await;
+    // Neither the list nor the two guarded regions moved the outer page.
+    // One unused wheel over the form should move it exactly once.
+    wheel(200.0, -120.0).await;
+    title("page 780").await;
+    // The form moved up in its own coordinates; avoid the cancel region.
+    wheel(380.0, 120.0).await;
+    live.release_control().await.unwrap();
+    assert_eq!(eval(&agent, "scrollY").await, "900");
 }
 
 /// A human's click and typing reach into a frame from another site, as a

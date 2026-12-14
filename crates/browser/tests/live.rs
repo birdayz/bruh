@@ -1107,6 +1107,147 @@ async fn viewer_input_goes_to_the_page_in_batches_focusing_once() {
     assert_eq!(w.live.status().await.recorded_steps, 0);
 }
 
+/// Scrolling the tab can put the frame's origin above and left of the
+/// viewport. The visible point then has much larger frame-local coordinates.
+#[tokio::test]
+async fn scrolled_frame_keeps_its_own_pointer_and_wheel_coordinates() {
+    let w = watched().await;
+    w.live.take_control().await.unwrap();
+    w.fake.answer(
+        &bruh_browser::testing::cross_frame_script(150, 300),
+        json!({ "type": "array", "value": [
+            { "type": "window", "value": { "context": "frame-1" } },
+            { "type": "number", "value": 1350 },
+            { "type": "number", "value": 1200 },
+            { "type": "string", "value": "https://form.test" },
+        ] }),
+    );
+    let pointer = |kind, x, y| Input::Pointer {
+        kind,
+        x,
+        y,
+        button: 0,
+    };
+    // Focus changes only when the click lands, not when it is queued. A
+    // first key bundled with that click must follow the new focus.
+    let held = w.fake.hold("input.performActions");
+    let events = vec![
+        pointer(Pointer::Down, 150.0, 300.0),
+        pointer(Pointer::Up, 152.0, 305.0),
+        Input::Key {
+            down: true,
+            key: "a".into(),
+        },
+        Input::Key {
+            down: false,
+            key: "a".into(),
+        },
+        Input::Wheel {
+            x: 150.0,
+            y: 300.0,
+            delta_x: 0.0,
+            delta_y: -120.0,
+        },
+    ];
+    let live = w.live.clone();
+    let input = tokio::spawn(async move { live.input(None, events).await });
+    tokio::time::timeout(Duration::from_secs(5), held.arrived())
+        .await
+        .expect("click");
+    w.fake.set_focus("tab-1", Focus::Frame("frame-1".into()));
+    w.fake.set_focus("frame-1", Focus::Editable(true));
+    held.release();
+    assert_eq!(input.await.unwrap().unwrap(), Some(true));
+    let calls = w.fake.params_of("input.performActions");
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|p| p["context"] == "frame-1"));
+    assert_eq!(
+        calls[0]["actions"][0]["actions"],
+        json!([
+            { "type": "pointerMove", "x": 1350, "y": 1200 },
+            { "type": "pointerDown", "button": 0 },
+            { "type": "pointerMove", "x": 1352, "y": 1205 },
+            { "type": "pointerUp", "button": 0 },
+        ])
+    );
+    assert_eq!(
+        calls[1]["actions"][0]["actions"],
+        json!([
+            { "type": "keyDown", "value": "a" },
+            { "type": "keyUp", "value": "a" },
+        ])
+    );
+    assert_eq!(
+        calls[2]["actions"][0]["actions"],
+        json!([
+            { "type": "scroll", "x": 1350, "y": 1200, "deltaX": 0, "deltaY": -120 },
+        ])
+    );
+}
+
+/// Only a wheel left unused by the frame can move the page, and only if
+/// the frame is still under the same point after the real wheel was sent.
+#[tokio::test]
+async fn frame_wheel_chains_only_once_and_only_if_the_frame_stayed_put() {
+    use bruh_browser::testing::{chain_wheel_script, cross_frame_script, wheel_end_script};
+    let w = watched().await;
+    w.live.take_control().await.unwrap();
+    let hit = cross_frame_script(150, 300);
+    let frame = |y| {
+        json!({ "type": "array", "value": [
+        { "type": "window", "value": { "context": "frame-1" } },
+        { "type": "number", "value": 50 },
+        { "type": "number", "value": y },
+        { "type": "string", "value": "https://form.test" },
+    ] })
+    };
+    let apply = chain_wheel_script(150, 300, 0, -120);
+    for (pass, moved) in [(false, false), (true, true), (true, false)] {
+        w.fake.answer(&hit, frame(1200));
+        w.fake
+            .answer(wheel_end_script(), json!({"type":"boolean", "value":pass}));
+        let before = w.fake.calls().len();
+        let held = w.fake.hold("input.performActions");
+        let live = w.live.clone();
+        let input = tokio::spawn(async move {
+            live.input(
+                None,
+                vec![Input::Wheel {
+                    x: 150.0,
+                    y: 300.0,
+                    delta_x: 0.0,
+                    delta_y: -120.0,
+                }],
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), held.arrived())
+            .await
+            .expect("wheel");
+        if moved {
+            w.fake.answer(&hit, frame(1080));
+        }
+        held.release();
+        input.await.unwrap().unwrap();
+        let calls = &w.fake.calls()[before..];
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.method == "input.performActions")
+                .count(),
+            1
+        );
+        let chained: Vec<_> = calls
+            .iter()
+            .filter(|c| c.params["expression"] == apply)
+            .collect();
+        assert_eq!(chained.len(), usize::from(pass && !moved));
+        if let Some(call) = chained.first() {
+            assert_eq!(call.params["target"]["context"], "tab-1");
+        }
+    }
+}
+
 /// A payment button in a frame from another site: Firefox delivers input
 /// sent to the tab to the `<iframe>` element, and the button never hears it.
 #[tokio::test]

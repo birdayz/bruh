@@ -35,6 +35,12 @@ const RECORDER_CHANNEL: &str = "bruh-recorder";
 pub(crate) const RECORDER_SANDBOX: &str = "bruh-recorder";
 const RECORDER: &str = include_str!("live/recorder.js");
 const WEBRTC: &str = include_str!("live/webrtc.js");
+const FRAME_WHEEL: &str = include_str!("live/wheel.js");
+pub(crate) const WHEEL_END: &str = "globalThis.__bruhWheelEnd?.()";
+
+pub(crate) fn chain_wheel(x: i64, y: i64, dx: i64, dy: i64) -> String {
+    format!("({FRAME_WHEEL})({x},{y},{dx},{dy})")
+}
 
 /// Events beyond the session's own that the viewer follows. Each is
 /// subscribed separately: an older Firefox without one still has the rest.
@@ -1613,6 +1619,19 @@ impl LiveBrowser {
         let mut viewport = told;
         let mut batch = Batch::default();
         for event in events {
+            // A click can move focus into a frame, and a wheel can move the
+            // frame itself. Apply those inputs before aiming the next kind.
+            if let Some(kind) = batch.kind
+                && !matches!(
+                    (kind, &event),
+                    (Source::Pointer, Input::Pointer { .. })
+                        | (Source::Wheel, Input::Wheel { .. })
+                        | (Source::Key, Input::Key { .. })
+                )
+                && let Some((to, group)) = batch.finish()
+            {
+                self.perform(&client, &context, &to, group).await?;
+            }
             if matches!(event, Input::Pointer { .. } | Input::Wheel { .. }) {
                 viewport = match measured.get(&context) {
                     Some(size) => *size,
@@ -1643,7 +1662,21 @@ impl LiveBrowser {
                     delta_y,
                 } => {
                     let (x, y) = clamp_point(x, y, viewport);
-                    let (target, x, y) = aim(&client, &context, x, y).await;
+                    let at = crate::spot(&client, &context, x, y).await;
+                    if at.lost.is_none() && !at.above.is_empty() {
+                        if let Some((to, group)) = batch.finish() {
+                            self.perform(&client, &context, &to, group).await?;
+                        }
+                        self.frame_wheel(
+                            &client,
+                            &at,
+                            delta_x.round() as i64,
+                            delta_y.round() as i64,
+                        )
+                        .await?;
+                        continue;
+                    }
+                    let target = context.clone();
                     let (x, y) = (x as f64, y as f64);
                     let wheel = Input::Wheel {
                         x,
@@ -1663,7 +1696,7 @@ impl LiveBrowser {
                 }
                 event => (event, context.clone()),
             };
-            if let Some((to, group)) = batch.add(&event, viewport, &target) {
+            if let Some((to, group)) = batch.add(&event, &target) {
                 self.perform(&client, &context, &to, group).await?;
             }
             match event {
@@ -1810,6 +1843,48 @@ impl LiveBrowser {
             }
         }
         sent
+    }
+
+    // Firefox delivers the wheel to the frame but can stop scrolling at
+    // the process boundary, even if the frame has no scrollbar at all.
+    async fn frame_wheel(
+        &self,
+        client: &bidi::Client,
+        at: &crate::Spot,
+        dx: i64,
+        dy: i64,
+    ) -> Result<()> {
+        let (tab, x, y) = &at.above[0];
+        let frame = &at.context;
+        let _ = crate::eval_value(client, frame, &format!("({FRAME_WHEEL})()")).await;
+        let actions = crate::input::scroll(at.x.max(0), at.y.max(0), dx, dy);
+        let sent = self.perform(client, tab, frame, actions).await;
+        let pass = crate::eval_value(client, frame, WHEEL_END).await;
+        sent?;
+        if !pass.is_ok_and(|v| v["value"] == true) {
+            return Ok(());
+        }
+        // Do not move the page a second time if it already scrolled or
+        // if the frame under the pointer disappeared during dispatch.
+        let now = crate::spot(client, tab, *x, *y).await;
+        if now.lost.is_some()
+            || now.context != *frame
+            || now.x != at.x
+            || now.y != at.y
+            || now.above != at.above
+        {
+            return Ok(());
+        }
+        for (parent, x, y) in at.above.iter().rev() {
+            let apply = chain_wheel(*x, *y, dx, dy);
+            if !crate::eval_value(client, parent, &apply)
+                .await
+                .is_ok_and(|v| v["value"] == true)
+            {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Where one pointer event at `(x, y)` in `tab` goes, and at what point
@@ -2068,7 +2143,7 @@ async fn aim(client: &bidi::Client, tab: &str, x: i64, y: i64) -> (String, i64, 
     let spot = crate::spot(client, tab, x, y).await;
     match spot.lost {
         Some(_) => (tab.to_string(), x, y),
-        None => (spot.context, spot.x, spot.y),
+        None => (spot.context, spot.x.max(0), spot.y.max(0)),
     }
 }
 
@@ -2154,17 +2229,12 @@ enum Source {
 }
 
 impl Batch {
-    /// Take `event`, bound for `context`; return the previous group, and
-    /// where it goes, when this one cannot join it.
-    fn add(
-        &mut self,
-        event: &Input,
-        viewport: (u32, u32),
-        context: &str,
-    ) -> Option<(String, Value)> {
+    /// Group events already aimed in the target context. Do not clamp these
+    /// coordinates to the tab: a scrolled frame can start above or left of it.
+    fn add(&mut self, event: &Input, context: &str) -> Option<(String, Value)> {
         let (source, actions) = match event {
             Input::Pointer { kind, x, y, button } => {
-                let (x, y) = clamp_point(*x, *y, viewport);
+                let (x, y) = (x.round() as i64, y.round() as i64);
                 let mut actions = vec![json!({ "type": "pointerMove", "x": x, "y": y })];
                 match kind {
                     Pointer::Move => {}
@@ -2181,7 +2251,7 @@ impl Batch {
                 delta_x,
                 delta_y,
             } => {
-                let (x, y) = clamp_point(*x, *y, viewport);
+                let (x, y) = (x.round() as i64, y.round() as i64);
                 (
                     Source::Wheel,
                     vec![json!({

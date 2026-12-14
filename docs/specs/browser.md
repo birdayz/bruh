@@ -1445,8 +1445,9 @@ lost. Run them with `cargo test -p bruh-browser --test native_selection -- --ign
 
 The live viewer is tested in four layers. The pure parts of `live` (merging
 steps, page reports, the block's round trip and bound, key and input batching,
-the catalog) are unit tests in `src/live/tests.rs`. The two scripts it installs
-run under QuickJS against stand-ins in the normal suite: `tests/webrtc_js.rs`
+the catalog) are unit tests in `src/live/tests.rs`. Its scripts run under
+QuickJS against stand-ins in the normal suite: `tests/wheel_js.rs` (scroll
+boundaries, cancellation and containment), `tests/webrtc_js.rs`
 (captures stopped on every failure, stop and switch path) and
 `tests/recorder_js.rs` (which fields are secret, and that a password revealed
 before it is focused, added later, or inside a shadow root stays one). `tests/live.rs` runs the
@@ -1455,13 +1456,15 @@ web crate's tests): a scripted BiDi server and a stand-in binary that records
 its launch arguments, so the system-access flag, the recorder's installation,
 refusal through the tool, takeover and recording around a held agent action,
 streams, release, private mode, input dispatch (into frames from other
-sites too), windows a page opens, marks and catalog notifications
-are all checked in the normal suite. What only Firefox can show is
+sites too, including a frame scrolled partly out of view), windows a page
+opens, marks and catalog notifications are all checked in the normal suite.
+What only Firefox can show is
 `tests/live_firefox.rs`, with a second Firefox as the viewer: an offer answered
 from a page, the video's pixels checked against the page's colour, a stream
 switched to a new tab and back to the background one, whose pixels must keep
 changing, JPEG frames and their etags, takeover refusing the agent, human input
-landing, a click and typing reaching a frame from another site and the window
+landing, clicking, typing and scrolling in a tall cross-site form after the
+tab has scrolled, a click and typing reaching a frame from another site and the window
 its button opens shown and, once closed, left again, the recorder's own reports (a password typed, revealed and typed again
 never recorded, nor a password revealed before its first focus or added
 later), back and forward saying where they arrived with the page they
@@ -1613,9 +1616,17 @@ it is sent to, so sent to the tab, a click
 over a frame from another site (a payment provider's button, a sign-in) lands
 on the `<iframe>` element and never reaches the page inside. Pointer and wheel
 events are followed into the cross-origin frame under the point, as the tool's
-own clicks are, and sent there in the frame's coordinates; keys and text go to
-the frame that has focus. A press holds the rest of its gesture, as a
-browser's does: until its buttons are released, moves and the release go to
+own clicks are, and sent there in the frame's coordinates. Clamp the viewer's
+point to the tab **before** that translation, never after: a visible point in
+a partially scrolled-off frame can be farther down or across than the entire
+tab viewport. A wheel sent to a cross-site frame is dispatched separately:
+Firefox does not always chain it to the containing page. Give the frame the
+real event first. If it did not cancel the event and no scroller inside can
+take it in that direction, scroll the nearest eligible ancestor outside the
+frame. Respect CSS overscroll containment and never replay the wheel event.
+Keys and text go to the frame that has focus after preceding clicks in the
+same batch. A press holds the rest of its gesture, as a browser's does:
+until its buttons are released, moves and the release go to
 the context it began in, held inside that frame's measured viewport, so a
 button pressed in a frame is released there. Only the tab is ever activated.
 Navigation, history, tab selection, new tabs and closing tabs are

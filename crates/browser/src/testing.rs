@@ -85,6 +85,16 @@ pub fn cross_frame_script(x: i64, y: i64) -> String {
     crate::refs::cross_frame_at(x, y)
 }
 
+/// Whether a frame allowed its wheel turn to pass to the parent.
+pub fn wheel_end_script() -> &'static str {
+    crate::live::WHEEL_END
+}
+
+/// The scroll attempt in the document surrounding a frame, in its coordinates.
+pub fn chain_wheel_script(x: i64, y: i64, dx: i64, dy: i64) -> String {
+    crate::live::chain_wheel(x, y, dx, dy)
+}
+
 pub fn focus_text_script(ref_name: &str) -> anyhow::Result<String> {
     crate::refs::focus_text(ref_name, crate::refs::TextSelection::All)
 }

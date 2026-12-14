@@ -607,8 +607,13 @@ fn dom_keys_become_webdriver_values_or_nothing() {
 }
 
 #[test]
+fn a_point_is_held_inside_the_tab_before_aiming() {
+    assert_eq!(clamp_point(5000.0, -3.0, (1280, 800)), (1279, 0));
+    assert_eq!(clamp_point(-0.2, 800.0, (1280, 800)), (0, 799));
+}
+
+#[test]
 fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
-    let viewport = (1280, 800);
     let mut batch = Batch::default();
     let pointer = |kind, x, y| Input::Pointer {
         kind,
@@ -618,17 +623,17 @@ fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
     };
     assert!(
         batch
-            .add(&pointer(Pointer::Move, 10.4, 20.6), viewport, "tab")
+            .add(&pointer(Pointer::Move, 10.4, 20.6), "tab")
             .is_none()
     );
     assert!(
         batch
-            .add(&pointer(Pointer::Down, 10.0, 20.0), viewport, "tab")
+            .add(&pointer(Pointer::Down, 10.0, 20.0), "tab")
             .is_none()
     );
     assert!(
         batch
-            .add(&pointer(Pointer::Up, 5000.0, -3.0), viewport, "tab")
+            .add(&pointer(Pointer::Up, 1350.0, 1200.0), "tab")
             .is_none()
     );
     let (to, pointers) = batch
@@ -637,7 +642,6 @@ fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
                 down: true,
                 key: "Shift".into(),
             },
-            viewport,
             "tab",
         )
         .expect("a key flushes the pointer group");
@@ -649,10 +653,10 @@ fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
         json!({ "type": "pointerMove", "x": 10, "y": 21 })
     );
     assert_eq!(actions[2], json!({ "type": "pointerDown", "button": 0 }));
-    // Clamped into the viewport rather than refused by the browser.
+    // Points have been aimed already, possibly in a larger frame.
     assert_eq!(
         actions[3],
-        json!({ "type": "pointerMove", "x": 1279, "y": 0 })
+        json!({ "type": "pointerMove", "x": 1350, "y": 1200 })
     );
     assert_eq!(actions[4], json!({ "type": "pointerUp", "button": 0 }));
     // A key a remote page cannot be sent is dropped, not sent as nonsense.
@@ -663,14 +667,13 @@ fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
                     down: true,
                     key: "Dead".into()
                 },
-                viewport,
                 "tab"
             )
             .is_none()
     );
     assert_eq!(batch.keys_to(), Some("tab"));
     let (_, keys) = batch
-        .add(&Input::Text("x".into()), viewport, "tab")
+        .add(&Input::Text("x".into()), "tab")
         .expect("text flushes keys");
     assert_eq!(keys[0]["id"], "keyboard");
     assert_eq!(
@@ -686,7 +689,6 @@ fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
             delta_x: 0.4,
             delta_y: 120.6,
         },
-        viewport,
         "tab",
     );
     let (_, wheel) = batch.finish().unwrap();
@@ -698,7 +700,6 @@ fn input_of_one_kind_goes_in_one_call_and_order_is_kept_across_kinds() {
 
 #[test]
 fn input_for_another_browsing_context_goes_in_a_call_of_its_own() {
-    let viewport = (1280, 800);
     let mut batch = Batch::default();
     let pointer = |kind, x, y| Input::Pointer {
         kind,
@@ -708,19 +709,19 @@ fn input_for_another_browsing_context_goes_in_a_call_of_its_own() {
     };
     assert!(
         batch
-            .add(&pointer(Pointer::Move, 300.0, 200.0), viewport, "tab")
+            .add(&pointer(Pointer::Move, 300.0, 200.0), "tab")
             .is_none()
     );
     // Over a frame from another site: its own context, its own point.
     let (to, moved) = batch
-        .add(&pointer(Pointer::Down, 50.0, 30.0), viewport, "frame")
+        .add(&pointer(Pointer::Down, 50.0, 30.0), "frame")
         .expect("another context flushes the group");
     assert_eq!(to, "tab");
     assert_eq!(
         moved[0]["actions"],
         json!([{ "type": "pointerMove", "x": 300, "y": 200 }])
     );
-    batch.add(&pointer(Pointer::Up, 50.0, 30.0), viewport, "frame");
+    batch.add(&pointer(Pointer::Up, 50.0, 30.0), "frame");
     let (to, clicked) = batch.finish().unwrap();
     assert_eq!(to, "frame");
     assert_eq!(clicked[0]["actions"].as_array().unwrap().len(), 4);
