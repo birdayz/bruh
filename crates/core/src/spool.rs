@@ -1,0 +1,388 @@
+//! The spool of a supervised command (RFC 0035, the *detached* effect class).
+//!
+//! A local `bash` command does not run as a child bruh waits on through pipes:
+//! those die with bruh. It runs under [`SUPERVISOR`], a tiny POSIX `sh` that
+//! leads the command's process group and writes everything a later bruh needs
+//! into a directory, the *spool*, `<journal>.calls/<call id>/`:
+//!
+//! - `stdout`, `stderr`: the command's output, as it is produced;
+//! - `pid`: the supervisor's pid, which is its process group, written before
+//!   the command starts;
+//! - `exit`: the command's exit status, written atomically (temp file, then
+//!   `mv`) when it ends.
+//!
+//! bruh creates the directory before it starts the supervisor, so a call with
+//! no spool provably never started. A call whose spool has no `exit` and no
+//! live supervisor was cut off: it may have partly run, and is reported so
+//! rather than run again. A tool reads the output by tailing the files
+//! ([`Tail`]) instead of pipes, which is why a restart does not lose it.
+//!
+//! The directory is not removed when the result is returned: the result must
+//! survive until the journal has it. [`collect`] removes the spools of calls
+//! whose results are journaled, and the whole `.calls` directory goes with
+//! its session ([`remove_all`]). Without a session (or a call id) the spool
+//! is a temporary directory that is removed with its [`Spool`].
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, ReadBuf};
+
+use crate::process::Journal;
+
+/// POSIX sh, as the crash reaper is, so it needs no entry point in whichever
+/// binary embeds core. Run as `sh -c SUPERVISOR bruh-supervisor <spool> <argv…>`
+/// in its own process group. It sets up the spool — the pumps below, and
+/// `pid`, written before the command starts — and then *becomes* the command
+/// (`exec`), so the process group is led by the shell itself and `$$` is the
+/// group id, as when bruh spawned it directly. The command's script writes
+/// `exit` when it ends (see `supervised_script` in the bash tool). The wrapper
+/// is not the parent of anything but its pumps: it does not outlive its `exec`.
+///
+/// The command's output reaches the files through two `cat` pumps on named
+/// pipes rather than directly. A pipe is what the command always had: it
+/// ends when every process that holds it is gone (a daemon the command left
+/// behind keeps it), it is not subject to the command's own `ulimit -f`, and
+/// the pump, not the command, holds the file, which is how a tail knows the
+/// output is complete. A pump opens its file before the pipe: the command cannot
+/// start writing until a pump has the pipe open, so the file is held from the
+/// first byte to the last.
+pub const SUPERVISOR: &str = r#"d=$1; shift
+if mkfifo "$d/out" "$d/err" 2>/dev/null; then
+  cat >"$d/stdout" <"$d/out" &
+  p=$!
+  cat >"$d/stderr" <"$d/err" &
+  p="$p $!"
+  trap 'kill $p 2>/dev/null' EXIT
+  echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
+  exec "$@" </dev/null >"$d/out" 2>"$d/err"
+fi
+echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
+exec "$@" </dev/null >"$d/stdout" 2>"$d/stderr"
+"#;
+
+/// How often a tail that has caught up looks again.
+const POLL: Duration = Duration::from_millis(25);
+
+/// How often, once a command has ended, a tail looks for processes that still
+/// hold its output open.
+const HELD_POLL: Duration = Duration::from_millis(100);
+
+/// The directory holding the spools of the calls of the session journal at
+/// `journal`.
+pub fn calls_dir(journal: &Path) -> PathBuf {
+    let mut name = journal.as_os_str().to_owned();
+    name.push(".calls");
+    PathBuf::from(name)
+}
+
+/// A call id as one directory name. Injective for short ids; a long one is cut
+/// and carries a hash of the whole.
+pub fn dir_name(call_id: &str) -> String {
+    use std::fmt::Write;
+    let mut name = String::new();
+    for byte in call_id.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_' {
+            name.push(byte as char);
+        } else {
+            let _ = write!(name, "%{byte:02x}");
+        }
+    }
+    if name.is_empty() {
+        name.push('_');
+    }
+    if name.len() > 100 {
+        let hash = call_id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        // Only ASCII is left, so any cut is on a character boundary.
+        name.truncate(100);
+        let _ = write!(name, "~{hash:016x}");
+    }
+    name
+}
+
+/// What an earlier run of a call left behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Nothing: the call never started.
+    Fresh,
+    /// It ran to the end, with this exit status.
+    Exited(i32),
+    /// Its supervisor, the leader of this process group, is still running it.
+    Alive(i32),
+    /// Started, never finished and no longer running: cut off.
+    CutOff,
+}
+
+/// Where one call's supervised command keeps its state.
+pub struct Spool {
+    dir: PathBuf,
+    durable: bool,
+    /// The temporary directory of a spool that is not durable.
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl Spool {
+    /// The spool for the call `journal` is running: durable, beside the
+    /// session's journal, when it has both the journal and a call; otherwise a
+    /// temporary directory, so a command with no session behaves as it always
+    /// did. `None` when not even that can be made.
+    pub fn for_call(journal: &Journal) -> Option<Spool> {
+        if let (Some(path), Some(call)) = (journal.path(), journal.call()) {
+            let mut dir = calls_dir(path);
+            // Absolute: it is also a command-line argument other bruhs
+            // compare against, and the key of the /proc scan.
+            if let Some(parent) = dir.parent().and_then(|p| p.canonicalize().ok())
+                && let Some(name) = dir.file_name()
+            {
+                dir = parent.join(name);
+            }
+            return Some(Spool {
+                dir: dir.join(dir_name(call)),
+                durable: true,
+                _temp: None,
+            });
+        }
+        let temp = tempfile::Builder::new()
+            .prefix("bruh-spool-")
+            .tempdir()
+            .ok()?;
+        let dir = temp.path().canonicalize().ok()?;
+        Some(Spool {
+            dir,
+            durable: false,
+            _temp: Some(temp),
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Whether the spool outlives this call, so an earlier run's may be here.
+    pub fn durable(&self) -> bool {
+        self.durable
+    }
+
+    /// What an earlier run of this call left.
+    pub fn found(&self) -> Found {
+        found(&self.dir)
+    }
+
+    /// Create the directory, and the output files so a tail can open them
+    /// before the supervisor has. Fails if a durable spool is already there:
+    /// two runs of one call must not share it.
+    pub fn prepare(&self) -> io::Result<()> {
+        if self.durable {
+            if let Some(parent) = self.dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::create_dir(&self.dir)?;
+        }
+        for name in ["stdout", "stderr"] {
+            std::fs::File::create(self.dir.join(name))?;
+        }
+        Ok(())
+    }
+
+    /// Open one of the output files for tailing, given the supervisor's
+    /// process group when there is one still running it.
+    ///
+    /// `own`: the supervisor is a child of this process, so its group is
+    /// simply there or not. Otherwise (a reattached call) the pid may have been
+    /// reused, and it must also still be the supervisor of this spool.
+    pub(crate) fn tail(&self, name: &str, pgid: Option<i32>, own: bool) -> io::Result<Tail> {
+        let path = self.dir.join(name);
+        // What holds the output open: the pump on the file, and whatever still
+        // writes to the pipe it reads, which outlives a pump that was killed.
+        let fifo = self.dir.join(if name == "stdout" { "out" } else { "err" });
+        Ok(Tail {
+            file: std::fs::File::open(&path)?,
+            dir: self.dir.clone(),
+            paths: [path, fifo],
+            pgid,
+            own,
+            done: false,
+            last_scan: None,
+            sleep: Box::pin(tokio::time::sleep(Duration::ZERO)),
+        })
+    }
+}
+
+/// What the spool at `dir` says about its call.
+pub fn found(dir: &Path) -> Found {
+    if !dir.exists() {
+        return Found::Fresh;
+    }
+    if let Some(code) = read_exit(dir) {
+        return Found::Exited(code);
+    }
+    match read_pid(dir) {
+        Some(pgid) if supervisor_alive(pgid, dir) => Found::Alive(pgid),
+        _ => Found::CutOff,
+    }
+}
+
+pub(crate) fn read_exit(dir: &Path) -> Option<i32> {
+    std::fs::read_to_string(dir.join("exit"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn read_pid(dir: &Path) -> Option<i32> {
+    std::fs::read_to_string(dir.join("pid"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Whether `pgid` is still the supervisor of the spool at `dir`. A pid that
+/// has since been reused by something else is not: on Linux the supervisor is
+/// recognised by its command line, whose script names its spool.
+#[cfg(target_os = "linux")]
+pub(crate) fn supervisor_alive(pgid: i32, dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::read(format!("/proc/{pgid}/cmdline")).is_ok_and(|argv| {
+        let dir = dir.as_os_str().as_bytes();
+        argv.windows(dir.len()).any(|window| window == dir)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn supervisor_alive(pgid: i32, _dir: &Path) -> bool {
+    crate::process::group_exists(pgid)
+}
+
+/// Whether a process other than this one has any of `paths` open. Only Linux can say;
+/// elsewhere nothing is ever held, and a command that left something running
+/// is not noticed.
+#[cfg(target_os = "linux")]
+fn held(paths: &[PathBuf]) -> bool {
+    let me = std::process::id().to_string();
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    procs.flatten().any(|process| {
+        let name = process.file_name();
+        let name = name.to_string_lossy();
+        if name == me || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        std::fs::read_dir(process.path().join("fd")).is_ok_and(|fds| {
+            fds.flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| paths.contains(&target)))
+        })
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held(_paths: &[PathBuf]) -> bool {
+    false
+}
+
+/// One of a supervised command's output files, read as it grows: the
+/// counterpart of a pipe, which ends when the command has ended and nothing it
+/// started still holds the output open. The same end here, so a command that
+/// left a server running returns, and a server that kept the output is
+/// noticed, as with pipes.
+pub(crate) struct Tail {
+    file: std::fs::File,
+    dir: PathBuf,
+    paths: [PathBuf; 2],
+    pgid: Option<i32>,
+    own: bool,
+    /// The command has ended and nothing holds the file: what is left is all.
+    done: bool,
+    last_scan: Option<Instant>,
+    sleep: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl Tail {
+    /// Whether the command that writes this file has ended and nothing holds
+    /// it open any more.
+    fn finished(&mut self) -> bool {
+        // Not the command line for a child of ours: right after `spawn` returns
+        // it may still read empty, which would look like a supervisor already
+        // gone.
+        let alive = |pgid: i32| {
+            if self.own {
+                crate::process::group_exists(pgid)
+            } else {
+                supervisor_alive(pgid, &self.dir)
+            }
+        };
+        let ended = read_exit(&self.dir).is_some() || self.pgid.is_none_or(|pgid| !alive(pgid));
+        if !ended {
+            return false;
+        }
+        if self
+            .last_scan
+            .is_some_and(|scanned| scanned.elapsed() < HELD_POLL)
+        {
+            return false;
+        }
+        self.last_scan = Some(Instant::now());
+        !held(&self.paths)
+    }
+}
+
+impl AsyncRead for Tail {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            let read = this.file.read(buf.initialize_unfilled())?;
+            if read > 0 {
+                buf.advance(read);
+                return Poll::Ready(Ok(()));
+            }
+            if this.done {
+                return Poll::Ready(Ok(()));
+            }
+            // Looked at before the read that follows, so what was written
+            // between the last read and the end is not missed.
+            if this.finished() {
+                this.done = true;
+                continue;
+            }
+            if this.sleep.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            this.sleep
+                .as_mut()
+                .reset(tokio::time::Instant::now() + POLL);
+        }
+    }
+}
+
+/// Remove the spools of these calls, whose results the journal now has. A
+/// spool whose supervisor is still running is left. Returns how many went.
+pub fn collect(journal: &Path, call_ids: &[String]) -> usize {
+    let calls = calls_dir(journal);
+    call_ids
+        .iter()
+        .map(|id| calls.join(dir_name(id)))
+        .filter(|dir| !matches!(found(dir), Found::Alive(_) | Found::Fresh))
+        .filter(|dir| std::fs::remove_dir_all(dir).is_ok())
+        .count()
+}
+
+/// Remove every spool of the session at `journal`, as deleting it does. A
+/// supervisor still running is not stopped: it writes into files that are gone.
+pub fn remove_all(journal: &Path) {
+    let _ = std::fs::remove_dir_all(calls_dir(journal));
+}
+
+#[cfg(all(test, unix))]
+mod tests;

@@ -21,10 +21,18 @@
 //! groups still listed (`SIGTERM`, then `SIGKILL` after [`GRACE`]). On a normal
 //! exit the list is already empty. See `docs/specs/lifecycle.md`.
 //!
+//! A group can also be *detached* (RFC 0035): a `bash` command run under the
+//! supervisor in [`crate::spool`] keeps running when bruh goes away and is
+//! reattached by call id. A detached group is owned like any other — a stop, a
+//! cancelled task, a closed session and a one-shot exit all kill it — with two
+//! exceptions that make it survive: it is never reported to the crash reaper
+//! (a crash is a suspend), and once [`suspend_detached`] has been called,
+//! graceful teardown and dropping its guard leave it running.
+//!
 //! A [`Journal`] travels the same way as a [`Scope`]: the session journal of
 //! the agent whose work is running, which every command it starts is told in
 //! [`SESSION_ENV`].
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,6 +67,11 @@ pub const SCRATCH_ENV: &str = "BRUH_SCRATCH";
 pub struct Journal {
     path: Option<Arc<Path>>,
     scratchpad: Option<Arc<Path>>,
+    /// The tool call whose work this is, for a tool that reattaches to what an
+    /// earlier run of the same call started. Set only around a call the agent
+    /// made itself: a call a script makes is part of the script's call, and
+    /// sharing its id would make two commands one.
+    call: Option<Arc<str>>,
 }
 
 impl Journal {
@@ -66,7 +79,25 @@ impl Journal {
         Self {
             path: path.map(Arc::from),
             scratchpad: None,
+            call: None,
         }
+    }
+
+    /// This journal as seen by the work of tool call `id`.
+    pub fn with_call(mut self, id: &str) -> Self {
+        self.call = Some(Arc::from(id));
+        self
+    }
+
+    /// This journal as seen by work that is not itself a call of the agent.
+    pub fn without_call(mut self) -> Self {
+        self.call = None;
+        self
+    }
+
+    /// The agent's tool call this work belongs to, if it is one.
+    pub fn call(&self) -> Option<&str> {
+        self.call.as_deref()
     }
 
     /// Capture prepared storage together with the journal, never at execution
@@ -110,6 +141,31 @@ impl Journal {
             None => cmd.env_remove(SCRATCH_ENV),
         };
     }
+}
+
+/// Set once the process is shutting down in a way that should leave detached
+/// groups running: an executor handing its sessions over, or an upgrade.
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// The detached groups currently owned, whichever scope adopted them.
+static DETACHED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+/// From now on, graceful teardown ([`Scope::terminate`], [`shutdown`]), the
+/// hard kill ([`kill_all`]) and dropping a guard leave detached groups
+/// running with their spool, for a later bruh to reattach. Everything else is
+/// torn down as before. Call before teardown; without it a detached group is
+/// killed like any other. One-way: the process is on its way out.
+pub fn suspend_detached() {
+    SUSPENDED.store(true, Ordering::Release);
+}
+
+/// Whether [`suspend_detached`] has been called.
+pub fn detached_suspended() -> bool {
+    SUSPENDED.load(Ordering::Acquire)
+}
+
+fn is_detached(pgid: i32) -> bool {
+    DETACHED.lock().unwrap().contains(&pgid)
 }
 
 /// Make `cmd` lead its own process group. Call before spawning, then adopt the
@@ -181,6 +237,16 @@ impl Scope {
         self.0.groups.lock().unwrap().keys().copied().collect()
     }
 
+    /// The groups a teardown signals: all of them, except detached ones once
+    /// the process is suspending.
+    fn teardown_groups(&self) -> Vec<i32> {
+        let suspended = detached_suspended();
+        self.groups()
+            .into_iter()
+            .filter(|pgid| !(suspended && is_detached(*pgid)))
+            .collect()
+    }
+
     /// Number of process groups currently owned through this scope.
     pub fn group_count(&self) -> usize {
         self.0.groups.lock().unwrap().len()
@@ -217,13 +283,13 @@ impl Scope {
 
     pub(crate) async fn terminate_with(&self, signal: i32, grace: Duration) {
         self.close();
-        terminate_groups(&self.groups(), signal, grace).await;
+        terminate_groups(&self.teardown_groups(), signal, grace).await;
     }
 
     /// `SIGKILL` every group this scope owns, now. For a path that cannot wait.
     pub fn kill(&self) {
         self.close();
-        for pgid in self.groups() {
+        for pgid in self.teardown_groups() {
             signal_group(pgid, KILL);
         }
     }
@@ -246,7 +312,7 @@ pub async fn terminate_scopes_observed<F>(
     let mut unique = std::collections::BTreeSet::new();
     for scope in scopes {
         scope.close();
-        for pgid in scope.groups() {
+        for pgid in scope.teardown_groups() {
             unique.insert(pgid);
         }
     }
@@ -376,6 +442,7 @@ async fn terminate_groups(groups: &[i32], signal: i32, grace: Duration) {
 pub struct Group {
     pgid: Option<i32>,
     scope: Option<Scope>,
+    detached: bool,
 }
 
 impl Group {
@@ -388,6 +455,17 @@ impl Group {
     /// Own the group led by `pid`, in `scope`. A closed scope — its owner is
     /// already shutting down — admits nothing: the group is killed at once.
     pub fn adopt_in(pid: Option<u32>, scope: &Scope) -> Group {
+        Self::adopt_with(pid, scope, false)
+    }
+
+    /// Own the group led by a supervisor (see [`crate::spool`]), in
+    /// [`Scope::current`]: owned like any other, but never reported to the
+    /// crash reaper, and left running by a suspending teardown.
+    pub fn adopt_detached(pid: Option<u32>) -> Group {
+        Self::adopt_with(pid, &Scope::current(), true)
+    }
+
+    fn adopt_with(pid: Option<u32>, scope: &Scope, detached: bool) -> Group {
         let pgid = pid
             .and_then(|pid| i32::try_from(pid).ok())
             .filter(|p| *p > 1);
@@ -395,21 +473,28 @@ impl Group {
             return Group {
                 pgid: None,
                 scope: None,
+                detached: false,
             };
         };
         let root = Scope::root();
         root.insert(pgid);
+        if detached {
+            DETACHED.lock().unwrap().insert(pgid);
+        }
         let scope = (!scope.is_root()).then(|| scope.clone());
         if let Some(scope) = &scope {
             scope.insert(pgid);
         }
-        reaper::send(b'+', pgid);
+        if !detached {
+            reaper::send(b'+', pgid);
+        }
         if root.is_closed() || scope.as_ref().is_some_and(Scope::is_closed) {
             signal_group(pgid, KILL);
         }
         Group {
             pgid: Some(pgid),
             scope,
+            detached,
         }
     }
 
@@ -447,14 +532,20 @@ impl Group {
             if let Some(scope) = self.scope.take() {
                 scope.remove(pgid);
             }
-            reaper::send(b'-', pgid);
+            if self.detached {
+                DETACHED.lock().unwrap().remove(&pgid);
+            } else {
+                reaper::send(b'-', pgid);
+            }
         }
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if let Some(pgid) = self.pgid {
+        if let Some(pgid) = self.pgid
+            && !(self.detached && detached_suspended())
+        {
             // SIGKILL rather than SIGTERM: this runs on a timeout, a
             // cancellation or an unwinding panic, where nothing is left to
             // wait, and a process ignoring TERM would leak.

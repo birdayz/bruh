@@ -2294,8 +2294,9 @@ impl Agent {
         let name = name.to_owned();
         let args = args.to_owned();
         // The commands this call starts are told this agent's journal,
-        // wherever its work ends up running.
-        let journal = invocation.journal.clone();
+        // wherever its work ends up running, and a tool that reattaches
+        // learns which call it is.
+        let journal = invocation.journal.clone().with_call(call_id);
         journal.enter(async move {
             let out = invocation.admit(&name, &args, false).await;
             batch.resolve_observed(&name, &args, out, waiting).await
