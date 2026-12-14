@@ -141,6 +141,8 @@ export type TestReport = {
   passed: number;
   failed: number;
   skipped: number;
+  /** Excluded by the runner's filter; not part of the total. */
+  filtered?: number;
   duration_ms?: number;
   suites?: { name: string; failed: boolean; counts?: { passed: number; failed: number; skipped: number }; duration_ms?: number }[];
   suites_omitted?: number;

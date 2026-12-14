@@ -295,9 +295,14 @@ a command is presented when it ran tests. Like commits, that presentation
 cannot be rebuilt from the call and its result, so it is journaled with them (an
 execution record with no nested calls) and restored on resume; a script's nested runs gather on
 `CodeExecution::tests` in call order (at most 8). The web transcript shows each
-as AI Elements' TestResults under the call: runner and total, passed/failed/
-skipped badges, duration, a bar, each failure with its suite and output, then
-the suites, closed. A suite the output did not name (`cargo test -q` prints no
+as AI Elements' TestResults under the call: runner, total in the reported unit
+and duration when known. A single outcome needs just one count ("1 test
+passed"); mixed results show the breakdown and a proportional bar. A zero
+total says no tests matched when the runner counted filtered tests, otherwise
+that no tests ran. Show filtered counts separately, outside the total. Show
+failures with their suite and output; long output and long failure lists
+expand in place. The suites start closed. A suite the output did not name
+(`cargo test -q` prints no
 `Running` lines) is numbered by its runner ("cargo test run 2"); a lone one is
 not listed, since it would only repeat the totals.
 
