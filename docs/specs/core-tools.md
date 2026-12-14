@@ -287,8 +287,13 @@ totals, `FAILED`/`ERROR` short summaries, verbose per-file lines), Jest
 runner, what the counts count, passed, failed (when the counts are of tests,
 never fewer than the failures listed), skipped, the run's duration, up to 64 suites with their counts where
 the runner gave them, and up to 20 failures with their suite and up to 20
-lines / 1500 bytes of what they printed; the rest counted. Remote shells read
-the text that came back.
+lines / 1500 bytes of what they printed; the rest counted, and how many tests
+the runner's filter left out where it said (libtest's `N filtered out`,
+summed). A run that ran nothing is reported when the runner printed its own
+summary saying so (a filter that matched no test: all counts zero, with what it
+left out); a test command whose output has no runner summary and no results
+(stopped at a compile error) has no report. Remote shells read the text that
+came back.
 
 The report rides on the tool result and its presentation (`Command::tests`), so
 a command is presented when it ran tests. Like commits, that presentation

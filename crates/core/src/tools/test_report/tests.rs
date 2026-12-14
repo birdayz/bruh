@@ -511,3 +511,43 @@ fn each_runners_other_outcomes_count() {
     let report = scan("pytest", "==== 2 passed, 1 xfailed, 1 xpassed, 3 deselected in 0.10s ====\n");
     assert_eq!((report.passed, report.skipped), (3, 1));
 }
+
+#[test]
+fn a_filter_that_matched_nothing_is_reported_with_what_it_left_out() {
+    let out = "\
+     Running unittests src/lib.rs (target/debug/deps/bruh_md-0f3e9a1b2c3d4e5f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 151 filtered out; finished in 0.00s
+
+     Running tests/replay.rs (target/debug/deps/replay-926b1d60e8d186fe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+   Doc-tests bruh_md
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+";
+    let report = scan("cargo test -p bruh-md -- --exact nope", out);
+    assert_eq!((report.passed, report.failed, report.skipped), (0, 0, 0));
+    assert_eq!(report.filtered, 154);
+    // A binary that ran nothing is no suite.
+    assert!(report.suites.is_empty());
+    // And with a match, what the filter left out rides along.
+    let one = scan(
+        "cargo test -p bruh-md --lib -- --exact x",
+        "running 1 test\ntest x ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 150 filtered out; finished in 0.00s\n",
+    );
+    assert_eq!((one.passed, one.filtered), (1, 150));
+}
+
+#[test]
+fn a_test_command_with_no_summary_reports_nothing() {
+    // Compiled, then stopped before running: no runner said anything.
+    assert!(of_text("cargo test", "   Compiling bruh-md v0.1.0\nerror: could not compile\n").is_none());
+}

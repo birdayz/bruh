@@ -287,6 +287,11 @@ pub struct TestReport {
     pub failures: Vec<TestFailure>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failures_omitted: usize,
+    /// Tests the runner's filter left out, where it said (libtest's
+    /// `N filtered out`, summed over binaries). With no counts, a filter
+    /// that matched nothing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub filtered: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1981,6 +1986,7 @@ mod tests {
                     message: "thread 'agent::tests::stamps' panicked\n  left: 1\n right: 2".into(),
                 }],
                 failures_omitted: 3,
+                filtered: 0,
             })),
         });
         let json = serde_json::to_value(&presentation).unwrap();
@@ -2063,6 +2069,7 @@ mod tests {
             suites_omitted: 0,
             failures: Vec::new(),
             failures_omitted: 0,
+            filtered: 0,
         };
         let done = Done::ok("").with_tests((0..10).map(run).collect());
         let kept: Vec<_> = done.tests().iter().map(|r| r.passed).collect();
