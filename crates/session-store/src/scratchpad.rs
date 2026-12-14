@@ -138,6 +138,12 @@ mod unix {
         fn sync(&mut self) -> Result<()> {
             self.inner.sync()
         }
+        fn durable_inbox(&self) -> Option<std::sync::Arc<dyn bruh_core::session::DurableInbox>> {
+            self.inner.durable_inbox()
+        }
+        fn set_working(&mut self, working: bool) -> Result<()> {
+            self.inner.set_working(working)
+        }
         fn scratchpad(&self) -> Result<Option<PathBuf>> {
             self.allocate()
                 .map(Some)
