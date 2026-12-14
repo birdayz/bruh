@@ -2423,6 +2423,41 @@ button.history-heading:hover {
   font-size: 12.5px;
   white-space: pre-wrap;
 }
+.tool-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  min-width: 0;
+}
+/* The agent's own colour on its edge, as beside its name elsewhere. */
+.agent-card {
+  min-width: 0;
+  border-left-width: 3px;
+}
+.agent-card[data-failed] {
+  opacity: 0.75;
+}
+.agent-card-status {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.agent-card-status.failed {
+  color: var(--destructive);
+}
+.agent-card-where {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.agent-card-task p {
+  max-height: 14em;
+  margin: 0;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tool-tests {
   display: flex;
   flex-direction: column;

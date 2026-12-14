@@ -13,6 +13,7 @@ import {
 import { Shimmer } from "./ai-elements/shimmer";
 import { CommitCard } from "./commit-card";
 import { TestResultsCard } from "./test-results-card";
+import { AgentCard } from "./agent-card";
 import { Tool, ToolContent } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
 import { ScriptSection, ScriptWorkbench, parseScriptResult, prettyJson } from "./script-tool";
@@ -22,7 +23,7 @@ import { widgetResult, type WidgetSpec } from "@/lib/widget";
 import { ToolHeading } from "./tool-heading";
 import { copyText } from "@/lib/clipboard";
 import { formatDuration, toolSummary } from "@/lib/tool-summary";
-import { type Attachment, type Block, type BrowserActivity } from "@/lib/chat";
+import { agentSpawns, type Attachment, type Block, type BrowserActivity } from "@/lib/chat";
 import { OutputKind } from "@/gen/bruh/web/v1/web_pb";
 
 function CopyButton({ text }: { text: string }) {
@@ -213,6 +214,13 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {block.commits.map((commit) => <CommitCard key={commit.hash} commit={commit} />)}
       </div>
     );
+    // Agents it started, from what it asked for.
+    const spawns = agentSpawns(block);
+    const agents = spawns.length > 0 && (
+      <div className="tool-agents">
+        {spawns.map((spawn, index) => <AgentCard key={`${spawn.name}\u0000${index}`} spawn={spawn} color={colorOf(spawn.name)} />)}
+      </div>
+    );
     // Test runs it reported, the same way.
     const tests = block.tests && block.tests.length > 0 && (
       <div className="tool-tests">
@@ -259,6 +267,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
               ))}
             </div>
           )}
+          {agents}
           {commits}
           {tests}
         </div>
@@ -318,6 +327,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {widgets.length > 0 && <div className="tool-widgets">
           {widgets.map((widget, index) => <WidgetView key={index} widget={widget} />)}
         </div>}
+        {agents}
         {commits}
         {tests}
       </div>

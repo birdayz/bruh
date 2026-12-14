@@ -53,6 +53,56 @@ export type CodeExecution = {
   /** Test runs its commands reported, in call order (read by `parseTests`). */
   tests?: TestReport[];
 };
+/** An agent a call started, as the call asked for it. */
+export type AgentSpawn = {
+  name: string;
+  task?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  computer?: string;
+  cwd?: string;
+  /** Restricted to these of its creator's tools; all of them when absent. */
+  tools?: string[];
+  /** The start failed. */
+  failed?: boolean;
+};
+const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+function spawnOf(args: unknown, failed: boolean): AgentSpawn | undefined {
+  const a = args as Record<string, unknown> | null;
+  if (!a || typeof a !== "object" || !str(a.name)) return undefined;
+  const provider = a.provider as { type?: unknown; name?: unknown } | string | undefined;
+  return {
+    name: a.name as string,
+    task: str(a.task),
+    provider: typeof provider === "string" ? str(provider)
+      : provider && str(provider.type) ? `${provider.type}/${str(provider.name) ?? "default"}` : undefined,
+    model: str(a.model),
+    effort: str(a.effort),
+    computer: str(a.computer),
+    cwd: str(a.cwd),
+    tools: Array.isArray(a.tools) && a.tools.every((t) => typeof t === "string") ? (a.tools as string[]) : undefined,
+    failed: failed || undefined,
+  };
+}
+const parse = (text?: string): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
+/**
+ * Agents a call started: an `agents` create call, or a script's
+ * `agents.spawn` (or `agents` create) calls, read from their arguments.
+ */
+export function agentSpawns(block: Pick<Block, "name" | "args" | "isError" | "output" | "presentation">): AgentSpawn[] {
+  if (block.name === "agents") {
+    const args = parse(block.args) as { action?: unknown } | undefined;
+    const spawn = args?.action === "create" && block.output !== undefined ? spawnOf(args, !!block.isError) : undefined;
+    return spawn ? [spawn] : [];
+  }
+  return (block.presentation?.calls ?? []).flatMap((call) => {
+    const args = parse(call.arguments) as { action?: unknown } | undefined;
+    const spawn = call.name === "agents.spawn" || (call.name === "agents" && args?.action === "create")
+      ? spawnOf(args, call.is_error) : undefined;
+    return spawn ? [spawn] : [];
+  });
+}
 /** A commit a command made, as core's `git show` described it. */
 export type Commit = {
   hash: string;

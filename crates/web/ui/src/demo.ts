@@ -204,6 +204,12 @@ ${fence}`),
       }],
     }),
   } } },
+  user("Have someone review it."),
+  call("6", "agents", {
+    action: "create", name: "reviewer", model: "claude-opus-5", effort: "high", tools: ["bash", "read"],
+    task: "Review the settings panel change for focus handling regressions.\nReport anything that closes the panel while focus is still inside the form.",
+  }),
+  { kind: { case: "toolResult", value: { id: "6", elapsedMs: 120n, output: "Created reviewer; its task is queued." } } },
   user("Run the tests."),
   call("5", "bash", { command: "npx vitest run" }),
   { kind: { case: "toolResult", value: {
