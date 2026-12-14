@@ -64,7 +64,10 @@ async fn a_created_agents_commands_are_told_its_journal_not_the_roots() {
     // the spool has nothing left to tell and is gone.
     let calls = bruh_core::spool::calls_dir(&journal.canonicalize().unwrap());
     assert!(calls.exists(), "{}", calls.display());
-    assert!(!calls.join("root-bash").exists(), "an answered call keeps no spool");
+    assert!(
+        !calls.join("root-bash").exists(),
+        "an answered call keeps no spool"
+    );
 
     let mut request = create_request("worker");
     request.cwd = dir.path().into();

@@ -92,10 +92,10 @@ impl Drop for Kill {
     }
 }
 
-/// The first daemon's model: an effectful call that is still running when the
-/// daemon is stopped.
+/// The first daemon's model: a `bash` call that is still running when the
+/// daemon is stopped, and outlives it under its supervisor. It counts its runs.
 fn first_script(home: &Path) {
-    let command = "touch started; sleep 300";
+    let command = "echo run >> runs; touch started; sleep 4; echo finished";
     std::fs::write(
         home.join("script.json"),
         json!({"steps":[
@@ -170,15 +170,22 @@ async fn a_daemon_stopped_mid_turn_leaves_it_for_the_next_one_to_finish() {
     .unwrap();
     let _second = Kill(spawn(home.path(), &[]));
     let done = journal(&path, |loaded| answered(loaded, "resumed answer")).await;
-    let lost = done
+    let result = done
         .items
         .iter()
         .find_map(|item| match item {
             Item::ToolResult { id, output, .. } if id == "b1" => Some(output.clone()),
             _ => None,
         })
-        .expect("the lost call is answered");
-    assert!(lost.contains("interrupted"), "{lost}");
+        .expect("the call is answered");
+    // The command kept running through the restart, and the next daemon
+    // reattached to it: its real result, from its one and only run.
+    assert!(result.contains("finished"), "{result}");
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("runs")).unwrap(),
+        "run\n",
+        "the command ran once"
+    );
 }
 
 #[tokio::test]
