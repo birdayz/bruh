@@ -280,6 +280,22 @@ it("has no caption under the box; the keys are in Send's tooltip", async () => {
   expect(send.title).toBe("Stop this turn");
 });
 
+it.each(["change", "cancel"])("types on once the file picker closes (%s), without another click", async (event) => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: fine)" }));
+  await act(async () => root.render(<Composer {...props()} />));
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  input.click = vi.fn();
+  const attach = container.querySelector<HTMLButtonElement>(".composer-attach")!;
+  attach.focus();
+  await act(async () => attach.click());
+  expect(input.click).toHaveBeenCalledOnce();
+  await act(async () => {
+    input.dispatchEvent(new Event(event, { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve));
+  });
+  expect(document.activeElement).toBe(container.querySelector("textarea"));
+});
+
 it("lists draft attachments, each removable by a button named after it", async () => {
   const revoke = vi.fn();
   vi.stubGlobal("URL", class extends URL {

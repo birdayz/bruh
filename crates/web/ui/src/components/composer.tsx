@@ -301,7 +301,7 @@ function ComposerInner({
             {uploading && (
               <span className="upload-label">Uploading files…</span>
             )}
-            <AttachButton disabled={uploading} maxFileSize={maxFileSize} />
+            <AttachButton disabled={uploading} maxFileSize={maxFileSize} textarea={textarea} />
             <MicButton
               state={dictation.state}
               holding={dictation.holding}
@@ -618,16 +618,34 @@ export const formatBytes = (bytes: number) =>
 function AttachButton({
   disabled,
   maxFileSize,
+  textarea,
 }: {
   disabled: boolean;
   maxFileSize: number;
+  /** The box to type in: focused again once the file picker closes. */
+  textarea: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const files = usePromptInputAttachments();
+  const open = () => {
+    const input = files.fileInputRef.current;
+    // Picked or cancelled, the next thing is to type: back to the box. Not on
+    // a phone, where focusing it would open the keyboard over the drafts.
+    if (input && window.matchMedia?.("(pointer: fine)").matches) {
+      const back = () => {
+        input.removeEventListener("change", back);
+        input.removeEventListener("cancel", back);
+        setTimeout(() => textarea.current?.focus());
+      };
+      input.addEventListener("change", back);
+      input.addEventListener("cancel", back);
+    }
+    files.openFileDialog();
+  };
   return (
     <button
       className="composer-attach"
       type="button"
-      onClick={files.openFileDialog}
+      onClick={open}
       aria-label="Attach images or files"
       title={`Attach images or files · up to ${formatBytes(maxFileSize)} each`}
       disabled={disabled}

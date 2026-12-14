@@ -175,6 +175,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   showIdentity,
   speaker,
   colorOf,
+  creatorModel = "",
+  creatorEffort = "",
 }: {
   block: Block;
   onPreview: (file: Attachment) => void;
@@ -182,6 +184,9 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   speaker: Speaker;
   /** An agent's colour, by name. */
   colorOf: (name: string) => string;
+  /** The model and effort of the agent this transcript is of: what agents it starts inherit. */
+  creatorModel?: string;
+  creatorEffort?: string;
 }) {
   const identity = <Identity speaker={speaker} />;
   if (block.kind === "tool") {
@@ -218,7 +223,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     const spawns = agentSpawns(block);
     const agents = spawns.length > 0 && (
       <div className="tool-agents">
-        {spawns.map((spawn, index) => <AgentCard key={`${spawn.name}\u0000${index}`} spawn={spawn} color={colorOf(spawn.name)} />)}
+        {spawns.map((spawn, index) => <AgentCard key={`${spawn.name}\u0000${index}`} spawn={spawn} color={colorOf(spawn.name)} creator={{ model: creatorModel, effort: creatorEffort }} />)}
       </div>
     );
     // Test runs it reported, the same way.

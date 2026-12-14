@@ -1613,6 +1613,8 @@ export default function App() {
                           }
                           speaker={speaker}
                           colorOf={colorOf}
+                          creatorModel={agent?.status.model}
+                          creatorEffort={agent?.status.effort}
                         />
                       </Suspense>
                     ))}

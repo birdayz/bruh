@@ -61,5 +61,13 @@ it("says when the start failed, and when the agent runs on its creator's model",
   expect(card.getAttribute("data-failed")).toBe("true");
   expect(card.textContent).toContain("did not start");
   await render(block("agents", { action: "create", name: "helper" }));
-  expect(el.querySelector(".agent-card")?.textContent).toContain("your model");
+  expect(el.querySelector(".agent-card")?.textContent).toContain("creator's model");
+  // Knowing the creator's model, the card names it, marked inherited.
+  await act(async () => root.render(
+    <TranscriptBlock block={block("agents", { action: "create", name: "helper" })} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} creatorModel="claude-opus-5" creatorEffort="high" />,
+  ));
+  const text = el.querySelector(".agent-card")?.textContent ?? "";
+  expect(text).toContain("claude-opus-5");
+  expect(text).toContain("high effort · inherited");
+  expect(text).not.toContain("creator's model");
 });

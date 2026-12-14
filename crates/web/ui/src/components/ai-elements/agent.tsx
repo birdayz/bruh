@@ -4,7 +4,7 @@
 // Changes: imports from this repository's ui components; an agent's tools are
 // names (bruh agents take a subset of their creator's tools, not schemas), so
 // they are badges rather than an accordion of schemas, and there is no output
-// schema; the header takes an accent colour and a status.
+// schema; the header takes an accent colour and a status; tighter, even padding.
 
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -34,7 +34,7 @@ export const AgentHeader = memo(
   ({ className, name, model, color, status, ...props }: AgentHeaderProps) => (
     <div
       className={cn(
-        "flex w-full items-center justify-between gap-4 p-3",
+        "flex w-full items-center justify-between gap-4 px-3 py-2.5",
         className
       )}
       {...props}
@@ -57,7 +57,7 @@ export type AgentContentProps = ComponentProps<"div">;
 
 export const AgentContent = memo(
   ({ className, ...props }: AgentContentProps) => (
-    <div className={cn("space-y-4 p-4 pt-0", className)} {...props} />
+    <div className={cn("space-y-3 px-3 pb-3", className)} {...props} />
   )
 );
 
@@ -67,11 +67,11 @@ export type AgentInstructionsProps = ComponentProps<"div"> & {
 
 export const AgentInstructions = memo(
   ({ className, children, ...props }: AgentInstructionsProps) => (
-    <div className={cn("space-y-2", className)} {...props}>
-      <span className="font-medium text-muted-foreground text-sm">
+    <div className={cn("space-y-1.5", className)} {...props}>
+      <span className="font-medium text-muted-foreground text-xs">
         Instructions
       </span>
-      <div className="rounded-md bg-muted/50 p-3 text-muted-foreground text-sm">
+      <div className="rounded-md bg-muted/50 px-3 py-2 text-muted-foreground text-sm">
         <p>{children}</p>
       </div>
     </div>
@@ -83,8 +83,8 @@ export type AgentToolsProps = ComponentProps<"div"> & {
 };
 
 export const AgentTools = memo(({ className, tools, ...props }: AgentToolsProps) => (
-  <div className={cn("space-y-2", className)} {...props}>
-    <span className="font-medium text-muted-foreground text-sm">Tools</span>
+  <div className={cn("space-y-1.5", className)} {...props}>
+    <span className="font-medium text-muted-foreground text-xs">Tools</span>
     <div className="flex flex-wrap gap-1">
       {tools.map((tool) => (
         <Badge className="font-mono text-xs" key={tool} variant="outline">

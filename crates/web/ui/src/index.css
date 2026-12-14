@@ -2513,11 +2513,16 @@ button.history-heading:hover {
   color: var(--muted-foreground);
   font-size: 12px;
 }
+/* Every part keeps 12px from the card's edges; the bar's caption included,
+   when it is the last thing in the card. */
 .test-results-progress {
-  padding: 8px 12px 0;
+  padding: 10px 12px 12px;
 }
 .test-results-content {
-  padding: 8px 12px 12px;
+  padding: 10px 12px 12px;
+}
+.test-results-progress + .test-results-content {
+  padding-top: 0;
 }
 .test-results-failure {
   min-width: 0;
