@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use bruh_core::provider::ProviderId;
-use bruh_core::session::{Loaded, Meta, SessionWriter};
+use bruh_core::session::{DurableInbox, Loaded, Meta, SessionWriter};
 use bruh_core::session_store::{
     AutoNameState, SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
     validate_name,
@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 mod file_writer;
 mod forks;
+mod inbox;
 pub use forks::{
     ForkMetadata, ForkProvenance, ForkPublished, Forked, fork, fork_metadata,
     fork_with_prepublication,
@@ -250,6 +251,7 @@ impl LocalStore {
     }
 
     fn writer(&self, inner: FileWriter) -> Result<Box<dyn SessionWriter>> {
+        let inner = inner.with_index(&self.0.sessions.join(inbox::INDEX))?;
         let mut writer = LocalWriter {
             store: self.clone(),
             inner,
@@ -309,6 +311,18 @@ impl SessionStore for LocalStore {
 
     fn open(&self, path: &Path) -> Result<Box<dyn SessionWriter>> {
         self.writer(FileWriter::open(path)?)
+    }
+
+    fn durable_inbox(&self, path: &Path) -> Option<Arc<dyn DurableInbox>> {
+        durable_inbox(path, &self.0.sessions)
+    }
+
+    fn working(&self) -> Result<Vec<PathBuf>> {
+        inbox::working(&self.0.sessions.join(inbox::INDEX))
+    }
+
+    fn forget_working(&self, path: &Path) -> Result<()> {
+        inbox::forget(&self.0.sessions.join(inbox::INDEX), path)
     }
 
     fn load(&self, path: &Path) -> Result<Loaded> {
@@ -559,6 +573,19 @@ impl SessionWriter for LocalWriter {
         self.inner.append_records(records)?;
         self.committed()
     }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        self.inner.durable_inbox()
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.inner.set_working(working)
+    }
+}
+
+/// The durable inbox of the journal at `path`, whose working marker lives in
+/// the index under `sessions`. `None` when the path cannot name a journal.
+fn durable_inbox(path: &Path, sessions: &Path) -> Option<Arc<dyn DurableInbox>> {
+    let inbox = inbox::FileInbox::new(path, &sessions.join(inbox::INDEX)).ok()?;
+    Some(Arc::new(inbox))
 }
 
 fn validate_query(query: &SessionQuery) -> Result<()> {

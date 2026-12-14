@@ -4,8 +4,10 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use bruh_core::session::{Loaded, Meta, SessionRecord, SessionWriter};
+use bruh_core::session::{DurableInbox, Loaded, Meta, SessionRecord, SessionWriter};
+use std::sync::Arc;
 
+use super::inbox::{FileInbox, default_index};
 use super::journal::{Journal, Record};
 use super::{
     Fingerprint, Unlock, absolute, fingerprint, fingerprint_metadata, lease, path_text,
@@ -17,6 +19,8 @@ pub(crate) struct FileWriter {
     pub(crate) meta: Meta,
     inner: Journal,
     failed: bool,
+    /// Where this journal's durable inbox and working marker live.
+    inbox: Arc<FileInbox>,
     /// Ends the lease when the writer is dropped.
     _lease: Leased,
 }
@@ -55,6 +59,7 @@ impl FileWriter {
         let path = path.canonicalize()?;
         let inner = Journal::create(lease.0.try_clone()?, meta)?;
         let mut writer = Self {
+            inbox: Arc::new(FileInbox::new(&path, &default_index(&path))?),
             path,
             meta: meta.clone(),
             inner,
@@ -92,6 +97,7 @@ impl FileWriter {
         let lease = Leased::take(lock)?;
         let (inner, meta, opened) = open(lease.0.try_clone()?)?;
         let mut writer = Self {
+            inbox: Arc::new(FileInbox::new(&path, &default_index(&path))?),
             path,
             meta,
             inner,
@@ -100,6 +106,13 @@ impl FileWriter {
         };
         writer.sync()?;
         Ok((writer, opened))
+    }
+
+    /// Keep the working marker in a store's index rather than the one the
+    /// journal's location implies.
+    pub(crate) fn with_index(mut self, index: &Path) -> Result<Self> {
+        self.inbox = Arc::new(FileInbox::new(&self.path, index)?);
+        Ok(self)
     }
 
     pub(crate) fn current_fingerprint(&self) -> Result<Fingerprint> {
@@ -135,6 +148,12 @@ impl SessionWriter for FileWriter {
         self.inner.sync()?;
         self.current_fingerprint()?;
         Ok(())
+    }
+    fn durable_inbox(&self) -> Option<Arc<dyn DurableInbox>> {
+        Some(self.inbox.clone())
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.inbox.set_working(working)
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
         if records.is_empty() {

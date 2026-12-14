@@ -184,6 +184,7 @@ pub fn deferred(
         path: path.clone(),
         meta,
         pending: Vec::new(),
+        working: false,
         inner: None,
     }));
     let view = DeferredStore {
@@ -199,6 +200,8 @@ struct Deferred {
     path: PathBuf,
     meta: Meta,
     pending: Vec<SessionRecord>,
+    /// The last `set_working`, applied to the journal when it is created.
+    working: bool,
     inner: Option<Box<dyn SessionWriter>>,
 }
 
@@ -214,6 +217,15 @@ impl Deferred {
         } else {
             inner.append_records(&group)
         };
+        // A journal that was marked as working before it existed is indexed
+        // as soon as it does.
+        let result = result.and_then(|()| {
+            if self.working {
+                inner.set_working(true)
+            } else {
+                Ok(())
+            }
+        });
         // Keep the created writer either way: its journal exists now, and an
         // uncertain group must not be retried on it (see `append_records`).
         self.inner = Some(inner);
@@ -270,6 +282,22 @@ impl SessionWriter for DeferredWriter {
             .inner
             .as_mut()
             .map_or(Ok(()), |inner| inner.sync())
+    }
+
+    fn durable_inbox(&self) -> Option<Arc<dyn crate::session::DurableInbox>> {
+        lock(&self.state)
+            .inner
+            .as_ref()
+            .and_then(|inner| inner.durable_inbox())
+    }
+
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        let mut state = lock(&self.state);
+        state.working = working;
+        state
+            .inner
+            .as_mut()
+            .map_or(Ok(()), |inner| inner.set_working(working))
     }
 }
 
@@ -372,6 +400,15 @@ impl SessionStore for DeferredStore {
     fn reconcile(&self) -> Result<Vec<String>> {
         self.inner.reconcile()
     }
+    fn durable_inbox(&self, path: &Path) -> Option<Arc<dyn crate::session::DurableInbox>> {
+        self.inner.durable_inbox(path)
+    }
+    fn working(&self) -> Result<Vec<PathBuf>> {
+        self.inner.working()
+    }
+    fn forget_working(&self, path: &Path) -> Result<()> {
+        self.inner.forget_working(path)
+    }
 }
 
 fn lock(state: &Mutex<Deferred>) -> std::sync::MutexGuard<'_, Deferred> {
@@ -390,7 +427,26 @@ mod tests {
     type Journal = (Vec<Vec<SessionRecord>>, Option<String>, u64);
 
     #[derive(Default)]
-    struct Memory(Mutex<HashMap<PathBuf, Journal>>, Mutex<[usize; 3]>);
+    struct Memory(
+        Mutex<HashMap<PathBuf, Journal>>,
+        Mutex<[usize; 3]>,
+        /// Every `set_working` that reached a created journal.
+        Mutex<Vec<bool>>,
+    );
+
+    struct EmptyInbox;
+
+    impl crate::session::DurableInbox for EmptyInbox {
+        fn put(&self, _: &crate::session::StoredInput) -> Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _: &[String]) -> Result<()> {
+            Ok(())
+        }
+        fn list(&self) -> Result<Vec<crate::session::StoredInput>> {
+            Ok(Vec::new())
+        }
+    }
 
     struct Writer(Arc<Memory>, PathBuf);
 
@@ -411,6 +467,13 @@ mod tests {
             Ok(())
         }
         fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn durable_inbox(&self) -> Option<Arc<dyn crate::session::DurableInbox>> {
+            Some(Arc::new(EmptyInbox))
+        }
+        fn set_working(&mut self, working: bool) -> Result<()> {
+            self.0.2.lock().unwrap().push(working);
             Ok(())
         }
     }
@@ -525,6 +588,27 @@ mod tests {
             groups[0].as_slice(),
             [SessionRecord::Usage(_), SessionRecord::Item(_)]
         ));
+    }
+
+    #[test]
+    fn durable_hooks_wait_for_the_journal_and_then_forward() {
+        let (memory, mut writer, _, _) = setup();
+        assert!(writer.durable_inbox().is_none());
+        // Remembered, not lost: the journal does not exist yet.
+        writer.set_working(true).unwrap();
+        assert!(memory.2.lock().unwrap().is_empty());
+        writer.append(&Item::user("hi")).unwrap();
+        assert!(writer.durable_inbox().is_some());
+        assert_eq!(*memory.2.lock().unwrap(), [true]);
+        writer.set_working(false).unwrap();
+        assert_eq!(*memory.2.lock().unwrap(), [true, false]);
+
+        // Cleared before creation, nothing is applied at creation.
+        let (memory, mut writer, _, _) = setup();
+        writer.set_working(true).unwrap();
+        writer.set_working(false).unwrap();
+        writer.append(&Item::user("hi")).unwrap();
+        assert!(memory.2.lock().unwrap().is_empty());
     }
 
     #[test]

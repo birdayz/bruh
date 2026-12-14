@@ -75,6 +75,31 @@ they share a provider client. Loading history without attaching a writer creates
 a new in-memory identity; persistence-free replay cannot promise restart affinity.
 The identity is request metadata, never a system instruction or history Item.
 
+## Durable inbox and working index
+
+**implemented** in `bruh-session-store` for both local backends
+([RFC 0035](../rfcs/0035-durable-execution.md)). Neither lives in the journal:
+producers write without holding its lease.
+
+- Inbox: `<journal>.inbox/<id>.json`, one `StoredInput` per file, directory 0700
+  and files 0600. `put` is insert-if-absent: ids are `[A-Za-z0-9._:-]`, at most
+  128 bytes; the entry is written to a `*.tmp` file, synced, hard-linked into
+  place (never replacing) and the directory synced. `list` is ordered by
+  `(seq, id)`, ignores `*.tmp` leftovers of a crash and names a malformed file in
+  its error. `remove` ignores missing ids.
+- Working index: one marker per journal in `<sessions root>/.working/`, named by
+  the FNV-1a 64 hash (hex) of the canonical journal path, containing that path.
+  `set_working(true)` and every `put` create it (before the entry, so a crash
+  leaves a stale marker, never an unindexed entry). `set_working(false)` and
+  `forget_working` remove it unless the inbox still holds entries.
+  `SessionStore::working` lists the journals whose marker names a file that exists
+  and deletes the other markers. Agent journals under `sessions/agents/…` use the
+  index of the nearest enclosing `sessions` directory; an unlisted journal outside
+  one keeps `.working` beside it. The catalog never discovers `.working` or
+  `*.inbox`.
+- `DeferredWriter` forwards both; `set_working` before the journal exists is
+  remembered and applied when it is created.
+
 ## SQLite catalog
 
 **Experimental local backend.** SQLite + JSONL is an experiment, not a promise of
