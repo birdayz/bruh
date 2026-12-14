@@ -314,6 +314,8 @@ impl Session {
         }
         cmd.env(bruh_core::mock::SCRIPT_ENV, &script);
         cmd.env("HOME", &dir);
+        // A daemon of whoever runs the tests must not adopt the terminal.
+        cmd.env_remove("XDG_RUNTIME_DIR");
         cmd.current_dir(&dir);
         // Rendering is measured in columns, and a locale that disagrees about
         // how wide a character is would make the same screen assert differently

@@ -58,6 +58,11 @@ Core replay remains caller-selected: `Agent::resume` restores records, not a
 provider or model. The frontend must resolve and install the saved selection
 before handing it those records.
 
+An in-process frontend that continues a journal (`--resume`, the picker, a
+session switch) hands the records to `Agent::recover` instead, which also
+continues a turn that was cut off ([lifecycle](lifecycle.md#durable-turns-in-the-in-process-frontends)).
+A fork and a one-shot run use `resume`, which ends a cut-off turn as stopped.
+
 ## Provider routing identity
 
 **implemented.** Saved conversations derive an opaque provider-routing identity as

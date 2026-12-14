@@ -317,6 +317,9 @@ impl Factory {
             agents: agents.map(|agents| Arc::new(agents) as bruh_tui::link::Agents),
             secrets: secret_control,
             speech: Some(self.display.speech.clone()),
+            // Only the primary terminal's own loop is asked to quit or exit.
+            daemon: None,
+            exit: None,
             forks: Some(Arc::new(self)),
         };
         Ok(HostedSession {
@@ -517,9 +520,25 @@ impl Factory {
             });
         agent = agent.with_session(writer);
         agent.set_session_store(Some(store.clone()));
-        if let Err(error) = agent.resume(loaded.records) {
-            close_unhosted(&mut agent, agents.as_ref(), resources.take()).await;
-            return Err(error);
+        // Opening a saved session to continue it in this process makes this
+        // process the executor of a turn it was running (RFC 0035).
+        match agent.recover(loaded.records) {
+            Ok(recovery) => {
+                if recovery.resumed() {
+                    notice(format!(
+                        "continuing the turn that was running when bruh stopped (attempt {} of {})",
+                        recovery.attempt,
+                        bruh_core::durable::MAX_ATTEMPTS
+                    ));
+                }
+                if let Some(reason) = &recovery.gave_up {
+                    notice(format!("a cut-off turn was ended: {reason}"));
+                }
+            }
+            Err(error) => {
+                close_unhosted(&mut agent, agents.as_ref(), resources.take()).await;
+                return Err(error);
+            }
         }
         if !measured_here {
             agent.invalidate_context_measurement();
@@ -602,6 +621,9 @@ impl Factory {
             agents: agents.map(|agents| Arc::new(agents) as bruh_tui::link::Agents),
             secrets: secret_control,
             speech: Some(self.display.speech.clone()),
+            // Only the primary terminal's own loop is asked to quit or exit.
+            daemon: None,
+            exit: None,
             forks: Some(Arc::new(self)),
         };
         Ok(HostedSession {

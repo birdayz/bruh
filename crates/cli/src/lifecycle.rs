@@ -34,6 +34,22 @@ pub fn record(signal: i32) {
     let _ = SIGNALLED.compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire);
 }
 
+/// What an in-process terminal does with its running turns when `signal`
+/// ends it. A closed terminal and `SIGTERM` are not the human asking to stop:
+/// the turns are suspended, still running in their journals, for a daemon or
+/// `bruh --resume` to continue. `SIGINT` and `SIGQUIT` are, and stop them.
+#[cfg(unix)]
+pub fn suspends(signal: i32) -> bool {
+    use tokio::signal::unix::SignalKind;
+    signal == SignalKind::hangup().as_raw_value()
+        || signal == SignalKind::terminate().as_raw_value()
+}
+
+#[cfg(not(unix))]
+pub fn suspends(_signal: i32) -> bool {
+    false
+}
+
 /// Whether the terminal went away, so there is nobody to print to.
 pub fn hung_up() -> bool {
     #[cfg(unix)]
