@@ -15,6 +15,7 @@ mod read;
 pub(crate) mod sleep;
 pub mod spill;
 mod tasks;
+pub mod test_report;
 mod write;
 
 pub use bash::{Bash, Elevation, detect_user_path};

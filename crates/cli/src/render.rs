@@ -970,6 +970,7 @@ mod tests {
                 omitted: Default::default(),
                 files: Vec::new(),
                 commits: Vec::new(),
+                tests: Vec::new(),
                 logs: vec![format!("log {payload}")],
                 value: Some(serde_json::json!(format!("ret {payload}"))),
                 error: Some(format!("script err {payload}")),

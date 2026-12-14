@@ -846,3 +846,50 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
     assert_eq!(subjects, ["Slow first", "Fast second", "Last"]);
     assert_eq!(exec.commits[0].files[0].path, "b.txt");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_scripts_test_runs_reach_its_presentation_in_call_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    // Two runs at once: the first called waits for the second to finish, and
+    // still comes first.
+    let source = r#"
+        const run = (n, wait) => bash(
+            "cargo() { " + wait + "echo 'test result: ok. " + n + " passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; }; cargo test"
+        );
+        await Promise.all([
+            run(1, "while [ ! -e second-done ]; do sleep 0.01; done; "),
+            run(2, "").then(() => bash('touch second-done')),
+        ]);
+        await run(3, "");
+        return 'ok';
+    "#;
+    let spec: Script = serde_json::from_value(json!({"steps": [
+        {"calls": [{"id": "s", "name": "script", "args": json!({ "source": source }).to_string()}]},
+        {"text": "done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("test", &tx).await.unwrap();
+    drop(tx);
+    let mut shown = None;
+    while let Ok(event) = rx.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            presentation: Some(ToolPresentation::CodeExecution(exec)),
+            ..
+        } = event
+        {
+            shown = Some(exec);
+        }
+    }
+    let exec = shown.expect("the script is presented");
+    let passed: Vec<_> = exec.tests.iter().map(|report| report.passed).collect();
+    assert_eq!(passed, [1, 2, 3]);
+}

@@ -12,6 +12,7 @@ import {
 } from "./ai-elements/reasoning";
 import { Shimmer } from "./ai-elements/shimmer";
 import { CommitCard } from "./commit-card";
+import { TestResultsCard } from "./test-results-card";
 import { Tool, ToolContent } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
 import { ScriptSection, ScriptWorkbench, parseScriptResult, prettyJson } from "./script-tool";
@@ -212,6 +213,12 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {block.commits.map((commit) => <CommitCard key={commit.hash} commit={commit} />)}
       </div>
     );
+    // Test runs it reported, the same way.
+    const tests = block.tests && block.tests.length > 0 && (
+      <div className="tool-tests">
+        {block.tests.map((report, index) => <TestResultsCard key={index} report={report} />)}
+      </div>
+    );
     const sharedMedia = (
       <>
         {block.images && <ToolImages images={block.images} />}
@@ -253,6 +260,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             </div>
           )}
           {commits}
+          {tests}
         </div>
       );
     }
@@ -311,6 +319,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           {widgets.map((widget, index) => <WidgetView key={index} widget={widget} />)}
         </div>}
         {commits}
+        {tests}
       </div>
     );
   }

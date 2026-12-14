@@ -204,6 +204,26 @@ ${fence}`),
       }],
     }),
   } } },
+  user("Run the tests."),
+  call("5", "bash", { command: "npx vitest run" }),
+  { kind: { case: "toolResult", value: {
+    id: "5", elapsedMs: 4100n, isError: true,
+    output: " ✓ src/lib/chat.test.ts (42 tests) 24ms\n ❯ src/components/settings.test.tsx (6 tests | 1 failed) 31ms\n\n FAIL  src/components/settings.test.tsx > Settings > closes when focus leaves the form\nAssertionError: expected true to be false\n\n      Tests  1 failed | 47 passed (48)\n   Duration  1.32s\n(exit 1)",
+    presentationJson: JSON.stringify({
+      kind: "command", shell: { command: "npx vitest run" }, output_lines: 7, exit: 1,
+      tests: {
+        runner: "vitest", passed: 47, failed: 1, skipped: 0, duration_ms: 1320,
+        suites: [
+          { name: "src/lib/chat.test.ts", failed: false, counts: { passed: 42, failed: 0, skipped: 0 }, duration_ms: 24 },
+          { name: "src/components/settings.test.tsx", failed: true, counts: { passed: 5, failed: 1, skipped: 0 }, duration_ms: 31 },
+        ],
+        failures: [{
+          name: "Settings > closes when focus leaves the form", suite: "src/components/settings.test.tsx",
+          message: "AssertionError: expected true to be false\n ❯ src/components/settings.test.tsx:41:22",
+        }],
+      },
+    }),
+  } } },
 ];
 
 // The agents page: a busy root with three sub-agents and background tasks.

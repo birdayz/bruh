@@ -73,8 +73,8 @@ structured presentation alongside its ordinary text result. The text remains the
 authoritative answer sent to the model. Presentation is derived from the durable
 request and response both when the tool finishes and when a session resumes, so
 it adds no second copy of large edit or write bodies to JSONL. A presentation
-its call and result cannot rebuild (a script's execution, a command's commits)
-is the exception: it is journaled in the call's execution record and restored
+its call and result cannot rebuild (a script's execution, a command's commits or
+the tests it ran) is the exception: it is journaled in the call's execution record and restored
 from there. There are two
 kinds: a *diff* (`edit`, `write`), whose lines carry semantic kinds (context,
 added, removed, hunk, summary), and a *command* (`bash`; see [Shell
@@ -192,7 +192,8 @@ its range (`nl -ba f | sed -n 30,60p` reads lines 30–60 of `f`). A `for` loop
 over literal values describes its body once per value.
 
 The bash renderer presents a command only when it has something to say — a
-leading `cd`, actions, or commits it made (§ Commits) — with the number of lines printed and the exit status
+leading `cd`, actions, commits it made (§ Commits) or tests it ran (§ Test
+results) — with the number of lines printed and the exit status
 it failed with, read from the notes the tool itself appends. Describing a call
 takes about 75 µs, so replaying a long session's retained history is not
 noticeably slower.
@@ -264,6 +265,39 @@ script's nested calls' commits gather on its `CodeExecution::commits`, in call
 order (a counted call's, past the itemized ones, after them). The web transcript shows each as AI Elements' Commit card under the tool
 call (a command's or a script's): author initials, subject, short hash, branch, author, relative date and
 total counts, opening to the body and the files with their status and counts.
+
+### Test results
+
+**implemented.** A shell command that runs a test runner, as the shell parse
+reads it (a program named `pytest`, `jest`, `vitest` or `nextest`, or one whose
+first arguments say `test`: `cargo test`, `go test`, `npm test`, `npm run
+test:unit`, `bazel test`, `uv run pytest`; reading a test file is not), has its
+output read line by line as it streams, both streams, colour codes removed (`bruh_core::tools::test_report`):
+the whole of it, not only what the result keeps, so a long run keeps its totals.
+Nothing is run and nothing is guessed: only lines a runner prints count. Runners:
+libtest (`cargo test`: each binary's `test result` line, named by its
+`Running` line even when that came on the other stream; `---- name stdout ----`
+sections), nextest (`Summary`, `FAIL [` lines and their output), `go test`
+(`--- FAIL/PASS/SKIP` and package lines; with `-v` a test's log before its
+`--- FAIL`; without `-v` the counts are of packages), pytest (the closing
+totals, `FAILED`/`ERROR` short summaries, verbose per-file lines), Jest
+(`Tests:`/`Time:`, `PASS`/`FAIL` files, `●` failures), Vitest (`Tests`/
+`Duration`, per-file `✓`/`❯` lines, ` FAIL  file > test` failures) and
+`bazel test` (one line per target; counts of targets). The report has the
+runner, what the counts count, passed, failed (when the counts are of tests,
+never fewer than the failures listed), skipped, the run's duration, up to 64 suites with their counts where
+the runner gave them, and up to 20 failures with their suite and up to 20
+lines / 1500 bytes of what they printed; the rest counted. Remote shells read
+the text that came back.
+
+The report rides on the tool result and its presentation (`Command::tests`), so
+a command is presented when it ran tests. Like commits, that presentation
+cannot be rebuilt from the call and its result, so it is journaled with them (an
+execution record with no nested calls) and restored on resume; a script's nested runs gather on
+`CodeExecution::tests` in call order (at most 8). The web transcript shows each
+as AI Elements' TestResults under the call: runner and total, passed/failed/
+skipped badges, duration, a bar, each failure with its suite and output, then
+the suites, closed.
 
 Status markers: **implemented** — the code does this and there is a test.
 **intended** — specified, not yet built.

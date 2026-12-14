@@ -89,3 +89,22 @@ async fn a_failed_remote_description_is_not_parsed() {
     let [commit] = out.commits() else { panic!("{:?}", out.commits()) };
     assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Add a", ""));
 }
+
+#[tokio::test]
+async fn remote_test_runs_are_read_from_what_came_back() {
+    let computer = Arc::new(Scripted {
+        answers: Mutex::new(vec![answer(
+            "running 2 tests\ntest result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.50s\n",
+            0,
+            false,
+        )]),
+        requests: Mutex::new(Vec::new()),
+    });
+    let ctx = ToolCtx { cwd: "/remote/work".into() };
+    let out = match remote_bash(json!({ "command": "cargo test -q" }), &ctx, computer).await {
+        ToolOut::Done(done) => done,
+        ToolOut::Deferred(work) => work.await,
+    };
+    let [report] = out.tests() else { panic!("one run: {:?}", out.tests()) };
+    assert_eq!((report.passed, report.skipped, report.duration_ms), (2, 1, Some(500)));
+}

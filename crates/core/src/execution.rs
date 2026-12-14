@@ -590,12 +590,14 @@ impl Invocation {
                     .done
                     .sort_by_key(|(index, _)| index.unwrap_or(usize::MAX));
                 let mut commits = Vec::new();
+                let mut tests = Vec::new();
                 for (_, child) in &mut collected.done {
                     done.images.append(&mut child.images);
                     done.metadata.notes.append(&mut child.metadata.notes);
                     commits.extend(child.take_commits());
+                    tests.extend(child.take_tests());
                 }
-                done = done.with_commits(commits);
+                done = done.with_commits(commits).with_tests(tests);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -1289,7 +1291,11 @@ impl Host for InvocationHost {
         }
         // Text is in the trace; attachments remain Rust-owned. Native facts
         // have already been settled and never enter guest data.
-        if !done.images.is_empty() || !done.metadata.notes.is_empty() || !done.commits().is_empty() {
+        if !done.images.is_empty()
+            || !done.metadata.notes.is_empty()
+            || !done.commits().is_empty()
+            || !done.tests().is_empty()
+        {
             done.text.clear();
             done.output_kind = crate::tool::OutputKind::Text;
             done.metadata.read = None;
