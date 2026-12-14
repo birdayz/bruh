@@ -1,0 +1,220 @@
+//! Durable execution in the host (RFC 0035): a shutdown suspends a running
+//! turn, and a later host adopts it with no client attached.
+use super::*;
+use crate::adopt::Adoption;
+use bruh_core::durable::{Durable, Outcome};
+use bruh_core::session::SessionRecord;
+use bruh_core::tool::{Async, Concurrency, Effect, ToolDef};
+
+/// A read-only tool, safe to run again, that counts its runs and optionally
+/// never returns.
+struct Probe {
+    runs: AtomicUsize,
+    hang: bool,
+}
+
+#[async_trait]
+impl Tool for Probe {
+    fn effect(&self) -> Effect {
+        Effect::ReadOnly
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        ToolOut::ok("probed")
+    }
+}
+
+/// A host over the session directory under `dir`: a new one each time, as
+/// after a restart.
+fn host(dir: &std::path::Path, steps: Value, hang: bool, adopt: bool) -> (Arc<Server>, Arc<Probe>) {
+    let probe = Arc::new(Probe {
+        runs: AtomicUsize::new(0),
+        hang,
+    });
+    let factory = Arc::new(Fixture {
+        script: json!({"models":["mock-2"], "efforts":["high"], "window":128000, "steps":steps}),
+        retry: Default::default(),
+        closed: Default::default(),
+        agents: false,
+        child_inboxes: Default::default(),
+        extra_tool: Some((
+            probe.clone(),
+            ToolDef {
+                name: "probe".into(),
+                description: "probe".into(),
+                parameters: json!({"type":"object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Parallel,
+            },
+        )),
+        browser: None,
+        shared_browser: None,
+    });
+    let store = Arc::new(bruh_session_store::LocalStore::new(dir).unwrap());
+    let mut options = Options::new(
+        "127.0.0.1:7777".parse().unwrap(),
+        dir.into(),
+        dir.join("sessions"),
+        TOKEN.into(),
+    )
+    .unwrap();
+    options.adopt = adopt;
+    (Server::new(factory, store, options), probe)
+}
+
+fn working(server: &Server, path: &std::path::Path) -> bool {
+    Durable::fold(&server.store.load(path).unwrap().records).working
+}
+
+async fn until_true(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A host that is closed in the middle of a tool call, and the journal it left.
+async fn suspended(dir: &std::path::Path) -> std::path::PathBuf {
+    let (server, probe) = host(
+        dir,
+        json!([{"calls":[{"id":"c1","name":"probe","args":"{}"}]}]),
+        true,
+        true,
+    );
+    let id = create(&server).await;
+    send(&server, &id, "go").await;
+    until_true("the tool started", || probe.runs.load(Ordering::SeqCst) > 0).await;
+    let path = server.path(&id).unwrap();
+    server.close().await;
+    path
+}
+
+fn finished(server: &Server, path: &std::path::Path) -> bool {
+    !working(server, path)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_mid_call_leaves_the_turn_running_and_a_new_host_adopts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = suspended(dir.path()).await;
+
+    let (server, probe) = host(dir.path(), json!([{"text":"finished"}]), false, true);
+    let fold = Durable::fold(&server.store.load(&path).unwrap().records);
+    assert!(fold.working, "the shutdown ended the turn");
+    assert_eq!(fold.last, None);
+    assert!(server.store.working().unwrap().contains(&path));
+
+    let mut adoption = Adoption::default();
+    assert_eq!(server.adopt(&mut adoption).await, 1);
+    until_true("the turn finished", || finished(&server, &path)).await;
+    let loaded = server.store.load(&path).unwrap();
+    assert_eq!(Durable::fold(&loaded.records).last, Some(Outcome::Done));
+    assert_eq!(probe.runs.load(Ordering::SeqCst), 1, "read-only runs again");
+    assert!(loaded.records.iter().any(|record| matches!(
+        record,
+        SessionRecord::Item(bruh_core::Item::Message { role: bruh_core::Role::Assistant, text, .. }) if text == "finished"
+    )));
+    let id = server.id_for(&path).unwrap();
+    assert!(server.hub.live(&id).is_some(), "the conversation is hosted");
+    until_true("the index forgot it", || {
+        !server.store.working().unwrap().contains(&path)
+    })
+    .await;
+
+    // Hosted, so another scan has nothing to do.
+    assert_eq!(server.adopt(&mut adoption).await, 0);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_adoption_job_continues_the_turn_without_a_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = suspended(dir.path()).await;
+    let (server, _) = host(dir.path(), json!([{"text":"finished"}]), false, true);
+    server.start_adoption();
+    until_true("the turn finished", || finished(&server, &path)).await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_resume_adopts_nothing_but_a_client_opening_it_still_continues_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = suspended(dir.path()).await;
+    let (server, _) = host(dir.path(), json!([{"text":"finished"}]), false, false);
+    server.start_adoption();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let id = server.id_for(&path).unwrap();
+    assert!(server.hub.live_any(&id).is_none());
+    assert!(working(&server, &path));
+
+    server.hub.acquire(&server, &id).await.unwrap();
+    until_true("the turn finished", || finished(&server, &path)).await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_journal_another_writer_holds_is_skipped_and_stays_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = suspended(dir.path()).await;
+    let (server, _) = host(dir.path(), json!([{"text":"finished"}]), false, true);
+
+    let held = server.store.open(&path).unwrap();
+    let mut adoption = Adoption::default();
+    assert_eq!(server.adopt(&mut adoption).await, 0);
+    let id = server.id_for(&path).unwrap();
+    assert!(server.hub.live_any(&id).is_none());
+    assert!(server.store.working().unwrap().contains(&path));
+    assert!(working(&server, &path));
+
+    drop(held);
+    assert_eq!(server.adopt(&mut adoption).await, 1);
+    until_true("the turn finished", || finished(&server, &path)).await;
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_older_than_a_day_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = suspended(dir.path()).await;
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let (server, _) = host(dir.path(), json!([{"text":"finished"}]), false, true);
+    let mut adoption = Adoption::default();
+    assert_eq!(server.adopt(&mut adoption).await, 0);
+    assert!(working(&server, &path));
+    assert!(server.store.working().unwrap().contains(&path));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_index_entry_is_forgotten_without_opening_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _) = host(dir.path(), json!([{"text":"hello"}]), false, true);
+    let id = create(&server).await;
+    send(&server, &id, "hi").await;
+    let path = server.path(&id).unwrap();
+    until_true("the turn finished", || {
+        server
+            .store
+            .load(&path)
+            .is_ok_and(|l| Durable::fold(&l.records).last == Some(Outcome::Done))
+    })
+    .await;
+    server.close().await;
+    let (next, _) = host(dir.path(), json!([]), false, true);
+    // An index that was not cleaned up after the turn ended.
+    next.store.open(&path).unwrap().set_working(true).unwrap();
+    assert!(next.store.working().unwrap().contains(&path));
+    let mut adoption = Adoption::default();
+    assert_eq!(next.adopt(&mut adoption).await, 0);
+    assert!(next.hub.live_any(&id).is_none());
+    assert!(!next.store.working().unwrap().contains(&path));
+}

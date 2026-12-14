@@ -103,6 +103,8 @@ Daemon (RFC 0028; `daemon`, `web` and `--attach`):
       --socket <path>             The daemon's socket (default: $XDG_RUNTIME_DIR/bruh/daemon.sock)
       --web, --http               Serve the embedded browser UI (default on 127.0.0.1:7777;
                                   implied by `bruh web` or `--listen`)
+      --no-resume                 Do not continue turns a previous daemon left running
+                                  (opening such a conversation still does)
 
 Web UI (`web`, or `daemon` with `--web`/`--http`/`--listen`):
       --listen <IP:port>          Loopback, LAN or Tailscale address (default: 127.0.0.1:7777)
@@ -264,6 +266,8 @@ struct Opts {
     no_desktop: bool,
     no_phone: bool,
     no_secrets: bool,
+    /// `daemon`/`web`: do not adopt journals a previous host left running.
+    no_resume: bool,
     only: Option<String>,
     goal: bool,
     no_context_files: bool,
@@ -318,6 +322,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         no_desktop: false,
         no_phone: false,
         no_secrets: false,
+        no_resume: false,
         only: None,
         goal: false,
         no_context_files: false,
@@ -402,6 +407,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
             "--no-desktop" => o.no_desktop = true,
             "--no-phone" => o.no_phone = true,
             "--no-secrets" => o.no_secrets = true,
+            "--no-resume" => o.no_resume = true,
             "--only" => o.only = Some(next("--only")?),
             "--goal" => o.goal = true,
             "--no-context-files" => o.no_context_files = true,
@@ -539,6 +545,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         && (o.http || o.listen.is_some() || o.server_cwd.is_some() || !o.allow_hosts.is_empty())
     {
         bail!("--web, --http, --listen, --cwd and --allow-host require `daemon` or `web`");
+    }
+    if o.no_resume && !matches!(o.command, Some(Command::Web | Command::Daemon)) {
+        bail!("--no-resume requires `daemon` or `web`");
     }
     if o.attach && (o.command.is_some() || o.prompt.is_some() || o.plain) {
         bail!("--attach runs the terminal UI, with no command or prompt");

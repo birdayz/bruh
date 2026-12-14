@@ -222,7 +222,7 @@ async fn delivery_reconnect(child: bool) {
             }
         }
     }
-    server.hub.close_all().await;
+    server.hub.suspend_all().await;
 }
 
 #[tokio::test]

@@ -15,6 +15,10 @@ pub struct Options {
     pub directory: PathBuf,
     pub token: String,
     pub allowed_hosts: Vec<String>,
+    /// Adopt journals whose turn a previous host left running, with no client
+    /// attached (RFC 0035). `--no-resume` turns it off; a client opening a
+    /// conversation still continues its turn.
+    pub adopt: bool,
 }
 impl Options {
     pub fn new(
@@ -69,6 +73,7 @@ impl Options {
             directory,
             token,
             allowed_hosts,
+            adopt: true,
         })
     }
     pub(crate) fn check_host(&self, headers: &HeaderMap, uri: &Uri) -> HttpResult<()> {

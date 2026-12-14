@@ -171,7 +171,7 @@ remains.
 | Frontend | Normal end | Signal | `SIGKILL`/crash |
 |---|---|---|---|
 | in-process TUI, plain, one-shot | graceful teardown, bounded | graceful teardown, bounded; exit `128+n` | reaper |
-| web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0 | reaper |
+| web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0; a running turn is suspended, not stopped, and the next daemon continues it | reaper; the journal says the turn is running and the next daemon continues it |
 | attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
 
 The plain CLI’s turn-scoped renderer stops accepting events when the core
@@ -193,7 +193,9 @@ Attachment is explicit (`bruh --attach`); ordinary `bruh` retains in-process
 ownership. Browser and attached terminal watch the same daemon-owned conversation
 through `BruhService.Watch`; neither connection owns its work. Replacing the
 binary does not transfer that work, and restarting the daemon still closes its
-conversations; attached terminals reconnect and reopen them from their journals
+conversations, but a running turn is suspended and continued by the next daemon
+([daemon](daemon.md#continuing-work-after-a-restart)); attached terminals
+reconnect and reopen them from their journals
 ([daemon](daemon.md#losing-the-daemon)). Graceful drain and successor handoff
 are not implemented; the absence of an exact-build handshake is not a hot-upgrade
 guarantee.

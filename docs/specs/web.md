@@ -409,9 +409,15 @@ where it joins a running turn at its next boundary or starts one; `Stop` stops t
 running turn and its interrupted calls are answered. Closing every tab stops
 nothing. A conversation nobody watches whose agents are all idle, with no queued
 input or outstanding owned operations, is closed after ten minutes, its resources
-released. Closing — idle reclamation or server shutdown — ends the root's and
+released. Closing — idle reclamation, delete or session switch — ends the root's and
 every agent's processes gracefully before stopping the root's loop
-([lifecycle](lifecycle.md)); the journal is the record and opening it again resumes it. Explicit
+([lifecycle](lifecycle.md)); the journal is the record and opening it again resumes it.
+Server shutdown instead *suspends* each conversation (RFC 0035): the root's
+running turn is neither stopped nor recorded as ended, so its journal still says
+it is running; its processes still get their grace. Opening such a journal
+continues the turn (`Agent::recover`) whether or not a client is attached, and
+the server adopts them itself at startup and every 30 s unless started with
+`--no-resume` ([daemon](daemon.md#continuing-work-after-a-restart)). Explicit
 background execution can continue after a model turn ends, so that ending does
 not make the conversation idle for reclamation. Queued input never releases a
 foreground observer or blocking collection. The root and descendants' operation

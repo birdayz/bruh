@@ -221,6 +221,7 @@ pub(super) fn conversation(directory: &std::path::Path) -> Arc<Conversation> {
         mcp: None,
         computers: None,
         stopper: root.stopper(),
+        suspend: root.suspender(),
         view: Mutex::new(View {
             title: String::new(),
             title_revision: 0,

@@ -42,6 +42,7 @@ fn web_browser_opts(command: crate::Command) -> Opts {
         no_browser: false,
         no_desktop: false,
         no_phone: true,
+        no_resume: false,
         no_secrets: false,
         only: None,
         no_context_files: true,

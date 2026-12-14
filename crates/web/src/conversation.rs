@@ -66,6 +66,9 @@ pub(crate) struct Conversation {
     /// Where its agents run, for each one's `AgentStatus.execution`.
     computers: Option<Arc<dyn crate::Computers>>,
     stopper: Stopper,
+    /// Set by a host shutdown before the root's loop ends: the loop then
+    /// suspends a running turn instead of stopping it (RFC 0035).
+    suspend: Arc<std::sync::atomic::AtomicBool>,
     view: Mutex<View>,
     updates: broadcast::Sender<Arc<pb::WatchResponse>>,
     /// The last update sequence published; held while publishing, so
@@ -1465,7 +1468,19 @@ impl Conversation {
                         ),
                     );
                     session.agent = agent.with_session(writer);
-                    session.agent.resume(loaded.records.clone())?;
+                    if is_new_fork {
+                        // A fork starts from a copy of history, never from
+                        // someone else's running turn.
+                        session.agent.resume(loaded.records.clone())?;
+                    } else {
+                        // A turn the last executor was cut off in continues
+                        // here (RFC 0035): recovery queued a runtime note, so
+                        // the driver below runs it with no client attached.
+                        let recovery = session.agent.recover(loaded.records.clone())?;
+                        if let Some(reason) = &recovery.gave_up {
+                            eprintln!("conversation {id}: {reason}");
+                        }
+                    }
                     if fork_metadata.as_ref().is_some_and(|metadata| {
                         !loaded
                             .records
@@ -1648,6 +1663,7 @@ impl Conversation {
                 bruh_core::ToolCtx { cwd: cwd.clone() },
             ),
         ));
+        let suspend = driver.suspender();
         let (updates, _) = broadcast::channel(BACKLOG);
         let conversation = Arc::new(Conversation {
             id,
@@ -1664,6 +1680,7 @@ impl Conversation {
             mcp,
             computers,
             stopper: driver.stopper(),
+            suspend: suspend.clone(),
             view: Mutex::new(View {
                 title,
                 title_revision,
@@ -1753,6 +1770,11 @@ impl Conversation {
                 };
                 let ((), agent) = tokio::join!(fold, run);
                 session.agent = agent;
+                // An idle loop ends without the turn-time suspension; the
+                // journal still must not be written through this agent again.
+                if suspend.load(Ordering::SeqCst) && !session.agent.is_suspended() {
+                    session.agent.suspend();
+                }
                 if let Some(agents) = &session.agents {
                     agents.attach_root(Inbox::new(), None);
                 }
@@ -3021,6 +3043,36 @@ impl Conversation {
             && self.inbox.is_empty()
     }
 
+    /// Nothing runs, is queued or is owed anywhere in the conversation, so no
+    /// journal of it needs an executor: the root's and its agents', when so.
+    /// Whether a journal still says its turn is running is the caller's to
+    /// fold.
+    pub(crate) fn at_rest(&self) -> Option<Vec<PathBuf>> {
+        if self.is_closing() || self.is_switching() || !self.inbox.is_empty() {
+            return None;
+        }
+        let running = self
+            .view
+            .lock()
+            .unwrap()
+            .agents
+            .iter()
+            .any(|a| a.status.state.as_known() == Some(pb::AgentState::AGENT_STATE_RUNNING));
+        if running || self.operations.has_work() {
+            return None;
+        }
+        let mut journals = vec![self.path.clone()];
+        if let Some(agents) = &self.agents {
+            // A saved agent that could not be reopened is not at rest: nothing
+            // here has looked at its journal.
+            if agents.has_work() || !agents.unopened().is_empty() {
+                return None;
+            }
+            journals.extend(agents.entries().into_iter().filter_map(|e| e.journal));
+        }
+        Some(journals)
+    }
+
     pub(crate) fn messaging_recipient(&self) -> bruh_core::messaging::Recipient {
         self.inbox.recipient()
     }
@@ -3037,6 +3089,19 @@ impl Conversation {
     /// to reap them, then `SIGKILL`; the agents end. Only then is the root's
     /// loop stopped, which cancels its turn and drops what is left.
     pub(crate) async fn close(&self) {
+        self.close_as(false).await;
+    }
+
+    /// Close for a host shutdown (RFC 0035): the turn the root is running is
+    /// suspended, not stopped. Nothing is recorded about it, so its journal
+    /// still says it is running and the next executor continues it. What the
+    /// turn started still dies with the host, at the same grace; recovery
+    /// answers such calls as lost or runs them again.
+    pub(crate) async fn suspend(&self) {
+        self.close_as(true).await;
+    }
+
+    async fn close_as(&self, suspend: bool) {
         self.mark_closing();
         self.closing
             .get_or_init(|| async {
@@ -3046,11 +3111,21 @@ impl Conversation {
                     let _barrier = self.view.lock().unwrap();
                 }
                 let grace = bruh_core::process::GRACE;
-                match &self.agents {
-                    Some(agents) => {
-                        tokio::join!(self.processes.terminate(grace), agents.shutdown(grace));
+                if suspend {
+                    // The root's loop ends first, so no process dying under
+                    // the turn lets it record a result or move on. Its
+                    // processes get their grace when the session closes.
+                    self.suspend.store(true, Ordering::SeqCst);
+                    if let Some(agents) = &self.agents {
+                        suspend_agents(agents, grace).await;
                     }
-                    None => self.processes.terminate(grace).await,
+                } else {
+                    match &self.agents {
+                        Some(agents) => {
+                            tokio::join!(self.processes.terminate(grace), agents.shutdown(grace));
+                        }
+                        None => self.processes.terminate(grace).await,
+                    }
                 }
                 self.closed.cancel();
                 let tasks: Vec<_> = self.tasks.lock().unwrap().drain(..).collect();
@@ -3108,6 +3183,15 @@ impl Drop for ConversationLease {
         self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
         *self.0.last_watched.lock().unwrap() = Instant::now();
     }
+}
+
+/// Suspend the conversation's agents for a host shutdown (RFC 0035).
+///
+/// TODO(durable/agents): the agents crate has no suspend yet, so this stops
+/// them, which ends their turns for good. Replace with its suspend call; the
+/// root's side (`Conversation::suspend`) does not depend on it.
+async fn suspend_agents(agents: &bruh_agents::Agents, grace: Duration) {
+    agents.shutdown(grace).await;
 }
 
 /// An agent's view as its journal has it.
@@ -3639,7 +3723,8 @@ impl Hub {
         }
     }
 
-    pub(crate) async fn close_all(&self) {
+    /// Suspend every live conversation for a host shutdown (RFC 0035).
+    pub(crate) async fn suspend_all(&self) {
         let all: Vec<_> = {
             let mut live = self.live.lock().unwrap();
             live.drain()
@@ -3651,7 +3736,7 @@ impl Hub {
                 .collect()
         };
         for conversation in all {
-            conversation.close().await;
+            conversation.suspend().await;
         }
     }
 }
