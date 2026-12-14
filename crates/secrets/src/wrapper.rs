@@ -62,6 +62,10 @@ impl Tool for SecretToolWrapper {
         })
     }
 
+    fn effect(&self) -> bruh_core::tool::Effect {
+        self.inner.effect()
+    }
+
     fn coordinator(&self) -> Option<&dyn Coordinator> {
         self.inner.coordinator()
     }

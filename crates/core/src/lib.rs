@@ -47,6 +47,7 @@ mod scheduling_tests;
 pub mod session;
 pub mod session_store;
 pub mod snapshot;
+pub mod spool;
 pub mod state;
 pub mod stop;
 pub mod switching;

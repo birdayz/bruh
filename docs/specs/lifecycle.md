@@ -71,6 +71,28 @@ This is not a guarantee against container, service manager, or system shutdown. 
 ordinary `background: true` mode keeps ownership; a one-shot run stops any
 remaining root background work once it has finished its turns.
 
+## Detached commands
+
+A local `bash` command ([core tools](core-tools.md#bash)) runs under a
+supervisor and its group is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md)):
+owned like any other group while bruh runs, so Esc, `tasks cancel`,
+`agents delete`, a closed session, a handled signal and a one-shot exit end it
+exactly as above. Two things differ, so that bruh going away can leave it for a
+later bruh to reattach by call id:
+
+- It is never reported to the crash reaper. A crash, `SIGKILL` or OOM kill is a
+  *suspend*: the command keeps running and keeps its spool.
+- `process::suspend_detached()` sets a process-wide, one-way flag. Called before
+  teardown, it makes `Scope::terminate`, `process::shutdown`, `kill_all`, the
+  observed scope teardown and the drop of a detached `Group` leave detached groups
+  running, which is how a planned hand-off (daemon restart, "continue in the
+  background") suspends instead of stops. Everything else in the tree is torn down
+  as before. Without the flag, teardown kills detached groups like any other.
+
+An explicit kill (a timeout, an output cap) is not teardown and still happens.
+A scope that is closing still kills a group adopted into it at once, a reattach
+included. Whoever sets the flag owns the decision; nothing in core sets it.
+
 ## Stop is not delete
 
 | Operation | Ends | Keeps |

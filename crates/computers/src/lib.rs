@@ -1449,6 +1449,14 @@ impl Tool for Routed {
             local_only: self.local_only,
         }))
     }
+    /// Only a call that runs on this machine can reattach to a supervisor that
+    /// outlived bruh; one routed to a computer cannot, so it is effectful.
+    fn effect(&self) -> bruh_core::tool::Effect {
+        match self.target(None) {
+            Ok(target) if target.computer.is_none() => self.local.effect(),
+            _ => bruh_core::tool::Effect::Effectful,
+        }
+    }
     fn output_schema(&self) -> Option<Value> {
         self.local.output_schema()
     }
@@ -2142,6 +2150,23 @@ mod tests {
         // Every routed tool forks, so each agent has its own attachment.
         let (_dir, plain, _catalog) = fixture(true);
         assert!(plain.get("read").unwrap().fork_for_agent("child").is_some());
+    }
+
+    #[tokio::test]
+    async fn only_a_local_bash_is_detached() {
+        use bruh_core::tool::Effect;
+        let (_dir, _registry, catalog) = fixture(true);
+        let routed = |agent| Routed {
+            name: "bash".into(),
+            local: Arc::new(bruh_core::tools::Bash::default()),
+            inner: catalog.inner.clone(),
+            agent,
+            scope: None,
+            local_only: false,
+        };
+        assert_eq!(routed(catalog.root()).effect(), Effect::Detached);
+        let _remote = remote(&catalog).await;
+        assert_eq!(routed(catalog.root()).effect(), Effect::Effectful);
     }
 
     #[test]

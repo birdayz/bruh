@@ -1171,9 +1171,20 @@ impl Host for InvocationHost {
         let args = args.to_string();
         let traced = self.begin(name, &args);
         let trace = self.native_trace(traced);
+        // A call the script makes is not a call of the agent: without the call
+        // id, a tool cannot mistake it for the script's own and reattach.
         let out = self
             .invocation
-            .admit_with_trace(name, &args, true, Some(trace.clone()), Some(&self.changes))
+            .journal
+            .clone()
+            .without_call()
+            .enter(self.invocation.admit_with_trace(
+                name,
+                &args,
+                true,
+                Some(trace.clone()),
+                Some(&self.changes),
+            ))
             .await;
         let mut done = match out {
             ToolOut::Done(done) => done,
