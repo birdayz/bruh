@@ -3185,13 +3185,10 @@ impl Drop for ConversationLease {
     }
 }
 
-/// Suspend the conversation's agents for a host shutdown (RFC 0035).
-///
-/// TODO(durable/agents): the agents crate has no suspend yet, so this stops
-/// them, which ends their turns for good. Replace with its suspend call; the
-/// root's side (`Conversation::suspend`) does not depend on it.
+/// Suspend the conversation's agents for a host shutdown (RFC 0035): their
+/// running turns and owed replies stay in their journals for the next host.
 async fn suspend_agents(agents: &bruh_agents::Agents, grace: Duration) {
-    agents.shutdown(grace).await;
+    agents.suspend(grace).await;
 }
 
 /// An agent's view as its journal has it.

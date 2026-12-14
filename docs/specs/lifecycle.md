@@ -223,8 +223,7 @@ The in-process frontends are executors only while the human is there (RFC 0035):
   (c)ancel*. Background ends every root's driver with `Root::suspend`, leaves
   the journal working, and exits; the daemon's rescan adopts it. Without a daemon
   there is nothing to hand the turn to, so quitting stops it as before and asks
-  nothing. Child agents are still stopped on the way out (the agents crate has
-  no suspend path yet).
+  nothing. Child agents are suspended with the root (`Agents::suspend`).
 - **Working index.** A running turn is listed in the store's working index, where
   executors look for work. One-shot runs (`-p`, `--prompt-stdin`) are never
   listed (`Agent::set_working_index(false)`): they still journal every fact and

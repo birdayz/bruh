@@ -2288,9 +2288,18 @@ async fn app(extensions: Extensions) -> Result<()> {
         if let Some(broker) = &secrets_broker {
             broker.revoke_by_ref(None);
         }
+        // A root suspended for the next executor leaves its agents' turns
+        // and owed replies in their journals too (RFC 0035).
+        let suspended = agent.is_suspended();
         tokio::join!(
             bruh_core::process::shutdown(grace),
-            session_agents.shutdown(grace),
+            async {
+                if suspended {
+                    session_agents.suspend(grace).await;
+                } else {
+                    session_agents.shutdown(grace).await;
+                }
+            },
             agent.tasks().shutdown(grace),
         );
         if let Some(res) = switched_resources.take() {
