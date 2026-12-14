@@ -1076,6 +1076,8 @@ fn clipboard_survives_edit_queue_stream_history_and_session_replay() {
             ])
             .arg(&journal)
             .env("HOME", home.path())
+            // A daemon on this machine must not adopt the test's session.
+            .env_remove("XDG_RUNTIME_DIR")
             .env("TERM", "xterm-256color")
             .env("LANG", "C.UTF-8")
             .env(bruh_core::mock::SCRIPT_ENV, &script)
@@ -1640,6 +1642,8 @@ fn plain_output_prints_a_bash_command_uncoloured() {
         ])
         .env(bruh_core::mock::SCRIPT_ENV, &script)
         .env("HOME", &dir)
+        // A daemon on this machine must not adopt the test's session.
+        .env_remove("XDG_RUNTIME_DIR")
         .env("LANG", "C.UTF-8")
         .env("TERM", "xterm-256color")
         .env_remove("NO_COLOR")
@@ -1692,6 +1696,8 @@ fn plain_repl_prints_plugin_command_errors() {
         ])
         .env(bruh_core::mock::SCRIPT_ENV, &script)
         .env("HOME", &dir)
+        // A daemon on this machine must not adopt the test's session.
+        .env_remove("XDG_RUNTIME_DIR")
         .env("LANG", "C.UTF-8")
         .current_dir(&dir)
         .stdin(std::process::Stdio::piped())
@@ -6188,6 +6194,8 @@ fn status_and_title_session_name_follow_resume_rename_and_unset() {
         ])
         .arg(&named)
         .env("HOME", home.path())
+        // A daemon on this machine must not adopt the test's session.
+        .env_remove("XDG_RUNTIME_DIR")
         .env("TERM", "xterm-256color")
         .env("LANG", "C.UTF-8")
         .env(bruh_core::mock::SCRIPT_ENV, script)

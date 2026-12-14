@@ -1982,7 +1982,7 @@ impl Agent {
                     .enumerate()
                     .map(|(i, c)| {
                         let invoke = self.invoke_in_batch(
-                            &catalog,
+                            catalog,
                             &c.id,
                             &c.name,
                             &c.args,
