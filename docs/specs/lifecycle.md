@@ -77,21 +77,28 @@ A local `bash` command ([core tools](core-tools.md#bash)) runs under a
 supervisor and its group is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md)):
 owned like any other group while bruh runs, so Esc, `tasks cancel`,
 `agents delete`, a closed session, a handled signal and a one-shot exit end it
-exactly as above. Two things differ, so that bruh going away can leave it for a
-later bruh to reattach by call id:
+exactly as above, and a crash ends it through the reaper. Its spool still tells
+a later bruh how far it got: a command that finished before the crash is
+answered with its recorded result instead of being run again, and one that was
+killed reads as cut off.
 
-- It is never reported to the crash reaper. A crash, `SIGKILL` or OOM kill is a
-  *suspend*: the command keeps running and keeps its spool.
-- `process::suspend_detached()` sets a process-wide, one-way flag. Called before
-  teardown, it makes `Scope::terminate`, `process::shutdown`, `kill_all`, the
-  observed scope teardown and the drop of a detached `Group` leave detached groups
-  running, which is how a planned hand-off (daemon restart, "continue in the
-  background") suspends instead of stops. Everything else in the tree is torn down
-  as before. Without the flag, teardown kills detached groups like any other.
+One thing differs, so that a planned hand-off can leave it running for the next
+executor to reattach by call id: `process::suspend_detached()` sets a
+process-wide, one-way flag and withdraws detached groups from the reaper.
+Called before teardown, it makes `Scope::terminate`, `process::shutdown`,
+`kill_all`, the observed scope teardown and the drop of a detached `Group`
+leave detached groups running. Everything else in the tree is torn down as
+before. Without the flag, teardown kills detached groups like any other.
+
+Only the daemon (and `bruh web`) sets it, when a signal ends it: its successor
+adopts the suspended turns ([daemon](daemon.md#continuing-work-after-a-restart)),
+and its service unit uses `KillMode=process` so systemd leaves them alone. The
+in-process frontends never set it: a TUI that suspends its turn still ends the
+commands it started, and `--resume` finds them cut off or finished.
 
 An explicit kill (a timeout, an output cap) is not teardown and still happens.
 A scope that is closing still kills a group adopted into it at once, a reattach
-included. Whoever sets the flag owns the decision; nothing in core sets it.
+included.
 
 ## Stop is not delete
 

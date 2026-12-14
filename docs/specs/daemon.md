@@ -106,8 +106,13 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
 - `Restart=on-failure` with `StartLimitIntervalSec=0` retries without limit,
   for example a bind before Tailscale is up. The daemon exits 0 only after a
   signal, so this does not restart a deliberate stop.
-- `KillMode=mixed` with `TimeoutStopSec=30`: bruh runs its own bounded
-  teardown, and systemd is the backstop ([lifecycle](lifecycle.md)).
+- `KillMode=process` with `TimeoutStopSec=30`: `SIGTERM` goes to bruh alone,
+  and bruh runs its own bounded teardown ([lifecycle](lifecycle.md)). It
+  kills what it owns, except supervised `bash` commands of the turns it
+  suspends: those keep running for the next daemon to reattach (RFC 0035), so
+  systemd must not kill the rest of the unit when bruh exits. The crash reaper,
+  which outlives bruh in the same unit, is the backstop for a daemon that dies
+  without its teardown. (Until RFC 0035 this was `KillMode=mixed`.)
 - `LimitNOFILE=65536`.
 - No sandboxing directives: the agent works with the account's full authority.
 

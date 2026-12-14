@@ -78,6 +78,10 @@ pub async fn run(
         signals.recv().await;
         signals.arm_hard_exit();
         crate::lifecycle::watchdog(crate::lifecycle::EXIT_LIMIT);
+        // The next daemon continues the turns this one suspends, and reattaches
+        // to the supervised commands they started: leave those running
+        // (RFC 0035). A crash still kills them through the reaper.
+        bruh_core::process::suspend_detached();
     };
     let loader = bruh_config::FileLoader::yaml(bruh_config::default_path());
     let hub = match bruh_config::ConfigHub::start_validated(loader.clone(), bruh_config::validate)

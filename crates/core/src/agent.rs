@@ -766,10 +766,6 @@ impl Agent {
     /// running and the next executor continues it. Nothing more is
     /// committed through this agent.
     pub fn suspend(&mut self) {
-        // Only a process on its way out suspends: from here its teardown
-        // leaves supervised commands running for the next executor to
-        // reattach, instead of killing them (lifecycle.md).
-        crate::process::suspend_detached();
         self.suspended = true;
         self.recovering = None;
         self.state.abandon();

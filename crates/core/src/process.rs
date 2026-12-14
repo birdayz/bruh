@@ -24,10 +24,11 @@
 //! A group can also be *detached* (RFC 0035): a `bash` command run under the
 //! supervisor in [`crate::spool`] keeps running when bruh goes away and is
 //! reattached by call id. A detached group is owned like any other — a stop, a
-//! cancelled task, a closed session and a one-shot exit all kill it — with two
-//! exceptions that make it survive: it is never reported to the crash reaper
-//! (a crash is a suspend), and once [`suspend_detached`] has been called,
-//! graceful teardown and dropping its guard leave it running.
+//! cancelled task, a closed session, a one-shot exit and a crash (the reaper)
+//! all kill it — with one exception that makes it survive: once
+//! [`suspend_detached`] has been called (a host handing its work to the next
+//! one), graceful teardown, dropping its guard and the reaper leave it running.
+//! A crash kills it like anything else; its spool then says how far it got.
 //!
 //! A [`Journal`] travels the same way as a [`Scope`]: the session journal of
 //! the agent whose work is running, which every command it starts is told in
@@ -157,6 +158,11 @@ static DETACHED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 /// killed like any other. One-way: the process is on its way out.
 pub fn suspend_detached() {
     SUSPENDED.store(true, Ordering::Release);
+    // The reaper would kill them when this process exits; they are no longer
+    // its to reap.
+    for pgid in DETACHED.lock().unwrap().iter() {
+        reaper::send(b'-', *pgid);
+    }
 }
 
 /// Whether [`suspend_detached`] has been called.
@@ -459,8 +465,8 @@ impl Group {
     }
 
     /// Own the group led by a supervisor (see [`crate::spool`]), in
-    /// [`Scope::current`]: owned like any other, but never reported to the
-    /// crash reaper, and left running by a suspending teardown.
+    /// [`Scope::current`]: owned like any other, but left running by a
+    /// suspending teardown ([`suspend_detached`]).
     pub fn adopt_detached(pid: Option<u32>) -> Group {
         Self::adopt_with(pid, &Scope::current(), true)
     }
@@ -478,15 +484,20 @@ impl Group {
         };
         let root = Scope::root();
         root.insert(pgid);
-        if detached {
-            DETACHED.lock().unwrap().insert(pgid);
-        }
         let scope = (!scope.is_root()).then(|| scope.clone());
         if let Some(scope) = &scope {
             scope.insert(pgid);
         }
-        if !detached {
-            reaper::send(b'+', pgid);
+        // Reported under the same lock `suspend_detached` withdraws them
+        // with, so no group is left listed for the reaper by a race.
+        {
+            let mut listed = DETACHED.lock().unwrap();
+            if detached {
+                listed.insert(pgid);
+            }
+            if !(detached && detached_suspended()) {
+                reaper::send(b'+', pgid);
+            }
         }
         if root.is_closed() || scope.as_ref().is_some_and(Scope::is_closed) {
             signal_group(pgid, KILL);
@@ -534,9 +545,8 @@ impl Group {
             }
             if self.detached {
                 DETACHED.lock().unwrap().remove(&pgid);
-            } else {
-                reaper::send(b'-', pgid);
             }
+            reaper::send(b'-', pgid);
         }
     }
 }

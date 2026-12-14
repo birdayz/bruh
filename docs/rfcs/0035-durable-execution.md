@@ -1,6 +1,7 @@
 # RFC 0035 — Durable execution
 
-**Status:** proposed. Supersedes [RFC 0031](0031-resume-after-restart.md).
+**Status:** implemented; the specs (agents, daemon, lifecycle, session,
+core-tools, mcp, web) carry the details. Supersedes [RFC 0031](0031-resume-after-restart.md).
 The state machine is specified in TLA+ and model checked:
 [`0035-durable-execution/DurableExecution.tla`](0035-durable-execution/DurableExecution.tla).
 
@@ -181,7 +182,7 @@ Results (TLC 1.8.0, `MaxAttempts = 2`):
 |---|---|---|---|
 | `SafetyTui` (3 exits) | 4,133,629 | 53 | no error |
 | `SafetyDaemon` (3 exits) | 17,817,585 | 53 | no error |
-| `LivenessTui` (2 exits) | LIVE_TUI | | |
+| `LivenessTui` (2 exits) | 1,717,454 | 48 | no error |
 | `LivenessDaemon` (1 exit) | LIVE_DAEMON | | |
 
 The properties are not vacuous. Each of these deliberate bugs produces a
@@ -199,28 +200,71 @@ Limits of the model: one root, one child, one call per effect class, and
 bounded exits. The provider, compaction, goals and cross-session messaging are
 abstracted away (messaging follows the same outbox/inbox protocol).
 
+## How the implementation maps to the model
+
+The model's steps are coarser than the code's; the journal facts are the ones
+that change what recovery may do (`bruh_core::durable`):
+
+| Fact | Committed | Model step |
+|---|---|---|
+| `TurnStarted` | prepended to the first batch that leaves rest (the accepted input) | `Accept` from `Idle`/`Ended` |
+| `CallsStarted { ids }` | before a batch group of calls runs | `StartCall` |
+| `TurnEnded(Done \| Stopped \| Failed)` | with the turn's last records; with an interruption's repairs | `EndTurn`, `Complete` (final) |
+| `Resumed { attempt }` | by `Agent::recover`, before anything else it writes | `Acquire` of a working agent |
+| `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
+| `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox | the outbox of a reply |
+
+There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
+the request again), so the fact would only cost a write per step. Assistant
+items and tool results are the model's `Complete` and `Finish`; they, not
+inputs, reset the attempt count, so a turn that crashes the host on every
+attempt still runs out of attempts.
+
+- **Recovery** is `Agent::recover`, used by every executor that continues a
+  journal: the daemon and web on open, the agents table for children, the TUI
+  on `--resume`, the picker and session switches. Plain `resume` (forks,
+  one-shot) ends a cut-off turn as `Stopped`.
+- **Suspend** is `driver::Root::suspend`, `Agent::suspend` and
+  `Agents::suspend`: the loop ends without repairing or recording anything,
+  and `process::suspend_detached` leaves supervised commands running.
+- **Effect classes**: `Tool::effect`; `read` and `sleep` are read-only, `write`
+  and `skills` idempotent, local `bash` detached, everything else effectful.
+  MCP tools map `readOnlyHint` and `idempotentHint` (with
+  `destructiveHint: false`).
+- **Detached bash**: a POSIX `sh` supervisor writes
+  `<journal>.calls/<call id>/{pid,stdout,stderr,exit}` before the command
+  runs. Rerunning the call reattaches: a recorded exit is returned without
+  running anything, a live supervisor is waited for, and a spool with neither
+  reports the command cut off.
+- **Durable inbox**: `<journal>.inbox/<id>.json`, insert-if-absent by hard
+  link. Human input and agent messages are put there when queued; runtime
+  notes are not, because recovery regenerates them.
+- **The working index** is one marker file per journal in
+  `<sessions>/.working/` (a hash of the path), created with `TurnStarted` or a
+  queued entry and removed with `TurnEnded` once the inbox is empty. It is
+  derived and conservative; an executor loads and folds each candidate.
+- **Executors**: the daemon (and `bruh web`) adopts on start and every 30 s,
+  at most four at a time, skipping journals another writer holds and work
+  older than 24 h; `--no-resume` turns adoption off. The TUI asks
+  *background / stop / cancel* when quitting mid-turn beside a running daemon,
+  and suspends on `SIGHUP`/`SIGTERM`. One-shot runs are never indexed.
+
 ## Storage changes and migration
 
-- New journal facts: `StepStarted`, `CallStarted`, `TurnEnded`,
-  `Resumed`, `InputAccepted(id)`, `Outbox(id)`, `Acked(id)`.
-  `StepCompleted` and `CallFinished` are the existing assistant and
-  tool-result items.
-- The durable inbox (above), and a `needs_work` column in the catalog.
-- Tool effect classes in the tool registry.
-- Migration: an existing journal folds with no `TurnEnded` facts. Its last
-  turn is treated as `Ended(Stopped)`, so old sessions never resume by
-  surprise. New facts are additive; older binaries refuse the new journal
-  version through the existing explicit migration path.
+- New journal record kind `durable` (additive; the codec version stays 3).
+  A journal written before it has no facts and folds to "not working", so old
+  sessions never resume by surprise. An older binary refuses a journal that
+  contains the new kind, as it refuses any unknown record kind.
+- New sidecars: `<journal>.inbox/`, `<journal>.calls/` and
+  `<sessions>/.working/`. Catalog discovery only reads `*.jsonl`.
 
-## Implementation order
+## Left for later
 
-1. Core: the facts, the fold (`state(journal) -> AgentState`), recovery as a
-   pure function of the fold, effect classes.
-2. Session store: durable inbox, `needs_work` index, migration.
-3. Agents: outbox/ack for requests and replies; `TurnEnded` commits the reply.
-4. Executors: the acquire rule in the daemon; the TUI exit choice; adoption.
-5. Detached supervisor and spool.
-6. Specs updated in the commit that changes behaviour; RFC 0031 withdrawn.
-
-Tests mirror the model's properties against a scripted provider, with exits
-injected at every write boundary.
+- A background task whose call already returned its receipt keeps running
+  under a suspend, but nothing reattaches its notification after the restart.
+- `spool::remove_all` has no caller: sessions cannot be deleted through the
+  store yet.
+- Reply delivery after a restart is at least once: a crash between delivering a
+  reply and recording `Replied` can deliver it twice.
+- Scripts are effectful: making them durable means journaling their host calls
+  and replaying them.

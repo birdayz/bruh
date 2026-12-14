@@ -184,7 +184,7 @@ Environment=PATH=/home/u/bin:/usr/bin
 EnvironmentFile=-/home/u/.bruh/service.env
 Restart=on-failure
 RestartSec=5
-KillMode=mixed
+KillMode=process
 TimeoutStopSec=30
 LimitNOFILE=65536
 
