@@ -238,7 +238,7 @@ async fn configured_named_provider_instances_remain_distinct_in_model_discovery(
     // network. Disable the HTTP-backed provider kinds.
     std::fs::write(
         home.path().join(".bruh/config.yaml"),
-        "providers:\n  anthropic: {}\n  kimi-code: {}\n  openai-compat: {}\n  gemini: {}\n  google-ai-ultra:\n    personal: {}\n    work:\n      model: gemini-4-carbon\n",
+        "providers:\n  anthropic: {}\n  kimi-code: {}\n  openai-compat: {}\n  gemini: {}\n  deepseek: {}\n  google-ai-ultra:\n    personal: {}\n    work:\n      model: gemini-4-carbon\n",
     )
     .unwrap();
     let (_, loaded) = run(
