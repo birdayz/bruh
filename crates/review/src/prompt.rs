@@ -245,7 +245,9 @@ pub(crate) fn reviewer_prompt(
     );
     b += &format!("```json\n{}\n```\n\n", lens_result_example(a, &run.target));
     b += "Every field is required; use null for `start_line` and `line` when a finding has no line, and an empty string for `path` when it has no file. \
-          `scope.reviewed` plus `scope.not_reviewed` must list every file in your scope; give a reason for each file you did not review.\n\n";
+          `scope.reviewed` plus `scope.not_reviewed` must list every file in your scope; give a reason for each file you did not review. \
+          A file with nothing in it to review, such as a binary, is reviewed once you have seen that: list it under `scope.reviewed`. \
+          `scope.not_reviewed` is for a file that needed review you did not give; it leaves the review incomplete.\n\n";
     b += &format!(
         "Then run `{} validate {}` and fix the file until it passes. ",
         tooling.launcher,

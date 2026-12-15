@@ -71,7 +71,11 @@ agent: the agents they start are its children, under the agents limits.
   arrives. An invalid or missing result goes back to the same agent once, as a request
   carrying the validation message; whatever the file holds after that answer is final. A
   reviewer whose turn failed, was stopped or was deleted gets no second request; its lens
-  is reported as not reviewed, as is one whose result stays invalid. A verifier that never
+  is reported as not reviewed, as is one whose result stays invalid. Whether a file has
+  anything to review is the reviewer's call, not the harness's: the prompt says a file with
+  nothing in it to review (a binary, for instance) is reviewed once the reviewer has seen
+  that, and goes under `scope.reviewed`. `scope.not_reviewed` is for a file that needed
+  review the reviewer did not give, and leaves its lens incomplete. A verifier that never
   writes a valid `verification.json` leaves the merged report unverified, and the result
   says why (`verifier_error`), also as a blocking reason in the rendered report. The
   harness persists each completed reviewer/verifier

@@ -95,6 +95,7 @@ fn reviewer_prose_is_direct_and_compact_without_weakening_review_or_coverage() {
         "If you could not confirm something, say so in the body\n  and lower the severity; do not guess.",
         "Severity is the rule's default unless the concrete impact is clearly higher or lower",
         "`scope.reviewed` plus `scope.not_reviewed` must list every file in your scope",
+        "A file with nothing in it to review, such as a binary, is reviewed once you have seen that: list it under `scope.reviewed`.",
         "No finding is a valid result. Do not pad the report.",
     ] {
         assert!(prompt.contains(unchanged), "lost {unchanged:?}");
