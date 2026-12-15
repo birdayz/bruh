@@ -742,5 +742,11 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 #[test]
 fn a_test_command_with_no_summary_reports_nothing() {
     // Compiled, then stopped before running: no runner said anything.
-    assert!(of_text("cargo test", "   Compiling bruh-md v0.1.0\nerror: could not compile\n").is_none());
+    assert!(
+        of_text(
+            "cargo test",
+            "   Compiling bruh-md v0.1.0\nerror: could not compile\n"
+        )
+        .is_none()
+    );
 }
