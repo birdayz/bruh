@@ -269,6 +269,7 @@ impl Agents {
                 format!("[reply from {agent}]\n{text}"),
                 (requester == ROOT).then_some(table.root_generation),
                 true,
+                None,
             );
         }
     }

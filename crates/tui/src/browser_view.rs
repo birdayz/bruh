@@ -899,9 +899,8 @@ impl Ui {
             let caps = self.graphics(keys).await;
             // Pixel reports are 0-based in some terminals; crossterm's
             // parser subtracts one, which only an unoptimized build traps.
-            let pixels = caps.pixel_mouse
-                && caps.protocol != Protocol::Blocks
-                && !cfg!(debug_assertions);
+            let pixels =
+                caps.pixel_mouse && caps.protocol != Protocol::Blocks && !cfg!(debug_assertions);
             let caps = Caps {
                 pixel_mouse: pixels,
                 ..caps

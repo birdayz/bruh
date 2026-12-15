@@ -1,0 +1,161 @@
+//! Durable execution ([RFC 0035](../../../docs/rfcs/0035-durable-execution.md)).
+//!
+//! An agent's execution state is a fold over its journal. The facts here are
+//! written ahead of the effects they authorise, so after any exit the fold says
+//! which turn was running, which calls may have run and which provably did not.
+//! [`Durable::fold`] is the only interpretation of them; everything that resumes
+//! work reads its answer and nothing else.
+//!
+//! The state machine and its properties are model checked in
+//! `docs/rfcs/0035-durable-execution/DurableExecution.tla`.
+
+use crate::session::SessionRecord;
+use crate::tool::Effect;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Resumes of one turn without progress before it is failed instead.
+pub const MAX_ATTEMPTS: u32 = 3;
+
+/// How a turn ended. Every outcome is terminal: only new input starts work again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Outcome {
+    /// The model answered and nothing more was queued.
+    Done,
+    /// A human (or the agent's owner) stopped the turn.
+    Stopped,
+    /// The turn failed, or kept failing to resume.
+    Failed {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        reason: String,
+    },
+}
+
+/// A durable execution fact. Never provider-facing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "fact", rename_all = "snake_case")]
+pub enum Fact {
+    /// Work began: committed in the same batch as the input (or control work)
+    /// that starts a turn.
+    TurnStarted,
+    /// These calls are about to run. Written before any of them does, so a
+    /// call without this fact provably never ran.
+    CallsStarted { ids: Vec<String> },
+    /// The turn is over. Committed in the same batch as its last records.
+    TurnEnded(Outcome),
+    /// An executor took over a turn that was cut off.
+    Resumed { attempt: u32 },
+    /// Durable inbox entries accepted into history, by id. Committed in the
+    /// batch that accepts them, so an entry is accepted once however often it
+    /// is delivered.
+    InputAccepted { ids: Vec<String> },
+    /// This agent accepted a request from agent `from` and owes it a reply.
+    RequestAccepted { from: String, id: String },
+    /// The reply to request `id` is in the requester's durable inbox.
+    Replied { id: String },
+}
+
+/// What the journal says about execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Durable {
+    /// A turn started and has not ended: some executor must drive it.
+    pub working: bool,
+    /// Resumes of the running turn since its last progress.
+    pub attempts: u32,
+    /// Calls of the running turn that may have started.
+    pub started: BTreeSet<String>,
+    /// Every durable input id ever accepted.
+    pub accepted: BTreeSet<String>,
+    /// The outcome of the last turn that ended.
+    pub last: Option<Outcome>,
+    /// Requests accepted and not yet replied to: id → requesting agent.
+    pub owed: std::collections::BTreeMap<String, String>,
+}
+
+impl Durable {
+    /// Fold a journal. A journal written before these facts existed has none,
+    /// so it folds to "not working": old sessions never resume by surprise.
+    pub fn fold(records: &[SessionRecord]) -> Self {
+        let mut state = Self::default();
+        for record in records {
+            state.apply(record);
+        }
+        state
+    }
+
+    pub fn apply(&mut self, record: &SessionRecord) {
+        match record {
+            SessionRecord::Durable(fact) => match fact {
+                Fact::TurnStarted => {
+                    self.working = true;
+                    self.attempts = 0;
+                    self.started.clear();
+                }
+                Fact::CallsStarted { ids } => {
+                    self.started.extend(ids.iter().cloned());
+                    self.attempts = 0;
+                }
+                Fact::TurnEnded(outcome) => {
+                    self.working = false;
+                    self.attempts = 0;
+                    self.started.clear();
+                    self.last = Some(outcome.clone());
+                }
+                Fact::Resumed { attempt } => self.attempts = *attempt,
+                Fact::InputAccepted { ids } => {
+                    self.accepted.extend(ids.iter().cloned());
+                }
+                Fact::RequestAccepted { from, id } => {
+                    self.owed.insert(id.clone(), from.clone());
+                }
+                Fact::Replied { id } => {
+                    self.owed.remove(id);
+                }
+            },
+            // Progress is what the model or a tool produced. Input, including
+            // the note recovery itself queues, is not: a turn that crashes the
+            // host on every attempt must still run out of attempts.
+            SessionRecord::Item(item) if item.is_progress() => self.attempts = 0,
+            SessionRecord::Compacted(_) => self.attempts = 0,
+            _ => {}
+        }
+    }
+
+    /// Whether some executor has to act on this journal: a turn to drive, or
+    /// a reply still owed to a requester.
+    pub fn needs_work(&self) -> bool {
+        self.working || !self.owed.is_empty()
+    }
+
+    /// Whether resuming the running turn once more is still allowed.
+    pub fn may_resume(&self) -> bool {
+        self.working && self.attempts < MAX_ATTEMPTS
+    }
+}
+
+/// What recovery does with a call that has no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recover {
+    /// Run it: it never started, or running it again is safe. A detached
+    /// tool reattaches to its supervised process by call id.
+    Run,
+    /// Answer it as lost: it may have partly run, and it is not safe to repeat.
+    Lost,
+}
+
+impl Recover {
+    pub fn of(started: bool, effect: Effect) -> Self {
+        match (started, effect) {
+            (false, _) => Self::Run,
+            (true, Effect::ReadOnly | Effect::Idempotent | Effect::Detached) => Self::Run,
+            (true, Effect::Effectful) => Self::Lost,
+        }
+    }
+}
+
+/// The result recorded for a call recovery answered as lost.
+pub const LOST: &str = "(interrupted: bruh restarted while this call was running. It may have partly run: check its effects before repeating it.)";
+
+#[cfg(test)]
+mod tests;

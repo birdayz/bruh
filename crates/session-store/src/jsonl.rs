@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
-use bruh_core::session::{Loaded, Meta, SessionWriter};
+use bruh_core::session::{DurableInbox, Loaded, Meta, SessionWriter};
 use bruh_core::session_store::{
     SessionCursor, SessionInfo, SessionPage, SessionQuery, SessionStore,
 };
@@ -38,6 +38,10 @@ impl JsonlStore {
             sessions,
             registered: Mutex::new(HashSet::new()),
         })))
+    }
+
+    fn index(&self) -> PathBuf {
+        self.0.sessions.join(crate::inbox::INDEX)
     }
 
     pub(crate) fn remember(&self, path: &Path) -> Result<()> {
@@ -97,14 +101,14 @@ fn key(info: &SessionInfo) -> (i64, &str) {
 
 impl SessionStore for JsonlStore {
     fn create(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
-        let writer = FileWriter::create(path, meta)?;
+        let writer = FileWriter::create(path, meta)?.with_index(&self.index())?;
         self.remember(&writer.path)
             .context("journal created, but path registration failed")?;
         with_scratchpad(Box::new(writer), &self.0.home)
     }
 
     fn open(&self, path: &Path) -> Result<Box<dyn SessionWriter>> {
-        let writer = FileWriter::open(path)?;
+        let writer = FileWriter::open(path)?.with_index(&self.index())?;
         self.remember(&writer.path)?;
         with_scratchpad(Box::new(writer), &self.0.home)
     }
@@ -115,6 +119,7 @@ impl SessionStore for JsonlStore {
 
     fn open_and_load(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Loaded)> {
         let (writer, loaded) = FileWriter::open_and_load(path)?;
+        let writer = writer.with_index(&self.index())?;
         self.remember(&writer.path)?;
         Ok((with_scratchpad(Box::new(writer), &self.0.home)?, loaded))
     }
@@ -148,6 +153,18 @@ impl SessionStore for JsonlStore {
             None
         };
         Ok(SessionPage { sessions, next })
+    }
+
+    fn durable_inbox(&self, path: &Path) -> Option<Arc<dyn DurableInbox>> {
+        super::durable_inbox(path, &self.0.sessions)
+    }
+
+    fn working(&self) -> Result<Vec<PathBuf>> {
+        crate::inbox::working(&self.index())
+    }
+
+    fn forget_working(&self, path: &Path) -> Result<()> {
+        crate::inbox::forget(&self.index(), path)
     }
 
     fn saved_effort(&self, path: &Path) -> Result<Option<String>> {

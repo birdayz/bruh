@@ -268,6 +268,15 @@ impl<'de> Deserialize<'de> for Item {
 }
 
 impl Item {
+    /// What the model or a tool produced, as opposed to input it was given.
+    /// Durable execution counts only this as a turn's progress.
+    pub fn is_progress(&self) -> bool {
+        match self {
+            Item::Message { role, .. } => *role == Role::Assistant,
+            Item::Reasoning { .. } | Item::ToolCall { .. } | Item::ToolResult { .. } => true,
+        }
+    }
+
     pub fn user(text: impl Into<String>) -> Self {
         Self::user_from(text, None)
     }
@@ -655,10 +664,7 @@ mod tests {
 
         assert!(it.own_opaque("openai-compat", "gpt-5.6-sol").is_some());
         // Another provider: obviously foreign.
-        assert!(
-            it.own_opaque("anthropic", "gpt-5.6-sol")
-                .is_none()
-        );
+        assert!(it.own_opaque("anthropic", "gpt-5.6-sol").is_none());
         // Same provider, another model: still foreign. Anthropic says to strip
         // thinking when switching between ANY two models, Sonnet to Opus
         // included.

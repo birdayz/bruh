@@ -15,8 +15,7 @@ fn settings_defaults_preserve_the_existing_constructor() {
 #[test]
 fn settings_reject_blank_values_bad_urls_and_unknown_fields() {
     for field in ["api_key", "base_url", "model"] {
-        let settings: Settings =
-            serde_json::from_value(serde_json::json!({ field: " " })).unwrap();
+        let settings: Settings = serde_json::from_value(serde_json::json!({ field: " " })).unwrap();
         assert!(Anthropic::from_settings(settings).is_err(), "{field}");
     }
     for url in ["api.anthropic.com", "ftp://api.anthropic.com", "/v1"] {

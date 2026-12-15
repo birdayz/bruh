@@ -1,4 +1,5 @@
 //! Embedded browser frontend. No HTTP, RPC protocol or browser state enters core.
+mod adopt;
 mod auth;
 mod catalog;
 mod compress;
@@ -242,6 +243,10 @@ pub struct Server {
     schedules: schedules::Database,
     schedule_worker: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     shutdown: CancellationToken,
+    /// The adoption job (RFC 0035), joined before conversations suspend.
+    adopter: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// This server, for work that needs the `Arc` from `&self`.
+    me: std::sync::Weak<Server>,
     jobs: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Dictation, when the host hears (`docs/specs/speech.md`).
     speech: std::sync::OnceLock<Arc<bruh_speech::Engine>>,
@@ -260,7 +265,9 @@ impl Server {
                 .expect("session directory parent")
                 .join("web-uploads"),
         );
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            adopter: Mutex::new(None),
             factory,
             store,
             widgets: Widgets::new(
@@ -350,6 +357,8 @@ impl Server {
                 *worker = Some(tokio::spawn(schedules::run(self.clone())));
             }
         }
+        // Journals a previous host left running continue, with no client.
+        self.start_adoption();
         // Conversations nobody watches and nothing runs in are closed.
         {
             let server = self.clone();
@@ -440,7 +449,17 @@ impl Server {
         // Captured forks are host jobs, not HTTP work. Bound their graceful
         // construction interval, then abort/join before draining conversations.
         self.forks.close().await;
-        self.hub.close_all().await;
+        // No adoption may open a conversation behind the suspension below.
+        let adopter = self.adopter.lock().unwrap().take();
+        if let Some(mut adopter) = adopter
+            && tokio::time::timeout(Duration::from_secs(10), &mut adopter)
+                .await
+                .is_err()
+        {
+            adopter.abort();
+            let _ = adopter.await;
+        }
+        self.hub.suspend_all().await;
         let jobs: Vec<_> = self.jobs.lock().unwrap().drain(..).collect();
         for job in jobs {
             let _ = job.await;

@@ -445,6 +445,9 @@ impl bruh_core::execution::Coordinator for Restricted {
 
 #[async_trait]
 impl Tool for Restricted {
+    fn effect(&self) -> bruh_core::tool::Effect {
+        bruh_core::tool::Effect::Idempotent
+    }
     fn supports_nested(&self) -> bool {
         false
     }
@@ -464,6 +467,7 @@ fn no_sudo_preserves_output_contract_and_nested_restrictions_without_granting_co
     let inner = Arc::new(Restricted);
     let wrapped = NoSudo(inner.clone());
     assert_eq!(wrapped.output_schema(), inner.output_schema());
+    assert_eq!(wrapped.effect(), bruh_core::tool::Effect::Idempotent);
     assert!(!wrapped.supports_nested());
     assert!(wrapped.process().is_none());
     assert!(wrapped.coordinator().is_none());

@@ -154,7 +154,10 @@ pub fn invocations(command: &str) -> Vec<Invocation> {
                 node.start_byte(),
                 Invocation {
                     name: command_name(node, src),
-                    args: arguments(node).into_iter().map(|arg| literal(arg, src)).collect(),
+                    args: arguments(node)
+                        .into_iter()
+                        .map(|arg| literal(arg, src))
+                        .collect(),
                 },
             ));
         }
@@ -162,7 +165,10 @@ pub fn invocations(command: &str) -> Vec<Invocation> {
         stack.extend(node.named_children(&mut cursor));
     }
     found.sort_by_key(|(at, _)| *at);
-    found.into_iter().map(|(_, invocation)| invocation).collect()
+    found
+        .into_iter()
+        .map(|(_, invocation)| invocation)
+        .collect()
 }
 
 thread_local! {

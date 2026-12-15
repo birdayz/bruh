@@ -454,7 +454,7 @@ fn plan(host: &mut dyn Host, args: &Args) -> Result<Plan> {
         specifiers(&account.home.join(".bruh/service.env").display().to_string())
     ));
     service.push_str(
-        "Restart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=30\nLimitNOFILE=65536\n",
+        "Restart=on-failure\nRestartSec=5\nKillMode=process\nTimeoutStopSec=30\nLimitNOFILE=65536\n",
     );
     service.push_str(&format!("\n[Install]\nWantedBy={wanted_by}\n"));
 

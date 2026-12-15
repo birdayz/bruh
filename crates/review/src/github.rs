@@ -97,7 +97,9 @@ pub(crate) fn endpoint_host(url: &str, what: &str) -> Result<String> {
         _ => return Err(Error::from(format!("{what} URL must use https: {url}"))),
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(Error::from(format!("{what} URL must not contain credentials")));
+        return Err(Error::from(format!(
+            "{what} URL must not contain credentials"
+        )));
     }
     Ok(match parsed.port() {
         Some(port) => format!("{host}:{port}"),
@@ -842,7 +844,9 @@ mod endpoint_tests {
             repository: None,
         };
         assert!(github(Some(&gh("https://ghe.example.com/api/graphql"))).is_ok());
-        let err = github(Some(&gh("https://evil.example/graphql"))).err().unwrap();
+        let err = github(Some(&gh("https://evil.example/graphql")))
+            .err()
+            .unwrap();
         assert!(err.to_string().contains("not on the API's host"), "{err}");
         assert!(github(Some(&gh("http://ghe.example.com/api/graphql"))).is_err());
     }

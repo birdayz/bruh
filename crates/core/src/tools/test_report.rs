@@ -142,7 +142,10 @@ impl Scan {
         let runner = self.runner?;
         // A binary with no tests in it says nothing worth a row.
         for row in std::mem::take(&mut self.cargo_rows) {
-            if row.counts.is_some_and(|c| c.passed + c.failed + c.skipped > 0) {
+            if row
+                .counts
+                .is_some_and(|c| c.passed + c.failed + c.skipped > 0)
+            {
                 self.suite(row);
             }
         }
@@ -178,7 +181,9 @@ impl Scan {
             // Failures listed are tests; so are the counts, unless they count
             // packages or targets.
             failed: if unit == TestUnit::Tests {
-                self.counts.failed.max(self.failures.len() + self.failures_omitted)
+                self.counts
+                    .failed
+                    .max(self.failures.len() + self.failures_omitted)
             } else {
                 self.counts.failed
             },
@@ -237,9 +242,14 @@ impl Scan {
         }
         self.suites_omitted += other.suites_omitted;
         for failure in other.failures {
-            let seen = self.failures.iter().position(|f| f.name == failure.name && f.suite == failure.suite);
+            let seen = self
+                .failures
+                .iter()
+                .position(|f| f.name == failure.name && f.suite == failure.suite);
             match seen {
-                Some(i) if self.failures[i].message.is_empty() => self.failures[i].message = failure.message,
+                Some(i) if self.failures[i].message.is_empty() => {
+                    self.failures[i].message = failure.message
+                }
                 Some(_) => {}
                 None if self.failures.len() < MAX_FAILURES => self.failures.push(failure),
                 None => self.failures_omitted += 1,
@@ -279,14 +289,22 @@ impl Scan {
                 return;
             }
             let failure = &mut self.failures[capture.failure];
-            if capture.lines >= MAX_MESSAGE_LINES || failure.message.len() + line.len() > MAX_MESSAGE_BYTES {
+            if capture.lines >= MAX_MESSAGE_LINES
+                || failure.message.len() + line.len() > MAX_MESSAGE_BYTES
+            {
                 if !capture.cut {
                     failure.message.push('…');
                     capture.cut = true;
                 }
                 return;
             }
-            failure.message.push_str(if matches!(capture.until, Until::Go | Until::Bazel) { t } else { line });
+            failure
+                .message
+                .push_str(if matches!(capture.until, Until::Go | Until::Bazel) {
+                    t
+                } else {
+                    line
+                });
             failure.message.push('\n');
             capture.lines += 1;
         }
@@ -296,9 +314,17 @@ impl Scan {
     fn recognise(&mut self, line: &str, t: &str) -> bool {
         // Inside nextest's output for a failure, libtest's own lines (`test x
         // ... FAILED`, `test result:`) are what it printed, not results.
-        let in_nextest = self.capture.as_ref().is_some_and(|c| c.until == Until::Nextest);
-        (!in_nextest && self.cargo(t)) || self.nextest(t) || self.go(line, t) || self.pytest(t) || self.jest(line, t)
-            || self.vitest(t) || self.bazel(t)
+        let in_nextest = self
+            .capture
+            .as_ref()
+            .is_some_and(|c| c.until == Until::Nextest);
+        (!in_nextest && self.cargo(t))
+            || self.nextest(t)
+            || self.go(line, t)
+            || self.pytest(t)
+            || self.jest(line, t)
+            || self.vitest(t)
+            || self.bazel(t)
     }
 
     fn found(&mut self, runner: TestRunner) {
@@ -307,7 +333,11 @@ impl Scan {
 
     fn suite(&mut self, mut suite: TestSuite) {
         suite.name = cut(&suite.name, MAX_NAME_BYTES);
-        if let Some(old) = self.suites.iter_mut().find(|s| !suite.name.is_empty() && s.name == suite.name) {
+        if let Some(old) = self
+            .suites
+            .iter_mut()
+            .find(|s| !suite.name.is_empty() && s.name == suite.name)
+        {
             old.failed |= suite.failed;
             match (&mut old.counts, suite.counts) {
                 (Some(old), Some(new)) => {
@@ -342,11 +372,10 @@ impl Scan {
         // nextest lists its failures again after the summary. A test of the
         // same name in another binary, package or file is another failure.
         let suite_of = suite.filter(|s| !s.is_empty());
-        let index = match self
-            .failures
-            .iter()
-            .position(|f| f.name == name && (suite_of.is_none() || f.suite.is_none() || f.suite.as_deref() == suite_of))
-        {
+        let index = match self.failures.iter().position(|f| {
+            f.name == name
+                && (suite_of.is_none() || f.suite.is_none() || f.suite.as_deref() == suite_of)
+        }) {
             // Seen again (a runner lists its failures twice): what it printed
             // is said already, so nothing more is added to it.
             Some(index) if !self.failures[index].message.is_empty() => {
@@ -357,7 +386,9 @@ impl Scan {
             None if self.failures.len() < MAX_FAILURES => {
                 self.failures.push(TestFailure {
                     name: name.into(),
-                    suite: suite.filter(|s| !s.is_empty()).map(|s| cut(s, MAX_NAME_BYTES)),
+                    suite: suite
+                        .filter(|s| !s.is_empty())
+                        .map(|s| cut(s, MAX_NAME_BYTES)),
                     message: String::new(),
                 });
                 self.failures.len() - 1
@@ -371,7 +402,12 @@ impl Scan {
                 return None;
             }
         };
-        self.capture = until.map(|until| Capture { failure: index, until, lines: 0, cut: false });
+        self.capture = until.map(|until| Capture {
+            failure: index,
+            until,
+            lines: 0,
+            cut: false,
+        });
         Some(index)
     }
 
@@ -387,7 +423,11 @@ impl Scan {
             && let Some((path, binary)) = rest.rsplit_once(" (")
         {
             let path = path.strip_prefix("unittests ").unwrap_or(path);
-            let binary = binary.trim_end_matches(')').rsplit('/').next().unwrap_or("");
+            let binary = binary
+                .trim_end_matches(')')
+                .rsplit('/')
+                .next()
+                .unwrap_or("");
             let crate_name = binary.rsplit_once('-').map_or(binary, |(name, _)| name);
             let name = format!("{crate_name} {path}").trim().to_string();
             self.cargo_names.push(name.clone());
@@ -409,7 +449,9 @@ impl Scan {
             if !rest.contains(" passed") {
                 return false;
             }
-            let duration = rest.split_once("finished in ").and_then(|(_, d)| duration(d));
+            let duration = rest
+                .split_once("finished in ")
+                .and_then(|(_, d)| duration(d));
             self.filtered += number_before(rest, " filtered out").unwrap_or(0);
             self.found(TestRunner::Cargo);
             self.summary(counts, duration);
@@ -419,17 +461,28 @@ impl Scan {
             // for one when those came on the other stream
             // ([`Self::finish_pair`]); empty ones go at the end.
             if self.cargo_rows.len() < MAX_CARGO_ROWS {
-                self.cargo_rows.push(TestSuite { name, failed: counts.failed > 0, counts: Some(counts), duration_ms: duration });
+                self.cargo_rows.push(TestSuite {
+                    name,
+                    failed: counts.failed > 0,
+                    counts: Some(counts),
+                    duration_ms: duration,
+                });
             }
             return true;
         }
-        if let Some(name) = t.strip_prefix("---- ").and_then(|r| r.strip_suffix(" stdout ----")) {
+        if let Some(name) = t
+            .strip_prefix("---- ")
+            .and_then(|r| r.strip_suffix(" stdout ----"))
+        {
             self.found(TestRunner::Cargo);
             let suite = self.cargo_next.clone();
             self.failure(name, suite.as_deref(), Some(Until::Cargo));
             return true;
         }
-        if let Some(name) = t.strip_prefix("test ").and_then(|r| r.strip_suffix(" ... FAILED")) {
+        if let Some(name) = t
+            .strip_prefix("test ")
+            .and_then(|r| r.strip_suffix(" ... FAILED"))
+        {
             self.found(TestRunner::Cargo);
             let suite = self.cargo_next.clone();
             self.failure(name, suite.as_deref(), None);
@@ -440,14 +493,17 @@ impl Scan {
 
     fn nextest(&mut self, t: &str) -> bool {
         if let Some(rest) = t.strip_prefix("Summary [") {
-            let Some((time, counts)) = rest.split_once(']') else { return false };
+            let Some((time, counts)) = rest.split_once(']') else {
+                return false;
+            };
             if !counts.contains(" run") {
                 return false;
             }
             self.found(TestRunner::Nextest);
             let totals = TestCounts {
                 passed: number_before(counts, " passed").unwrap_or(0),
-                failed: number_before(counts, " failed").unwrap_or(0) + number_before(counts, " timed out").unwrap_or(0),
+                failed: number_before(counts, " failed").unwrap_or(0)
+                    + number_before(counts, " timed out").unwrap_or(0),
                 skipped: number_before(counts, " skipped").unwrap_or(0),
             };
             self.summary(totals, duration(time.trim()));
@@ -466,13 +522,19 @@ impl Scan {
             }
         }
         // Its output headers frame the message rather than belong to it.
-        self.capture.as_ref().is_some_and(|c| c.until == Until::Nextest)
+        self.capture
+            .as_ref()
+            .is_some_and(|c| c.until == Until::Nextest)
             && (t.starts_with("──── STD") || t.starts_with("--- STD"))
     }
 
     fn go(&mut self, line: &str, t: &str) -> bool {
         // Top-level tests only: a subtest's line is indented under its parent.
-        for (prefix, status) in [("--- FAIL: ", 'f'), ("--- PASS: ", 'p'), ("--- SKIP: ", 's')] {
+        for (prefix, status) in [
+            ("--- FAIL: ", 'f'),
+            ("--- PASS: ", 'p'),
+            ("--- SKIP: ", 's'),
+        ] {
             if let Some(rest) = line.strip_prefix(prefix) {
                 let name = rest.split_once(" (").map_or(rest, |(n, _)| n);
                 self.found(TestRunner::Go);
@@ -523,7 +585,11 @@ impl Scan {
             }
             return true;
         }
-        if t.starts_with("--- ") && line.starts_with(' ') && t[4..].starts_with(['F', 'P', 'S']) && t.contains(": ") {
+        if t.starts_with("--- ")
+            && line.starts_with(' ')
+            && t[4..].starts_with(['F', 'P', 'S'])
+            && t.contains(": ")
+        {
             // A subtest's line: not a test of its own here, and not message.
             return self.runner == Some(TestRunner::Go);
         }
@@ -542,10 +608,17 @@ impl Scan {
         let time = fields.next().map(str::trim).and_then(duration);
         self.found(TestRunner::Go);
         for index in std::mem::take(&mut self.go_waiting) {
-            self.failures[index].suite.get_or_insert_with(|| package.into());
+            self.failures[index]
+                .suite
+                .get_or_insert_with(|| package.into());
         }
         self.add(time);
-        self.suite(TestSuite { name: package.into(), failed: status, counts: None, duration_ms: time });
+        self.suite(TestSuite {
+            name: package.into(),
+            failed: status,
+            counts: None,
+            duration_ms: time,
+        });
         true
     }
 
@@ -592,17 +665,28 @@ impl Scan {
                 self.counts.failed += counts.failed;
                 self.counts.skipped += counts.skipped;
             }
-            self.suite(TestSuite { name: file.into(), failed: kind == 'f', counts: Some(counts), duration_ms: None });
+            self.suite(TestSuite {
+                name: file.into(),
+                failed: kind == 'f',
+                counts: Some(counts),
+                duration_ms: None,
+            });
             return true;
         }
         // `==== 2 failed, 9 passed, 1 skipped in 0.41s ====`, or bare with -q.
         let inner = t.trim_matches(|c| c == '=' || c == ' ');
-        let Some((parts, time)) = inner.rsplit_once(" in ") else { return false };
+        let Some((parts, time)) = inner.rsplit_once(" in ") else {
+            return false;
+        };
         let mut counts = TestCounts::default();
         let mut any = false;
         for part in parts.split(", ") {
-            let Some((n, word)) = part.trim().split_once(' ') else { return false };
-            let Ok(n) = n.parse::<usize>() else { return false };
+            let Some((n, word)) = part.trim().split_once(' ') else {
+                return false;
+            };
+            let Ok(n) = n.parse::<usize>() else {
+                return false;
+            };
             match word {
                 "passed" | "xpassed" => counts.passed += n,
                 "failed" | "error" | "errors" => counts.failed += n,
@@ -630,7 +714,8 @@ impl Scan {
             let totals = TestCounts {
                 passed: number_before(rest, " passed").unwrap_or(0),
                 failed: number_before(rest, " failed").unwrap_or(0),
-                skipped: number_before(rest, " skipped").unwrap_or(0) + number_before(rest, " todo").unwrap_or(0),
+                skipped: number_before(rest, " skipped").unwrap_or(0)
+                    + number_before(rest, " todo").unwrap_or(0),
             };
             self.summary(totals, None);
             return true;
@@ -664,7 +749,12 @@ impl Scan {
                 self.found(TestRunner::Jest);
                 self.jest_file = Some(file.into());
                 self.jest_failing = failed;
-                self.suite(TestSuite { name: file.into(), failed, counts: None, duration_ms: time });
+                self.suite(TestSuite {
+                    name: file.into(),
+                    failed,
+                    counts: None,
+                    duration_ms: time,
+                });
                 return true;
             }
         }
@@ -695,8 +785,12 @@ impl Scan {
         {
             let mut counts = TestCounts::default();
             for part in parts.split('|') {
-                let Some((n, word)) = part.trim().split_once(' ') else { return false };
-                let Ok(n) = n.parse::<usize>() else { return false };
+                let Some((n, word)) = part.trim().split_once(' ') else {
+                    return false;
+                };
+                let Ok(n) = n.parse::<usize>() else {
+                    return false;
+                };
                 match word.trim() {
                     "passed" => counts.passed += n,
                     "failed" => counts.failed += n,
@@ -718,7 +812,10 @@ impl Scan {
             return true;
         }
         // ` ✓ src/a.test.ts (3 tests) 51ms`, ` ❯ src/b.test.ts (5 tests | 1 failed) 20ms`
-        if let Some(rest) = t.strip_prefix("✓ ").or_else(|| t.strip_prefix("❯ ")).or_else(|| t.strip_prefix("× "))
+        if let Some(rest) = t
+            .strip_prefix("✓ ")
+            .or_else(|| t.strip_prefix("❯ "))
+            .or_else(|| t.strip_prefix("× "))
             && let Some((file, rest)) = rest.split_once(" (")
             && let Some((inside, after)) = rest.split_once(')')
             && let Some(total) = number_before(inside, " test")
@@ -729,7 +826,11 @@ impl Scan {
             self.suite(TestSuite {
                 name: file.trim().into(),
                 failed: failed > 0,
-                counts: Some(TestCounts { passed: total.saturating_sub(failed + skipped), failed, skipped }),
+                counts: Some(TestCounts {
+                    passed: total.saturating_sub(failed + skipped),
+                    failed,
+                    skipped,
+                }),
                 duration_ms: duration(after.trim()),
             });
             return true;
@@ -751,7 +852,9 @@ impl Scan {
         if !(t.starts_with("//") || t.starts_with('@')) {
             return false;
         }
-        let Some((target, rest)) = t.split_once(char::is_whitespace) else { return false };
+        let Some((target, rest)) = t.split_once(char::is_whitespace) else {
+            return false;
+        };
         let rest = rest.trim_start();
         let rest = rest.strip_prefix("(cached) ").unwrap_or(rest);
         let (kind, after) = [
@@ -770,14 +873,21 @@ impl Scan {
         if kind == '?' {
             return false;
         }
-        let time = after.rsplit_once(" in ").and_then(|(_, d)| duration(d.trim()));
+        let time = after
+            .rsplit_once(" in ")
+            .and_then(|(_, d)| duration(d.trim()));
         self.found(TestRunner::Bazel);
         match kind {
             'p' => self.counts.passed += 1,
             'f' => self.counts.failed += 1,
             _ => self.counts.skipped += 1,
         }
-        self.suite(TestSuite { name: target.into(), failed: kind == 'f', counts: None, duration_ms: time });
+        self.suite(TestSuite {
+            name: target.into(),
+            failed: kind == 'f',
+            counts: None,
+            duration_ms: time,
+        });
         if kind == 'f' {
             self.failure(target, None, Some(Until::Bazel));
         }
@@ -789,20 +899,37 @@ impl Scan {
 fn ends(until: Until, line: &str, t: &str) -> bool {
     match until {
         Until::Cargo => {
-            t.starts_with("---- ") || t == "failures:" || t == "successes:" || t.starts_with("test result: ")
+            t.starts_with("---- ")
+                || t == "failures:"
+                || t == "successes:"
+                || t.starts_with("test result: ")
         }
         Until::Nextest => {
-            ["PASS [", "FAIL [", "SKIP [", "TIMEOUT [", "SIGSEGV [", "SIGABRT [", "Summary [", "Cancelling"]
-                .iter()
-                .any(|p| t.starts_with(p))
+            [
+                "PASS [",
+                "FAIL [",
+                "SKIP [",
+                "TIMEOUT [",
+                "SIGSEGV [",
+                "SIGABRT [",
+                "Summary [",
+                "Cancelling",
+            ]
+            .iter()
+            .any(|p| t.starts_with(p))
                 || t.starts_with("────────────")
         }
         Until::Go => !line.starts_with([' ', '\t']) || t.starts_with("--- "),
         Until::Jest => {
-            t.starts_with("● ") || line.starts_with("PASS ") || line.starts_with("FAIL ") || t.starts_with("Tests:")
+            t.starts_with("● ")
+                || line.starts_with("PASS ")
+                || line.starts_with("FAIL ")
+                || t.starts_with("Tests:")
                 || t.starts_with("Test Suites:")
         }
-        Until::Vitest => t.contains("⎯⎯⎯") || t.starts_with("FAIL ") || t.starts_with("Test Files "),
+        Until::Vitest => {
+            t.contains("⎯⎯⎯") || t.starts_with("FAIL ") || t.starts_with("Test Files ")
+        }
         Until::Bazel => !(line.starts_with([' ', '\t']) && t.starts_with('/')),
     }
 }
@@ -814,19 +941,35 @@ fn ends(until: Until, line: &str, t: &str) -> bool {
 /// pytest`). Reading a test file (`cat tests.rs`) is not running tests.
 pub fn runs_tests(command: &str) -> bool {
     // Programs that are test runners themselves.
-    const RUNNERS: [&str; 6] = ["pytest", "py.test", "jest", "vitest", "nextest", "cargo-nextest"];
+    const RUNNERS: [&str; 6] = [
+        "pytest",
+        "py.test",
+        "jest",
+        "vitest",
+        "nextest",
+        "cargo-nextest",
+    ];
     // Programs that run tests when told to: `test` (or `test:…`, a runner's
     // name) among their first words. `grep test` and `cat tests.rs` are not.
     const LAUNCHERS: [&str; 22] = [
-        "cargo", "go", "npm", "pnpm", "yarn", "bun", "deno", "npx", "pnpx", "bunx", "bazel", "bazelisk",
-        "just", "make", "uv", "python", "python3", "poetry", "pdm", "hatch", "tox", "nox",
+        "cargo", "go", "npm", "pnpm", "yarn", "bun", "deno", "npx", "pnpx", "bunx", "bazel",
+        "bazelisk", "just", "make", "uv", "python", "python3", "poetry", "pdm", "hatch", "tox",
+        "nox",
     ];
-    let names_tests = |word: &str| word == "test" || word.starts_with("test:") || RUNNERS.contains(&word);
-    bruh_shell::invocations(command).iter().any(|invocation| match invocation.name.as_deref() {
-        Some(name) if RUNNERS.contains(&name) => true,
-        Some(name) if LAUNCHERS.contains(&name) => invocation.args.iter().take(3).flatten().any(|arg| names_tests(arg)),
-        _ => false,
-    })
+    let names_tests =
+        |word: &str| word == "test" || word.starts_with("test:") || RUNNERS.contains(&word);
+    bruh_shell::invocations(command)
+        .iter()
+        .any(|invocation| match invocation.name.as_deref() {
+            Some(name) if RUNNERS.contains(&name) => true,
+            Some(name) if LAUNCHERS.contains(&name) => invocation
+                .args
+                .iter()
+                .take(3)
+                .flatten()
+                .any(|arg| names_tests(arg)),
+            _ => false,
+        })
 }
 
 /// The report for output already in hand (a remote shell's).
@@ -839,14 +982,20 @@ pub fn of_text(command: &str, text: &str) -> Option<TestReport> {
 /// The number written just before `word`: `number_before("3 passed", " passed")`.
 fn number_before(text: &str, word: &str) -> Option<usize> {
     let at = text.find(word)?;
-    let digits: String = text[..at].chars().rev().take_while(char::is_ascii_digit).collect();
+    let digits: String = text[..at]
+        .chars()
+        .rev()
+        .take_while(char::is_ascii_digit)
+        .collect();
     digits.chars().rev().collect::<String>().parse().ok()
 }
 
 /// `0.41s`, `1.2 s`, `51ms`, `2m`, `[   1.234s]` inner text; milliseconds.
 fn duration(text: &str) -> Option<u64> {
     let text = text.trim().trim_start_matches('(').trim_end_matches(')');
-    let digits = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+    let digits = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
     let number: f64 = text[..digits].parse().ok()?;
     let unit = text[digits..].trim_start();
     let ms = if unit.starts_with("ms") {

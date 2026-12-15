@@ -29,7 +29,12 @@ impl SessionAgent {
     pub(crate) async fn close(mut self) {
         // Its processes get SIGTERM and a grace before what is left is dropped.
         self.agent.tasks().shutdown(bruh_core::process::GRACE).await;
-        let _ = self.agent.interrupt("Conversation closed");
+        // A host shutdown suspended it: its journal says its turn is running
+        // and the next executor continues it (RFC 0035). Interrupting would
+        // end that turn for good.
+        if !self.agent.is_suspended() {
+            let _ = self.agent.interrupt("Conversation closed");
+        }
         if let Some(secrets) = self.secrets.take() {
             secrets.revoke_by_ref(None);
         }

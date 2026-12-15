@@ -221,6 +221,7 @@ pub(super) fn conversation(directory: &std::path::Path) -> Arc<Conversation> {
         mcp: None,
         computers: None,
         stopper: root.stopper(),
+        suspend: root.suspender(),
         view: Mutex::new(View {
             title: String::new(),
             title_revision: 0,
@@ -358,7 +359,11 @@ fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
     view.fold(&boundary(false));
     view.fold(&Event::ReasoningDelta("plan".into()));
     // Items still settle at once; the times follow with the usage.
-    assert_eq!(view.fold(&Event::Item(reasoning("[Reasoning redacted]"))).len(), 1);
+    assert_eq!(
+        view.fold(&Event::Item(reasoning("[Reasoning redacted]")))
+            .len(),
+        1
+    );
     assert_eq!(view.fold(&Event::Item(reasoning("plan"))).len(), 1);
     assert_eq!(view.fold(&Event::Item(answer.clone())).len(), 1);
     let revision = view.revision;
@@ -393,7 +398,9 @@ fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
     // that names them carries it, so a cache that sees it stays valid.
     assert_eq!(view.revision, revision + 1);
     let published = view.update(Change::Status(status.clone()));
-    let Some(Update::Agent(update)) = &published.update else { panic!() };
+    let Some(Update::Agent(update)) = &published.update else {
+        panic!()
+    };
     assert_eq!(update.transcript_revision, Some(revision + 1));
     // The next step's usage does not reach back.
     view.fold(&usage(vec![Some(Duration::from_millis(10))]));
@@ -407,12 +414,19 @@ fn a_steps_usage_stamps_each_reasoning_item_with_its_own_time() {
         SessionRecord::Item(reasoning("plan")),
         SessionRecord::Item(answer.clone()),
         SessionRecord::Usage(
-            bruh_core::session::UsageSample::timed(Default::default(), Duration::from_secs(3), None)
-                .thinking(vec![None, Some(Duration::from_millis(2400))]),
+            bruh_core::session::UsageSample::timed(
+                Default::default(),
+                Duration::from_secs(3),
+                None,
+            )
+            .thinking(vec![None, Some(Duration::from_millis(2400))]),
         ),
     ];
     let replay = AgentView::with_records("root", &records);
-    assert_eq!(texts(&replay.transcript), ["[Reasoning redacted]", "plan", "done"]);
+    assert_eq!(
+        texts(&replay.transcript),
+        ["[Reasoning redacted]", "plan", "done"]
+    );
     assert_eq!(thought(&replay.transcript), [None, Some(2400)]);
     let old = AgentView::with_history("root", [reasoning("plan"), answer]);
     assert_eq!(thought(&old.transcript), [None]);

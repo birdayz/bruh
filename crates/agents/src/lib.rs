@@ -409,8 +409,9 @@ pub(crate) struct Life {
 
 /// How an agent comes to be installed.
 enum Origin<'a> {
-    /// Reopened from its journal; a lower cap must not discard it.
-    Restored,
+    /// Reopened from its journal; a lower cap must not discard it. It holds
+    /// the requests it still owes a reply, so a driver never starts without them.
+    Restored { pending: Vec<Request> },
     /// New, through `creator`'s tool, which must still be live.
     Created {
         creator: &'a str,
@@ -495,6 +496,7 @@ struct Slot {
     /// Woken when a pause ends.
     resume: Arc<Notify>,
     driver: Option<Driver>,
+    suspension: Arc<Suspension>,
     /// The process groups its operations own, for a graceful retirement.
     scope: bruh_core::process::Scope,
     colour: usize,
@@ -538,6 +540,38 @@ struct Request {
     input: Option<u64>,
     /// An [`Answer`] awaiting this request's answer instead of the inbox.
     waiter: Option<answer::Waiter>,
+    /// Accepted into history by an earlier life of this agent (RFC 0035): the
+    /// turn it cut off, continued, answers it, though this life never read it.
+    carried: bool,
+}
+
+/// A host shutdown that leaves running turns running (RFC 0035): the driver
+/// is asked to suspend, and says when it has.
+struct Suspension {
+    requested: watch::Sender<bool>,
+    done: watch::Sender<bool>,
+}
+
+impl Suspension {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            requested: watch::channel(false).0,
+            done: watch::channel(false).0,
+        })
+    }
+}
+
+/// Resolves once `suspension` was requested.
+async fn requested(requested: &mut watch::Receiver<bool>) {
+    let _ = requested.wait_for(|requested| *requested).await;
+}
+
+/// Suspend the agent, tell the host, and wait to be dropped by its retirement:
+/// returning would drop the agent and with it processes their grace protects.
+async fn park_suspended(agent: &mut Agent, suspension: &Suspension) -> ! {
+    agent.suspend();
+    suspension.done.send_replace(true);
+    retired().await
 }
 
 /// What a sender gets back from [`Agents::send`].
@@ -621,6 +655,37 @@ impl Agents {
     /// twice over, however the agents behave.
     pub async fn shutdown(&self, grace: Duration) {
         retire(self.shared.close(), grace).await;
+    }
+
+    /// End every agent for a host shutdown whose agents another executor
+    /// continues (RFC 0035), and admit no new one. Unlike
+    /// [`shutdown`](Self::shutdown) nothing is stopped or answered: a running
+    /// turn is dropped where it is and its journal keeps saying it is running,
+    /// requests it holds stay owed, and no requester is told "was stopped".
+    /// Reopening the agents (`restore`) from the same journals continues them.
+    /// Their processes then end as in `shutdown`, within about `grace`.
+    pub async fn suspend(&self, grace: Duration) {
+        let suspensions: Vec<_> = self
+            .shared
+            .table
+            .lock()
+            .unwrap()
+            .slots
+            .iter()
+            .map(|slot| slot.suspension.clone())
+            .collect();
+        for suspension in &suspensions {
+            suspension.requested.send_replace(true);
+        }
+        let slots = self.shared.close();
+        // A driver acknowledges once its agent no longer commits anything, so
+        // no journal write races the processes' retirement below.
+        let deadline = tokio::time::Instant::now() + grace;
+        for suspension in &suspensions {
+            let mut done = suspension.done.subscribe();
+            let _ = tokio::time::timeout_at(deadline, done.wait_for(|done| *done)).await;
+        }
+        retire(slots, grace).await;
     }
 
     /// Gracefully shut down every child agent and all process scopes (including
@@ -912,13 +977,18 @@ impl Agents {
             spec.provider,
             agent.provider_id(),
         );
+        let mut owed = Owed::default();
         if let Some(path) = &spec.journal {
             let path = path.clone();
             let factory = self.shared.factory.clone();
             let (writer, records) =
                 tokio::task::spawn_blocking(move || factory.open_journal(&path)).await??;
             agent = agent.with_session(writer);
-            agent.resume(records)?;
+            let fold = bruh_core::durable::Durable::fold(&records);
+            // Not `resume`: a turn this agent was in the middle of continues
+            // on its own, and what it owed its requesters is still owed.
+            let recovery = agent.recover(records)?;
+            owed = self.recovered_requests(&spec.name, &mut agent, &fold, &recovery)?;
         }
         // Request numbers continue from the highest this agent has seen, so
         // a new request can never be mistaken for one answered in a past life.
@@ -929,7 +999,7 @@ impl Agents {
                 consumed.record(item);
             }
         }
-        let seen = consumed.ids.last().copied().unwrap_or(0);
+        let seen = consumed.ids.last().copied().unwrap_or(0).max(owed.highest);
         let turns = history(agent.items());
         let last_reply = agent.last_final_response().map(str::to_owned);
         {
@@ -938,13 +1008,106 @@ impl Agents {
         }
         // A lower configured cap must not discard agents from a saved session.
         let name = spec.name.clone();
-        self.install(spec, life, depth, agent, &limits, Origin::Restored)?;
+        let origin = Origin::Restored {
+            pending: owed.pending,
+        };
+        self.install(spec, life, depth, agent, &limits, origin)?;
         let mut table = self.shared.table.lock().unwrap();
         if let Some(slot) = slot_mut(&mut table, &name) {
             slot.turns = turns;
             slot.last_reply = last_reply;
         }
         Ok(())
+    }
+
+    /// What a reopened agent still owes its requesters (RFC 0035), after
+    /// `recovery` of its journal.
+    ///
+    /// A request the cut-off turn had accepted is answered when that turn, now
+    /// continued, ends. One a finished (or given-up) turn left unanswered,
+    /// because the host exited before delivering, is answered now from that
+    /// turn's outcome, once per requester. A request still queued in the
+    /// durable inbox runs as it would have. Nobody awaits any of them any more
+    /// (an `Answer` lived in the dead process), so replies go to inboxes.
+    fn recovered_requests(
+        &self,
+        name: &str,
+        agent: &mut Agent,
+        fold: &bruh_core::durable::Durable,
+        recovery: &bruh_core::agent::Recovery,
+    ) -> Result<Owed> {
+        use bruh_core::durable::Outcome;
+        let mut owed = Owed::default();
+        let numeric = |id: &str| id.parse::<u64>().ok();
+        for (input, request) in agent.inbox().stored_requests() {
+            let Some(id) = numeric(&request.id) else {
+                continue;
+            };
+            owed.highest = owed.highest.max(id);
+            owed.pending.push(Request {
+                id,
+                from: request.from,
+                input,
+                waiter: None,
+                carried: false,
+            });
+        }
+        let accepted: Vec<(u64, String)> = fold
+            .owed
+            .iter()
+            .filter_map(|(id, from)| Some((numeric(id)?, from.clone())))
+            .collect();
+        for (id, _) in &accepted {
+            owed.highest = owed.highest.max(*id);
+        }
+        if agent.is_working() {
+            owed.pending
+                .extend(accepted.into_iter().map(|(id, from)| Request {
+                    id,
+                    from,
+                    input: None,
+                    waiter: None,
+                    carried: true,
+                }));
+            return Ok(owed);
+        }
+        if accepted.is_empty() {
+            return Ok(owed);
+        }
+        let outcome = match (&recovery.gave_up, fold.working) {
+            (Some(reason), _) => Some(Outcome::Failed {
+                reason: reason.clone(),
+            }),
+            (None, true) => Some(Outcome::Done),
+            (None, false) => fold.last.clone(),
+        };
+        let text = match outcome {
+            Some(Outcome::Stopped) => format!("{name} was stopped"),
+            Some(Outcome::Failed { reason }) if reason.is_empty() => format!("{name} failed"),
+            Some(Outcome::Failed { reason }) => format!("{name} failed: {reason}"),
+            Some(Outcome::Done) | None => agent
+                .last_final_response()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or("(no reply)")
+                .to_owned(),
+        };
+        let mut delivered = BTreeSet::new();
+        {
+            let table = self.shared.table.lock().unwrap();
+            for (_, from) in &accepted {
+                if !delivered.contains(from) && reply_to_one(&table, name, from, &text) {
+                    delivered.insert(from.clone());
+                }
+            }
+        }
+        // A requester that is not here (it could not be reopened) keeps its
+        // reply owed for the next executor.
+        for (id, from) in &accepted {
+            if delivered.contains(from) {
+                let _ = agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() });
+            }
+        }
+        Ok(owed)
     }
 
     /// Resolve a script/tool spawn against its creator without confusing a
@@ -1209,6 +1372,7 @@ impl Agents {
         let scope = agent.tasks().scope().clone();
         let cost = agent.cost();
         let name = spec.name.clone();
+        let suspension = Suspension::new();
         let driver = tokio::spawn(drive(
             self.handle(),
             life,
@@ -1216,7 +1380,12 @@ impl Agents {
             agent,
             stop.clone(),
             resume.clone(),
+            suspension.clone(),
         ));
+        let pending = match origin {
+            Origin::Restored { pending } => pending,
+            Origin::Created { .. } => Vec::new(),
+        };
         table.unopened.retain(|saved| saved.name != spec.name);
         table.unopened_errors.remove(&spec.name);
         table.building.retain(|(name, _)| *name != spec.name);
@@ -1237,10 +1406,11 @@ impl Agents {
             last_reply: None,
             turns: 0,
             cost,
-            pending: Vec::new(),
+            pending,
             stop,
             resume,
             driver: Some(Driver(driver)),
+            suspension,
             scope,
             colour,
         });
@@ -1464,11 +1634,18 @@ impl Agents {
             table.next_request += 1;
             let id = table.next_request;
             // Under the table lock: a turn cannot settle between these two.
+            // Kept in the target's durable inbox as a request: its acceptance
+            // records that the reply is owed, whoever executes the agent then.
+            let owed = bruh_core::session::StoredRequest {
+                from: from.to_string(),
+                id: id.to_string(),
+            };
             let input = deliver(
                 &inbox,
                 format!("[request #{id} from {from}]\n{text}"),
                 None,
                 false,
+                Some(owed),
             );
             let slot = slot_mut(&mut table, to).expect("a descendant has a slot");
             slot.pending.push(Request {
@@ -1476,6 +1653,7 @@ impl Agents {
                 from: from.to_string(),
                 input,
                 waiter: awaited.map(|cell| answer::Waiter::new(cell, to)),
+                carried: false,
             });
             Sent::Request { id }
         } else {
@@ -1484,6 +1662,7 @@ impl Agents {
                 format!("[note from {from}]\n{text}"),
                 (to == ROOT).then_some(table.root_generation),
                 true,
+                None,
             );
             Sent::Note
         };
@@ -1995,15 +2174,31 @@ fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&
 
 fn reply_to_names(table: &Table, name: &str, requesters: BTreeSet<String>, text: &str) {
     for requester in requesters {
-        if let Some(inbox) = inbox_of(table, &requester) {
-            deliver(
-                &inbox,
-                format!("[reply from {name}]\n{text}"),
-                (requester == ROOT).then_some(table.root_generation),
-                true,
-            );
-        }
+        reply_to_one(table, name, &requester, text);
     }
+}
+
+/// One reply into `requester`'s inbox; whether it has one to go to.
+fn reply_to_one(table: &Table, name: &str, requester: &str, text: &str) -> bool {
+    let Some(inbox) = inbox_of(table, requester) else {
+        return false;
+    };
+    deliver(
+        &inbox,
+        format!("[reply from {name}]\n{text}"),
+        (requester == ROOT).then_some(table.root_generation),
+        true,
+        None,
+    );
+    true
+}
+
+/// What a reopened agent still has to answer.
+#[derive(Default)]
+struct Owed {
+    pending: Vec<Request>,
+    /// The highest request id among them, so new ids never collide.
+    highest: u64,
 }
 
 /// Only a request asks for an answer; replies and notes do not.
@@ -2012,13 +2207,15 @@ fn deliver(
     text: String,
     generation: Option<u64>,
     answer_optional: bool,
+    request: Option<bruh_core::session::StoredRequest>,
 ) -> Option<u64> {
     let mut input = PluginInput::new(text, Vec::new());
     input.origin = Some(MessageOrigin::Agent);
     input.answer_optional = answer_optional;
-    match generation {
-        Some(generation) => inbox.push_plugin_for(generation, input),
-        None => inbox.push_plugin(input),
+    match (request, generation) {
+        (Some(request), _) => inbox.push_request(input, request),
+        (None, Some(generation)) => inbox.push_plugin_for(generation, input),
+        (None, None) => inbox.push_plugin(input),
     }
 }
 
@@ -2036,9 +2233,9 @@ fn cancel_requests(slot: &mut Slot, reason: &str) -> Vec<Request> {
 
 /// Stop running `name` until the human speaks, answering its requests and
 /// telling its creator. Called under the table lock.
-fn pause(table: &mut Table, name: &str, reason: String) {
+fn pause(table: &mut Table, name: &str, reason: String) -> Vec<u64> {
     let Some(slot) = slot_mut(table, name) else {
-        return;
+        return Vec::new();
     };
     let text = format!("{name} paused after {reason}");
     let note = format!(
@@ -2049,6 +2246,7 @@ fn pause(table: &mut Table, name: &str, reason: String) {
     let requests = cancel_requests(slot, &text);
     let parent = slot.spec.parent.clone();
     let parent_answered = requests.iter().any(|request| request.from == parent);
+    let answered = requests.iter().map(|request| request.id).collect();
     reply_to(table, name, requests, Err(&text));
     if !parent_answered && let Some(inbox) = inbox_of(table, &parent) {
         let mut note = PluginInput::runtime(note, Vec::new());
@@ -2059,6 +2257,16 @@ fn pause(table: &mut Table, name: &str, reason: String) {
         } else {
             inbox.push_plugin(note);
         }
+    }
+    answered
+}
+
+/// Record that the replies to `ids` were delivered, so no executor delivers
+/// them again (RFC 0035). After the delivery, never before: a crash between
+/// the two delivers twice, which is better than never.
+fn record_replied(agent: &mut Agent, ids: &[u64]) {
+    for id in ids {
+        let _ = agent.record_fact(bruh_core::durable::Fact::Replied { id: id.to_string() });
     }
 }
 
@@ -2440,12 +2648,17 @@ async fn drive(
     mut agent: Agent,
     stop: Arc<Notify>,
     resume: Arc<Notify>,
+    suspension: Arc<Suspension>,
 ) {
     let shared = agents.shared.clone();
     let generation = life.generation;
     let inbox = agent.inbox();
     let owner = inbox.delivery().owner;
+    let mut suspended = suspension.requested.subscribe();
     loop {
+        if *suspended.borrow() {
+            park_suspended(&mut agent, &suspension).await;
+        }
         // Arm the wake before looking, so a push between the look and the
         // wait is not missed.
         let notified = inbox.notified();
@@ -2467,11 +2680,17 @@ async fn drive(
             retired().await
         };
         if paused {
-            resume.notified().await;
+            tokio::select! {
+                _ = resume.notified() => {}
+                _ = requested(&mut suspended) => {}
+            }
             continue;
         }
         if inbox.is_empty() {
-            notified.await;
+            tokio::select! {
+                _ = notified => {}
+                _ = requested(&mut suspended) => {}
+            }
             continue;
         }
         // Register before publishing Running: stop uses notify_waiters, which
@@ -2483,6 +2702,7 @@ async fn drive(
         // A repair that failed or a poisoned journal cannot be fixed by more
         // input: pause until the human speaks, answering what it holds.
         let ready = agent.ensure_ready_for_input();
+        let mut answered = Vec::new();
         let paused = 'start: {
             let mut table = shared.table.lock().unwrap();
             if table.generation != generation {
@@ -2495,7 +2715,7 @@ async fn drive(
                 break 'start None;
             }
             if let Err(error) = ready {
-                pause(
+                answered = pause(
                     &mut table,
                     &name,
                     format!("a failure: {}", model_error(&error)),
@@ -2517,6 +2737,7 @@ async fn drive(
         };
         agents.touch();
         if paused {
+            record_replied(&mut agent, &answered);
             continue;
         }
 
@@ -2762,8 +2983,15 @@ async fn drive(
                 answer
             }))
         };
+        // A host shutdown is not a stop: the turn is dropped where it is and
+        // the journal keeps saying it is running (RFC 0035).
+        let mut suspending = false;
         let outcome = tokio::select! {
             biased;
+            _ = requested(&mut suspended) => {
+                suspending = true;
+                None
+            }
             _ = &mut stopped => None,
             result = agent.run_pending(&tx) => Some(result),
         };
@@ -2775,6 +3003,9 @@ async fn drive(
         let mut turn_reply = (&mut watcher.0)
             .await
             .expect("agent event watcher panicked");
+        if suspending {
+            park_suspended(&mut agent, &suspension).await;
+        }
         let consumed = turn_reply.consumed;
         let ids = std::mem::take(&mut turn_reply.ids);
         let sources = std::mem::take(&mut turn_reply.sources);
@@ -2799,13 +3030,13 @@ async fn drive(
         let current = 'answer: {
             let mut table = shared.table.lock().unwrap();
             if table.generation != generation {
-                break 'answer false;
+                break 'answer None;
             }
             let Some(slot) = slot_mut(&mut table, &name) else {
-                break 'answer false;
+                break 'answer None;
             };
             if slot.life != life.serial || slot.inbox.delivery().owner != owner {
-                break 'answer false;
+                break 'answer None;
             }
             // A finished turn answers what it consumed; anything that arrived
             // after its last step waits for the next turn. A stopped or failed
@@ -2816,7 +3047,7 @@ async fn drive(
                     let (answer, keep): (Vec<_>, Vec<_>) = slot
                         .pending
                         .drain(..)
-                        .partition(|request| ids.contains(&request.id));
+                        .partition(|request| request.carried || ids.contains(&request.id));
                     slot.pending = keep;
                     answer
                 }
@@ -2850,6 +3081,7 @@ async fn drive(
             let outcome = reply.as_deref().map_err(String::as_str);
             let parent = slot.spec.parent.clone();
             let retry = !slot.inbox.is_empty();
+            let mut answered: Vec<u64> = answer.iter().map(|request| request.id).collect();
             if answer.is_empty()
                 && !said_nothing
                 && sources
@@ -2868,13 +3100,14 @@ async fn drive(
                 && !consumed
                 && retry
             {
-                pause(&mut table, &name, format!("a failure: {error}"));
+                answered.extend(pause(&mut table, &name, format!("a failure: {error}")));
             }
-            true
+            Some(answered)
         };
-        if !current {
-            retired().await;
-        }
+        let Some(answered) = current else {
+            retired().await
+        };
+        record_replied(&mut agent, &answered);
         agents.touch();
         // Let the frontend and other agents breathe between turns.
         tokio::time::sleep(Duration::from_millis(1)).await;

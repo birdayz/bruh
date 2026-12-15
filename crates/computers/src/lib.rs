@@ -1449,6 +1449,14 @@ impl Tool for Routed {
             local_only: self.local_only,
         }))
     }
+    /// Only a call that runs on this machine can reattach to a supervisor that
+    /// outlived bruh; one routed to a computer cannot, so it is effectful.
+    fn effect(&self) -> bruh_core::tool::Effect {
+        match self.target(None) {
+            Ok(target) if target.computer.is_none() => self.local.effect(),
+            _ => bruh_core::tool::Effect::Effectful,
+        }
+    }
     fn output_schema(&self) -> Option<Value> {
         self.local.output_schema()
     }
@@ -1661,7 +1669,11 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
             let computer = computer.clone();
             let cwd = cwd.clone();
             async move {
-                let request = ExecRequest { command: script, cwd, timeout: left };
+                let request = ExecRequest {
+                    command: script,
+                    cwd,
+                    timeout: left,
+                };
                 match computer.exec(request).await {
                     Ok(out) if out.exit_code == 0 && !out.truncated => {
                         Some(String::from_utf8_lossy(&out.output).into_owned())
@@ -1992,10 +2004,9 @@ mod tests {
 
     #[test]
     fn ssh_providers_are_one_computer_and_never_provision() {
-        let provider: ConfiguredProvider = serde_json::from_value(
-            json!({"ssh":{"host":"laptop","user":"alex","cwd":"/work"}}),
-        )
-        .unwrap();
+        let provider: ConfiguredProvider =
+            serde_json::from_value(json!({"ssh":{"host":"laptop","user":"alex","cwd":"/work"}}))
+                .unwrap();
         provider.validate("laptop").unwrap();
         assert!(provider.validate("local").is_err());
         let Err(error) = provider.build("laptop") else {
@@ -2011,17 +2022,11 @@ mod tests {
         let docker: ConfiguredProvider =
             serde_json::from_value(json!({"docker":{"context":"offline"}})).unwrap();
         let inventory = inventory(
-            &BTreeMap::from([
-                ("laptop".into(), provider),
-                ("workstation".into(), docker),
-            ]),
+            &BTreeMap::from([("laptop".into(), provider), ("workstation".into(), docker)]),
             &BTreeMap::new(),
         );
         assert_eq!(inventory.keys().collect::<Vec<_>>(), ["laptop"]);
-        assert_eq!(
-            inventory["laptop"].endpoint(),
-            "ssh://alex@laptop:22"
-        );
+        assert_eq!(inventory["laptop"].endpoint(), "ssh://alex@laptop:22");
         assert_eq!(inventory["laptop"].working_directory(), "/work");
     }
 
@@ -2145,6 +2150,48 @@ mod tests {
         // Every routed tool forks, so each agent has its own attachment.
         let (_dir, plain, _catalog) = fixture(true);
         assert!(plain.get("read").unwrap().fork_for_agent("child").is_some());
+    }
+
+    #[tokio::test]
+    async fn only_a_local_bash_is_detached() {
+        use bruh_core::tool::Effect;
+        let (_dir, _registry, catalog) = fixture(true);
+        let routed = |agent| Routed {
+            name: "bash".into(),
+            local: Arc::new(bruh_core::tools::Bash::default()),
+            inner: catalog.inner.clone(),
+            agent,
+            scope: None,
+            local_only: false,
+        };
+        assert_eq!(routed(catalog.root()).effect(), Effect::Detached);
+        let _remote = remote(&catalog).await;
+        assert_eq!(routed(catalog.root()).effect(), Effect::Effectful);
+    }
+
+    #[test]
+    fn a_routed_tool_keeps_the_effect_of_its_local_tool() {
+        let (_dir, _registry, catalog) = fixture(true);
+        let routed = |local: Arc<dyn Tool>| Routed {
+            name: "tool".into(),
+            local,
+            inner: catalog.inner.clone(),
+            agent: catalog.root(),
+            scope: None,
+            local_only: false,
+        };
+        assert_eq!(
+            routed(Arc::new(bruh_core::tools::Read)).effect(),
+            bruh_core::tool::Effect::ReadOnly
+        );
+        assert_eq!(
+            routed(Arc::new(bruh_core::tools::Write)).effect(),
+            bruh_core::tool::Effect::Idempotent
+        );
+        assert_eq!(
+            routed(Arc::new(bruh_core::tools::Edit)).effect(),
+            bruh_core::tool::Effect::Effectful
+        );
     }
 
     #[test]

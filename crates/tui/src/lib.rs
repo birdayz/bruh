@@ -1073,6 +1073,55 @@ pub struct Options {
     /// Dictation into the prompt with Ctrl-Space: this process's engine, or
     /// the daemon an attached terminal records for.
     pub speech: Option<Arc<dyn bruh_speech::Dictate>>,
+    /// Whether a bruh daemon is running for this user and would adopt a
+    /// suspended turn. Quitting mid-turn offers to leave it running in the
+    /// background only when this answers yes (RFC 0035).
+    pub daemon: Option<Arc<DaemonProbe>>,
+    /// The host asking the terminal to end now, for a signal. See [`exit_channel`].
+    pub exit: Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
+}
+
+/// Whether a bruh daemon answers; checked when the human quits mid-turn.
+pub type DaemonProbe = dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync;
+
+/// How the host wants the terminal to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitRequest {
+    /// The human did not ask to stop (terminal closed, `SIGTERM`): running
+    /// turns are suspended, left running in their journals for the next
+    /// executor to continue.
+    Suspend,
+    /// The human asked to end it (`SIGINT`): running turns are stopped.
+    Stop,
+}
+
+/// A way for the host to end a running terminal from outside, as a signal does.
+pub fn exit_channel() -> (
+    tokio::sync::watch::Sender<Option<ExitRequest>>,
+    tokio::sync::watch::Receiver<Option<ExitRequest>>,
+) {
+    tokio::sync::watch::channel(None)
+}
+
+/// What quitting a running turn asks, when a daemon could take it over.
+const QUIT_PROMPT: &str =
+    "A turn is still running: (b)ackground (the daemon continues it) / (s)top / (c)ancel";
+
+/// The next exit the host asked for, or never.
+async fn next_exit(
+    watch: &mut Option<tokio::sync::watch::Receiver<Option<ExitRequest>>>,
+) -> Option<ExitRequest> {
+    let Some(watch) = watch else {
+        return std::future::pending().await;
+    };
+    loop {
+        if let Some(request) = *watch.borrow_and_update() {
+            return Some(request);
+        }
+        if watch.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
 }
 
 impl Options {
@@ -1212,13 +1261,18 @@ pub struct FinalSession {
     pub model: String,
     pub effort: Option<String>,
     pub steps: u32,
+    /// A running turn was left for a daemon (or `--resume`) to continue.
+    pub suspended: bool,
 }
 
 pub async fn run(agent: &mut Agent, opts: Options) -> Result<()> {
     let start = link::Start::local(agent, opts.sessions.clone(), opts.providers.clone());
     // From here the agent is the root loop's; the terminal only talks to it.
     let (root, driver) = bruh_core::driver::start(agent);
-    let (result, ()) = tokio::join!(terminal(start, root, opts, RootLocation::Local, None), driver);
+    let (result, ()) = tokio::join!(
+        terminal(start, root, opts, RootLocation::Local, None),
+        driver
+    );
     result.map(|_| ())
 }
 
@@ -1235,7 +1289,14 @@ pub async fn run_hosted(mut session: HostedSession) -> Result<FinalSession> {
     let agents = session.options.agents.clone();
     let (root, driver) = bruh_core::driver::start_owned(session.agent);
     let runner = live::Runner::new(tokio::spawn(driver), session.resources, tasks, agents);
-    terminal(start, root, session.options, RootLocation::Local, Some(runner)).await
+    terminal(
+        start,
+        root,
+        session.options,
+        RootLocation::Local,
+        Some(runner),
+    )
+    .await
 }
 
 /// The terminal on a conversation whose loop runs somewhere else: a daemon
@@ -1289,6 +1350,12 @@ async fn terminal(
     ui.root = Some(root);
     let mut keys = Keys::new();
     let result = ui.interact(&mut screen, &mut keys, location).await;
+    // A failing terminal is not the human asking to stop: leave the turns for
+    // whoever continues the journal, rather than dropping the roots below,
+    // which stops them.
+    if result.is_err() && matches!(location, RootLocation::Local) {
+        ui.suspend_all();
+    }
     // Explicit Quit has already stopped and folded a running turn. Terminal
     // loss stops local roots, but only detaches from an attached conversation.
     let finished = ui.finish(&mut screen, &mut keys).await;
@@ -1309,7 +1376,11 @@ async fn terminal(
     drop(bracketed);
     drop(enhanced);
     drop(raw);
-    result.and(finished).and(closed).and(given_back).map(|()| final_session)
+    result
+        .and(finished)
+        .and(closed)
+        .and(given_back)
+        .map(|()| final_session)
 }
 
 impl Ui {
@@ -1405,6 +1476,8 @@ impl Ui {
             selection_saves: selection::Saves::new(opts.save_selection.clone()),
             name_saves: names::Saves::new(opts.sessions.clone()),
             quit_requested: false,
+            quit_prompt: false,
+            suspended: false,
             viewing: None,
             journal_loads: viewing::JournalLoader::default(),
             graphics: None,
@@ -1471,6 +1544,7 @@ impl Ui {
         let mut tally = self.tasks.tally();
         let mut connection_watch = self.connection.as_ref().map(|c| c.subscribe());
         let mut computers_watch = self.computers_watch();
+        let mut exit_watch = self.opts.exit.clone();
         self.draw(screen)?;
         loop {
             // A session switch is accepted synchronously by the queue. Apply
@@ -1611,16 +1685,30 @@ impl Ui {
                 }
                 k = keys.next() => match k {
                     Some(Ok(ev)) => ev,
-                    // Terminal loss detaches from a remote root; only a
-                    // local root belongs to this terminal's teardown.
+                    // Terminal loss detaches from a remote root. A local root
+                    // belongs to this terminal's teardown, but the human did
+                    // not ask to stop it: its turn is left for the next
+                    // executor (RFC 0035).
                     _ => {
                         self.quit_requested = true;
                         if matches!(location, RootLocation::Local) {
-                            self.stop_all();
+                            self.suspend_all();
                         }
                         return Ok(());
                     }
                 },
+                Some(request) = next_exit(&mut exit_watch) => {
+                    exit_watch = None;
+                    self.quit_requested = true;
+                    match request {
+                        ExitRequest::Suspend => {
+                            self.suspend_all();
+                            return Ok(());
+                        }
+                        ExitRequest::Stop => self.stop_all(),
+                    }
+                    continue;
+                }
                 Some(saved) = self.name_saves.rx.recv() => {
                     self.name_saved(saved, screen)?;
                     continue;
@@ -1803,13 +1891,27 @@ impl Ui {
                 continue;
             }
             match action {
-                Action::Quit => {
+                Action::Quit
+                    if matches!(location, RootLocation::Local)
+                        && !self.offline()
+                        && self.any_turn_running()
+                        && self.background_possible().await =>
+                {
+                    self.quit_prompt = true;
+                    self.message = Some(QUIT_PROMPT.into());
+                }
+                Action::Quit | Action::QuitStop => {
                     self.quit_requested = true;
                     // Offline, a stop could not be delivered, and is never
                     // kept for later: quitting only detaches.
                     if !self.offline() {
                         self.stop_all();
                     }
+                }
+                Action::QuitBackground => {
+                    self.quit_requested = true;
+                    self.suspend_all();
+                    return Ok(());
                 }
                 Action::Fork if self.switch_ui.is_some() => {
                     self.message = Some("cannot fork while switching sessions".into());
@@ -1984,13 +2086,11 @@ impl Ui {
             model: self.status.model.clone(),
             effort,
             steps: self.cost.steps,
+            suspended: self.suspended,
         }
     }
 
-    fn apply_switch_progress(
-        &mut self,
-        progress: Option<bruh_core::switching::SwitchProgress>,
-    ) {
+    fn apply_switch_progress(&mut self, progress: Option<bruh_core::switching::SwitchProgress>) {
         let now = Instant::now();
         match progress {
             None => {
@@ -2019,9 +2119,9 @@ impl Ui {
     }
 
     fn is_closing_switch(&self) -> bool {
-        self.switch_ui.as_ref().is_some_and(|s| {
-            s.progress.phase == bruh_core::switching::SwitchPhase::Closing
-        })
+        self.switch_ui
+            .as_ref()
+            .is_some_and(|s| s.progress.phase == bruh_core::switching::SwitchPhase::Closing)
     }
 
     fn force_switch_teardown(&self) {
@@ -2495,7 +2595,8 @@ async fn sign_in(
         let dismiss = |key: KeyEvent| {
             key.kind == KeyEventKind::Press
                 && (key.code == KeyCode::Esc
-                    || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)))
+                    || (key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)))
         };
         loop {
             panel.draw(|f| {
@@ -2655,7 +2756,12 @@ enum Action {
     /// Replace bruh's browser profile with a copy of a real one. The argument
     /// names a profile; without it, the one a browser is holding now.
     BrowserProfile(Option<String>),
+    /// The human asked to quit. A running turn may be asked about first.
     Quit,
+    /// Quit, stopping the running turn.
+    QuitStop,
+    /// Quit, leaving the running turn for the daemon to continue.
+    QuitBackground,
 }
 
 struct SwitchUiState {
@@ -2781,6 +2887,10 @@ struct Ui {
     selection_saves: selection::Saves,
     name_saves: names::Saves,
     quit_requested: bool,
+    /// Quitting mid-turn asked what to do with the turn and waits for the key.
+    quit_prompt: bool,
+    /// A running turn was suspended on the way out.
+    suspended: bool,
     /// The root's loop: where input goes in and news comes out. `None` only
     /// in tests that drive the UI by hand.
     root: Option<bruh_core::driver::Root>,
@@ -4269,7 +4379,36 @@ impl Ui {
         self.command_completion = Some(CommandCompletion { prefix, selected });
     }
 
+    /// The answer to the quit question: background, stop, or never mind.
+    fn quit_choice(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let choice = match key.code {
+            KeyCode::Char(c) if !ctrl => c.to_ascii_lowercase(),
+            KeyCode::Char('c') => 'c',
+            KeyCode::Esc => 'c',
+            _ => return Action::Message(QUIT_PROMPT.into()),
+        };
+        match choice {
+            'b' => {
+                self.quit_prompt = false;
+                Action::QuitBackground
+            }
+            's' => {
+                self.quit_prompt = false;
+                Action::QuitStop
+            }
+            'c' => {
+                self.quit_prompt = false;
+                Action::Message("not quitting".into())
+            }
+            _ => Action::Message(QUIT_PROMPT.into()),
+        }
+    }
+
     fn key(&mut self, key: KeyEvent) -> Action {
+        if self.quit_prompt {
+            return self.quit_choice(key);
+        }
         // As in Vim, command feedback survives until the next key and then gets
         // out of the way of whatever the user is doing.
         self.message = None;
@@ -6128,6 +6267,8 @@ mod tests {
             selection_saves: selection::Saves::new(None),
             name_saves: names::Saves::new(None),
             quit_requested: false,
+            quit_prompt: false,
+            suspended: false,
             viewing: None,
             journal_loads: viewing::JournalLoader::default(),
             graphics: None,
@@ -6164,6 +6305,8 @@ mod tests {
                 secrets: None,
                 forks: None,
                 speech: None,
+                daemon: None,
+                exit: None,
             },
             dictation: None,
             message: None,
@@ -8291,7 +8434,9 @@ mod tests {
         // Hidden before the 300 ms flicker guard.
         assert!(state.banner(t0 + Duration::from_millis(150)).is_none());
         // Visible after 300 ms with reverse countdown.
-        let b1 = state.banner(t0 + COUNTDOWN_DELAY + Duration::from_millis(200)).unwrap();
+        let b1 = state
+            .banner(t0 + COUNTDOWN_DELAY + Duration::from_millis(200))
+            .unwrap();
         assert!(b1.contains("switching to Auth refactor"), "{b1}");
         assert!(b1.contains("2 background jobs"), "{b1}");
         assert!(b1.contains("(10s)"), "{b1}");
@@ -8301,7 +8446,9 @@ mod tests {
         let b3 = state.banner(t0 + Duration::from_secs(10)).unwrap();
         assert!(b3.contains("finishing…"), "{b3}");
 
-        let hdr = agents::header("[session handoff from Auth refactor (s0123456789ab)]\nCheck refresh.").unwrap();
+        let hdr =
+            agents::header("[session handoff from Auth refactor (s0123456789ab)]\nCheck refresh.")
+                .unwrap();
         assert_eq!(hdr.from, "Auth refactor (s0123456789ab)");
         assert_eq!(hdr.body, "Check refresh.");
     }
@@ -9006,6 +9153,104 @@ mod tests {
         assert!(!ui.rebuild_requested);
     }
 
+    fn press(ui: &mut Ui, c: char) -> Action {
+        ui.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    /// Quitting mid-turn beside a daemon asks, and only the answer acts.
+    #[test]
+    fn the_quit_question_takes_b_s_and_c() {
+        let mut ui = ui(false);
+        ui.quit_prompt = true;
+        assert!(matches!(press(&mut ui, 'x'), Action::Message(_)));
+        assert!(ui.quit_prompt, "a stray key answers nothing");
+        assert!(matches!(press(&mut ui, 'B'), Action::QuitBackground));
+        assert!(!ui.quit_prompt);
+
+        ui.quit_prompt = true;
+        assert!(matches!(press(&mut ui, 's'), Action::QuitStop));
+        ui.quit_prompt = true;
+        assert!(matches!(press(&mut ui, 'c'), Action::Message(_)));
+        assert!(!ui.quit_prompt);
+        ui.quit_prompt = true;
+        assert!(matches!(
+            ui.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::Message(_)
+        ));
+        assert!(!ui.quit_prompt, "Esc cancels");
+    }
+
+    /// Without a daemon there is nothing to hand a turn to: no question.
+    #[tokio::test]
+    async fn the_background_is_offered_only_beside_a_daemon() {
+        let mut ui = ui(false);
+        assert!(!ui.background_possible().await);
+        ui.opts.daemon = Some(Arc::new(|| Box::pin(async { true })));
+        assert!(ui.background_possible().await);
+        ui.opts.daemon = Some(Arc::new(|| Box::pin(async { false })));
+        assert!(!ui.background_possible().await);
+    }
+
+    /// A host's suspend ends the terminal without stopping the turn: the
+    /// root's loop is told to suspend, and the terminal reports it.
+    #[tokio::test]
+    async fn a_suspend_request_leaves_the_turn_running() {
+        let mut ui = ui(false);
+        let (root, _news) = bruh_core::driver::Root::scripted();
+        let suspended = root.suspender();
+        ui.root = Some(root);
+        ui.running_turn = Some(1);
+        let (exit, requests) = exit_channel();
+        ui.opts.exit = Some(requests);
+        exit.send(Some(ExitRequest::Suspend)).unwrap();
+        let mut rec = Recorder::new(100);
+        let (mut keys, _key_tx) = keys::Keys::scripted();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            ui.interact(&mut rec, &mut keys, RootLocation::Local),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(suspended.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(ui.root.is_none(), "the handle went with the suspension");
+        assert!(ui.final_session().suspended);
+    }
+
+    /// A stop request is what Esc-then-quit is: it asks the turn to stop and
+    /// waits for its end, and suspends nothing.
+    #[tokio::test]
+    async fn a_stop_request_stops_the_turn() {
+        let mut ui = ui(false);
+        let (root, news) = bruh_core::driver::Root::scripted();
+        let suspended = root.suspender();
+        ui.root = Some(root);
+        ui.running_turn = Some(1);
+        let (exit, requests) = exit_channel();
+        ui.opts.exit = Some(requests);
+        exit.send(Some(ExitRequest::Stop)).unwrap();
+        let mut rec = Recorder::new(100);
+        let (mut keys, _key_tx) = keys::Keys::scripted();
+        let ended = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            news.send(bruh_core::driver::News::Ended(bruh_core::driver::Ended {
+                error: None,
+                interrupted: Some(Vec::new()),
+                phase: Phase::Idle,
+                cost: Default::default(),
+            }))
+            .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(ui.interact(&mut rec, &mut keys, RootLocation::Local), ended)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        assert!(!suspended.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!ui.final_session().suspended);
+    }
+
     /// A panel over a running turn still learns what the turn does: its phase
     /// and spend reach the UI's state while the panel owns the screen.
     #[tokio::test]
@@ -9661,7 +9906,10 @@ mod tests {
         let rows = region(&ui(false), 80);
         assert_eq!(rows.len(), BASE_LIVE);
         assert_eq!(rows[0], "> ", "no idle output placeholder");
-        assert!(rows[1].contains("openai-compat"), "the status bar: {rows:?}");
+        assert!(
+            rows[1].contains("openai-compat"),
+            "the status bar: {rows:?}"
+        );
         assert_eq!(rows[2], "", "the command line is normally empty");
     }
 

@@ -977,7 +977,10 @@ async fn a_thinking_catalog_model_without_a_level_still_asks_for_summaries() {
     let items = [user("hi")];
     for model in ["gemini-4-argon", "gemini-2.0-flash"] {
         let (tx, _rx) = bruh_core::event::channel();
-        provider.stream(request(model, &items, &[], None), &tx).await.unwrap();
+        provider
+            .stream(request(model, &items, &[], None), &tx)
+            .await
+            .unwrap();
     }
     let requests = requests.lock().unwrap();
     let sent: Vec<Value> = requests
@@ -985,8 +988,17 @@ async fn a_thinking_catalog_model_without_a_level_still_asks_for_summaries() {
         .filter(|r| r.path == "/interactions")
         .map(|r| r.json())
         .collect();
-    assert_eq!(sent[0]["generation_config"], json!({ "thinking_summaries": "auto" }));
-    assert!(sent[1]["generation_config"].get("thinking_summaries").is_none(), "{}", sent[1]);
+    assert_eq!(
+        sent[0]["generation_config"],
+        json!({ "thinking_summaries": "auto" })
+    );
+    assert!(
+        sent[1]["generation_config"]
+            .get("thinking_summaries")
+            .is_none(),
+        "{}",
+        sent[1]
+    );
 }
 
 #[test]
@@ -1051,7 +1063,10 @@ fn plan_requests_only_go_to_googles_gemini_origin() {
         "http://127.0.0.1:9/v1beta",
     ] {
         let error = plan(refused).err().unwrap().to_string();
-        assert!(error.contains("must be on https://generativelanguage.googleapis.com"), "{refused}: {error}");
+        assert!(
+            error.contains("must be on https://generativelanguage.googleapis.com"),
+            "{refused}: {error}"
+        );
     }
     assert!(
         GoogleAi::api_key_from_settings(crate::ApiKeySettings {
@@ -1076,7 +1091,10 @@ async fn the_built_in_client_is_unconfirmed_until_a_plan_request_succeeds() {
     .unwrap();
     let model = crate::catalog::DEFAULT_PLAN_MODEL;
     let name = plan.model_display_name(model).await.unwrap();
-    assert!(name.ends_with("(signed in; plan requests not yet enabled by Google)"), "{name}");
+    assert!(
+        name.ends_with("(signed in; plan requests not yet enabled by Google)"),
+        "{name}"
+    );
     plan.confirm_plan();
     let name = plan.model_display_name(model).await.unwrap();
     assert!(!name.contains("not yet enabled"), "{name}");

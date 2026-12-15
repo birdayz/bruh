@@ -98,6 +98,14 @@ content" label. Empty structured objects are still authoritative. Image blocks
 remain neutral image attachments, and `isError` is preserved independently of
 which textual representation is selected. Stdio and HTTP/SSE share this mapping.
 
+A tool's optional `annotations` set its `Effect` ([core tools](core-tools.md#effect-class)),
+which decides whether recovery may rerun a call cut off by an exit. The hints
+come from the server and are untrusted, so only explicit booleans relax the
+default: `readOnlyHint: true` is read-only; `idempotentHint: true` together with
+`destructiveHint: false` (the spec's default is `true`) is idempotent; anything
+else, including missing annotations and non-boolean values, is effectful. Stdio
+and HTTP/SSE share this mapping.
+
 With `featureflags.tools_mcp_only` (default `true`), every MCP source is published
 with [nested exposure](tools.md#exposure): the model reaches MCP tools only from
 `script`, where each published MCP executor carries its `(server, tool)` origin

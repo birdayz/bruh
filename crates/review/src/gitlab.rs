@@ -502,7 +502,11 @@ impl GitLab {
         // glab's token for the remote is used only when the API it will be sent
         // to is that same host, not an override pointing elsewhere.
         let matched = matched.filter(|h| {
-            let glab_host = h.api_host.as_deref().filter(|a| !a.is_empty()).unwrap_or(&h.host);
+            let glab_host = h
+                .api_host
+                .as_deref()
+                .filter(|a| !a.is_empty())
+                .unwrap_or(&h.host);
             extract_host(glab_host).is_some_and(|g| g.eq_ignore_ascii_case(&api_host))
         });
         let token = env_token

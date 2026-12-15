@@ -11,6 +11,31 @@ parallel and background calls (`Parallel`, `Async::Sometimes`, no resources
 held), registered only beside a mock script (`BRUH_MOCK_SCRIPT`), through
 `bruh_core::mock::register_tools`.
 
+## Effect class
+
+Each tool declares an `Effect` ([RFC 0035](../rfcs/0035-durable-execution.md)):
+what running a call again after an exit would do. Recovery reruns a call that
+may have started only for `ReadOnly` and `Idempotent` tools (and `Detached`
+ones, which reattach); an `Effectful` call cut off while running is reported
+lost, never repeated. The default is `Effectful`; a tool is relaxed only on
+purpose. The class is per tool, not per call, so a tool with any repeating action
+stays `Effectful`.
+
+| Tool | Class | Why |
+| --- | --- | --- |
+| `read`, `sleep` | ReadOnly | Observe or wait. |
+| `speech` | ReadOnly | Its only action is `status`. |
+| `write` | Idempotent | The whole content is in the call. |
+| `skills` | Idempotent | `list` observes; `load`'s session record is written with its result, so a call that was not journaled left nothing to repeat. |
+| `edit` | Effectful | A search/replace may apply twice. |
+| `tasks` | Effectful | `collect` consumes a result, `cancel` stops work. |
+| `bash`, `script`, `agents`, `browser`, `desktop`, `phone`, `compute`, `review`, `widgets`, `secrets`, elicitation | Effectful | Run code, send, spawn, drive something or mint new state. |
+| MCP tools | from annotations | [MCP](mcp.md#calls-and-names). |
+
+A wrapper (computer routing, plugin binding, secret substitution, MCP output
+cap, no-sudo projection) forwards the class of the tool it wraps, so wrapping
+never changes what recovery does.
+
 For first-class local/SSH execution targets and target selection, see
 [Computers](computers.md). File-tool matching and formatting remain shared.
 
@@ -702,6 +727,34 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   option cannot be combined with `background: true`, `timeout_ms` or `sudo: true`,
   or used on a routed remote computer. It does not replace a service manager.
 - Non-zero exit is an error carrying the code, with the output.
+- A local command is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md),
+  effect class `Detached`): it runs under a small `sh` supervisor that leads
+  its process group and writes into a spool, `<journal>.calls/<call id>/`
+  (`stdout`, `stderr`, `pid`, and `exit` when it ends; see
+  `bruh_core::spool`). The directory exists before the process does, so a call
+  with no spool never started. The supervisor sets up the spool and then
+  becomes the login shell (`exec`), so the shell still leads the process group
+  and `$$` is the group id; the command runs in a subshell of it, which records
+  its exit status when it ends. The output reaches the files through two `cat`
+  pumps on named pipes, so it still ends when nothing holds the pipe, and a
+  command's `ulimit -f` does not reach it. The tool reads the output by
+  tailing the files, and the result is the one pipes would give (same cap,
+  spill, exit reporting, timeouts and hand-off to a task), with these
+  differences: the command is a subshell (`BASH_SUBSHELL` is 1, a syntax
+  error anywhere in it stops it before its first command), and a command killed
+  by a signal reads `(exit 128+N)` rather than `(killed by signal)`. Called
+  again with a call id whose spool exists, the tool runs nothing: with an
+  `exit` file it returns the recorded result; with its supervisor still
+  alive it waits for it and returns its real result; with neither it returns
+  an error saying the command was cut off, may have partly run, and where its
+  output is. A supervised call that is cut off is never run twice. Sudo and
+  `detach: true` calls have no supervisor and only ever report "cut off". A
+  call a script makes has no call id of its own, so it uses a temporary spool
+  and is not durable, as when there is no session. Only local execution is
+  detached: `bash` routed to a computer is effectful. Spools stay until
+  `spool::collect` removes those of answered calls or the session is deleted
+  (`spool::remove_all`). Whether a bruh exit leaves the group running is
+  [lifecycle](lifecycle.md#detached-commands).
 - A pipeline stage killed by a signal is reported, for local commands. Without
   `pipefail` a pipeline's status, and `$?`, are its last command's, so
   `./crashes | tail` succeeds and bash prints nothing about the crash; a model

@@ -244,8 +244,7 @@ async fn a_wrong_name_says_what_exists() {
         "{value}"
     );
     assert!(
-        text("server").starts_with("no MCP server 'home'")
-            && !text("server").contains("describe"),
+        text("server").starts_with("no MCP server 'home'") && !text("server").contains("describe"),
         "{value}"
     );
     assert!(
@@ -279,7 +278,14 @@ async fn exit_1_from_a_command_that_answers_with_it_is_the_answer() {
             nothrow: await bash.nothrow('rg nomatch'),
         };
     "#).await;
-    for answer in ["rg", "grepPiped", "gitGrep", "test", "timeoutWrapped", "trailingSemicolon"] {
+    for answer in [
+        "rg",
+        "grepPiped",
+        "gitGrep",
+        "test",
+        "timeoutWrapped",
+        "trailingSemicolon",
+    ] {
         assert_eq!(value[answer], json!({"value": ""}), "{answer}: {value}");
     }
     // Ending in another command, exit 1 is still a failure.

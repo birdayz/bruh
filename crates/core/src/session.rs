@@ -112,9 +112,8 @@ impl UsageSample {
     /// To the millisecond: the precision the journal keeps, so a sample reads
     /// back exactly as it was recorded.
     pub fn timed(usage: Usage, elapsed: Duration, ttft: Option<Duration>) -> Self {
-        let whole_ms = |d: Duration| {
-            Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        };
+        let whole_ms =
+            |d: Duration| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         Self {
             usage,
             elapsed: Some(whole_ms(elapsed)),
@@ -127,7 +126,9 @@ impl UsageSample {
     pub fn thinking(mut self, thinking: Vec<Option<Duration>>) -> Self {
         self.thinking = thinking
             .into_iter()
-            .map(|d| d.map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))))
+            .map(|d| {
+                d.map(|d| Duration::from_millis(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+            })
             .collect();
         self
     }
@@ -156,6 +157,8 @@ pub enum SessionRecord {
     Auxiliary(AuxiliaryCall),
     Execution(ExecutionTrace),
     Compacted(Vec<Item>),
+    /// A durable execution fact ([`crate::durable`]).
+    Durable(crate::durable::Fact),
 }
 
 /// A session reconstructed by a storage backend.
@@ -205,6 +208,55 @@ impl std::fmt::Display for InUse {
 }
 impl std::error::Error for InUse {}
 
+/// A requester owed a reply, carried with a durable request (RFC 0035).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredRequest {
+    /// The requesting agent's name in the session's agents table.
+    pub from: String,
+    /// The request id the reply answers.
+    pub id: String,
+}
+
+/// What a durable inbox entry carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredInputKind {
+    /// Human input.
+    User { text: String },
+    /// Agent, runtime or other non-human message text.
+    Message {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<crate::item::MessageOrigin>,
+        #[serde(default)]
+        answer_optional: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<StoredRequest>,
+    },
+}
+
+/// One durable inbox entry: queued input that is not history yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredInput {
+    /// Unique and stable: delivery is keyed by it, acceptance records it.
+    pub id: String,
+    /// Enqueue order; entries are restored in ascending `(seq, id)`.
+    pub seq: u64,
+    #[serde(flatten)]
+    pub input: StoredInputKind,
+}
+
+/// A journal's durable inbox (RFC 0035). Anyone may put; only the journal's
+/// lease holder accepts. Implementations live in the storage crate.
+pub trait DurableInbox: Send + Sync {
+    /// Insert unless an entry with this id exists. Durable when it returns.
+    fn put(&self, input: &StoredInput) -> Result<()>;
+    /// Forget accepted entries. Missing ids are not an error.
+    fn remove(&self, ids: &[String]) -> Result<()>;
+    /// Every entry, in enqueue order.
+    fn list(&self) -> Result<Vec<StoredInput>>;
+}
+
 /// A backend-owned journal writer. No database or terminal types cross this seam.
 pub trait SessionWriter: Send + Sync {
     fn path(&self) -> &Path;
@@ -230,6 +282,16 @@ pub trait SessionWriter: Send + Sync {
         self.append_records(&[SessionRecord::Compacted(items.to_vec())])
     }
     fn sync(&mut self) -> Result<()>;
+    /// This journal's durable inbox, when the backend keeps one.
+    fn durable_inbox(&self) -> Option<std::sync::Arc<dyn DurableInbox>> {
+        None
+    }
+    /// Maintain the backend's index of journals that may need work (RFC
+    /// 0035). The index is derived and conservative: a stale entry costs one
+    /// load at startup, a missing one loses a resume.
+    fn set_working(&mut self, _working: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

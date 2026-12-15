@@ -116,6 +116,34 @@ mod tests {
     use super::test_support::*;
     use super::*;
 
+    /// Recovery reruns a call only when its tool is safe to repeat (RFC 0035),
+    /// so a tool's class is a decision to make on purpose, not by accident.
+    /// `bash` is classified by its own supervisor work and is not pinned here.
+    #[test]
+    fn core_tools_declare_how_safe_they_are_to_rerun() {
+        use crate::tool::Effect::{Effectful, Idempotent, ReadOnly};
+        let registry = builtin();
+        crate::mock::register_tools(&registry).unwrap();
+        let tasks = Arc::new(TasksTool(crate::task::Tasks::new()));
+        registry
+            .register(tasks.clone(), tasks.definition())
+            .unwrap();
+        let catalog = registry.snapshot();
+        for (name, expected) in [
+            ("read", ReadOnly),
+            ("sleep", ReadOnly),
+            ("write", Idempotent),
+            // A search/replace applied twice may replace twice.
+            ("edit", Effectful),
+            // `collect` consumes a result and `cancel` stops work.
+            ("tasks", Effectful),
+            // Unknown tools are effectful.
+            ("no_such_tool", Effectful),
+        ] {
+            assert_eq!(catalog.effect(name), expected, "{name}");
+        }
+    }
+
     #[test]
     fn resolve_joins_relative_and_respects_absolute() {
         let (_dir, ctx) = fixture();

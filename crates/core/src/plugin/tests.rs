@@ -298,7 +298,8 @@ async fn a_committed_callback_failure_poisoning_is_not_an_ordinary_tool_retry() 
     .with_session(Box::new(writer));
     let (tx, _) = event::channel();
     assert!(agent.run("first", &tx).await.is_err());
-    assert_eq!(records.lock().unwrap().len(), 1);
+    // The input and the fact that its turn started, in one batch.
+    assert_eq!(records.lock().unwrap().len(), 2);
     assert!(agent.context_items().is_err());
     assert!(agent.run("second", &tx).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);

@@ -21,10 +21,19 @@ impl Provider for Thinks {
         let _ = tx.send(Event::ReasoningDelta("Check.".into()));
         Ok(Response {
             items: vec![
-                Item::Reasoning { text: "[Reasoning redacted]".into(), opaque: None },
-                Item::Reasoning { text: "Plan.".into(), opaque: None },
+                Item::Reasoning {
+                    text: "[Reasoning redacted]".into(),
+                    opaque: None,
+                },
+                Item::Reasoning {
+                    text: "Plan.".into(),
+                    opaque: None,
+                },
                 Item::assistant("Writing."),
-                Item::Reasoning { text: "Check.".into(), opaque: None },
+                Item::Reasoning {
+                    text: "Check.".into(),
+                    opaque: None,
+                },
                 Item::assistant("Done."),
             ],
             usage: Default::default(),
@@ -40,7 +49,11 @@ async fn each_reasoning_items_time_reaches_the_journal_and_the_usage_event() {
     let (tx, mut rx) = crate::event::channel();
     agent.run("think", &tx).await.unwrap();
     drop(tx);
-    let expected = vec![None, Some(Duration::from_millis(300)), Some(Duration::from_millis(400))];
+    let expected = vec![
+        None,
+        Some(Duration::from_millis(300)),
+        Some(Duration::from_millis(400)),
+    ];
     let mut shown = Vec::new();
     while let Some(event) = rx.recv().await {
         if let Event::Usage { thinking, .. } = event {

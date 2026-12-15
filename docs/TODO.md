@@ -281,13 +281,12 @@ separate native protocol or exact-build handshake. Open:
       socket activation, `Type=notify`, and `bruh daemon --drain`, so that a
       restart after `just install` waits for running turns instead of cancelling
       them. No live conversation handoff or drain is implemented today.
-- [ ] **Resume interrupted work after a restart** ([RFC 0031](rfcs/0031-resume-after-restart.md)).
-      A host keeps a resume record beside each busy root journal. Shutdown holds every
-      agent at its next boundary and writes the record before teardown. At startup the
-      host reopens those conversations itself and continues each interrupted agent with
-      a runtime note. Queued input and held child requests are carried across. Bounded
-      by two consecutive crashes and 24 h; `--no-resume` turns it off. Starts after the
-      in-flight `sessions.switch` work (driver, inbox, `conversation.rs`) lands.
+- [ ] **Durable execution: resume interrupted work after a restart** ([RFC 0035](rfcs/0035-durable-execution.md), superseding [RFC 0031](rfcs/0031-resume-after-restart.md)).
+      Each agent's state is a fold over its journal, every transition is written ahead
+      of its effect, and any live executor (daemon or TUI) drives every agent that still
+      needs work under a per-journal lease. Calls are rerun or reported `lost` by
+      effect class, messages go through a transactional outbox into a durable keyed
+      inbox, and crash loops are bounded. The state machine is model checked in TLA+.
 - [ ] **Client environment.** Carry the client's environment into a terminal-profile
       conversation (bash, stdio MCP, desktop, elevation).
 - [ ] `ssh://` attach through a `bruh daemon dial-stdio` relay, as the sandbox API does.

@@ -187,6 +187,74 @@ pub struct Agent {
     /// append-only, so the same old damage otherwise produces the same warning
     /// before every provider round trip forever.
     announced_repairs: Vec<Change>,
+    /// The journal's turn is running: a `TurnStarted` without its
+    /// `TurnEnded` (RFC 0035). Kept in step with every commit.
+    working: bool,
+    /// A host shutdown suspended this agent: its turn stays running in the
+    /// journal for the next executor, and nothing more is committed here.
+    suspended: bool,
+    /// Whether a running turn is listed in the store's working index, where
+    /// executors look for work. A one-shot run turns it off: its process is
+    /// the only executor it should ever have.
+    index_working: bool,
+    /// Calls a recovered turn runs before its next model step.
+    recovering: Option<Vec<crate::state::PendingCall>>,
+    /// Why queued input could not be restored, reported on the next drive.
+    durable_error: Option<String>,
+}
+
+/// What [`Agent::recover`] did with a journal (RFC 0035).
+#[derive(Debug, Clone, Default)]
+pub struct Recovery {
+    /// This resume's attempt number; 0 when nothing was running.
+    pub attempt: u32,
+    /// Calls that run again before the next model step.
+    pub rerun: Vec<crate::state::PendingCall>,
+    /// Calls answered as lost: they may have partly run.
+    pub lost: Vec<crate::state::PendingCall>,
+    /// Results invented by a replay that did not continue the turn.
+    pub repairs: Vec<Item>,
+    /// The turn was not resumed, and why.
+    pub gave_up: Option<String>,
+    /// Nothing is left to drive.
+    pub finished: bool,
+}
+
+impl Recovery {
+    /// Whether a turn was resumed and a driver will continue it.
+    pub fn resumed(&self) -> bool {
+        !self.finished
+    }
+
+    /// The runtime note the resumed turn starts with.
+    pub fn note(&self) -> String {
+        let calls = |calls: &[crate::state::PendingCall]| {
+            calls
+                .iter()
+                .map(|c| format!("{} ({})", c.name, c.id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut note = format!(
+            "[bruh restarted] The process running this conversation stopped while you were working, and your turn was resumed (attempt {} of {}).",
+            self.attempt,
+            crate::durable::MAX_ATTEMPTS
+        );
+        if !self.lost.is_empty() {
+            note.push_str(&format!(
+                "\n- Cut off while running, and may have partly run: {}. Check their effects before repeating them.",
+                calls(&self.lost)
+            ));
+        }
+        if !self.rerun.is_empty() {
+            note.push_str(&format!(
+                "\n- Run again, because they had not started or are safe to repeat: {}.",
+                calls(&self.rerun)
+            ));
+        }
+        note.push_str("\nContinue where you left off.");
+        note
+    }
 }
 
 /// What the system prompt says about where tools run. Models told nothing
@@ -260,6 +328,11 @@ impl Agent {
             auxiliary: Arc::new(Mutex::new(Vec::new())),
             invoked: Vec::new(),
             announced_repairs: Vec::new(),
+            working: false,
+            suspended: false,
+            index_working: true,
+            recovering: None,
+            durable_error: None,
         };
         agent.compose_system();
         // Settings are observable from the first moment, not only after a
@@ -534,6 +607,7 @@ impl Agent {
         } else {
             self.inbox.set_session_path(path);
         }
+        self.inbox.set_durable_inbox(session.durable_inbox());
         self.session = Some(session);
         self.refresh_scratchpad(None);
         self.publish_snapshot();
@@ -580,15 +654,170 @@ impl Agent {
         let model = self.state.model().to_owned();
         let effort = self.state.effort().map(String::from);
         let (plugins, state, repairs) = self.replay_session(records, &mut None, model, effort)?;
+        self.install_replayed(plugins, state);
+        Ok(repairs)
+    }
+
+    /// Replay a journal and continue the turn it was running when its last
+    /// executor went away (RFC 0035), instead of repairing it as interrupted.
+    ///
+    /// A journal with no running turn replays exactly as [`resume`](Self::resume)
+    /// does. A running turn resumed [`MAX_ATTEMPTS`](crate::durable::MAX_ATTEMPTS)
+    /// times without progress is ended as failed instead. Otherwise calls that
+    /// never started, or are safe to repeat, run again at the start of the next
+    /// drive; effectful calls that may have run are answered as lost; and a
+    /// runtime note tells the model what happened. The note is queued input, so
+    /// a driver picks the turn up on its own.
+    pub fn recover(&mut self, records: Vec<SessionRecord>) -> Result<Recovery> {
+        use crate::durable::{Durable, MAX_ATTEMPTS, Outcome};
+        let fold = Durable::fold(&records);
+        if !fold.working {
+            let repairs = self.resume(records)?;
+            return Ok(Recovery {
+                repairs,
+                finished: true,
+                ..Recovery::default()
+            });
+        }
+        if !fold.may_resume() {
+            self.state.require_idle("resume session")?;
+            let model = self.state.model().to_owned();
+            let effort = self.state.effort().map(String::from);
+            let reason =
+                format!("not resumed after a restart: {MAX_ATTEMPTS} attempts made no progress");
+            let (plugins, state, repairs) = self.replay_ending(
+                records,
+                &mut None,
+                model,
+                effort,
+                Outcome::Failed {
+                    reason: reason.clone(),
+                },
+            )?;
+            self.install_replayed(plugins, state);
+            return Ok(Recovery {
+                attempt: fold.attempts,
+                repairs,
+                gave_up: Some(reason),
+                finished: true,
+                ..Recovery::default()
+            });
+        }
+        self.state.require_idle("resume session")?;
+        accept_settlements(
+            &mut self.session,
+            &mut self.plugins,
+            &self.inbox,
+            &crate::event::channel().0,
+        )?;
+        let model = self.state.model().to_owned();
+        let effort = self.state.effort().map(String::from);
+        let (plugins, state, recovery) = self.replay_continuing(records, model, effort)?;
+        self.install_replayed(plugins, state);
+        if recovery.finished {
+            self.working = false;
+            if let Some(session) = &mut self.session {
+                let _ = session.set_working(false);
+            }
+            return Ok(recovery);
+        }
+        self.working = true;
+        self.recovering = Some(recovery.rerun.clone());
+        let mut note = crate::plugin::PluginInput::new(recovery.note(), Vec::new());
+        note.origin = Some(crate::item::MessageOrigin::Runtime);
+        self.inbox.push_plugin(note);
+        Ok(recovery)
+    }
+
+    /// Install projections a replay built, as `resume` does.
+    fn install_replayed(&mut self, plugins: PluginRuntime, state: State) {
         self.plugins = plugins;
         self.state = state;
         self.startup_effort = None;
+        self.working = crate::durable::Durable::fold(self.records()).working;
         self.inbox.new_session();
         self.inbox.set_settings(self.settings());
+        self.restore_inbox();
         self.publish_snapshot();
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
-        Ok(repairs)
+    }
+
+    /// Queue what the journal's durable inbox still holds (RFC 0035).
+    fn restore_inbox(&mut self) {
+        let Some(store) = self
+            .session
+            .as_ref()
+            .and_then(|session| session.durable_inbox())
+        else {
+            return;
+        };
+        let accepted = crate::durable::Durable::fold(self.records()).accepted;
+        if let Err(error) = self.inbox.restore_durable(store, &accepted) {
+            self.durable_error = Some(format!(
+                "queued input from before the restart could not be restored: {}",
+                diagnostic_error(&error)
+            ));
+        }
+    }
+
+    /// Suspend for a host shutdown (RFC 0035): drop whatever is in flight
+    /// without recording anything, so the journal still says the turn is
+    /// running and the next executor continues it. Nothing more is
+    /// committed through this agent.
+    pub fn suspend(&mut self) {
+        self.suspended = true;
+        self.recovering = None;
+        self.state.abandon();
+        self.inbox.recipient().revoke();
+    }
+
+    /// List (the default) or do not list this agent's running turn in the
+    /// store's working index. Unlisted, no other executor is ever pointed at
+    /// the journal, though it still records every durable fact and can be
+    /// continued by name.
+    pub fn set_working_index(&mut self, on: bool) {
+        self.index_working = on;
+    }
+
+    /// Whether a host shutdown suspended this agent.
+    pub fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
+    /// Whether the journal's turn is running: some executor must drive it.
+    pub fn is_working(&self) -> bool {
+        self.working
+    }
+
+    /// Commit one durable fact, for state that is not a turn's own: an agent
+    /// host recording that a reply it owed was delivered (RFC 0035). Refused
+    /// while suspended, like every commit.
+    pub fn record_fact(&mut self, fact: crate::durable::Fact) -> Result<()> {
+        anyhow::ensure!(
+            !self.suspended,
+            "this agent was suspended for a restart; its journal belongs to the next executor"
+        );
+        let (tx, _rx) = crate::event::channel();
+        // Not through `commit_state`: this is no part of a turn and must never
+        // start or end one.
+        commit_records(
+            &mut self.session,
+            &mut self.plugins,
+            &[SessionRecord::Durable(fact)],
+            &tx,
+        )
+    }
+
+    /// End the journal's running turn as failed without interrupting
+    /// anything, for a turn that failed after it came to rest.
+    pub fn fail_turn(&mut self, reason: &str) -> Result<()> {
+        self.end_turn(
+            crate::durable::Outcome::Failed {
+                reason: reason.into(),
+            },
+            &crate::event::channel().0,
+        )
     }
 
     /// Unload the current conversation and continue another session in place.
@@ -660,15 +889,22 @@ impl Agent {
             std::mem::replace(&mut self.state, state),
         );
         self.startup_effort = None;
+        self.working = crate::durable::Durable::fold(self.records()).working;
         if writer.is_some() {
             self.session = writer;
             self.session_detached = false;
         }
+        self.inbox.set_durable_inbox(
+            self.session
+                .as_ref()
+                .and_then(|session| session.durable_inbox()),
+        );
         self.inbox
             .finish_message_turn(crate::messaging::OutcomeStatus::Completed, "");
         self.inbox
             .new_session_at(self.session_path().map(Path::to_path_buf));
         self.inbox.set_settings(self.settings());
+        self.restore_inbox();
         let unpublished = self.publish_snapshot();
         // Freeing a long session's log takes as long as a good part of loading
         // the next one, and nothing needs to wait for it.
@@ -687,9 +923,29 @@ impl Agent {
         model: String,
         effort: Option<String>,
     ) -> Result<(PluginRuntime, State, Vec<Item>)> {
+        self.replay_ending(
+            records,
+            writer,
+            model,
+            effort,
+            crate::durable::Outcome::Stopped,
+        )
+    }
+
+    /// Replay, repairing a cut-off turn and ending it in the journal with
+    /// `outcome`: whoever replays this way has decided not to continue it.
+    fn replay_ending(
+        &mut self,
+        records: Vec<SessionRecord>,
+        writer: &mut Option<Box<dyn SessionWriter>>,
+        model: String,
+        effort: Option<String>,
+        outcome: crate::durable::Outcome,
+    ) -> Result<(PluginRuntime, State, Vec<Item>)> {
         let mut plugins = self.plugins.replay(records)?;
         let mut items = plugins.history.clone();
         self.restore_tool_presentations(&mut items, &plugins.records);
+        let working = crate::durable::Durable::fold(&plugins.records).working;
         let (mut state, repairs) = State::resumed(model, items);
         let _ = state.set_effort(effort);
         for record in plugins.records.iter() {
@@ -705,13 +961,78 @@ impl Agent {
             &plugins.records,
             "session restored; explicit resume required",
         )?);
+        if working {
+            repair_records.push(SessionRecord::Durable(crate::durable::Fact::TurnEnded(
+                outcome,
+            )));
+        }
         let target = if writer.is_some() {
             writer
         } else {
             &mut self.session
         };
         commit_replayed(target, &mut plugins, &repair_records)?;
+        if working && let Some(writer) = target {
+            let _ = writer.set_working(false);
+        }
         Ok((plugins, state, repairs))
+    }
+
+    /// Replay a cut-off turn to continue it: nothing is repaired as
+    /// interrupted. Calls that never started or are safe to repeat are
+    /// returned to run again; effectful calls that may have run are answered
+    /// as lost; the attempt is recorded.
+    fn replay_continuing(
+        &mut self,
+        records: Vec<SessionRecord>,
+        model: String,
+        effort: Option<String>,
+    ) -> Result<(PluginRuntime, State, Recovery)> {
+        use crate::durable::{Durable, Fact, LOST, Recover};
+        let mut plugins = self.plugins.replay(records)?;
+        let mut items = plugins.history.clone();
+        self.restore_tool_presentations(&mut items, &plugins.records);
+        let fold = Durable::fold(&plugins.records);
+        let mut state = State::recovered(model, items);
+        let _ = state.set_effort(effort);
+        for record in plugins.records.iter() {
+            match record {
+                SessionRecord::Usage(sample) => state.record_usage(sample.usage),
+                SessionRecord::AuxiliaryUsage(sample) => state.record_auxiliary_usage(sample.usage),
+                SessionRecord::Compacted(_) => state.invalidate_context_measurement(),
+                _ => {}
+            }
+        }
+        let attempt = fold.attempts + 1;
+        let mut recovery = Recovery {
+            attempt,
+            ..Recovery::default()
+        };
+        let catalog = self.tools.snapshot();
+        let mut out = Vec::new();
+        for call in state.pending() {
+            match Recover::of(fold.started.contains(&call.id), catalog.effect(&call.name)) {
+                Recover::Run => recovery.rerun.push(call),
+                Recover::Lost => {
+                    let mut done = Done::err(LOST);
+                    done.synthetic = Some(crate::item::Synthetic::MayHaveRun);
+                    let at = state.tool_finished(call.id.clone(), done)?;
+                    out.extend(state.items()[at..].iter().cloned().map(SessionRecord::Item));
+                    recovery.lost.push(call);
+                }
+            }
+        }
+        if recovery.rerun.is_empty() && state.phase() == Phase::Idle {
+            // The model had answered; only the end of the turn was lost.
+            out.push(SessionRecord::Durable(Fact::TurnEnded(
+                crate::durable::Outcome::Done,
+            )));
+            recovery.finished = true;
+        } else {
+            out.insert(0, SessionRecord::Durable(Fact::Resumed { attempt }));
+        }
+        commit_replayed(&mut self.session, &mut plugins, &out)?;
+        Ok((plugins, state, recovery))
     }
 
     /// Transfer an idle session's writer without releasing its storage lease.
@@ -726,6 +1047,7 @@ impl Agent {
         self.session_detached |= session.is_some();
         self.refresh_scratchpad(None);
         self.inbox.set_session_path(None);
+        self.inbox.set_durable_inbox(None);
         self.publish_snapshot();
         Ok(session)
     }
@@ -967,7 +1289,16 @@ impl Agent {
     /// Abandon whatever is in flight, leaving history sendable. Returns the
     /// synthetic results it had to append.
     pub fn interrupt(&mut self, why: &str) -> Result<Vec<Item>> {
-        let result = self.repair_interrupt(why);
+        self.interrupt_with(why, crate::durable::Outcome::Stopped)
+    }
+
+    /// [`interrupt`](Self::interrupt), ending the journal's turn with `outcome`.
+    pub fn interrupt_with(
+        &mut self,
+        why: &str,
+        outcome: crate::durable::Outcome,
+    ) -> Result<Vec<Item>> {
+        let result = self.repair_interrupt(why, outcome);
         match &result {
             Ok(_) => self
                 .inbox
@@ -980,14 +1311,24 @@ impl Agent {
         result
     }
 
-    fn repair_interrupt(&mut self, why: &str) -> Result<Vec<Item>> {
+    fn repair_interrupt(
+        &mut self,
+        why: &str,
+        outcome: crate::durable::Outcome,
+    ) -> Result<Vec<Item>> {
         let (tx, _rx) = crate::event::channel();
         self.flush_main_usage(&tx)?;
         self.flush_auxiliary(&tx)?;
+        self.recovering = None;
         let mut next = self.state.clone();
         let repairs = next.interrupt(why);
         let mut records: Vec<_> = repairs.iter().cloned().map(SessionRecord::Item).collect();
         records.extend(self.stop_pause_records(self.records(), why)?);
+        if self.working {
+            records.push(SessionRecord::Durable(crate::durable::Fact::TurnEnded(
+                outcome,
+            )));
+        }
         if !records.is_empty() {
             self.plugins.preflight(&records)?;
         }
@@ -1182,7 +1523,10 @@ impl Agent {
     /// whose result was collected before delivery is harmless and returns
     /// `false` rather than manufacturing an empty turn.
     pub async fn run_pending(&mut self, tx: &EventTx) -> Result<bool> {
-        self.state.require_idle("run queued input")?;
+        // A recovered turn continues where it was cut off, not at rest.
+        if self.recovering.is_none() {
+            self.state.require_idle("run queued input")?;
+        }
         self.drive(tx).await
     }
 
@@ -1191,7 +1535,10 @@ impl Agent {
     /// be reopened/replayed by its owner, not retried when more input arrives.
     pub fn ensure_ready_for_input(&self) -> Result<()> {
         self.plugins.ensure_ready()?;
-        self.state.require_idle("run queued input")?;
+        // A recovered turn waits, mid-conversation, for its driver.
+        if self.recovering.is_none() {
+            self.state.require_idle("run queued input")?;
+        }
         Ok(())
     }
 
@@ -1221,6 +1568,15 @@ impl Agent {
         let mut requested = false;
         let mut candidate: Option<CandidateStop> = None;
         let mut step_retry: Option<(crate::retry::RetryPolicy, u32, u64)> = None;
+        if let Some(error) = self.durable_error.take() {
+            let _ = tx.send(Event::Error(error));
+        }
+        if let Some(calls) = self.recovering.take()
+            && !calls.is_empty()
+        {
+            let catalog = self.tools.snapshot();
+            self.run_calls(&catalog, calls, tx).await?;
+        }
         loop {
             accept_controls(&mut self.session, &mut self.plugins, &self.inbox, tx)?;
             if let Some(action) = self.inbox.start_context_compaction() {
@@ -1262,6 +1618,7 @@ impl Agent {
                     candidate = self.check_stop(stop, tx).await?;
                     continue;
                 }
+                self.end_turn(crate::durable::Outcome::Done, tx)?;
                 if requested {
                     let _ = tx.send(Event::TurnEnd);
                 }
@@ -1484,7 +1841,12 @@ impl Agent {
                     // message is still valid history. It must nevertheless
                     // leave the machine at rest: callers such as the REPL
                     // report the error and accept another prompt.
-                    self.repair_interrupt("provider request failed")?;
+                    self.repair_interrupt(
+                        "provider request failed",
+                        crate::durable::Outcome::Failed {
+                            reason: "provider request failed".into(),
+                        },
+                    )?;
                     self.announce(tx);
                     return Err(err);
                 }
@@ -1573,134 +1935,157 @@ impl Agent {
             // This orders direct calls within this response, not continuing
             // operations or nested calls. Tool I/O remains optimistic; a pending
             // receipt does not retain an execution lock against later batches.
-            for group in batches(&catalog, calls) {
-                for c in &group {
-                    let _ = tx.send(Event::ToolStart {
-                        id: c.id.clone(),
-                        name: c.name.clone(),
-                        args: c.args.clone(),
-                        of: group.len(),
-                    });
-                }
+            self.run_calls(&catalog, calls, tx).await?;
+        }
+    }
 
-                // Report each as it lands, record them all in the order asked
-                // for. Those are different orders on purpose: a user watching
-                // wants the fast one now, and history that depended on which
-                // call happened to win would not replay the same twice.
-                let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
-                {
-                    // Each invocation owns only its execution inputs. Keeping
-                    // &Agent across these awaits would require every mutable
-                    // session plugin to be Sync, although none is shared here.
-                    let batch = crate::scheduling::Batch::new(
-                        group.len(),
-                        self.inbox.clone(),
-                        self.tasks.clone(),
-                    );
-                    let mut running: FuturesUnordered<_> = group
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| {
-                            let invoke = self.invoke_in_batch(
-                                &catalog,
-                                &c.id,
-                                &c.name,
-                                &c.args,
-                                Some(tx.clone()),
-                                batch.clone(),
-                            );
-                            async move {
-                                let started = tokio::time::Instant::now();
-                                // Every image is checked as it enters history,
-                                // whichever tool drew it; see `crate::images`.
-                                let mut out = crate::images::admit(invoke.await).await;
-                                if out.synthetic.is_none() {
-                                    // `tasks collect` already carries the background
-                                    // work's duration. Do not replace it with lookup time.
-                                    out.elapsed.get_or_insert_with(|| started.elapsed());
-                                }
-                                (i, out)
+    /// Run calls the model asked for, or that a recovered turn left open, and
+    /// record their results.
+    async fn run_calls(
+        &mut self,
+        catalog: &CatalogSnapshot,
+        calls: Vec<crate::state::PendingCall>,
+        tx: &EventTx,
+    ) -> Result<()> {
+        for group in batches(catalog, calls) {
+            // Written ahead: a call without this fact provably never ran,
+            // so recovery may run it; one with it may have (RFC 0035).
+            let started = crate::durable::Fact::CallsStarted {
+                ids: group.iter().map(|c| c.id.clone()).collect(),
+            };
+            self.commit_state(self.state.clone(), &[SessionRecord::Durable(started)], tx)?;
+            for c in &group {
+                let _ = tx.send(Event::ToolStart {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    args: c.args.clone(),
+                    of: group.len(),
+                });
+            }
+
+            // Report each as it lands, record them all in the order asked
+            // for. Those are different orders on purpose: a user watching
+            // wants the fast one now, and history that depended on which
+            // call happened to win would not replay the same twice.
+            let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
+            {
+                // Each invocation owns only its execution inputs. Keeping
+                // &Agent across these awaits would require every mutable
+                // session plugin to be Sync, although none is shared here.
+                let batch = crate::scheduling::Batch::new(
+                    group.len(),
+                    self.inbox.clone(),
+                    self.tasks.clone(),
+                );
+                let mut running: FuturesUnordered<_> = group
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let invoke = self.invoke_in_batch(
+                            catalog,
+                            &c.id,
+                            &c.name,
+                            &c.args,
+                            Some(tx.clone()),
+                            batch.clone(),
+                        );
+                        async move {
+                            let started = tokio::time::Instant::now();
+                            // Every image is checked as it enters history,
+                            // whichever tool drew it; see `crate::images`.
+                            let mut out = crate::images::admit(invoke.await).await;
+                            if out.synthetic.is_none() {
+                                // `tasks collect` already carries the background
+                                // work's duration. Do not replace it with lookup time.
+                                out.elapsed.get_or_insert_with(|| started.elapsed());
                             }
-                        })
-                        .collect();
-
-                    while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
-                        let _ = tx.send(Event::ToolEnd {
-                            id: group[i].id.clone(),
-                            output: out.text.clone(),
-                            output_kind: out.output_kind,
-                            metadata: Box::new(out.metadata.clone()),
-                            elapsed: out.elapsed,
-                            is_error: out.is_error,
-                            presentation: out.presentation.clone(),
-                        });
-                        done[i] = Some(out);
-                    }
-                }
-
-                for (c, out) in group.into_iter().zip(done) {
-                    // Every future either yielded or panicked into a `Done`, so
-                    // a gap here would be a bug in this loop rather than a tool
-                    // failure.
-                    let mut out = out.expect("a tool call produced no result");
-                    let trace_presentation = out.presentation.clone();
-                    // A presentation built from what the call did (the commits
-                    // it made, the tests it ran) cannot be rebuilt from its call
-                    // and result on resume, so it is kept, as a script's is.
-                    let unrebuildable = !out.commits().is_empty() || !out.tests().is_empty();
-                    let trace = std::mem::take(&mut out.execution_trace);
-                    let omitted = std::mem::take(&mut out.execution_omitted);
-                    let facts = std::mem::take(&mut out.records);
-                    let owner = out.records_owner.take();
-                    let mut next = self.state.clone();
-                    let at = next.tool_finished(c.id.clone(), out)?;
-                    let mut records: Vec<_> = next.items()[at..]
-                        .iter()
-                        .cloned()
-                        .map(SessionRecord::Item)
-                        .collect();
-                    if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
-                        records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
-                            call_id: c.id.clone(),
-                            calls: trace,
-                            omitted,
-                            presentation: trace_presentation,
-                        }));
-                    }
-                    records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
-                    if !facts.is_empty() {
-                        let admitted = owner
-                            .as_deref()
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("tool is not registered to emit plugin records")
-                            })
-                            .and_then(|owner| crate::plugin::validate_owned(owner, &facts))
-                            .and_then(|()| self.plugins.preflight(&records));
-                        if let Err(error) = admitted {
-                            let _ = tx.send(Event::Error(diagnostic_error(&error)));
-                            next = self.state.clone();
-                            let at = next.tool_finished(
-                                c.id.clone(),
-                                Done::err(format!("plugin load rejected: {}", model_error(&error))),
-                            )?;
-                            records = next.items()[at..]
-                                .iter()
-                                .cloned()
-                                .map(SessionRecord::Item)
-                                .collect();
+                            (i, out)
                         }
-                    }
-                    self.commit_state(next, &records, tx)?;
-                    if records
-                        .iter()
-                        .any(|record| matches!(record, SessionRecord::Execution(_)))
-                    {
-                        self.execution_audit.remove(self.inbox.generation(), &c.id);
-                    }
-                    self.announce(tx);
+                    })
+                    .collect();
+
+                while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
+                    let _ = tx.send(Event::ToolEnd {
+                        id: group[i].id.clone(),
+                        output: out.text.clone(),
+                        output_kind: out.output_kind,
+                        metadata: Box::new(out.metadata.clone()),
+                        elapsed: out.elapsed,
+                        is_error: out.is_error,
+                        presentation: out.presentation.clone(),
+                    });
+                    done[i] = Some(out);
                 }
             }
+
+            for (c, out) in group.into_iter().zip(done) {
+                // Every future either yielded or panicked into a `Done`, so
+                // a gap here would be a bug in this loop rather than a tool
+                // failure.
+                let mut out = out.expect("a tool call produced no result");
+                let trace_presentation = out.presentation.clone();
+                // A presentation built from what the call did (the commits
+                // it made, the tests it ran) cannot be rebuilt from its call
+                // and result on resume, so it is kept, as a script's is.
+                let unrebuildable = !out.commits().is_empty() || !out.tests().is_empty();
+                let trace = std::mem::take(&mut out.execution_trace);
+                let omitted = std::mem::take(&mut out.execution_omitted);
+                let facts = std::mem::take(&mut out.records);
+                let owner = out.records_owner.take();
+                let mut next = self.state.clone();
+                let at = next.tool_finished(c.id.clone(), out)?;
+                let mut records: Vec<_> = next.items()[at..]
+                    .iter()
+                    .cloned()
+                    .map(SessionRecord::Item)
+                    .collect();
+                if !trace.is_empty() || !omitted.is_empty() || unrebuildable {
+                    records.push(SessionRecord::Execution(crate::session::ExecutionTrace {
+                        call_id: c.id.clone(),
+                        calls: trace,
+                        omitted,
+                        presentation: trace_presentation,
+                    }));
+                }
+                records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
+                if !facts.is_empty() {
+                    let admitted = owner
+                        .as_deref()
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("tool is not registered to emit plugin records")
+                        })
+                        .and_then(|owner| crate::plugin::validate_owned(owner, &facts))
+                        .and_then(|()| self.plugins.preflight(&records));
+                    if let Err(error) = admitted {
+                        let _ = tx.send(Event::Error(diagnostic_error(&error)));
+                        next = self.state.clone();
+                        let at = next.tool_finished(
+                            c.id.clone(),
+                            Done::err(format!("plugin load rejected: {}", model_error(&error))),
+                        )?;
+                        records = next.items()[at..]
+                            .iter()
+                            .cloned()
+                            .map(SessionRecord::Item)
+                            .collect();
+                    }
+                }
+                self.commit_state(next, &records, tx)?;
+                if records
+                    .iter()
+                    .any(|record| matches!(record, SessionRecord::Execution(_)))
+                {
+                    self.execution_audit.remove(self.inbox.generation(), &c.id);
+                }
+                // The journal has the result now: a detached command's spool
+                // has nothing left to tell a later executor.
+                if let Some(journal) = self.session_path() {
+                    crate::spool::collect(journal, std::slice::from_ref(&c.id));
+                }
+                self.announce(tx);
+            }
         }
+        Ok(())
     }
 
     fn stop_enabled(&self) -> Result<bool> {
@@ -1914,8 +2299,9 @@ impl Agent {
         let name = name.to_owned();
         let args = args.to_owned();
         // The commands this call starts are told this agent's journal,
-        // wherever its work ends up running.
-        let journal = invocation.journal.clone();
+        // wherever its work ends up running, and a tool that reattaches
+        // learns which call it is.
+        let journal = invocation.journal.clone().with_call(call_id);
         journal.enter(async move {
             let out = invocation.admit(&name, &args, false).await;
             batch.resolve_observed(&name, &args, out, waiting).await
@@ -2267,12 +2653,15 @@ impl Agent {
                     let mut next = self.state.clone();
                     let at = next.accept_input(text)?;
                     let record = self.records().len();
-                    let records: Vec<_> = next.items()[at..]
+                    let mut records: Vec<_> = next.items()[at..]
                         .iter()
                         .cloned()
                         .map(SessionRecord::Item)
                         .collect();
+                    records.extend(acceptance_facts(envelope.stored.as_ref()));
                     self.commit_state(next, &records, tx)?;
+                    crate::inbox::Stored::forget(envelope.stored);
+                    let record = self.input_record(record);
                     self.inbox.accepted_delivery(&ids, record);
                     self.inbox.set_turn_handoff(false);
                     if let Some(req) = self.inbox.cancel_pending_switch() {
@@ -2290,6 +2679,7 @@ impl Agent {
                 InboxEntry::Plugin { input, generation } => {
                     appended += self.append_task_notifications(&mut notifications, tx)?;
                     if generation != self.inbox.generation() {
+                        crate::inbox::Stored::forget(envelope.stored);
                         self.inbox
                             .discard_unaccepted(&ids, "conversation replaced; not delivered");
                         let _ = tx.send(Event::Notice {
@@ -2315,7 +2705,9 @@ impl Agent {
                         .map(SessionRecord::Item)
                         .collect();
                     records.extend(input.records.into_iter().map(SessionRecord::Plugin));
+                    records.extend(acceptance_facts(envelope.stored.as_ref()));
                     if let Err(error) = self.plugins.preflight(&records) {
+                        crate::inbox::Stored::forget(envelope.stored);
                         self.inbox.discard_unaccepted(
                             &ids,
                             &format!("plugin input rejected: {}", diagnostic_error(&error)),
@@ -2328,6 +2720,8 @@ impl Agent {
                     }
                     let record = self.records().len();
                     self.commit_state(next, &records, tx)?;
+                    crate::inbox::Stored::forget(envelope.stored);
+                    let record = self.input_record(record);
                     self.inbox.accepted_delivery(&ids, record);
                     if is_handoff && appended == 0 {
                         self.inbox.set_turn_handoff(true);
@@ -2389,6 +2783,7 @@ impl Agent {
             .map(SessionRecord::Item)
             .collect();
         self.commit_state(next, &records, tx)?;
+        let record = self.input_record(record);
         self.inbox
             .accepted_delivery(&ready.iter().map(|(id, _)| *id).collect::<Vec<_>>(), record);
         ready.clear();
@@ -2479,9 +2874,73 @@ impl Agent {
         let _ = tx.send(Event::Phase(self.state.phase()));
     }
 
+    /// Follow `TurnStarted`/`TurnEnded` in committed records, and keep the
+    /// storage index of journals that may need work in step.
+    fn track_working(&mut self, records: &[SessionRecord], tx: &EventTx) {
+        use crate::durable::Fact;
+        let before = self.working;
+        for record in records {
+            match record {
+                SessionRecord::Durable(Fact::TurnStarted) => self.working = true,
+                SessionRecord::Durable(Fact::TurnEnded(_)) => self.working = false,
+                _ => {}
+            }
+        }
+        if before != self.working
+            && self.index_working
+            && let Some(session) = &mut self.session
+            && let Err(error) = session.set_working(self.working)
+        {
+            // The index is derived: a missed update costs a resume or a
+            // wasted load, never the journal.
+            let _ = tx.send(Event::Error(format!(
+                "could not update the index of running sessions: {}",
+                diagnostic_error(&error)
+            )));
+        }
+    }
+
+    /// Where the input committed at `record` landed: past the `TurnStarted`
+    /// a commit may have put in front of it.
+    fn input_record(&self, record: usize) -> usize {
+        match self.records().get(record) {
+            Some(SessionRecord::Durable(crate::durable::Fact::TurnStarted)) => record + 1,
+            _ => record,
+        }
+    }
+
+    /// End the running turn in the journal, if one is running.
+    fn end_turn(&mut self, outcome: crate::durable::Outcome, tx: &EventTx) -> Result<()> {
+        if !self.working || self.suspended {
+            return Ok(());
+        }
+        let ended = [SessionRecord::Durable(crate::durable::Fact::TurnEnded(
+            outcome,
+        ))];
+        self.commit_state(self.state.clone(), &ended, tx)
+    }
+
     /// The proposed phase/history change is private until its facts are durable.
     fn commit_state(&mut self, next: State, records: &[SessionRecord], tx: &EventTx) -> Result<()> {
+        anyhow::ensure!(
+            !self.suspended,
+            "this agent was suspended for a restart; its journal belongs to the next executor"
+        );
+        // A turn starts with the first commit that leaves rest, in that same
+        // batch: there is no moment where the journal holds the turn's input
+        // but not the fact that work began (RFC 0035).
+        let starts = !self.working && next.phase() != Phase::Idle;
+        let started;
+        let records = if starts {
+            started = std::iter::once(SessionRecord::Durable(crate::durable::Fact::TurnStarted))
+                .chain(records.iter().cloned())
+                .collect::<Vec<_>>();
+            started.as_slice()
+        } else {
+            records
+        };
         commit_records(&mut self.session, &mut self.plugins, records, tx)?;
+        self.track_working(records, tx);
         self.state = next;
         if self.scratchpad.is_none() {
             self.refresh_scratchpad(Some(tx));
@@ -2493,6 +2952,25 @@ impl Agent {
         }
         Ok(())
     }
+}
+
+/// The journal facts accepting a durable inbox entry, committed in the same
+/// batch as the input itself (RFC 0035).
+fn acceptance_facts(stored: Option<&crate::inbox::Stored>) -> Vec<SessionRecord> {
+    use crate::durable::Fact;
+    let Some(stored) = stored else {
+        return Vec::new();
+    };
+    let mut facts = vec![SessionRecord::Durable(Fact::InputAccepted {
+        ids: vec![stored.id.clone()],
+    })];
+    if let Some(request) = &stored.request {
+        facts.push(SessionRecord::Durable(Fact::RequestAccepted {
+            from: request.from.clone(),
+            id: request.id.clone(),
+        }));
+    }
+    facts
 }
 
 /// Whether a provider error is the model saying nothing, however wrapped.
@@ -3037,19 +3515,19 @@ impl ModelNext for ModelChain<'_, '_> {
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
         let started = std::time::Instant::now();
         let stream = self.cx.retry.stream_observed(
-                self.provider.as_ref(),
-                Request {
-                    conversation_id: Some(&self.cx.conversation_id),
-                    model: &call.model,
-                    effort: call.effort.as_deref(),
-                    system: &call.system,
-                    items: &sendable.items,
-                    tools: &call.tools,
-                    output: Default::default(),
-                },
-                self.tx,
-                self.tx,
-                || self.waiting.submit(&call.model),
+            self.provider.as_ref(),
+            Request {
+                conversation_id: Some(&self.cx.conversation_id),
+                model: &call.model,
+                effort: call.effort.as_deref(),
+                system: &call.system,
+                items: &sendable.items,
+                tools: &call.tools,
+                output: Default::default(),
+            },
+            self.tx,
+            self.tx,
+            || self.waiting.submit(&call.model),
         );
         let (response, thinking) = match match self.cx.turn.clone() {
             Some(turn) => turn.scope(stream).await,
@@ -3131,6 +3609,7 @@ mod tests {
     mod context_compaction;
     mod delivery;
     mod diagnostics;
+    mod durable;
     mod final_response;
     mod foreground_provider;
     mod human_queue;
@@ -3506,7 +3985,9 @@ mod tests {
                     }
                     SessionRecord::Auxiliary(call) => stored.auxiliary.push(call.clone()),
                     SessionRecord::Compacted(items) => stored.items = items.clone(),
-                    SessionRecord::Plugin(_) | SessionRecord::Execution(_) => {}
+                    SessionRecord::Plugin(_)
+                    | SessionRecord::Execution(_)
+                    | SessionRecord::Durable(_) => {}
                 }
             }
             Ok(())
@@ -5917,11 +6398,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let command = "git() { echo '[main 1a2b3c4] Made in the background'; }; git commit";
         let p = Script::new(vec![
-            vec![call("c1", "bash", &serde_json::json!({ "command": command, "background": true }).to_string())],
+            vec![call(
+                "c1",
+                "bash",
+                &serde_json::json!({ "command": command, "background": true }).to_string(),
+            )],
             vec![],
             vec![Item::assistant("done")],
         ]);
-        let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
+        let ctx = || ToolCtx {
+            cwd: dir.path().to_path_buf(),
+        };
         let mut a = Agent::new(p.clone(), crate::tools::builtin(), ctx());
         let id = a.tasks().public_id(1);
         p.steps.lock().unwrap()[1] = vec![call(
@@ -5935,11 +6422,17 @@ mod tests {
             items
                 .iter()
                 .find_map(|item| match item {
-                    Item::ToolResult { id, presentation: Some(crate::tool::ToolPresentation::Command(command)), .. }
-                        if id == "c2" =>
-                    {
-                        Some(command.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>())
-                    }
+                    Item::ToolResult {
+                        id,
+                        presentation: Some(crate::tool::ToolPresentation::Command(command)),
+                        ..
+                    } if id == "c2" => Some(
+                        command
+                            .commits
+                            .iter()
+                            .map(|c| c.subject.clone())
+                            .collect::<Vec<_>>(),
+                    ),
                     _ => None,
                 })
                 .unwrap_or_default()

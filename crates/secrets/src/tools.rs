@@ -355,8 +355,7 @@ mod tests {
         );
 
         // Calling secrets.unlock again without a vault is a no-op once every vault is open.
-        let ToolOut::Done(again) = unlock_tool.run(json!({ "reason": "again" }), &ctx).await
-        else {
+        let ToolOut::Done(again) = unlock_tool.run(json!({ "reason": "again" }), &ctx).await else {
             panic!("expected immediate");
         };
         assert!(!again.is_error, "{}", again.text);

@@ -329,7 +329,8 @@ and same-user agents are not filesystem-isolated.
 
 Starting or resuming a session (including an in-process session-picker resume)
 attaches the agents table to that root's journal and reopens every live agent
-from its journal, idle, parents first, using the exact provider instance,
+from its journal, parents first, continuing any turn it was in the middle of
+([durable execution](#durable-agents)), using the exact provider instance,
 model, effort, pinned computer and directory saved in its manifest, with its usage
 replayed and its last reply and message count recovered. Last-reply recovery uses
 the durable main-response records, not compacted conversation text: a response
@@ -365,9 +366,41 @@ Old manifests without `computer` remain unpinned and keep their local behavior.
 A pin is reauthorized on resume: the agent reopens once its computer is connected
 in the session again. A saved pin never connects a target by itself or permits
 fallback to another target.
-A turn cut off by the process exiting is
-repaired like any interrupted session; nothing was waiting on it any more. A
-session with no journal (`--no-session`) runs agents in memory only.
+A session with no journal (`--no-session`) runs agents in memory only.
+
+### Durable agents
+
+**implemented** ([RFC 0035](../rfcs/0035-durable-execution.md)). A child's journal
+says whether it is working and which requests it still owes: accepting a
+request records `RequestAccepted{from, id}` in the same batch as the input
+(requests are queued with `Inbox::push_request`, so they also wait in the
+child's durable inbox until accepted); delivering its reply records
+`Replied{id}`, after the delivery. The request `id` is the number in
+`[request #N from X]`. Notes and replies are ordinary agent-origin input, kept
+in the recipient's durable inbox. Delivery is at least once: an exit between the
+reply and `Replied` delivers it again on restore.
+
+- **Restore** uses `Agent::recover`, not `resume`: a child that was mid-turn
+  continues on its own (its driver starts on the runtime note recovery queues),
+  rerunning safe calls and answering effectful ones as lost. The requests it
+  had accepted are answered when that continued turn ends, whatever the
+  outcome, even though this process never read them. Requests still queued in its
+  durable inbox run as usual, and new request numbers continue past all of them.
+- **Owed after the turn ended.** A child that is not working but still owes
+  replies (the host exited before delivering) delivers one reply per requester
+  on restore, from its last turn: its final response (`(no reply)` if blank),
+  `NAME was stopped`, or `NAME failed: …`, then records `Replied`. A requester
+  that could not be reopened keeps the reply owed for the next executor.
+- **Suspension.** `Agents::suspend(grace)` is the shutdown for a host whose
+  agents another executor continues. It ends every child's driver with
+  `Agent::suspend`: a running turn is dropped, nothing is recorded, its journal
+  still says "running", pending requests are not answered and nobody hears
+  "was stopped". Processes then end as in `shutdown`. `stop`, `delete`,
+  `shutdown` and closing keep their behaviour: requesters are answered, and a
+  stop or pause records `Replied` for what it answered.
+- Awaiting an `Answer` is in-process only. After a restart an owed reply goes to
+  the requester's inbox, as if its `Answer` had been released.
+
 
 ## Terminal
 

@@ -223,9 +223,10 @@ impl HarnessHost {
                     .session_path
                     .as_deref()
                     .map(switching::session_handle);
-                let pending_switch = self.inbox.pending_switch_summary().map(|p| {
-                    json!({"switch_id": p.switch_id, "target_id": p.target_id})
-                });
+                let pending_switch = self
+                    .inbox
+                    .pending_switch_summary()
+                    .map(|p| json!({"switch_id": p.switch_id, "target_id": p.target_id}));
                 let settings = snapshot
                     .settings
                     .map(|s| json!({"provider":s.provider,"model":s.model,"effort":s.effort}));
@@ -485,7 +486,6 @@ fn answer(outcome: Outcome) -> Result<Value, String> {
     )
 }
 
-
 /// A page of sessions; with `terms`, only those whose name, project, model,
 /// provider or journal name contain every term, scanning on until the page is
 /// full. The cursor then follows the last match.
@@ -680,7 +680,14 @@ impl Host for HarnessHost {
                         "pending_actions": integer(),
                         "scratchpad": nullable_string()
                     }),
-                    &["generation", "session_id", "pending_switch", "settings", "pending_actions", "scratchpad"],
+                    &[
+                        "generation",
+                        "session_id",
+                        "pending_switch",
+                        "settings",
+                        "pending_actions",
+                        "scratchpad",
+                    ],
                 ),
             ),
         ];

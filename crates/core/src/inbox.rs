@@ -52,6 +52,58 @@ impl Entry {
 pub(crate) struct Envelope {
     pub input_id: Option<u64>,
     pub entry: Entry,
+    /// Where this entry is kept durably until it is accepted (RFC 0035).
+    pub stored: Option<Stored>,
+}
+
+/// A queued entry's place in a journal's durable inbox.
+#[derive(Clone)]
+pub(crate) struct Stored {
+    pub id: String,
+    pub request: Option<crate::session::StoredRequest>,
+    /// The inbox it was put into: a session switch must not leave it behind
+    /// in the old journal, nor look for it in the new one.
+    pub store: Arc<dyn crate::session::DurableInbox>,
+}
+
+impl std::fmt::Debug for Stored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stored")
+            .field("id", &self.id)
+            .field("request", &self.request)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Stored {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.request == other.request
+            && Arc::ptr_eq(&self.store, &other.store)
+    }
+}
+
+impl Eq for Stored {}
+
+impl Stored {
+    /// Forget entries that were accepted or will never be.
+    pub(crate) fn forget(stored: impl IntoIterator<Item = Stored>) {
+        let mut by_store: Vec<(Arc<dyn crate::session::DurableInbox>, Vec<String>)> = Vec::new();
+        for entry in stored {
+            match by_store
+                .iter_mut()
+                .find(|(store, _)| Arc::ptr_eq(store, &entry.store))
+            {
+                Some((_, ids)) => ids.push(entry.id),
+                None => by_store.push((entry.store, vec![entry.id])),
+            }
+        }
+        for (store, ids) in by_store {
+            // Best effort: an entry left behind is restored once and then
+            // skipped, because its acceptance is in the journal.
+            let _ = store.remove(&ids);
+        }
+    }
 }
 
 impl std::ops::Deref for Envelope {
@@ -64,6 +116,8 @@ impl std::ops::Deref for Envelope {
 #[derive(Default)]
 struct Queue {
     entries: VecDeque<Envelope>,
+    /// The current journal's durable inbox, when it has one.
+    durable: Option<Arc<dyn crate::session::DurableInbox>>,
     delivery: crate::delivery::Ledger,
     messages: crate::messaging::Ledger,
     controls: VecDeque<PluginControl>,
@@ -87,6 +141,10 @@ struct Queue {
 
 impl Queue {
     fn enqueue(&mut self, entry: Entry) -> Option<u64> {
+        self.enqueue_stored(entry, None)
+    }
+
+    fn enqueue_stored(&mut self, entry: Entry, stored: Option<Stored>) -> Option<u64> {
         let input_id = match &entry {
             Entry::User(text) => Some(self.delivery.enqueue(self.generation, None, text, None)),
             Entry::Plugin { input, generation } => input
@@ -101,7 +159,11 @@ impl Queue {
             )),
             Entry::Action(_) => None,
         };
-        self.entries.push_back(Envelope { input_id, entry });
+        self.entries.push_back(Envelope {
+            input_id,
+            entry,
+            stored,
+        });
         input_id
     }
 
@@ -698,16 +760,157 @@ impl Inbox {
 
     /// Queue one human-authored message, preserving its boundary.
     pub fn push_user(&self, text: impl Into<String>) {
-        self.push(Entry::User(text.into()));
+        let text = text.into();
+        let stored = self.persist(
+            crate::session::StoredInputKind::User { text: text.clone() },
+            None,
+        );
+        self.push_stored(Entry::User(text), stored);
+    }
+
+    /// Keep queued input in the journal's durable inbox until it is accepted
+    /// (RFC 0035). Best effort: input that cannot be kept is still queued.
+    fn persist(
+        &self,
+        input: crate::session::StoredInputKind,
+        request: Option<crate::session::StoredRequest>,
+    ) -> Option<Stored> {
+        let store = self.inner.queue.lock().unwrap().durable.clone()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let seq = durable_seq();
+        let stored = crate::session::StoredInput {
+            id: id.clone(),
+            seq,
+            input,
+        };
+        store.put(&stored).ok()?;
+        Some(Stored { id, request, store })
+    }
+
+    fn push_stored(&self, entry: Entry, stored: Option<Stored>) -> Option<u64> {
+        let mut queue = self.inner.queue.lock().unwrap();
+        queue.revision += 1;
+        let id = queue.enqueue_stored(entry, stored);
+        drop(queue);
+        self.notify_changed();
+        self.inner.wake.notify_one();
+        id
+    }
+
+    /// Use `store` as this conversation's durable inbox.
+    pub fn set_durable_inbox(&self, store: Option<Arc<dyn crate::session::DurableInbox>>) {
+        self.inner.queue.lock().unwrap().durable = store;
+    }
+
+    /// Queue a request from another agent that owes `request.from` a reply.
+    /// Its acceptance records the obligation in the journal, so the reply is
+    /// delivered even if this agent's executor goes away first (RFC 0035).
+    pub fn push_request(
+        &self,
+        input: PluginInput,
+        request: crate::session::StoredRequest,
+    ) -> Option<u64> {
+        let stored = input.text.clone().and_then(|text| {
+            self.persist(
+                crate::session::StoredInputKind::Message {
+                    text,
+                    origin: input.origin,
+                    answer_optional: input.answer_optional,
+                    request: Some(request.clone()),
+                },
+                Some(request),
+            )
+        });
+        let generation = input.generation.unwrap_or_else(|| self.generation());
+        self.push_stored(Entry::Plugin { input, generation }, stored)
+    }
+
+    /// Queued requests kept in the durable inbox: the delivery id of each (when
+    /// it has one) and who is owed its reply. A host that restores agents uses
+    /// it to tell which restored input is a request, since acceptance is what
+    /// records the obligation (RFC 0035).
+    pub fn stored_requests(&self) -> Vec<(Option<u64>, crate::session::StoredRequest)> {
+        let queue = self.inner.queue.lock().unwrap();
+        queue
+            .entries
+            .iter()
+            .filter_map(|envelope| {
+                let request = envelope.stored.as_ref()?.request.clone()?;
+                Some((envelope.input_id, request))
+            })
+            .collect()
+    }
+
+    /// Re-queue durable entries a previous executor left unaccepted, in
+    /// their original order. Entries the journal already accepted are
+    /// forgotten instead: acceptance is keyed by id.
+    pub(crate) fn restore_durable(
+        &self,
+        store: Arc<dyn crate::session::DurableInbox>,
+        accepted: &std::collections::BTreeSet<String>,
+    ) -> anyhow::Result<usize> {
+        let mut restored = 0;
+        let mut done = Vec::new();
+        for entry in store.list()? {
+            if accepted.contains(&entry.id) {
+                done.push(entry.id);
+                continue;
+            }
+            let (item, request) = match entry.input {
+                crate::session::StoredInputKind::User { text } => (Entry::User(text), None),
+                crate::session::StoredInputKind::Message {
+                    text,
+                    origin,
+                    answer_optional,
+                    request,
+                } => {
+                    let mut input = PluginInput::new(text, Vec::new());
+                    input.origin = origin;
+                    input.answer_optional = answer_optional;
+                    let generation = self.generation();
+                    (Entry::Plugin { input, generation }, request)
+                }
+            };
+            let stored = Stored {
+                id: entry.id,
+                request,
+                store: store.clone(),
+            };
+            self.push_stored(item, Some(stored));
+            restored += 1;
+        }
+        if !done.is_empty() {
+            let _ = store.remove(&done);
+        }
+        Ok(restored)
     }
 
     /// Queue prepared native input, not a string interpreted as plugin data.
     /// Returns the queued message's delivery ID; record-only input has none.
     pub fn push_plugin(&self, input: PluginInput) -> Option<u64> {
+        // Another agent's message is kept until accepted; runtime notes are
+        // regenerated by whoever resumes, and record-carrying input belongs
+        // to its plugin's own lifecycle.
+        let stored = match (&input.text, input.origin) {
+            (Some(text), Some(MessageOrigin::Agent))
+                if input.records.is_empty() && !input.is_handoff =>
+            {
+                self.persist(
+                    crate::session::StoredInputKind::Message {
+                        text: text.clone(),
+                        origin: input.origin,
+                        answer_optional: input.answer_optional,
+                        request: None,
+                    },
+                    None,
+                )
+            }
+            _ => None,
+        };
         let mut queue = self.inner.queue.lock().unwrap();
         let generation = input.generation.unwrap_or(queue.generation);
         queue.revision += 1;
-        let id = queue.enqueue(Entry::Plugin { input, generation });
+        let id = queue.enqueue_stored(Entry::Plugin { input, generation }, stored);
         drop(queue);
         self.notify_changed();
         self.inner.wake.notify_one();
@@ -727,13 +930,16 @@ impl Inbox {
         let _settlement = self.inner.message_settlement.lock().unwrap();
         let mut queue = self.inner.queue.lock().unwrap();
         let mut withdrawn = Vec::new();
+        let mut forgotten = Vec::new();
         queue.entries.retain(|entry| match entry.input_id {
             Some(id) if ids.contains(&id) => {
                 withdrawn.push(id);
+                forgotten.extend(entry.stored.clone());
                 false
             }
             _ => true,
         });
+        Stored::forget(forgotten);
         if withdrawn.is_empty() {
             return withdrawn;
         }
@@ -904,10 +1110,16 @@ impl Inbox {
         queue.settlement_bytes = 0;
         // Retain invalidated native input until the agent can publish its
         // disposition. It is never eligible in the replacement conversation.
-        queue
-            .entries
-            .retain(|entry| matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. }));
+        let mut forgotten = Vec::new();
+        queue.entries.retain(|entry| {
+            let keep = matches!(entry.entry, Entry::TaskFinished(_) | Entry::Plugin { .. });
+            if !keep {
+                forgotten.extend(entry.stored.clone());
+            }
+            keep
+        });
         drop(queue);
+        Stored::forget(forgotten);
         for notice in notices {
             notice.publish();
         }
@@ -1412,10 +1624,16 @@ impl Inbox {
             .filter_map(|entry| entry.input_id)
             .collect();
         let notices = queue.messages.discard(&ids, "queued input cleared");
-        queue
-            .entries
-            .retain(|entry| matches!(entry.entry, Entry::TaskFinished(_)));
+        let mut forgotten = Vec::new();
+        queue.entries.retain(|entry| {
+            let keep = matches!(entry.entry, Entry::TaskFinished(_));
+            if !keep {
+                forgotten.extend(entry.stored.clone());
+            }
+            keep
+        });
         drop(queue);
+        Stored::forget(forgotten);
         for notice in notices {
             notice.publish();
         }
@@ -1497,6 +1715,24 @@ impl Inbox {
     pub(crate) fn drain(&self) -> Vec<Entry> {
         let (entries, _acceptance) = self.drain_tracked();
         entries.into_iter().map(|envelope| envelope.entry).collect()
+    }
+}
+
+/// Enqueue order for durable entries: wall-clock nanoseconds, strictly
+/// increasing within this process.
+fn durable_seq() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
     }
 }
 

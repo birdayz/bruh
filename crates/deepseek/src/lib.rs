@@ -93,8 +93,7 @@ impl DeepSeek {
             api_key: std::env::var("DEEPSEEK_API_KEY")
                 .ok()
                 .filter(|key| !key.is_empty()),
-            default_model: std::env::var("DEEPSEEK_MODEL")
-                .unwrap_or_else(|_| DEFAULT_MODEL.into()),
+            default_model: std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
             models: tokio::sync::Mutex::new(None),
         }
     }
@@ -191,7 +190,10 @@ impl DeepSeek {
     }
 
     async fn model(&self, id: &str) -> Option<ModelEntry> {
-        self.catalog().await.into_iter().find(|model| model.id == id)
+        self.catalog()
+            .await
+            .into_iter()
+            .find(|model| model.id == id)
     }
 
     /// Whether `model` takes images: from the catalog's `input_modalities`;
@@ -480,9 +482,14 @@ fn parse_catalog(body: &serde_json::Value) -> Result<Vec<ModelEntry>> {
             let id = entry["id"].as_str().filter(|id| !id.is_empty())?;
             Some(ModelEntry {
                 id: id.into(),
-                name: entry["name"].as_str().filter(|n| !n.is_empty()).map(Into::into),
+                name: entry["name"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(Into::into),
                 window: entry["context_window"].as_u64().filter(|w| *w > 0),
-                vision: strings(&entry["input_modalities"]).iter().any(|m| m == "image"),
+                vision: strings(&entry["input_modalities"])
+                    .iter()
+                    .any(|m| m == "image"),
                 efforts: strings(&entry["effort"]["supported_levels"]),
                 default_effort: entry["effort"]["default_level"].as_str().map(Into::into),
             })
@@ -554,11 +561,17 @@ mod tests {
         let provider = DeepSeek::new();
         for status in [408, 429, 500, 503] {
             let status = reqwest::StatusCode::from_u16(status).unwrap();
-            assert!(provider.is_retryable(&http_failure(status, "busy", None)), "{status}");
+            assert!(
+                provider.is_retryable(&http_failure(status, "busy", None)),
+                "{status}"
+            );
         }
         for status in [400, 401, 402, 422] {
             let status = reqwest::StatusCode::from_u16(status).unwrap();
-            assert!(!provider.is_retryable(&http_failure(status, "nope", None)), "{status}");
+            assert!(
+                !provider.is_retryable(&http_failure(status, "nope", None)),
+                "{status}"
+            );
         }
         let advised = http_failure(
             reqwest::StatusCode::TOO_MANY_REQUESTS,

@@ -40,6 +40,9 @@ pub struct Ended {
 pub struct Root {
     pub news: mpsc::UnboundedReceiver<News>,
     stop: Stopper,
+    /// Set before the handle drops: the loop suspends a running turn for the
+    /// next executor instead of stopping it (RFC 0035).
+    suspend: Arc<std::sync::atomic::AtomicBool>,
     /// Dropped, it ends the loop: a running turn is stopped first.
     _shutdown: watch::Sender<()>,
 }
@@ -75,6 +78,21 @@ impl Root {
         self.stop.stop(turn);
     }
 
+    /// End the loop for a host shutdown (RFC 0035). Unlike dropping the
+    /// handle, a running turn is not stopped: it is suspended, its journal
+    /// still says it is running, and whoever opens the journal next continues
+    /// it. Nothing about the turn is recorded on the way out.
+    pub fn suspend(self) {
+        self.suspend
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A shared switch that suspends instead of stopping when the handle
+    /// drops, for owners that drop the handle elsewhere.
+    pub fn suspender(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.suspend.clone()
+    }
+
     pub fn cancel_maintenance(&self) {
         self.stop.cancel_maintenance();
     }
@@ -98,6 +116,7 @@ impl Root {
                 turn: Arc::new(stop),
                 maintenance: Arc::new(maintenance),
             },
+            suspend: Default::default(),
             _shutdown: shutdown,
         };
         (root, news_tx)
@@ -131,6 +150,7 @@ impl Root {
                 turn: Arc::new(stop),
                 maintenance: Arc::new(maintenance),
             },
+            suspend: Default::default(),
             _shutdown: shutdown,
         };
         let elsewhere = Elsewhere {
@@ -157,11 +177,20 @@ pub fn start(agent: &mut Agent) -> (Root, impl Future<Output = ()> + '_) {
             turn: Arc::new(stop),
             maintenance: Arc::new(maintenance),
         },
+        suspend: Default::default(),
         _shutdown: shutdown,
     };
+    let suspend = root.suspend.clone();
     (
         root,
-        drive(agent, news_tx, stop_rx, maintenance_rx, shutdown_rx),
+        drive(
+            agent,
+            news_tx,
+            stop_rx,
+            maintenance_rx,
+            shutdown_rx,
+            suspend,
+        ),
     )
 }
 
@@ -178,10 +207,20 @@ pub fn start_owned(mut agent: Agent) -> (Root, impl Future<Output = Agent> + Sen
             turn: Arc::new(stop),
             maintenance: Arc::new(maintenance),
         },
+        suspend: Default::default(),
         _shutdown: shutdown,
     };
+    let suspend = root.suspend.clone();
     let run = async move {
-        drive(&mut agent, news_tx, stop_rx, maintenance_rx, shutdown_rx).await;
+        drive(
+            &mut agent,
+            news_tx,
+            stop_rx,
+            maintenance_rx,
+            shutdown_rx,
+            suspend,
+        )
+        .await;
         agent
     };
     (root, run)
@@ -193,6 +232,7 @@ async fn drive(
     mut stop: watch::Receiver<u64>,
     mut maintenance: watch::Receiver<u64>,
     mut shutdown: watch::Receiver<()>,
+    suspend: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let inbox = agent.inbox();
     let mut turn = 0;
@@ -217,9 +257,7 @@ async fn drive(
         // Unlike a model-issued switch, a frontend can request navigation
         // while no turn (and no other input) is waiting. The idle driver is
         // already at the boundary; no synthetic input or turn is necessary.
-        if empty
-            && let Some(req) = inbox.take_and_seal_switch()
-        {
+        if empty && let Some(req) = inbox.take_and_seal_switch() {
             if news.send(News::Switch(req)).is_err() {
                 return;
             }
@@ -294,8 +332,17 @@ async fn drive(
                     unchanged = Some(revision);
                 }
                 let mut error = diagnostic_error(&error);
-                if agent.phase() != Phase::Idle {
-                    match agent.interrupt("the turn failed") {
+                let failed = crate::durable::Outcome::Failed {
+                    reason: "the turn failed".into(),
+                };
+                if agent.phase() == Phase::Idle {
+                    if let Err(end) = agent.fail_turn("the turn failed") {
+                        terminal = true;
+                        error
+                            .push_str(&format!("\nTurn repair failed: {}", diagnostic_error(&end)));
+                    }
+                } else {
+                    match agent.interrupt_with("the turn failed", failed) {
                         Ok(repairs) => {
                             for item in repairs {
                                 let _ = news.send(News::Event(Event::Item(item)));
@@ -311,6 +358,12 @@ async fn drive(
                     }
                 }
                 (Some(error), None)
+            }
+            // A host shutdown suspends the turn for the next executor: no
+            // repair, no end, nothing recorded (RFC 0035).
+            None if suspend.load(std::sync::atomic::Ordering::SeqCst) => {
+                agent.suspend();
+                return;
             }
             // Dropping the turn mid tool-run leaves calls without results,
             // which providers reject; the machine answers them.
@@ -333,9 +386,7 @@ async fn drive(
             );
         }
         let clean_end = error.is_none() && interrupted.is_none() && !terminal;
-        if !clean_end
-            && let Some(req) = inbox.cancel_pending_switch()
-        {
+        if !clean_end && let Some(req) = inbox.cancel_pending_switch() {
             let _ = news.send(News::Event(Event::Notice {
                 source: "session".into(),
                 message: format!("cancelled switch to {}", req.target.label()),
@@ -350,9 +401,7 @@ async fn drive(
         if news.send(News::Ended(ended)).is_err() {
             return;
         }
-        if clean_end
-            && let Some(req) = inbox.take_and_seal_switch()
-        {
+        if clean_end && let Some(req) = inbox.take_and_seal_switch() {
             if news.send(News::Switch(req)).is_err() {
                 return;
             }
@@ -519,7 +568,7 @@ mod tests {
                 News::Event(ev) => events.push(ev),
                 News::Ended(ended) => return (n, events, ended),
                 News::Started(_) => panic!("a turn started inside a turn"),
-                News::Switch(_) => {},
+                News::Switch(_) => {}
             }
         }
     }

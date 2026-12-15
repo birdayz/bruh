@@ -39,6 +39,12 @@ impl Write {
 
 #[async_trait]
 impl Tool for Write {
+    /// The whole content is in the call, so running it again leaves the file
+    /// as it already is.
+    fn effect(&self) -> crate::tool::Effect {
+        crate::tool::Effect::Idempotent
+    }
+
     fn renderer(&self) -> Option<&dyn ToolRenderer> {
         Some(self)
     }

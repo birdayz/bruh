@@ -2452,7 +2452,9 @@ type ListStream = connectrpc::client::ServerStream<
 >;
 
 /// The next list message that is not a heartbeat.
-async fn next_list(stream: &mut ListStream) -> pb::__buffa::oneof::watch_conversations_response::Update {
+async fn next_list(
+    stream: &mut ListStream,
+) -> pb::__buffa::oneof::watch_conversations_response::Update {
     use pb::__buffa::oneof::watch_conversations_response::Update as ListUpdate;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

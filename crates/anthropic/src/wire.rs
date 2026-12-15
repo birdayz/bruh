@@ -204,10 +204,9 @@ fn own<'a>(item: &'a Item, model: &str) -> Option<&'a Value> {
     }
 
     item.own_opaque(PROVIDER, model).filter(|v| {
-            serde_json::from_value::<ThinkingBlock>((*v).clone()).is_ok()
-                && (v["type"] != "thinking"
-                    || v["signature"].as_str().is_some_and(|s| !s.is_empty()))
-        })
+        serde_json::from_value::<ThinkingBlock>((*v).clone()).is_ok()
+            && (v["type"] != "thinking" || v["signature"].as_str().is_some_and(|s| !s.is_empty()))
+    })
 }
 
 /// Anthropic's limits on a whole request: how many images, and how big. They
@@ -1612,7 +1611,10 @@ mod tests {
             json!({"effort": "low", "format": {"type": "json_schema", "schema": schema}})
         );
         assert_eq!(body["tool_choice"], json!({"type": "none"}));
-        assert_eq!(body["thinking"], json!({"type": "adaptive", "display": "summarized"}));
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "adaptive", "display": "summarized"})
+        );
         for key in ["messages", "system", "tools"] {
             assert_eq!(body[key], plain[key]);
         }
@@ -1631,7 +1633,11 @@ mod tests {
             let body = request_body(&req, thinking, 100_000);
             assert_eq!(body["thinking"]["display"], "summarized", "{thinking:?}");
         }
-        assert!(request_body(&req, Thinking::Off, 100_000).get("thinking").is_none());
+        assert!(
+            request_body(&req, Thinking::Off, 100_000)
+                .get("thinking")
+                .is_none()
+        );
     }
 
     #[test]

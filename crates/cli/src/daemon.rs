@@ -45,6 +45,7 @@ pub async fn run(
     };
     let mut options = bruh_web::Options::new(listen, cwd, default_sessions_dir(), token)?;
     options.allowed_hosts.extend(opts.allow_hosts.clone());
+    options.adopt = !opts.no_resume;
     let config = bruh_config::load(&bruh_config::default_path())?;
     if let Some(selection) = &config.selection
         && !opts.provider_explicit
@@ -77,6 +78,10 @@ pub async fn run(
         signals.recv().await;
         signals.arm_hard_exit();
         crate::lifecycle::watchdog(crate::lifecycle::EXIT_LIMIT);
+        // The next daemon continues the turns this one suspends, and reattaches
+        // to the supervised commands they started: leave those running
+        // (RFC 0035). A crash still kills them through the reaper.
+        bruh_core::process::suspend_detached();
     };
     let loader = bruh_config::FileLoader::yaml(bruh_config::default_path());
     let hub = match bruh_config::ConfigHub::start_validated(loader.clone(), bruh_config::validate)
@@ -430,7 +435,10 @@ impl CliFactory {
         }
     }
 
-    pub(crate) fn with_provider_login(mut self, login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>) -> Self {
+    pub(crate) fn with_provider_login(
+        mut self,
+        login: Option<Arc<dyn bruh_core::provider::ProviderLogin>>,
+    ) -> Self {
         self.provider_login = login;
         self
     }
@@ -616,7 +624,11 @@ impl CliFactory {
     ) -> Result<TerminalSession> {
         // A frontend can open an unauthenticated account solely to sign in.
         // Other unready providers still fail before constructing resources.
-        if !self.provider_login.as_ref().is_some_and(|login| login.supports(&self.provider.id())) {
+        if !self
+            .provider_login
+            .as_ref()
+            .is_some_and(|login| login.supports(&self.provider.id()))
+        {
             self.provider.ready()?;
         }
         let terminal = terminal_notice.is_some();

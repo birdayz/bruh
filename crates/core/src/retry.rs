@@ -172,13 +172,18 @@ pub(crate) struct Stretch {
 /// one item (chat-completions wires) can cover several stretches with it; the
 /// item then takes their summed time. When no item has a time, there are none:
 /// the step measured nothing.
-pub(crate) fn thinking_times(items: &[crate::Item], stretches: &[Stretch]) -> Vec<Option<Duration>> {
+pub(crate) fn thinking_times(
+    items: &[crate::Item],
+    stretches: &[Stretch],
+) -> Vec<Option<Duration>> {
     let mut times = Vec::new();
     let mut next = 0;
     // The current stretch's text that no item has taken yet.
     let mut open: Option<&str> = None;
     for item in items {
-        let crate::Item::Reasoning { text, .. } = item else { continue };
+        let crate::Item::Reasoning { text, .. } = item else {
+            continue;
+        };
         let text = text.trim();
         if text.is_empty() {
             times.push(None);
@@ -272,7 +277,11 @@ async fn attempt(
     output: &EventTx,
     fallback: bool,
     started: tokio::time::Instant,
-) -> (Result<Response>, bool, Vec<(tokio::time::Instant, tokio::time::Instant, String)>) {
+) -> (
+    Result<Response>,
+    bool,
+    Vec<(tokio::time::Instant, tokio::time::Instant, String)>,
+) {
     if output.is_closed() {
         let result = if fallback {
             provider.stream_fallback(request, output).await

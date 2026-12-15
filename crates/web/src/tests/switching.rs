@@ -15,7 +15,9 @@ pub(super) struct SwitchFactory {
 impl SwitchFactory {
     pub(super) fn new(scripts: Vec<String>) -> Self {
         let mut providers = bruh_core::provider::Providers::new();
-        providers.register(Arc::new(Mock::new(serde_json::from_str(r#"{"steps":[{"text":"default"}]}"#).unwrap())));
+        providers.register(Arc::new(Mock::new(
+            serde_json::from_str(r#"{"steps":[{"text":"default"}]}"#).unwrap(),
+        )));
         Self {
             providers,
             scripts: Mutex::new(scripts),
@@ -36,7 +38,9 @@ impl Factory for SwitchFactory {
         };
         let provider = Arc::new(Mock::new(serde_json::from_str(&script).unwrap()));
         let reg = bruh_core::Registry::new();
-        let ts = Arc::new(bruh_script::TypeScriptTool::new(bruh_script::Limits::default()));
+        let ts = Arc::new(bruh_script::TypeScriptTool::new(
+            bruh_script::Limits::default(),
+        ));
         reg.register(ts.clone(), ts.definition()).unwrap();
         let mut agent = Agent::new(provider, reg, ToolCtx { cwd });
         agent.set_providers(self.providers.clone());
@@ -97,11 +101,15 @@ async fn daemon_session_switch_redirects_watchers_delivers_handoff_and_closes_so
         cwd: workdir.display().to_string(),
     };
     let mut w = store.create(&target_path, &meta).unwrap();
-    w.append(&bruh_core::Item::user("earlier question")).unwrap();
-    w.append(&bruh_core::Item::assistant("earlier answer")).unwrap();
+    w.append(&bruh_core::Item::user("earlier question"))
+        .unwrap();
+    w.append(&bruh_core::Item::assistant("earlier answer"))
+        .unwrap();
     w.sync().unwrap();
     drop(w);
-    store.rename(&target_path, 0, Some("Auth refactor")).unwrap();
+    store
+        .rename(&target_path, 0, Some("Auth refactor"))
+        .unwrap();
 
     // Script A searches for Auth refactor and switches with a handoff; target B answers the handoff.
     let source_script = serde_json::json!({
@@ -122,17 +130,31 @@ async fn daemon_session_switch_redirects_watchers_delivers_handoff_and_closes_so
         "steps": [
             {"text": "Checked token refresh middleware."}
         ]
-    }).to_string();
+    })
+    .to_string();
 
     let factory = Arc::new(SwitchFactory::new(vec![source_script, target_script]));
-    let options = Options::new("127.0.0.1:0".parse().unwrap(), workdir.clone(), sessions.clone(), TOKEN.into()).unwrap();
+    let options = Options::new(
+        "127.0.0.1:0".parse().unwrap(),
+        workdir.clone(),
+        sessions.clone(),
+        TOKEN.into(),
+    )
+    .unwrap();
     let server = Server::new(factory, Arc::new(store), options);
 
-    let source = server.hub.create(&server, Some(workdir.clone())).await.unwrap();
+    let source = server
+        .hub
+        .create(&server, Some(workdir.clone()))
+        .await
+        .unwrap();
     let source_id = source.id.clone();
     let (_snap, mut updates) = source.watch();
 
-    source.send("", "Find Auth refactor and switch into it".into(), false).await.unwrap();
+    source
+        .send("", "Find Auth refactor and switch into it".into(), false)
+        .await
+        .unwrap();
 
     // Observe Preparing -> Closing -> Switched on source watch stream.
     let mut states = Vec::new();
@@ -154,9 +176,18 @@ async fn daemon_session_switch_redirects_watchers_delivers_handoff_and_closes_so
     .expect("timed out waiting for SessionSwitch::SWITCHED");
 
     assert_eq!(switched_to, "target-session");
-    assert!(states.contains(&pb::SessionSwitchState::SESSION_SWITCH_STATE_PREPARING), "{states:?}");
-    assert!(states.contains(&pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING), "{states:?}");
-    assert_eq!(states.last().copied(), Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED));
+    assert!(
+        states.contains(&pb::SessionSwitchState::SESSION_SWITCH_STATE_PREPARING),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&pb::SessionSwitchState::SESSION_SWITCH_STATE_CLOSING),
+        "{states:?}"
+    );
+    assert_eq!(
+        states.last().copied(),
+        Some(pb::SessionSwitchState::SESSION_SWITCH_STATE_SWITCHED)
+    );
 
     // Source closes and releases hub slot + tombstone redirects Watch(source_id).
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -166,7 +197,10 @@ async fn daemon_session_switch_redirects_watchers_delivers_handoff_and_closes_so
     })
     .await
     .expect("source conversation did not close");
-    let redirect = server.hub.redirect(&source_id).expect("redirect tombstone recorded");
+    let redirect = server
+        .hub
+        .redirect(&source_id)
+        .expect("redirect tombstone recorded");
     assert_eq!(redirect.0, "target-session");
 
     // Target conversation received provenance-wrapped handoff (agent origin, human_turns unchanged) and replied.

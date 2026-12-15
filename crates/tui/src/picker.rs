@@ -541,7 +541,10 @@ mod tests {
         let personal = ProviderId::new("openai-compat", "personal");
         let work = ProviderId::new("openai-compat", "work");
         let mut p = Picker::new(vec![personal.clone(), work.clone()], &work);
-        assert_eq!(p.rows(), ["openai-compat / personal", "openai-compat / work"]);
+        assert_eq!(
+            p.rows(),
+            ["openai-compat / personal", "openai-compat / work"]
+        );
         assert_eq!(p.cursor(), 1);
         assert_eq!(p.quota_focus(), Some((work.clone(), None)));
         p.set_models(&personal, vec!["personal-model".into()]);

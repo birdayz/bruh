@@ -802,7 +802,10 @@ mod registry_tests {
         // their stable implementation name and the default instance name.
         let mut r = Providers::new();
         r.register(Arc::new(Fake("openai-compat", vec!["m"])));
-        assert!(r.get(&ProviderId::default_instance("openai-compat")).is_some());
+        assert!(
+            r.get(&ProviderId::default_instance("openai-compat"))
+                .is_some()
+        );
     }
 
     #[test]

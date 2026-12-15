@@ -41,14 +41,16 @@ fn unhosted(closed: &Arc<AtomicUsize>) -> HostedSession {
 }
 
 #[tokio::test]
-async fn local_terminal_eof_and_error_still_stop_selected_and_background_roots() {
+async fn local_terminal_eof_and_error_suspend_selected_and_background_roots() {
     for error in [false, true] {
         let mut ui = crate::tests::ui(false);
         let (root, selected) = bruh_core::driver::Root::elsewhere();
+        let selected_suspended = root.suspender();
         ui.root = Some(root);
         ui.running_turn = Some(17);
         let mut background = crate::tests::ui(false);
         let (root, other) = bruh_core::driver::Root::elsewhere();
+        let other_suspended = root.suspender();
         background.root = Some(root);
         background.running_turn = Some(23);
         let mut host = Host::default();
@@ -72,8 +74,13 @@ async fn local_terminal_eof_and_error_still_stop_selected_and_background_roots()
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(*selected.stop.borrow(), 17);
-        assert_eq!(*other.stop.borrow(), 23);
+        // The human did not ask to stop: the turns are suspended for the next
+        // executor, not stopped (RFC 0035).
+        assert_eq!(*selected.stop.borrow(), 0);
+        assert_eq!(*other.stop.borrow(), 0);
+        assert!(selected_suspended.load(Ordering::SeqCst));
+        assert!(other_suspended.load(Ordering::SeqCst));
+        assert!(ui.final_session().suspended);
         ui.shutdown_live().await;
         assert!(selected.dropped.has_changed().is_err());
         assert!(other.dropped.has_changed().is_err());
@@ -92,12 +99,15 @@ async fn sixteen_ignored_driver_and_resource_closes_share_bounded_graces() {
             let _guard = guard;
             std::future::pending::<Agent>().await
         });
-        host.runners.insert(host.runners.len() as u64 + 1, Runner {
-            driver: Some(driver),
-            resources: Some(held_resources(&closed)),
-            tasks: bruh_core::task::Tasks::new(),
-            agents: None,
-        });
+        host.runners.insert(
+            host.runners.len() as u64 + 1,
+            Runner {
+                driver: Some(driver),
+                resources: Some(held_resources(&closed)),
+                tasks: bruh_core::task::Tasks::new(),
+                agents: None,
+            },
+        );
     }
     ui.live = Some(Box::new(host));
     let started = tokio::time::Instant::now();

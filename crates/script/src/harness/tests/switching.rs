@@ -8,19 +8,36 @@ use std::path::PathBuf;
 
 struct StubWriter(PathBuf);
 impl SessionWriter for StubWriter {
-    fn path(&self) -> &Path { &self.0 }
-    fn append(&mut self, _: &bruh_core::Item) -> anyhow::Result<()> { Ok(()) }
-    fn append_records(&mut self, _: &[SessionRecord]) -> anyhow::Result<()> { Ok(()) }
-    fn sync(&mut self) -> anyhow::Result<()> { Ok(()) }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn append(&mut self, _: &bruh_core::Item) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn append_records(&mut self, _: &[SessionRecord]) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn sync(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 struct Store(Vec<SessionInfo>);
 impl SessionStore for Store {
-    fn create(&self, _: &Path, _: &Meta) -> anyhow::Result<Box<dyn SessionWriter>> { unimplemented!() }
-    fn open(&self, _: &Path) -> anyhow::Result<Box<dyn SessionWriter>> { unimplemented!() }
-    fn load(&self, _: &Path) -> anyhow::Result<Loaded> { unimplemented!() }
+    fn create(&self, _: &Path, _: &Meta) -> anyhow::Result<Box<dyn SessionWriter>> {
+        unimplemented!()
+    }
+    fn open(&self, _: &Path) -> anyhow::Result<Box<dyn SessionWriter>> {
+        unimplemented!()
+    }
+    fn load(&self, _: &Path) -> anyhow::Result<Loaded> {
+        unimplemented!()
+    }
     fn list(&self, _: &SessionQuery) -> anyhow::Result<SessionPage> {
-        Ok(SessionPage { sessions: self.0.clone(), next: None })
+        Ok(SessionPage {
+            sessions: self.0.clone(),
+            next: None,
+        })
     }
     fn metadata(&self, path: &Path) -> anyhow::Result<SessionInfo> {
         self.0
@@ -29,8 +46,12 @@ impl SessionStore for Store {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("missing"))
     }
-    fn rename(&self, _: &Path, _: u64, _: Option<&str>) -> anyhow::Result<SessionInfo> { unimplemented!() }
-    fn reconcile(&self) -> anyhow::Result<Vec<String>> { Ok(Vec::new()) }
+    fn rename(&self, _: &Path, _: u64, _: Option<&str>) -> anyhow::Result<SessionInfo> {
+        unimplemented!()
+    }
+    fn reconcile(&self) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Clone)]
@@ -70,8 +91,20 @@ fn sample_store(current: PathBuf, target: PathBuf) -> Arc<dyn SessionStore> {
         cwd: "/project".into(),
     };
     Arc::new(Store(vec![
-        SessionInfo { path: current, name: Some("Current".into()), meta: meta.clone(), activity: 20, revision: 1 },
-        SessionInfo { path: target, name: Some("Auth refactor".into()), meta, activity: 10, revision: 2 },
+        SessionInfo {
+            path: current,
+            name: Some("Current".into()),
+            meta: meta.clone(),
+            activity: 20,
+            revision: 1,
+        },
+        SessionInfo {
+            path: target,
+            name: Some("Auth refactor".into()),
+            meta,
+            activity: 10,
+            revision: 2,
+        },
     ]))
 }
 
@@ -79,7 +112,9 @@ fn inbox_at(path: PathBuf) -> (Agent, Inbox) {
     let agent = Agent::new(
         Arc::new(Fake),
         Registry::new(),
-        ToolCtx { cwd: PathBuf::from("/project") },
+        ToolCtx {
+            cwd: PathBuf::from("/project"),
+        },
     )
     .with_session(Box::new(StubWriter(path)));
     let inbox = agent.inbox();
@@ -88,18 +123,46 @@ fn inbox_at(path: PathBuf) -> (Agent, Inbox) {
 
 #[tokio::test]
 async fn switch_grant_is_opt_in_and_preserved_in_snapshot() {
-    let store = sample_store(PathBuf::from("/sessions/a.jsonl"), PathBuf::from("/sessions/b.jsonl"));
+    let store = sample_store(
+        PathBuf::from("/sessions/a.jsonl"),
+        PathBuf::from("/sessions/b.jsonl"),
+    );
     let without = host(Some(store.clone()));
-    assert!(!without.operations().iter().any(|op| op.name == "sessions.switch"));
-    assert!(!without.operations().iter().any(|op| op.name == "sessions.cancelSwitch"));
+    assert!(
+        !without
+            .operations()
+            .iter()
+            .any(|op| op.name == "sessions.switch")
+    );
+    assert!(
+        !without
+            .operations()
+            .iter()
+            .any(|op| op.name == "sessions.cancelSwitch")
+    );
 
     let with = host(Some(store)).with_switcher(Arc::new(FakeSwitcher {
-        stops: SwitchStops { processes: 2, active_agents: 1 },
+        stops: SwitchStops {
+            processes: 2,
+            active_agents: 1,
+        },
     }));
-    assert!(with.operations().iter().any(|op| op.name == "sessions.switch"));
-    assert!(with.operations().iter().any(|op| op.name == "sessions.cancelSwitch"));
+    assert!(
+        with.operations()
+            .iter()
+            .any(|op| op.name == "sessions.switch")
+    );
+    assert!(
+        with.operations()
+            .iter()
+            .any(|op| op.name == "sessions.cancelSwitch")
+    );
     let snap = with.snapshot().unwrap();
-    assert!(snap.operations().iter().any(|op| op.name == "sessions.switch"));
+    assert!(
+        snap.operations()
+            .iter()
+            .any(|op| op.name == "sessions.switch")
+    );
 }
 
 #[tokio::test]
@@ -113,10 +176,17 @@ async fn search_marks_current_inspect_exposes_session_id_and_switch_queues_and_c
     providers.register(Arc::new(Fake));
     let (_agent, inbox) = inbox_at(a.clone());
     let h = Arc::new(
-        HarnessHost::new(providers, inbox.clone(), Some(sample_store(a.clone(), b.clone())))
-            .with_switcher(Arc::new(FakeSwitcher {
-                stops: SwitchStops { processes: 1, active_agents: 0 },
-            })),
+        HarnessHost::new(
+            providers,
+            inbox.clone(),
+            Some(sample_store(a.clone(), b.clone())),
+        )
+        .with_switcher(Arc::new(FakeSwitcher {
+            stops: SwitchStops {
+                processes: 1,
+                active_agents: 0,
+            },
+        })),
     );
     let execution = crate::execute(
         r#"
@@ -148,7 +218,10 @@ async fn search_marks_current_inspect_exposes_session_id_and_switch_queues_and_c
     assert_eq!(out["receipt"]["applies"], "turn_end");
     assert_eq!(out["receipt"]["stops"]["processes"], 1);
     assert_eq!(out["receipt"]["target"]["name"], "Auth refactor");
-    assert_eq!(out["during"]["pending_switch"]["switch_id"], out["receipt"]["switch_id"]);
+    assert_eq!(
+        out["during"]["pending_switch"]["switch_id"],
+        out["receipt"]["switch_id"]
+    );
     assert!(out["dupErr"].as_str().unwrap().contains("pending:"));
     assert_eq!(out["cancelled"]["cancelled"], true);
     assert!(out["after"]["pending_switch"].is_null());
@@ -165,13 +238,27 @@ async fn whitespace_handoff_is_rejected_and_valid_handoff_queues() {
     providers.register(Arc::new(Fake));
     let (_agent, inbox) = inbox_at(a.clone());
     let h = HarnessHost::new(providers, inbox, Some(sample_store(a.clone(), b.clone())))
-        .with_switcher(Arc::new(FakeSwitcher { stops: SwitchStops::default() }));
+        .with_switcher(Arc::new(FakeSwitcher {
+            stops: SwitchStops::default(),
+        }));
     let page = h.call("sessions.search", json!({})).await.unwrap();
     let target_id = page["sessions"][1]["id"].as_str().unwrap().to_owned();
 
-    let err = h.call("sessions.switch", json!({"id": target_id, "handoff": "   \n\t "})).await.unwrap_err();
+    let err = h
+        .call(
+            "sessions.switch",
+            json!({"id": target_id, "handoff": "   \n\t "}),
+        )
+        .await
+        .unwrap_err();
     assert!(err.contains("invalid_handoff:"), "{err}");
 
-    let receipt = h.call("sessions.switch", json!({"id": target_id, "handoff": "first hop"})).await.unwrap();
+    let receipt = h
+        .call(
+            "sessions.switch",
+            json!({"id": target_id, "handoff": "first hop"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(receipt["status"], "queued");
 }

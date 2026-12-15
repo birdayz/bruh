@@ -363,6 +363,17 @@ impl Tool for Bash {
         Some(self)
     }
 
+    /// A local command runs under a supervisor that outlives bruh and is
+    /// reattached by call id ([`crate::spool`]). A computer-scoped wrapper
+    /// that routes the call elsewhere does not forward this.
+    fn effect(&self) -> crate::tool::Effect {
+        if cfg!(unix) {
+            crate::tool::Effect::Detached
+        } else {
+            crate::tool::Effect::Effectful
+        }
+    }
+
     async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut {
         let args: Args = match serde_json::from_value(args) {
             Ok(a) => a,
@@ -430,106 +441,220 @@ impl Tool for Bash {
             // The agent whose call this is, read where the command starts, as
             // its process scope is.
             let journal = crate::process::Journal::current();
-            // Where the shell records pipeline stages killed by a signal. Without
-            // a temporary file the command runs unwatched rather than not at all.
-            // Elevated commands are not watched: root may not append to a file
-            // the user owns in a sticky temporary directory (protected_regular).
-            // Detached commands have no result reader and outlive the log file.
-            let pipe_log = if !detach && elevation.is_none() {
-                tempfile::Builder::new()
-                    .prefix("bruh-pipes-")
-                    .tempfile()
-                    .ok()
+            let scratchpad = journal.scratchpad().map(Path::to_path_buf);
+            // Where the command's supervisor keeps its state (see
+            // `crate::spool`), and what an earlier run of this very call left
+            // there: a call cut off by a restart is reattached, not run again.
+            // Sudo and detached launches have no supervisor, so a spool of
+            // theirs only ever says "cut off".
+            let supervised = cfg!(unix) && !detach && elevation.is_none();
+            let mut spool = if cfg!(unix) {
+                crate::spool::Spool::for_call(&journal)
+                    .filter(|spool| supervised || spool.durable())
             } else {
                 None
             };
-            let watch = pipe_log
-                .as_ref()
-                .map(|log| pipe_watch(log.path()))
-                .unwrap_or_default();
-
-            // bash rather than /bin/sh: the model writes bashisms, and the tool
-            // is called bash. For elevation the native broker starts that same
-            // shell; no password or PAM conversation passes through bruh.
-            let mut cmd = if let Some(elevation) = elevation {
-                // The shell changes directory itself rather than trusting the
-                // broker to preserve it. pkexec resets the child's working
-                // directory to the target user's home, and the option that
-                // stops it — `--keep-cwd` — only exists in polkit 0.118 and
-                // later. On an older one it is read as the *program name* and
-                // every elevated command dies with "Cannot run program
-                // --keep-cwd: No such file or directory", which is a confusing
-                // way to learn about a version skew. Measured on Ubuntu 22.04
-                // (polkit 0.105), where it cost a benchmark task.
-                //
-                // The journal is set by the shell for the same reason: pkexec
-                // resets the environment it was given.
-                let mut cmd = tokio::process::Command::new(elevation.program);
-                cmd.args(elevation.args)
-                    .arg(elevation.shell)
-                    .arg("-lc")
-                    .arg(format!(
-                        "{}cd {} && {command}",
-                        exported(&journal),
-                        quoted(&cwd)
-                    ));
-                cmd
-            } else {
-                let mut cmd = tokio::process::Command::new("bash");
-                if let Some(path) = path {
-                    // `-l` may read bash profiles that replace the environment
-                    // inherited from the user's actual shell. Restore the
-                    // detected value afterwards without interpolating it into
-                    // shell source (PATH may contain shell metacharacters).
-                    cmd.env(DETECTED_PATH_ENV, path).arg("-lc").arg(format!(
-                        "export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n{}{watch}{command}",
-                        exported(&journal)
-                    ));
-                } else {
-                    cmd.arg("-lc")
-                        .arg(format!("{}{watch}{command}", exported(&journal)));
+            let found = match &spool {
+                Some(spool) if spool.durable() => spool.found(),
+                _ => crate::spool::Found::Fresh,
+            };
+            let prepared = match (&found, &spool) {
+                (crate::spool::Found::Fresh, Some(spool)) => Some(spool.prepare()),
+                _ => None,
+            };
+            match prepared {
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Done::err("this call is already being run");
                 }
-                cmd
-            };
-            journal.apply(&mut cmd);
-            cmd.current_dir(&cwd).stdin(Stdio::null());
-            #[cfg(unix)]
-            if detach {
-                return launch_detached(cmd);
+                // Without a spool the command runs as it always did.
+                Some(Err(_)) => spool = None,
+                _ => {}
             }
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            // Its own group, so a timeout, a cancellation or its owner's
-            // shutdown can reach whatever it started rather than just the
-            // shell. Signalling the shell alone leaves the interesting half
-            // running: `bash -lc "cargo build"` exits the moment it is killed
-            // and `cargo` does not notice.
-            #[cfg(unix)]
-            cmd.process_group(0);
+            match (&found, &spool) {
+                (crate::spool::Found::CutOff, Some(spool)) => return cut_off(spool.dir()),
+                (crate::spool::Found::Exited(_) | crate::spool::Found::Alive(_), Some(spool))
+                    if !supervised =>
+                {
+                    return cut_off(spool.dir());
+                }
+                _ => {}
+            }
+            let mut pipe_log = None;
+            let mut done = if let (Some(spool), Some(pgid)) = (
+                &spool,
+                match found {
+                    crate::spool::Found::Exited(_) if supervised => Some(None),
+                    crate::spool::Found::Alive(pgid) if supervised => Some(Some(pgid)),
+                    _ => None,
+                },
+            ) {
+                // An earlier run of this call is finished, or still running:
+                // read its result, waiting for it if need be.
+                let group = crate::process::Group::adopt_detached(
+                    pgid.and_then(|pgid| u32::try_from(pgid).ok()),
+                );
+                let (stdout, stderr) = match (
+                    spool.tail("stdout", pgid, false),
+                    spool.tail("stderr", pgid, false),
+                ) {
+                    (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+                    (Err(e), _) | (_, Err(e)) => {
+                        return Done::err(format!("reading the earlier run's output failed: {e}"));
+                    }
+                };
+                run_bounded(
+                    Waiter::Adopted {
+                        pgid,
+                        dir: spool.dir().to_path_buf(),
+                    },
+                    group,
+                    Some(stdout),
+                    Some(stderr),
+                    timeout,
+                    scratchpad,
+                    super::spill::MAX_SPILL_BYTES,
+                    Some(&command),
+                )
+                .await
+            } else {
+                let spooled = spool.as_ref().filter(|_| supervised);
+                // Where the shell records pipeline stages killed by a signal. Without
+                // a temporary file the command runs unwatched rather than not at all.
+                // Elevated commands are not watched: root may not append to a file
+                // the user owns in a sticky temporary directory (protected_regular).
+                // Detached commands have no result reader and outlive the log file.
+                pipe_log = if !detach && elevation.is_none() {
+                    tempfile::Builder::new()
+                        .prefix("bruh-pipes-")
+                        .tempfile()
+                        .ok()
+                } else {
+                    None
+                };
+                let watch = pipe_log
+                    .as_ref()
+                    .map(|log| pipe_watch(log.path()))
+                    .unwrap_or_default();
 
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(e) => return Done::err(format!("spawn failed: {e}")),
+                // bash rather than /bin/sh: the model writes bashisms, and the tool
+                // is called bash. For elevation the native broker starts that same
+                // shell; no password or PAM conversation passes through bruh.
+                let mut cmd = if let Some(elevation) = elevation {
+                    // The shell changes directory itself rather than trusting the
+                    // broker to preserve it. pkexec resets the child's working
+                    // directory to the target user's home, and the option that
+                    // stops it — `--keep-cwd` — only exists in polkit 0.118 and
+                    // later. On an older one it is read as the *program name* and
+                    // every elevated command dies with "Cannot run program
+                    // --keep-cwd: No such file or directory", which is a confusing
+                    // way to learn about a version skew. Measured on Ubuntu 22.04
+                    // (polkit 0.105), where it cost a benchmark task.
+                    //
+                    // The journal is set by the shell for the same reason: pkexec
+                    // resets the environment it was given.
+                    let mut cmd = tokio::process::Command::new(elevation.program);
+                    cmd.args(elevation.args)
+                        .arg(elevation.shell)
+                        .arg("-lc")
+                        .arg(format!(
+                            "{}cd {} && {command}",
+                            exported(&journal),
+                            quoted(&cwd)
+                        ));
+                    cmd
+                } else {
+                    let mut cmd = tokio::process::Command::new("bash");
+                    let script = |body: String| match spooled {
+                        Some(spool) => supervised_script(&body, spool.dir()),
+                        None => body,
+                    };
+                    if let Some(path) = path {
+                        // `-l` may read bash profiles that replace the environment
+                        // inherited from the user's actual shell. Restore the
+                        // detected value afterwards without interpolating it into
+                        // shell source (PATH may contain shell metacharacters).
+                        cmd.env(DETECTED_PATH_ENV, path).arg("-lc").arg(script(format!(
+                            "export PATH=\"${DETECTED_PATH_ENV}\"\nunset {DETECTED_PATH_ENV}\n{}{watch}{command}",
+                            exported(&journal)
+                        )));
+                    } else {
+                        cmd.arg("-lc")
+                            .arg(script(format!("{}{watch}{command}", exported(&journal))));
+                    }
+                    cmd
+                };
+                journal.apply(&mut cmd);
+                if let Some(spool) = spooled {
+                    cmd = supervised_command(&cmd, spool.dir());
+                }
+                cmd.current_dir(&cwd).stdin(Stdio::null());
+                #[cfg(unix)]
+                if detach {
+                    return launch_detached(cmd);
+                }
+                // The supervisor's own streams are nothing: the command's go to
+                // the spool, which outlives the pipes.
+                if spooled.is_some() {
+                    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+                } else {
+                    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                }
+                // Its own group, so a timeout, a cancellation or its owner's
+                // shutdown can reach whatever it started rather than just the
+                // shell. Signalling the shell alone leaves the interesting half
+                // running: `bash -lc "cargo build"` exits the moment it is killed
+                // and `cargo` does not notice.
+                #[cfg(unix)]
+                cmd.process_group(0);
+
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => return Done::err(format!("spawn failed: {e}")),
+                };
+
+                // Captured before `child.wait()` / pipe tasks run: the pid outlives
+                // the `Child`, so there is still something to signal. The guard
+                // lives in this future: dropping it is what cancellation is.
+                if let Some(spool) = spooled {
+                    let pgid = child.id().and_then(|pid| i32::try_from(pid).ok());
+                    let group = crate::process::Group::adopt_detached(child.id());
+                    let (stdout, stderr) = match (
+                        spool.tail("stdout", pgid, true),
+                        spool.tail("stderr", pgid, true),
+                    ) {
+                        (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+                        (Err(e), _) | (_, Err(e)) => {
+                            return Done::err(format!("reading the output failed: {e}"));
+                        }
+                    };
+                    run_bounded(
+                        Waiter::Child(child),
+                        group,
+                        Some(stdout),
+                        Some(stderr),
+                        timeout,
+                        scratchpad,
+                        super::spill::MAX_SPILL_BYTES,
+                        Some(&command),
+                    )
+                    .await
+                } else {
+                    let group = crate::process::Group::adopt(child.id());
+                    let stdout = child.stdout.take();
+                    let stderr = child.stderr.take();
+                    run_bounded(
+                        Waiter::Child(child),
+                        group,
+                        stdout,
+                        stderr,
+                        timeout,
+                        scratchpad,
+                        super::spill::MAX_SPILL_BYTES,
+                        Some(&command),
+                    )
+                    .await
+                }
             };
-
-            // Captured before `child.wait()` / pipe tasks run: the pid outlives
-            // the `Child`, so there is still something to signal. The guard
-            // lives in this future: dropping it is what cancellation is.
-            let group = crate::process::Group::adopt(child.id());
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            let scratchpad = journal.scratchpad().map(Path::to_path_buf);
-
-            let mut done = run_bounded(
-                child,
-                group,
-                stdout,
-                stderr,
-                timeout,
-                scratchpad,
-                super::spill::MAX_SPILL_BYTES,
-                Some(&command),
-            )
-            .await;
             // First, so no truncation of the output can hide it.
             let records = match pipe_log {
                 Some(log) => tokio::task::spawn_blocking(move || read_pipe_log(log))
@@ -573,7 +698,12 @@ impl Tool for Bash {
 /// [`super::commit::describe`]: `None` when it failed, ran out of time or
 /// printed more than [`super::commit::MAX_SHOW_BYTES`]. Its whole process
 /// group is stopped then, or when this is dropped.
-async fn describe_commit(script: String, cwd: &Path, path: Option<std::ffi::OsString>, left: Duration) -> Option<String> {
+async fn describe_commit(
+    script: String,
+    cwd: &Path,
+    path: Option<std::ffi::OsString>,
+    left: Duration,
+) -> Option<String> {
     let request = crate::process_run::Request {
         file: "bash".into(),
         args: vec!["-c".into(), script],
@@ -585,7 +715,8 @@ async fn describe_commit(script: String, cwd: &Path, path: Option<std::ffi::OsSt
         max_buffer: super::commit::MAX_SHOW_BYTES,
     };
     let out = crate::process_run::run(request, cwd, path).await;
-    out.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    out.success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// An explicit detached launch owns no process or output pipes after spawn.
@@ -615,6 +746,111 @@ fn launch_detached(mut cmd: tokio::process::Command) -> Done {
          Verify readiness separately. To stop it, use kill -- -{pgid}."
     ))
     .with_value(serde_json::json!({ "pgid": pgid }))
+}
+
+/// Where a command's output comes from: a pipe, or a supervised command's
+/// spool file ([`crate::spool::Tail`]).
+trait Reader: AsyncRead + Unpin + Send + Sized + 'static {
+    /// The shell is gone but something it started still writes here. Keep
+    /// reading a pipe into nothing, so that a write does not fail on a closed
+    /// pipe and take it down; a file takes writes whatever happens.
+    fn abandon(mut self) {
+        tokio::spawn(async move {
+            let _ = tokio::io::copy(&mut self, &mut tokio::io::sink()).await;
+        });
+    }
+}
+
+impl Reader for tokio::process::ChildStdout {}
+impl Reader for tokio::process::ChildStderr {}
+impl Reader for crate::spool::Tail {
+    fn abandon(self) {}
+}
+
+/// The command whose end a call waits for: a child of this process, or the
+/// supervisor of an earlier run of the call, which is not.
+enum Waiter {
+    Child(tokio::process::Child),
+    /// `pgid` is the supervisor's process group while it still runs, and
+    /// `dir` its spool, where its exit status appears.
+    Adopted {
+        pgid: Option<i32>,
+        dir: PathBuf,
+    },
+}
+
+impl Waiter {
+    /// How it ended. A supervisor that is gone without having recorded an end
+    /// was killed.
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self {
+            Waiter::Child(child) => child.wait().await,
+            #[cfg(unix)]
+            Waiter::Adopted { pgid, dir } => {
+                use std::os::unix::process::ExitStatusExt;
+                loop {
+                    if let Some(code) = crate::spool::read_exit(dir) {
+                        return Ok(std::process::ExitStatus::from_raw(code << 8));
+                    }
+                    if pgid.is_none_or(|pgid| !crate::spool::supervisor_alive(pgid, dir)) {
+                        // It may have ended between the two looks.
+                        return Ok(std::process::ExitStatus::from_raw(
+                            crate::spool::read_exit(dir).map_or(libc::SIGKILL, |code| code << 8),
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+            #[cfg(not(unix))]
+            Waiter::Adopted { .. } => Err(std::io::Error::other("no supervisor on this platform")),
+        }
+    }
+}
+
+/// The script of a supervised command: `body` runs in a subshell of the login
+/// shell, which is the leader of the command's group and records `body`'s
+/// exit status in the spool when it ends. A subshell, so that `$$` and the
+/// group id are still one number, and so that a command that `exec`s or
+/// `exit`s ends only itself; the closing parenthesis has a line to itself, for
+/// a command that ends in a comment.
+fn supervised_script(body: &str, dir: &Path) -> String {
+    let dir = quoted(dir);
+    format!(
+        "(\n{body}\n)\n__bruh_st=$?\n\
+         echo $__bruh_st > {dir}/exit.tmp && mv {dir}/exit.tmp {dir}/exit\n\
+         exit $__bruh_st\n"
+    )
+}
+
+/// `inner` run under [`crate::spool::SUPERVISOR`], with its environment.
+fn supervised_command(inner: &tokio::process::Command, dir: &Path) -> tokio::process::Command {
+    let inner = inner.as_std();
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(crate::spool::SUPERVISOR)
+        .arg("bruh-supervisor")
+        .arg(dir)
+        .arg(inner.get_program())
+        .args(inner.get_args());
+    for (name, value) in inner.get_envs() {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+    cmd
+}
+
+/// The result of a call whose command was started and never finished, and is
+/// not running: the journal said it ran, the spool has no end.
+fn cut_off(dir: &Path) -> Done {
+    Done::err(format!(
+        "(interrupted: bruh restarted while this command was running, and it is no longer \
+         running. It may have partly run: check its effects before repeating it. What it \
+         wrote before then is in {}/stdout and {}/stderr.)",
+        dir.display(),
+        dir.display()
+    ))
 }
 
 struct SpillStream {
@@ -751,7 +987,7 @@ impl StreamCapture {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
+async fn capture_pipe<R: Reader>(
     pipe: Option<R>,
     scratchpad: Option<PathBuf>,
     shared_total: Arc<AtomicUsize>,
@@ -774,9 +1010,7 @@ async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
                 // The shell is gone but something it started still writes
                 // here. Keep reading into nothing, so that a write does not
                 // fail on a closed pipe and take it down.
-                tokio::spawn(async move {
-                    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-                });
+                reader.abandon();
                 break;
             }
         };
@@ -802,11 +1036,11 @@ async fn capture_pipe<R: AsyncRead + Unpin + Send + 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_bounded(
-    child: tokio::process::Child,
+async fn run_bounded<O: Reader, E: Reader>(
+    child: Waiter,
     group: crate::process::Group,
-    stdout: Option<tokio::process::ChildStdout>,
-    stderr: Option<tokio::process::ChildStderr>,
+    stdout: Option<O>,
+    stderr: Option<E>,
     timeout: Option<Duration>,
     scratchpad: Option<PathBuf>,
     max_spill_bytes: usize,
@@ -847,11 +1081,11 @@ async fn run_bounded(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_bounded_inner(
-    mut child: tokio::process::Child,
+async fn run_bounded_inner<O: Reader, E: Reader>(
+    mut child: Waiter,
     group: crate::process::Group,
-    stdout: Option<tokio::process::ChildStdout>,
-    stderr: Option<tokio::process::ChildStderr>,
+    stdout: Option<O>,
+    stderr: Option<E>,
     timeout: Option<Duration>,
     scratchpad: Option<PathBuf>,
     max_spill_bytes: usize,
@@ -1373,13 +1607,21 @@ mod tests {
         assert_eq!(commit.branch.as_deref(), Some("main"));
         assert_eq!(commit.hash.len(), 40);
         assert_eq!(commit.files.len(), 1);
-        assert_eq!((commit.files[0].added, commit.files[0].removed), (Some(1), Some(0)));
+        assert_eq!(
+            (commit.files[0].added, commit.files[0].removed),
+            (Some(1), Some(0))
+        );
         let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
             panic!("a commit is presented");
         };
         assert_eq!(shown.commits, out.commits());
         // A command that merely prints such a line commits nothing.
-        let echo = run(&Bash::default(), &ctx, json!({ "command": "echo '[main 1a2b3c4] fake'" })).await;
+        let echo = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo '[main 1a2b3c4] fake'" }),
+        )
+        .await;
         assert!(echo.commits().is_empty());
         // One git cannot describe (here: no repository) keeps its summary line.
         let fallback = run(
@@ -1391,7 +1633,14 @@ mod tests {
         let [commit] = fallback.commits() else {
             panic!("one commit: {:?}", fallback.commits());
         };
-        assert_eq!((commit.hash.as_str(), commit.subject.as_str(), commit.author.as_str()), ("1a2b3c4", "Summary only", ""));
+        assert_eq!(
+            (
+                commit.hash.as_str(),
+                commit.subject.as_str(),
+                commit.author.as_str()
+            ),
+            ("1a2b3c4", "Summary only", "")
+        );
         // `git -C` from outside the repository is described there; a commit
         // after a later `cd` is looked for in the first directory only.
         let git_c = format!(
@@ -1399,7 +1648,9 @@ mod tests {
              {git} -C repo add b.txt && {git} -C repo commit -m 'Add b'"
         );
         let out = run(&Bash::default(), &ctx, json!({ "command": git_c })).await;
-        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        let [commit] = out.commits() else {
+            panic!("{}: {:?}", out.text, out.commits())
+        };
         assert_eq!((commit.subject.as_str(), commit.hash.len()), ("Add b", 40));
         std::fs::create_dir(ctx.cwd.join("other")).unwrap();
         let later = format!(
@@ -1408,13 +1659,22 @@ mod tests {
              {git} commit -m 'In other'"
         );
         let out = run(&Bash::default(), &ctx, json!({ "command": later })).await;
-        let described: Vec<_> = out.commits().iter().map(|c| (c.subject.as_str(), c.hash.len())).collect();
+        let described: Vec<_> = out
+            .commits()
+            .iter()
+            .map(|c| (c.subject.as_str(), c.hash.len()))
+            .collect();
         assert_eq!(described[0], ("In repo", 40));
         assert_eq!(described[1].0, "In other");
-        assert!(described[1].1 < 40, "looked for in the first directory: {described:?}");
+        assert!(
+            described[1].1 < 40,
+            "looked for in the first directory: {described:?}"
+        );
         // No leading cd and no exploration: presented because it committed.
-        let args = json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" });
-        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback) else {
+        let args =
+            json!({ "command": "git() { echo '[main 1a2b3c4] Summary only'; }; git commit" });
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &fallback)
+        else {
             panic!("a commit alone is presented");
         };
         assert_eq!(shown.commits, fallback.commits());
@@ -1428,10 +1688,21 @@ mod tests {
         let ok = describe_commit("printf described".into(), dir.path(), None, left).await;
         assert_eq!(ok.as_deref(), Some("described"));
         // A description that then fails is none.
-        assert!(describe_commit("printf described; exit 1".into(), dir.path(), None, left).await.is_none());
+        assert!(
+            describe_commit("printf described; exit 1".into(), dir.path(), None, left)
+                .await
+                .is_none()
+        );
         // Nor is more than a description.
-        let flood = format!("head -c {} /dev/zero", super::super::commit::MAX_SHOW_BYTES + 1);
-        assert!(describe_commit(flood, dir.path(), None, left).await.is_none());
+        let flood = format!(
+            "head -c {} /dev/zero",
+            super::super::commit::MAX_SHOW_BYTES + 1
+        );
+        assert!(
+            describe_commit(flood, dir.path(), None, left)
+                .await
+                .is_none()
+        );
         // It finds the git the command found, on the command's PATH. Both
         // stubs are written before either runs: a child forked while one is
         // still open for writing would make running it fail (ETXTBSY).
@@ -1453,9 +1724,13 @@ mod tests {
         assert_eq!(found.as_deref(), Some("stub git\n"));
         // And through the tool: the git the command ran describes the commit.
         let bash = Bash::default().with_path(Some(tool));
-        let ctx = ToolCtx { cwd: dir.path().to_path_buf() };
+        let ctx = ToolCtx {
+            cwd: dir.path().to_path_buf(),
+        };
         let out = run(&bash, &ctx, json!({ "command": "git commit -m Stubbed" })).await;
-        let [commit] = out.commits() else { panic!("{}: {:?}", out.text, out.commits()) };
+        let [commit] = out.commits() else {
+            panic!("{}: {:?}", out.text, out.commits())
+        };
         assert_eq!(commit.author, "Stub Git");
     }
 
@@ -1471,7 +1746,10 @@ mod tests {
         let args = json!({ "command": command });
         let out = run(&Bash::default(), &ctx, args.clone()).await;
         assert!(!out.is_error, "{}", out.text);
-        assert!(!out.text.contains("test result"), "the totals are past what the text keeps");
+        assert!(
+            !out.text.contains("test result"),
+            "the totals are past what the text keeps"
+        );
         let [report] = out.tests() else {
             panic!("one run: {:?}", out.tests());
         };
@@ -2178,7 +2456,7 @@ mod tests {
         let done = tokio::time::timeout(
             Duration::from_secs(5),
             run_bounded(
-                child,
+                Waiter::Child(child),
                 group,
                 stdout,
                 stderr,
@@ -2360,5 +2638,311 @@ mod tests {
 
         assert!(out.is_error);
         assert!(out.text.contains("bad arguments"), "{}", out.text);
+    }
+
+    /// Run a call of the agent whose journal is `journal`, as it runs inside one.
+    async fn call(journal: &Path, id: &str, ctx: &ToolCtx, args: serde_json::Value) -> Done {
+        crate::process::Journal::new(Some(journal))
+            .with_call(id)
+            .enter(run(&Bash::default(), ctx, args))
+            .await
+    }
+
+    fn spool_of(journal: &Path, id: &str) -> PathBuf {
+        journal
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(format!(
+                "{}.calls",
+                journal.file_name().unwrap().to_string_lossy()
+            ))
+            .join(crate::spool::dir_name(id))
+    }
+
+    async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn pgid_of(spool: &Path) -> i32 {
+        std::fs::read_to_string(spool.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// Start a supervisor for `command` the way a bruh that has since exited
+    /// did: in its own group, owned by no one.
+    fn start_orphan(spool: &Path, command: &str, cwd: &Path) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut inner = tokio::process::Command::new("bash");
+        inner.arg("-c").arg(supervised_script(command, spool));
+        let mut cmd = supervised_command(&inner, spool).into_std();
+        cmd.current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        cmd.spawn().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reattached_call_returns_its_recorded_result_without_running_again() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let args = json!({ "command": "echo ran >> counter; echo out; echo err >&2; exit 3" });
+
+        let first = call(&journal, "call-1", &ctx, args.clone()).await;
+        assert!(first.is_error);
+        assert_eq!(first.text, "out\nerr\n(exit 3)");
+        assert_eq!(read(&ctx, "counter"), "ran\n");
+        let spool = spool_of(&journal, "call-1");
+        assert_eq!(std::fs::read_to_string(spool.join("exit")).unwrap(), "3\n");
+        assert_eq!(
+            std::fs::read_to_string(spool.join("stdout")).unwrap(),
+            "out\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(spool.join("stderr")).unwrap(),
+            "err\n"
+        );
+
+        // The same call again, as recovery makes it: the recorded result.
+        let again = call(&journal, "call-1", &ctx, args.clone()).await;
+        assert_eq!(again.text, first.text);
+        assert_eq!(again.shell_exit, first.shell_exit);
+        assert_eq!(read(&ctx, "counter"), "ran\n", "it ran a second time");
+
+        // Another call is another command.
+        let other = call(&journal, "call-2", &ctx, args).await;
+        assert_eq!(other.text, first.text);
+        assert_eq!(read(&ctx, "counter"), "ran\nran\n");
+    }
+
+    #[tokio::test]
+    async fn a_reattached_call_waits_for_a_command_that_is_still_running() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let spool = spool_of(&journal, "slow");
+        std::fs::create_dir_all(spool.parent().unwrap()).unwrap();
+        let handle = crate::spool::Spool::for_call(
+            &crate::process::Journal::new(Some(&journal)).with_call("slow"),
+        )
+        .unwrap();
+        handle.prepare().unwrap();
+        let mut supervisor = start_orphan(
+            &spool,
+            "echo ran >> counter; echo first; sleep 1; echo second; exit 4",
+            &ctx.cwd,
+        );
+        eventually("the command never started", || {
+            spool.join("pid").exists()
+                && std::fs::read_to_string(spool.join("stdout")).is_ok_and(|s| s == "first\n")
+        })
+        .await;
+        assert!(!spool.join("exit").exists());
+
+        let started = std::time::Instant::now();
+        let done = call(
+            &journal,
+            "slow",
+            &ctx,
+            json!({ "command": "echo ran >> counter; echo never" }),
+        )
+        .await;
+        assert_eq!(done.text, "first\nsecond\n(exit 4)");
+        assert!(done.is_error);
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "did not wait"
+        );
+        assert_eq!(read(&ctx, "counter"), "ran\n", "it ran again");
+        assert_eq!(supervisor.wait().unwrap().code(), Some(4));
+    }
+
+    #[tokio::test]
+    async fn a_started_call_with_no_end_and_no_process_is_reported_cut_off() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let spool = spool_of(&journal, "gone");
+        std::fs::create_dir_all(&spool).unwrap();
+        std::fs::write(spool.join("pid"), "999999\n").unwrap();
+        std::fs::write(spool.join("stdout"), "partial\n").unwrap();
+
+        let done = call(
+            &journal,
+            "gone",
+            &ctx,
+            json!({ "command": "echo ran >> counter" }),
+        )
+        .await;
+        assert!(done.is_error);
+        assert!(done.text.contains("may have partly run"), "{}", done.text);
+        assert!(done.text.contains("stdout"), "{}", done.text);
+        assert!(!ctx.cwd.join("counter").exists(), "it was run again");
+    }
+
+    #[tokio::test]
+    async fn an_unsupervised_call_that_started_is_never_run_again() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let args = json!({ "command": "echo ran >> counter; sleep 0", "detach": true });
+        let first = call(&journal, "svc", &ctx, args.clone()).await;
+        assert!(!first.is_error, "{}", first.text);
+        eventually("the launch never ran", || ctx.cwd.join("counter").exists()).await;
+        let again = call(&journal, "svc", &ctx, args).await;
+        assert!(again.is_error);
+        assert!(again.text.contains("may have partly run"), "{}", again.text);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(read(&ctx, "counter"), "ran\n");
+    }
+
+    #[tokio::test]
+    async fn a_call_with_no_call_id_does_not_use_the_journals_spool() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        // No call id: a temporary spool each time, never the journal's.
+        let out = crate::process::Journal::new(Some(&journal))
+            .enter(run(&Bash::default(), &ctx, json!({ "command": "echo hi" })))
+            .await;
+        assert_eq!(out.text, "hi\n");
+        assert!(!spool_of(&journal, "x").parent().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn stopping_a_supervised_call_still_kills_its_group() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let spool = spool_of(&journal, "stop");
+        let ctx2 = ToolCtx {
+            cwd: ctx.cwd.clone(),
+        };
+        let journal2 = journal.clone();
+        let task = tokio::spawn(async move {
+            call(
+                &journal2,
+                "stop",
+                &ctx2,
+                json!({ "command": "sleep 100 & echo $! > child.pid; wait" }),
+            )
+            .await
+        });
+        eventually("the command never started", || {
+            spool.join("pid").exists() && ctx.cwd.join("child.pid").exists()
+        })
+        .await;
+        let pgid = pgid_of(&spool);
+        let child: i32 = read(&ctx, "child.pid").trim().parse().unwrap();
+        assert!(crate::process::group_exists(pgid));
+        assert!(crate::process::Scope::root().groups().contains(&pgid));
+
+        // Cancellation is dropping the call's future.
+        task.abort();
+        let _ = task.await;
+        eventually("the group survived its call", || {
+            !crate::process::group_exists(pgid)
+        })
+        .await;
+        eventually("the child survived its call", || unsafe {
+            libc::kill(child, 0) != 0
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn terminating_a_scope_kills_a_supervised_group() {
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let spool = spool_of(&journal, "scoped");
+        let scope = crate::process::Scope::new();
+        let (ctx2, journal2) = (
+            ToolCtx {
+                cwd: ctx.cwd.clone(),
+            },
+            journal.clone(),
+        );
+        let task = tokio::spawn(scope.clone().enter(async move {
+            call(
+                &journal2,
+                "scoped",
+                &ctx2,
+                json!({ "command": "sleep 100" }),
+            )
+            .await
+        }));
+        eventually("the command never started", || spool.join("pid").exists()).await;
+        let pgid = pgid_of(&spool);
+        assert_eq!(scope.groups(), [pgid]);
+        scope.terminate(Duration::from_secs(5)).await;
+        let done = task.await.unwrap();
+        assert!(done.is_error);
+        eventually("the group survived", || !crate::process::group_exists(pgid)).await;
+    }
+
+    /// Process-wide state: run alone, in a fresh copy of the test binary.
+    #[tokio::test]
+    async fn suspending_leaves_a_supervised_group_running() {
+        const HELPER: &str = "BRUH_TEST_SUSPEND";
+        if std::env::var_os(HELPER).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::bash::tests::suspending_leaves_a_supervised_group_running",
+                    "--test-threads=1",
+                ])
+                .env(HELPER, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let spool = spool_of(&journal, "suspended");
+        let (ctx2, journal2) = (
+            ToolCtx {
+                cwd: ctx.cwd.clone(),
+            },
+            journal.clone(),
+        );
+        let task = tokio::spawn(async move {
+            call(
+                &journal2,
+                "suspended",
+                &ctx2,
+                json!({ "command": "echo started; sleep 2; echo finished" }),
+            )
+            .await
+        });
+        eventually("the command never started", || spool.join("pid").exists()).await;
+        let pgid = pgid_of(&spool);
+
+        crate::process::suspend_detached();
+        crate::process::shutdown(Duration::from_millis(500)).await;
+        crate::process::kill_all();
+        task.abort();
+        let _ = task.await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(crate::process::group_exists(pgid), "the suspend killed it");
+
+        // It carries on to the end, and leaves its result for a later run
+        // of the call (this process has closed its own scopes, so only a
+        // fresh bruh can adopt it; reattaching is tested above).
+        eventually("it never finished", || spool.join("exit").exists()).await;
+        assert_eq!(
+            std::fs::read_to_string(spool.join("stdout")).unwrap(),
+            "started\nfinished\n"
+        );
     }
 }

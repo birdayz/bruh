@@ -118,15 +118,7 @@ async fn standard_mode_keeps_its_direct_tools_and_nested_access_in_the_actual_cl
     exercise(
         "standard",
         None,
-        &[
-            "bash",
-            "edit",
-            "read",
-            "script",
-            "sleep",
-            "tasks",
-            "write",
-        ],
+        &["bash", "edit", "read", "script", "sleep", "tasks", "write"],
         false,
     )
     .await;

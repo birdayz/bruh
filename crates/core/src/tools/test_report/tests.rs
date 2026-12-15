@@ -81,14 +81,34 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
     assert_eq!(report.runner, TestRunner::Cargo);
     assert_eq!((report.passed, report.failed, report.skipped), (3, 1, 1));
     assert_eq!(report.duration_ms, Some(1750));
-    let suites: Vec<_> = report.suites.iter().map(|s| (s.name.as_str(), s.failed)).collect();
+    let suites: Vec<_> = report
+        .suites
+        .iter()
+        .map(|s| (s.name.as_str(), s.failed))
+        .collect();
     // A binary with no tests is not a row.
-    assert_eq!(suites, [("bruh_core src/lib.rs", true), ("attach tests/attach.rs", false)]);
+    assert_eq!(
+        suites,
+        [
+            ("bruh_core src/lib.rs", true),
+            ("attach tests/attach.rs", false)
+        ]
+    );
     assert_eq!(names(&report), ["agent::tests::stamps"]);
     let failure = &report.failures[0];
     assert_eq!(failure.suite.as_deref(), Some("bruh_core src/lib.rs"));
-    assert!(failure.message.starts_with("thread 'agent::tests::stamps' panicked"), "{}", failure.message);
-    assert!(failure.message.ends_with(" right: 2"), "{}", failure.message);
+    assert!(
+        failure
+            .message
+            .starts_with("thread 'agent::tests::stamps' panicked"),
+        "{}",
+        failure.message
+    );
+    assert!(
+        failure.message.ends_with(" right: 2"),
+        "{}",
+        failure.message
+    );
 }
 
 #[test]
@@ -107,11 +127,17 @@ fn libtest_names_its_binaries_from_the_other_stream() {
 #[test]
 fn lines_split_across_chunks_and_colour_codes_are_read_whole() {
     let mut scan = Scan::new("npx vitest run").unwrap();
-    for piece in ["\u{1b}[2m      Tests \u{1b}[22m \u{1b}[1m\u{1b}[31m2 fai", "led\u{1b}[39m\u{1b}[22m | \u{1b}[1m\u{1b}[32m9 passed\u{1b}[39m (11)\n"] {
+    for piece in [
+        "\u{1b}[2m      Tests \u{1b}[22m \u{1b}[1m\u{1b}[31m2 fai",
+        "led\u{1b}[39m\u{1b}[22m | \u{1b}[1m\u{1b}[32m9 passed\u{1b}[39m (11)\n",
+    ] {
         scan.push(piece);
     }
     let report = scan.finish().unwrap();
-    assert_eq!((report.runner, report.passed, report.failed), (TestRunner::Vitest, 9, 2));
+    assert_eq!(
+        (report.runner, report.passed, report.failed),
+        (TestRunner::Vitest, 9, 2)
+    );
 }
 
 #[test]
@@ -131,10 +157,21 @@ boom
 ";
     let report = scan("cargo nextest run", out);
     assert_eq!(report.runner, TestRunner::Nextest);
-    assert_eq!((report.passed, report.failed, report.skipped, report.duration_ms), (2, 1, 1, Some(1234)));
+    assert_eq!(
+        (
+            report.passed,
+            report.failed,
+            report.skipped,
+            report.duration_ms
+        ),
+        (2, 1, 1, Some(1234))
+    );
     assert_eq!(names(&report), ["agent::tests::b"]);
     assert_eq!(report.failures[0].suite.as_deref(), Some("bruh-core"));
-    assert_eq!(report.failures[0].message, "running 1 test\nthread 'agent::tests::b' panicked at src/agent.rs:3:1:\nboom");
+    assert_eq!(
+        report.failures[0].message,
+        "running 1 test\nthread 'agent::tests::b' panicked at src/agent.rs:3:1:\nboom"
+    );
 }
 
 #[test]
@@ -153,13 +190,23 @@ FAIL\texample.com/web\t0.020s
 ok  \texample.com/parse\t(cached)
 ";
     let report = scan("go test -v ./...", verbose);
-    assert_eq!((report.unit, report.passed, report.failed, report.skipped), (TestUnit::Tests, 1, 1, 1));
+    assert_eq!(
+        (report.unit, report.passed, report.failed, report.skipped),
+        (TestUnit::Tests, 1, 1, 1)
+    );
     assert_eq!(names(&report), ["TestServe"]);
     let failure = &report.failures[0];
     assert_eq!(failure.suite.as_deref(), Some("example.com/web"));
     assert_eq!(failure.message, "serve_test.go:12: got 404, want 200");
-    let suites: Vec<_> = report.suites.iter().map(|s| (s.name.as_str(), s.failed)).collect();
-    assert_eq!(suites, [("example.com/web", true), ("example.com/parse", false)]);
+    let suites: Vec<_> = report
+        .suites
+        .iter()
+        .map(|s| (s.name.as_str(), s.failed))
+        .collect();
+    assert_eq!(
+        suites,
+        [("example.com/web", true), ("example.com/parse", false)]
+    );
 
     let quiet = "\
 --- FAIL: TestServe (0.01s)
@@ -170,7 +217,10 @@ ok  \texample.com/parse\t0.003s
 ?   \texample.com/cmd\t[no test files]
 ";
     let report = scan("go test ./...", quiet);
-    assert_eq!((report.unit, report.passed, report.failed), (TestUnit::Packages, 1, 1));
+    assert_eq!(
+        (report.unit, report.passed, report.failed),
+        (TestUnit::Packages, 1, 1)
+    );
     assert_eq!(names(&report), ["TestServe"]);
 }
 
@@ -188,12 +238,37 @@ ERROR tests/test_c.py - ModuleNotFoundError: No module named 'x'
 ";
     let report = scan("uv run pytest -v", out);
     assert_eq!(report.runner, TestRunner::Pytest);
-    assert_eq!((report.passed, report.failed, report.skipped, report.duration_ms), (1, 2, 1, Some(410)));
-    assert_eq!(names(&report), ["tests/test_a.py::test_two", "tests/test_c.py"]);
+    assert_eq!(
+        (
+            report.passed,
+            report.failed,
+            report.skipped,
+            report.duration_ms
+        ),
+        (1, 2, 1, Some(410))
+    );
+    assert_eq!(
+        names(&report),
+        ["tests/test_a.py::test_two", "tests/test_c.py"]
+    );
     assert_eq!(report.failures[0].suite.as_deref(), Some("tests/test_a.py"));
     assert_eq!(report.failures[0].message, "AssertionError: assert 1 == 2");
-    let suites: Vec<_> = report.suites.iter().map(|s| (s.name.as_str(), s.counts.unwrap())).collect();
-    assert_eq!(suites[0], ("tests/test_a.py", TestCounts { passed: 1, failed: 1, skipped: 0 }));
+    let suites: Vec<_> = report
+        .suites
+        .iter()
+        .map(|s| (s.name.as_str(), s.counts.unwrap()))
+        .collect();
+    assert_eq!(
+        suites[0],
+        (
+            "tests/test_a.py",
+            TestCounts {
+                passed: 1,
+                failed: 1,
+                skipped: 0
+            }
+        )
+    );
     // -q prints the totals bare.
     let report = scan("pytest -q", "..F\n3 passed in 0.12s\n");
     assert_eq!((report.passed, report.duration_ms), (3, Some(120)));
@@ -224,12 +299,39 @@ Time:        3.456 s
 ";
     let report = scan("npx jest", out);
     assert_eq!(report.runner, TestRunner::Jest);
-    assert_eq!((report.passed, report.failed, report.skipped, report.duration_ms), (5, 2, 1, Some(3456)));
-    assert_eq!(names(&report), ["Settings › keeps the panel open", "Settings › closes on escape"]);
+    assert_eq!(
+        (
+            report.passed,
+            report.failed,
+            report.skipped,
+            report.duration_ms
+        ),
+        (5, 2, 1, Some(3456))
+    );
+    assert_eq!(
+        names(&report),
+        [
+            "Settings › keeps the panel open",
+            "Settings › closes on escape"
+        ]
+    );
     assert_eq!(report.failures[0].suite.as_deref(), Some("src/b.test.ts"));
-    assert!(report.failures[0].message.starts_with("    expect(received)"), "{}", report.failures[0].message);
-    assert_eq!(report.failures[1].message, "    TypeError: x is not a function");
-    let suites: Vec<_> = report.suites.iter().map(|s| (s.name.as_str(), s.failed)).collect();
+    assert!(
+        report.failures[0]
+            .message
+            .starts_with("    expect(received)"),
+        "{}",
+        report.failures[0].message
+    );
+    assert_eq!(
+        report.failures[1].message,
+        "    TypeError: x is not a function"
+    );
+    let suites: Vec<_> = report
+        .suites
+        .iter()
+        .map(|s| (s.name.as_str(), s.failed))
+        .collect();
     assert_eq!(suites, [("src/a.test.ts", false), ("src/b.test.ts", true)]);
 }
 
@@ -255,15 +357,47 @@ AssertionError: expected false to be true
 ";
     let report = scan("npx vitest run", out);
     assert_eq!(report.runner, TestRunner::Vitest);
-    assert_eq!((report.passed, report.failed, report.skipped, report.duration_ms), (6, 1, 1, Some(1320)));
+    assert_eq!(
+        (
+            report.passed,
+            report.failed,
+            report.skipped,
+            report.duration_ms
+        ),
+        (6, 1, 1, Some(1320))
+    );
     assert_eq!(names(&report), ["Settings > keeps the panel open"]);
     assert_eq!(report.failures[0].suite.as_deref(), Some("src/b.test.ts"));
-    assert_eq!(report.failures[0].message, "AssertionError: expected false to be true\n ❯ src/b.test.ts:12:20");
-    let suites: Vec<_> = report.suites.iter().map(|s| (s.name.as_str(), s.counts.unwrap())).collect();
-    assert_eq!(suites, [
-        ("src/a.test.ts", TestCounts { passed: 3, failed: 0, skipped: 0 }),
-        ("src/b.test.ts", TestCounts { passed: 3, failed: 1, skipped: 1 }),
-    ]);
+    assert_eq!(
+        report.failures[0].message,
+        "AssertionError: expected false to be true\n ❯ src/b.test.ts:12:20"
+    );
+    let suites: Vec<_> = report
+        .suites
+        .iter()
+        .map(|s| (s.name.as_str(), s.counts.unwrap()))
+        .collect();
+    assert_eq!(
+        suites,
+        [
+            (
+                "src/a.test.ts",
+                TestCounts {
+                    passed: 3,
+                    failed: 0,
+                    skipped: 0
+                }
+            ),
+            (
+                "src/b.test.ts",
+                TestCounts {
+                    passed: 3,
+                    failed: 1,
+                    skipped: 1
+                }
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -278,10 +412,16 @@ fn bazel_counts_targets() {
 Executed 2 out of 4 tests: 2 tests pass, 1 fails locally and 1 was skipped.
 ";
     let report = scan("bazel test //...", out);
-    assert_eq!((report.runner, report.unit), (TestRunner::Bazel, TestUnit::Targets));
+    assert_eq!(
+        (report.runner, report.unit),
+        (TestRunner::Bazel, TestUnit::Targets)
+    );
     assert_eq!((report.passed, report.failed, report.skipped), (2, 1, 1));
     assert_eq!(names(&report), ["//pkg/c:c_test"]);
-    assert_eq!(report.failures[0].message, "/home/u/.cache/bazel/execroot/testlogs/pkg/c/c_test/test.log");
+    assert_eq!(
+        report.failures[0].message,
+        "/home/u/.cache/bazel/execroot/testlogs/pkg/c/c_test/test.log"
+    );
     assert_eq!(report.suites.len(), 4);
 }
 
@@ -296,7 +436,14 @@ fn failures_and_messages_are_bounded() {
     }
     out.push_str("test result: FAILED. 0 passed; 30 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n");
     let report = scan("cargo test", &out);
-    assert_eq!((report.failures.len(), report.failures_omitted, report.failed), (MAX_FAILURES, 10, 30));
+    assert_eq!(
+        (
+            report.failures.len(),
+            report.failures_omitted,
+            report.failed
+        ),
+        (MAX_FAILURES, 10, 30)
+    );
     let message = &report.failures[0].message;
     assert!(message.len() <= MAX_MESSAGE_BYTES + 4, "{}", message.len());
     assert!(message.ends_with('…'));
@@ -323,7 +470,11 @@ fn cargo_names_line_up_even_past_binaries_with_no_tests() {
     let mut out = Scan::new("cargo test").unwrap();
     let mut err = Scan::new("cargo test").unwrap();
     err.push("     Running unittests src/lib.rs (target/debug/deps/a-1)\n     Running unittests src/main.rs (target/debug/deps/a-2)\n     Running tests/b.rs (target/debug/deps/b-3)\n   Doc-tests a\n");
-    let result = |n: usize| format!("running {n} tests\ntest result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n");
+    let result = |n: usize| {
+        format!(
+            "running {n} tests\ntest result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        )
+    };
     for n in [2, 0, 3, 0] {
         out.push(&result(n));
     }
@@ -362,7 +513,14 @@ fn failures_past_the_listing_are_counted_once_though_named_twice() {
     }
     out.push_str("test result: FAILED. 0 passed; 30 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n");
     let report = scan("cargo test", &out);
-    assert_eq!((report.failures.len(), report.failures_omitted, report.failed), (MAX_FAILURES, 10, 30));
+    assert_eq!(
+        (
+            report.failures.len(),
+            report.failures_omitted,
+            report.failed
+        ),
+        (MAX_FAILURES, 10, 30)
+    );
     assert_eq!(report.failures[3].message, "panicked 3");
 }
 
@@ -416,7 +574,11 @@ boom
     assert_eq!(report.runner, TestRunner::Nextest);
     assert_eq!((report.passed, report.failed), (3, 1));
     assert_eq!(report.failures.len(), 1);
-    assert!(report.failures[0].message.contains("boom"), "{}", report.failures[0].message);
+    assert!(
+        report.failures[0].message.contains("boom"),
+        "{}",
+        report.failures[0].message
+    );
 }
 
 #[test]
@@ -440,7 +602,9 @@ fn cargo_names_pair_past_the_suite_listing() {
     let mut out = Scan::new("cargo test --workspace").unwrap();
     let mut err = Scan::new("cargo test --workspace").unwrap();
     for i in 0..80 {
-        err.push(&format!("     Running tests/t{i}.rs (target/debug/deps/t{i}-1)\n"));
+        err.push(&format!(
+            "     Running tests/t{i}.rs (target/debug/deps/t{i}-1)\n"
+        ));
         out.push(&format!("test result: ok. {} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n", i % 2));
     }
     let report = Scan::finish_pair(out, err).unwrap();
@@ -465,8 +629,18 @@ b failed
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 ";
     let report = scan("cargo test", out);
-    let failures: Vec<_> = report.failures.iter().map(|f| (f.suite.as_deref(), f.message.as_str())).collect();
-    assert_eq!(failures, [(Some("a src/lib.rs"), "a failed"), (Some("b src/lib.rs"), "b failed")]);
+    let failures: Vec<_> = report
+        .failures
+        .iter()
+        .map(|f| (f.suite.as_deref(), f.message.as_str()))
+        .collect();
+    assert_eq!(
+        failures,
+        [
+            (Some("a src/lib.rs"), "a failed"),
+            (Some("b src/lib.rs"), "b failed")
+        ]
+    );
     assert_eq!(report.failed, 2);
 }
 
@@ -477,7 +651,10 @@ fn two_runs_in_one_stream_add_up() {
      Summary [   2.000s] 3 tests run: 2 passed, 1 failed, 0 skipped
 ";
     let report = scan("cargo nextest run -p a && cargo nextest run -p b", out);
-    assert_eq!((report.passed, report.failed, report.duration_ms), (6, 1, Some(3000)));
+    assert_eq!(
+        (report.passed, report.failed, report.duration_ms),
+        (6, 1, Some(3000))
+    );
     let out = "      Tests  2 passed (2)\n      Tests  1 failed | 3 passed (4)\n";
     let report = scan("pnpm -r vitest run", out);
     assert_eq!((report.passed, report.failed), (5, 1));
@@ -486,12 +663,18 @@ fn two_runs_in_one_stream_add_up() {
 #[test]
 fn failed_is_never_fewer_than_the_failures_listed_when_counting_tests() {
     // Cut off before its totals: the failures it named still count.
-    let report = scan("cargo test", "---- a stdout ----\nx\n---- b stdout ----\ny\n");
+    let report = scan(
+        "cargo test",
+        "---- a stdout ----\nx\n---- b stdout ----\ny\n",
+    );
     assert_eq!(report.failed, 2);
     // Packages are not tests: one failing package, two failing tests.
     let out = "--- FAIL: TestA (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\texample.com/web\t0.02s\n";
     let report = scan("go test ./...", out);
-    assert_eq!((report.unit, report.failed, report.failures.len()), (TestUnit::Packages, 1, 2));
+    assert_eq!(
+        (report.unit, report.failed, report.failures.len()),
+        (TestUnit::Packages, 1, 2)
+    );
 }
 
 #[test]
@@ -500,7 +683,14 @@ fn each_runners_other_outcomes_count() {
         "cargo nextest run",
         "        TIMEOUT [  60.000s] core tests::slow\n     Summary [  61.000s] 3 tests run: 2 passed, 1 timed out, 0 skipped\n",
     );
-    assert_eq!((report.passed, report.failed, report.failures[0].name.as_str()), (2, 1, "tests::slow"));
+    assert_eq!(
+        (
+            report.passed,
+            report.failed,
+            report.failures[0].name.as_str()
+        ),
+        (2, 1, "tests::slow")
+    );
     let report = scan(
         "bazel test //...",
         "//a:a_test   FLAKY, failed in 1 out of 2 in 1.0s\n//b:b_test   TIMEOUT in 60.0s\n//c:c_test   SKIPPED\n",
@@ -508,7 +698,10 @@ fn each_runners_other_outcomes_count() {
     assert_eq!((report.passed, report.failed, report.skipped), (1, 1, 1));
     let report = scan("npx jest", "Tests:       1 todo, 2 passed, 3 total\n");
     assert_eq!((report.passed, report.skipped), (2, 1));
-    let report = scan("pytest", "==== 2 passed, 1 xfailed, 1 xpassed, 3 deselected in 0.10s ====\n");
+    let report = scan(
+        "pytest",
+        "==== 2 passed, 1 xfailed, 1 xpassed, 3 deselected in 0.10s ====\n",
+    );
     assert_eq!((report.passed, report.skipped), (3, 1));
 }
 

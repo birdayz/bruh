@@ -6,11 +6,19 @@ use bruh_core::provider::{ProviderId, Providers};
 use serde::de::DeserializeOwned;
 
 fn registry(config: &Config) -> Result<Providers> {
-    Extensions::default().initialize()?.providers.instances(config)
+    Extensions::default()
+        .initialize()?
+        .providers
+        .instances(config)
 }
 
 fn settings<S: DeserializeOwned>(config: &Config, id: &ProviderId) -> Result<S> {
-    decode_settings(Extensions::default().initialize()?.providers.settings(config, id)?)
+    decode_settings(
+        Extensions::default()
+            .initialize()?
+            .providers
+            .settings(config, id)?,
+    )
 }
 
 fn config(providers: serde_json::Value) -> Config {
@@ -30,8 +38,11 @@ fn omitted_types_have_explicit_default_instance_identities() {
         assert_eq!(provider.id(), *id);
         assert_eq!(provider.kind(), id.kind);
     }
-    let settings: bruh_anthropic::Settings =
-        settings(&Config::default(), &ProviderId::default_instance("anthropic")).unwrap();
+    let settings: bruh_anthropic::Settings = settings(
+        &Config::default(),
+        &ProviderId::default_instance("anthropic"),
+    )
+    .unwrap();
     assert!(settings.api_key.is_none());
 }
 
@@ -210,8 +221,9 @@ async fn live_instance_edit_reports_restart_and_retains_the_startup_registry() {
     use std::sync::Arc;
     use std::time::Duration;
 
-    let startup =
-        config(serde_json::json!({"openai-compat": {"work": {"base_url": "https://example.invalid/v1"}}}));
+    let startup = config(
+        serde_json::json!({"openai-compat": {"work": {"base_url": "https://example.invalid/v1"}}}),
+    );
     let registry = registry(&startup).unwrap();
     let id = ProviderId::new("openai-compat", "work");
     let startup_provider = registry.get(&id).unwrap().clone();

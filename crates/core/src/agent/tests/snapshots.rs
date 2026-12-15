@@ -81,7 +81,10 @@ async fn capture_during_generation_excludes_deltas_and_pending_input() {
     let captured = handle.capture().unwrap();
     assert_eq!(
         *captured.records,
-        [SessionRecord::Item(Item::user("accepted question"))]
+        [
+            SessionRecord::Durable(crate::durable::Fact::TurnStarted),
+            SessionRecord::Item(Item::user("accepted question"))
+        ]
     );
     assert_eq!(captured.settings.effort, None);
     assert!(captured.publication > initial.publication);
@@ -97,7 +100,10 @@ async fn capture_during_generation_excludes_deltas_and_pending_input() {
     assert!(handle.capture().unwrap().records.len() > captured.records.len());
     assert_eq!(
         *captured.records,
-        [SessionRecord::Item(Item::user("accepted question"))]
+        [
+            SessionRecord::Durable(crate::durable::Fact::TurnStarted),
+            SessionRecord::Item(Item::user("accepted question"))
+        ]
     );
 }
 
@@ -518,24 +524,42 @@ async fn a_commit_card_survives_resume() {
         {"text": "done"}
     ]}))
     .unwrap();
-    let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
-    let mut agent = Agent::new(Arc::new(crate::mock::Mock::new(spec)), crate::tools::builtin(), ctx());
+    let ctx = || ToolCtx {
+        cwd: dir.path().to_path_buf(),
+    };
+    let mut agent = Agent::new(
+        Arc::new(crate::mock::Mock::new(spec)),
+        crate::tools::builtin(),
+        ctx(),
+    );
     let (tx, _rx) = crate::event::channel();
     agent.run("commit", &tx).await.unwrap();
     let commits = |items: &[Item]| {
         items
             .iter()
             .find_map(|item| match item {
-                Item::ToolResult { presentation: Some(crate::tool::ToolPresentation::Command(command)), .. } => {
-                    Some(command.commits.iter().map(|c| c.subject.clone()).collect::<Vec<_>>())
-                }
+                Item::ToolResult {
+                    presentation: Some(crate::tool::ToolPresentation::Command(command)),
+                    ..
+                } => Some(
+                    command
+                        .commits
+                        .iter()
+                        .map(|c| c.subject.clone())
+                        .collect::<Vec<_>>(),
+                ),
                 _ => None,
             })
             .unwrap_or_default()
     };
     assert_eq!(commits(agent.items()), ["Kept across resume"]);
-    let empty: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": []})).unwrap();
-    let mut resumed = Agent::new(Arc::new(crate::mock::Mock::new(empty)), crate::tools::builtin(), ctx());
+    let empty: crate::mock::Script =
+        serde_json::from_value(serde_json::json!({"steps": []})).unwrap();
+    let mut resumed = Agent::new(
+        Arc::new(crate::mock::Mock::new(empty)),
+        crate::tools::builtin(),
+        ctx(),
+    );
     // As a journal gives them back: items and traces through their codecs,
     // which keep no presentation of a result.
     fn stored<T: serde::Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
@@ -564,15 +588,22 @@ async fn a_test_run_survives_resume() {
         {"text": "done"}
     ]}))
     .unwrap();
-    let ctx = || ToolCtx { cwd: dir.path().to_path_buf() };
-    let mut agent = Agent::new(Arc::new(crate::mock::Mock::new(spec)), crate::tools::builtin(), ctx());
+    let ctx = || ToolCtx {
+        cwd: dir.path().to_path_buf(),
+    };
+    let mut agent = Agent::new(
+        Arc::new(crate::mock::Mock::new(spec)),
+        crate::tools::builtin(),
+        ctx(),
+    );
     let (tx, _rx) = crate::event::channel();
     agent.run("test", &tx).await.unwrap();
     let passed = |items: &[Item]| {
         items.iter().find_map(|item| match item {
-            Item::ToolResult { presentation: Some(crate::tool::ToolPresentation::Command(command)), .. } => {
-                command.tests.as_ref().map(|report| report.passed)
-            }
+            Item::ToolResult {
+                presentation: Some(crate::tool::ToolPresentation::Command(command)),
+                ..
+            } => command.tests.as_ref().map(|report| report.passed),
             _ => None,
         })
     };
@@ -589,8 +620,13 @@ async fn a_test_run_survives_resume() {
             other => other.clone(),
         })
         .collect();
-    let empty: crate::mock::Script = serde_json::from_value(serde_json::json!({"steps": []})).unwrap();
-    let mut resumed = Agent::new(Arc::new(crate::mock::Mock::new(empty)), crate::tools::builtin(), ctx());
+    let empty: crate::mock::Script =
+        serde_json::from_value(serde_json::json!({"steps": []})).unwrap();
+    let mut resumed = Agent::new(
+        Arc::new(crate::mock::Mock::new(empty)),
+        crate::tools::builtin(),
+        ctx(),
+    );
     resumed.resume(records).unwrap();
     assert_eq!(passed(resumed.items()), Some(3));
 }

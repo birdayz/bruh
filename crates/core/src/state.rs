@@ -223,6 +223,39 @@ impl State {
         (state, repairs)
     }
 
+    /// Rebuild from a journal whose turn was cut off, to continue it
+    /// (RFC 0035). Nothing is repaired: unanswered calls stay open in
+    /// `RunningTools` for recovery to answer or run again, and a history the
+    /// model has not answered yet waits on the provider.
+    pub(crate) fn recovered(model: impl Into<String>, items: Vec<Item>) -> Self {
+        let (mut state, _) = Self::resumed(model, Vec::new());
+        let owed = !items.is_empty()
+            && !matches!(
+                items.last(),
+                Some(Item::Message {
+                    role: crate::item::Role::Assistant,
+                    ..
+                })
+            );
+        state.items = items;
+        state.owed = owed;
+        state.phase = if !state.pending().is_empty() {
+            Phase::RunningTools
+        } else if owed {
+            Phase::AwaitingProvider
+        } else {
+            Phase::Idle
+        };
+        state
+    }
+
+    /// Leave whatever is in flight unrecorded, for an agent suspended by a
+    /// host shutdown (RFC 0035). History in memory may stay malformed; the
+    /// journal is what the next executor recovers from.
+    pub(crate) fn abandon(&mut self) {
+        self.phase = Phase::Idle;
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }

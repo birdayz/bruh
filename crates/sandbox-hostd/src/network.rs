@@ -1591,11 +1591,7 @@ mod state_tests {
         let x = Ipv4Addr::new(10, 88, 0, 2);
         let attachment = network.attach(X, x).await.unwrap();
         assert_eq!(attachment.netns, netns_path(X));
-        assert!(
-            attachment
-                .resolv_conf
-                .ends_with("nameserver 192.168.1.1\n")
-        );
+        assert!(attachment.resolv_conf.ends_with("nameserver 192.168.1.1\n"));
         assert!(tools().ports.contains(&element(X, x)));
         let (veth, mac) = (veth_name(X), mac_for(X));
         assert!(tools().calls.iter().any(|call| call.starts_with("/usr/bin/ip -batch -\n")

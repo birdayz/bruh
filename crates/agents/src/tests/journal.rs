@@ -59,6 +59,15 @@ async fn a_created_agents_commands_are_told_its_journal_not_the_roots() {
     // The root first, so the worker's reply cannot extend the root's turn.
     let (tx, _rx) = bruh_core::event::channel();
     root.run("print it", &tx).await.unwrap();
+    // The call's own id names its spool beside the journal, so a restart
+    // reattaches to it (RFC 0035). Once the journal has the call's result,
+    // the spool has nothing left to tell and is gone.
+    let calls = bruh_core::spool::calls_dir(&journal.canonicalize().unwrap());
+    assert!(calls.exists(), "{}", calls.display());
+    assert!(
+        !calls.join("root-bash").exists(),
+        "an answered call keeps no spool"
+    );
 
     let mut request = create_request("worker");
     request.cwd = dir.path().into();

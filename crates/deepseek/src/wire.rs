@@ -238,7 +238,10 @@ impl Accumulator {
         let Some(delta) = choice.get("delta") else {
             return Ok(());
         };
-        if let Some(text) = delta["reasoning_content"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(text) = delta["reasoning_content"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        {
             self.first_delta();
             self.reasoning.push_str(text);
             let _ = tx.send(Event::ReasoningDelta(text.into()));
@@ -273,9 +276,15 @@ impl Accumulator {
         match self.finish_reason.as_deref() {
             Some("stop" | "tool_calls") => {}
             Some(reason) => {
-                return Err(fail(format!("deepseek: response did not complete: {reason}")));
+                return Err(fail(format!(
+                    "deepseek: response did not complete: {reason}"
+                )));
             }
-            None => return Err(fail("deepseek: stream ended without a finish reason".into())),
+            None => {
+                return Err(fail(
+                    "deepseek: stream ended without a finish reason".into(),
+                ));
+            }
         }
         if self.text.trim().is_empty() && self.tools.is_empty() {
             let message = if self.reasoning.is_empty() {
@@ -359,7 +368,11 @@ mod tests {
         }
     }
 
-    fn request<'a>(items: &'a [Item], tools: &'a [ToolSpec], effort: Option<&'a str>) -> Request<'a> {
+    fn request<'a>(
+        items: &'a [Item],
+        tools: &'a [ToolSpec],
+        effort: Option<&'a str>,
+    ) -> Request<'a> {
         Request {
             conversation_id: None,
             output: Default::default(),
@@ -387,7 +400,10 @@ mod tests {
         assert_eq!(body["reasoning_effort"], "max");
         assert_eq!(body["tools"][0]["function"]["name"], "bash");
 
-        let body = request_body(&request(&[Item::user("hi")], &tools, Some(NO_THINKING)), TEXT);
+        let body = request_body(
+            &request(&[Item::user("hi")], &tools, Some(NO_THINKING)),
+            TEXT,
+        );
         assert_eq!(body["thinking"], json!({"type":"disabled"}));
         assert!(body.get("reasoning_effort").is_none());
     }
@@ -454,7 +470,12 @@ mod tests {
         ];
         let text = messages("", &items, "deepseek-v4-pro", true, TEXT);
         assert_eq!(text.len(), 2);
-        assert!(text[1]["content"].as_str().unwrap().contains("1 image(s) omitted"));
+        assert!(
+            text[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("1 image(s) omitted")
+        );
 
         let vision = messages("", &items, "deepseek-flash", true, Shape { vision: true });
         assert_eq!(vision[1]["content"], "shot");
@@ -486,20 +507,28 @@ mod tests {
                 && o.is_mine(PROVIDER, "deepseek-v4-pro")
         ));
         assert!(matches!(&items[1], Item::Message { text, .. } if text == "ok"));
-        assert!(matches!(&items[2], Item::ToolCall { id, name, .. } if id == "call_00_x" && name == "bash"));
+        assert!(
+            matches!(&items[2], Item::ToolCall { id, name, .. } if id == "call_00_x" && name == "bash")
+        );
     }
 
     #[test]
     fn length_and_silence_fail() {
         let (tx, _) = bruh_core::event::channel();
         let mut acc = Accumulator::new("m", Instant::now());
-        acc.event(&json!({"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}), &tx)
-            .unwrap();
+        acc.event(
+            &json!({"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}),
+            &tx,
+        )
+        .unwrap();
         assert!(acc.finish().is_err());
 
         let mut acc = Accumulator::new("m", Instant::now());
-        acc.event(&json!({"choices":[{"delta":{"reasoning_content":"x"},"finish_reason":"stop"}]}), &tx)
-            .unwrap();
+        acc.event(
+            &json!({"choices":[{"delta":{"reasoning_content":"x"},"finish_reason":"stop"}]}),
+            &tx,
+        )
+        .unwrap();
         assert!(acc.finish().is_err());
     }
 }

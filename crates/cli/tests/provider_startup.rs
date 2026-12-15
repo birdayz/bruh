@@ -111,7 +111,10 @@ async fn terminal_resume_routes_the_first_request_to_saved_account2_not_global_a
         .await;
     success(&output);
     let request = fixture.assert_recipient(SECOND, SAVED_MODEL);
-    assert!(request.pointer("/output_config/effort").is_none(), "{request}");
+    assert!(
+        request.pointer("/output_config/effort").is_none(),
+        "{request}"
+    );
     let history = request["messages"].to_string();
     assert!(
         history.contains("identify the selected account"),
@@ -233,7 +236,10 @@ async fn terminal_resume_intentional_provider_model_and_effort_flags_override_sa
         let request = fixture.assert_recipient(name, model);
         match effort {
             Some(effort) => assert_eq!(request["output_config"]["effort"], effort),
-            None => assert!(request.pointer("/output_config/effort").is_none(), "{request}"),
+            None => assert!(
+                request.pointer("/output_config/effort").is_none(),
+                "{request}"
+            ),
         }
         assert!(request["messages"].to_string().contains(&marker(SECOND)));
         assert_saved(
@@ -373,7 +379,10 @@ async fn daemon_reopen_uses_saved_account2_despite_global_account1() {
         .await
         .unwrap();
     let request = fixture.assert_recipient(SECOND, SAVED_MODEL);
-    assert!(request.pointer("/output_config/effort").is_none(), "{request}");
+    assert!(
+        request.pointer("/output_config/effort").is_none(),
+        "{request}"
+    );
     assert!(request["messages"].to_string().contains(&marker(SECOND)));
     assert_saved(&fixture.sole_session(), SECOND, SAVED_MODEL);
 }

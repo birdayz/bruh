@@ -62,10 +62,16 @@ impl Runner {
 
     async fn shutdown(mut self) {
         let grace = bruh_core::process::GRACE;
-        if let Some(driver) = self.driver.as_mut()
-            && tokio::time::timeout(grace, &mut *driver).await.is_err()
-        {
-            driver.abort();
+        // The agent the loop hands back stays alive until its operations have
+        // had their graceful shutdown: dropping it cancels them outright, and
+        // a suspended turn's background commands deserve their `SIGTERM` too.
+        let mut agent = None;
+        if let Some(driver) = self.driver.as_mut() {
+            match tokio::time::timeout(grace, &mut *driver).await {
+                Ok(Ok(returned)) => agent = Some(returned),
+                Ok(Err(_)) => {}
+                Err(_) => driver.abort(),
+            }
         }
         // Keep the handle in self until the bounded wait has finished, so an
         // outer host deadline still aborts it through Drop rather than detaches.
@@ -76,6 +82,7 @@ impl Runner {
             }
         };
         tokio::join!(self.tasks.shutdown(grace), agents);
+        drop(agent);
         if let Some(resources) = self.resources.take() {
             close_resources(resources).await;
         }
@@ -168,8 +175,6 @@ enum SwitchJob {
         teardown: tokio::task::JoinHandle<()>,
     },
 }
-
-
 
 #[derive(Default)]
 pub(super) struct Host {
@@ -405,10 +410,12 @@ impl Ui {
             model: selected.meta.model,
             project: selected.meta.cwd,
         };
-        self.message = Some(match inbox.queue_switch_for(generation, None, target, None, stops) {
-            Ok(req) => format!("opening {} at the next idle boundary", req.target.label()),
-            Err(error) => error,
-        });
+        self.message = Some(
+            match inbox.queue_switch_for(generation, None, target, None, stops) {
+                Ok(req) => format!("opening {} at the next idle boundary", req.target.label()),
+                Err(error) => error,
+            },
+        );
         self.dirty = true;
     }
 
@@ -429,6 +436,41 @@ impl Ui {
             true
         } else {
             false
+        }
+    }
+
+    /// Whether any live root, selected or not, is running a turn.
+    pub(super) fn any_turn_running(&self) -> bool {
+        self.running_turn.is_some()
+            || self
+                .live
+                .as_ref()
+                .is_some_and(|host| host.views.iter().any(|ui| ui.running_turn.is_some()))
+    }
+
+    /// Whether a daemon would adopt a turn left running in its journal.
+    pub(super) async fn background_possible(&self) -> bool {
+        match &self.opts.daemon {
+            Some(probe) => probe().await,
+            None => false,
+        }
+    }
+
+    /// End every live root's loop without stopping its turn: the journal
+    /// keeps saying the turn is running, and the next executor continues it
+    /// (RFC 0035). The way out for a host shutdown the human did not ask to
+    /// be a stop.
+    pub(super) fn suspend_all(&mut self) {
+        self.suspended |= self.any_turn_running();
+        if let Some(root) = self.root.take() {
+            root.suspend();
+        }
+        if let Some(host) = &mut self.live {
+            for ui in &mut host.views {
+                if let Some(root) = ui.root.take() {
+                    root.suspend();
+                }
+            }
         }
     }
 
@@ -484,7 +526,12 @@ impl Ui {
                             close_resources(session.resources).await;
                         }
                     }
-                    SwitchJob::Closing { prepared, kill_now, mut teardown, .. } => {
+                    SwitchJob::Closing {
+                        prepared,
+                        kill_now,
+                        mut teardown,
+                        ..
+                    } => {
                         let _ = kill_now.send(true);
                         let _ = tokio::time::timeout(grace, &mut teardown).await;
                         if let PreparedTarget::Fresh(session) = prepared {
@@ -883,10 +930,16 @@ impl Ui {
         match prepared {
             PreparedTarget::ExistingLive(target_live_id) => {
                 if focused_was_source {
-                    if let Some(idx) = host.views.iter().position(|ui| ui.live_id == target_live_id) {
+                    if let Some(idx) = host
+                        .views
+                        .iter()
+                        .position(|ui| ui.live_id == target_live_id)
+                    {
                         let mut target_ui = host.views.remove(idx);
                         if let Some(msg) = handoff_msg {
-                            target_ui.inbox.push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
+                            target_ui
+                                .inbox
+                                .push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
                         }
                         target_ui.message = Some(format!("switched to {}", req.target.label()));
                         target_ui.rebuild_requested = true;
@@ -896,9 +949,14 @@ impl Ui {
                     host.views.retain(|ui| ui.live_id != source_live_id);
                     if let Some(msg) = handoff_msg {
                         if self.live_id == target_live_id {
-                            self.inbox.push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
-                        } else if let Some(target_ui) = host.views.iter().find(|ui| ui.live_id == target_live_id) {
-                            target_ui.inbox.push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
+                            self.inbox
+                                .push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
+                        } else if let Some(target_ui) =
+                            host.views.iter().find(|ui| ui.live_id == target_live_id)
+                        {
+                            target_ui
+                                .inbox
+                                .push_plugin(bruh_core::plugin::PluginInput::handoff(msg));
                         }
                     }
                 }
@@ -957,7 +1015,11 @@ impl Ui {
                     }
                     target_ui.rebuild_requested = true;
                     *self = target_ui;
-                } else if let Some(slot) = host.views.iter_mut().find(|ui| ui.live_id == source_live_id) {
+                } else if let Some(slot) = host
+                    .views
+                    .iter_mut()
+                    .find(|ui| ui.live_id == source_live_id)
+                {
                     *slot = target_ui;
                 } else {
                     host.views.push(target_ui);
@@ -1036,7 +1098,11 @@ pub(super) async fn background(host: &mut Option<Box<Host>>, width: usize) -> Re
     }
 }
 
-async fn background_views(views: &mut [Ui], next_view: &mut usize, width: usize) -> BackgroundEvent {
+async fn background_views(
+    views: &mut [Ui],
+    next_view: &mut usize,
+    width: usize,
+) -> BackgroundEvent {
     if views.is_empty() {
         return std::future::pending().await;
     }

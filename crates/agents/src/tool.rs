@@ -372,6 +372,9 @@ pub fn without_sudo(tool: Arc<dyn Tool>, mut def: ToolDef) -> (Arc<dyn Tool>, To
 
 #[async_trait]
 impl Tool for NoSudo {
+    fn effect(&self) -> bruh_core::tool::Effect {
+        self.0.effect()
+    }
     fn plugin_namespace(&self) -> Option<&str> {
         self.0.plugin_namespace()
     }

@@ -25,6 +25,10 @@ const VALUE_BYTES: usize = 1024 * 1024;
 
 #[async_trait]
 impl Tool for Capped {
+    fn effect(&self) -> bruh_core::tool::Effect {
+        self.inner.effect()
+    }
+
     fn fork_for_agent(&self, agent: &str) -> Option<Arc<dyn Tool>> {
         Some(Arc::new(Self {
             name: self.name.clone(),
@@ -305,6 +309,34 @@ mod tests {
         async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
             ToolOut::Done(self.0.clone())
         }
+    }
+
+    #[test]
+    fn the_cap_keeps_the_effect_of_the_tool_it_wraps() {
+        struct Observer;
+        #[async_trait]
+        impl Tool for Observer {
+            fn effect(&self) -> bruh_core::tool::Effect {
+                bruh_core::tool::Effect::ReadOnly
+            }
+            async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
+                ToolOut::ok("seen")
+            }
+        }
+        let wrap = |inner: Arc<dyn Tool>| Capped {
+            name: "demo.tool".into(),
+            origin: None,
+            inner,
+            limit: Arc::new(AtomicUsize::new(10)),
+        };
+        assert_eq!(
+            wrap(Arc::new(Observer)).effect(),
+            bruh_core::tool::Effect::ReadOnly
+        );
+        assert_eq!(
+            wrap(Arc::new(Structured(Done::ok(""), None))).effect(),
+            bruh_core::tool::Effect::Effectful
+        );
     }
 
     async fn capped(inner: Structured, limit: usize) -> Done {

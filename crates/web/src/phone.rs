@@ -138,7 +138,10 @@ pub(crate) async fn frame(
     .await;
     match jpeg {
         Ok(Ok(bytes)) => (
-            [("content-type", "image/jpeg".to_string()), ("x-frame", print)],
+            [
+                ("content-type", "image/jpeg".to_string()),
+                ("x-frame", print),
+            ],
             bytes,
         )
             .into_response(),
@@ -169,12 +172,27 @@ pub(crate) async fn stream(
 enum Input {
     Take,
     Release,
-    Touch { action: String, x: f64, y: f64 },
-    Scroll { x: f64, y: f64, dx: f64, dy: f64 },
-    Key { key: String },
-    Text { text: String },
+    Touch {
+        action: String,
+        x: f64,
+        y: f64,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    },
+    Key {
+        key: String,
+    },
+    Text {
+        text: String,
+    },
     /// A viewer's own diagnostic, written to the server log.
-    Log { message: String },
+    Log {
+        message: String,
+    },
     /// The viewer's decoder restarted and needs a key frame.
     KeyFrame,
 }
@@ -241,7 +259,11 @@ async fn serve(mut socket: WebSocket, hub: Arc<live::Hub>, serial: String, video
     let mirror = match hub.mirror(&serial).await {
         Ok(m) => m,
         Err(e) => {
-            text(&mut socket, json!({ "type": "error", "message": format!("{e:#}") })).await;
+            text(
+                &mut socket,
+                json!({ "type": "error", "message": format!("{e:#}") }),
+            )
+            .await;
             let _ = socket.send(Message::Close(None)).await;
             return;
         }
@@ -395,7 +417,12 @@ fn translate(input: Input, video: (u32, u32), paste_seq: &mut u64) -> Vec<Vec<u8
                 "up" => msg::UP,
                 _ => return Vec::new(),
             };
-            vec![msg::touch(action, clamp(x, video.0), clamp(y, video.1), video)]
+            vec![msg::touch(
+                action,
+                clamp(x, video.0),
+                clamp(y, video.1),
+                video,
+            )]
         }
         Input::Scroll { x, y, dx, dy } => vec![msg::scroll(
             clamp(x, video.0),
@@ -435,7 +462,11 @@ mod tests {
         let m = translate(touch, (640, 1280), &mut seq);
         assert_eq!(m.len(), 1);
         assert_eq!(&m[0][10..14], &10i32.to_be_bytes());
-        assert_eq!(&m[0][14..18], &1279i32.to_be_bytes(), "clamped into the video");
+        assert_eq!(
+            &m[0][14..18],
+            &1279i32.to_be_bytes(),
+            "clamped into the video"
+        );
         let key = Input::parse(r#"{"type":"key","key":"back"}"#).unwrap();
         assert_eq!(translate(key, (1, 1), &mut seq).len(), 2, "down and up");
         let unknown = Input::parse(r#"{"type":"key","key":"F13"}"#).unwrap();

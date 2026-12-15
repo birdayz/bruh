@@ -535,7 +535,10 @@ mod tests {
             docker: dir.path().join("docker"),
             ssh: dir.path().join("ssh"),
         };
-        let config = serde_json::from_value(serde_json::json!({"context": managed_context("workstation", "alex@fixture").unwrap()})).unwrap();
+        let config = serde_json::from_value(
+            serde_json::json!({"context": managed_context("workstation", "alex@fixture").unwrap()}),
+        )
+        .unwrap();
         (dir, setup, config)
     }
     fn calls(dir: &std::path::Path) -> Vec<(String, Vec<String>)> {

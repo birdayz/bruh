@@ -5717,7 +5717,10 @@ mod picker_tests {
     }
 
     fn two() -> Picker {
-        let mut p = Picker::new(vec![id("anthropic"), id("openai-compat")], &id("openai-compat"));
+        let mut p = Picker::new(
+            vec![id("anthropic"), id("openai-compat")],
+            &id("openai-compat"),
+        );
         p.set_models(&id("anthropic"), vec!["claude-sonnet-4-6".into()]);
         p.set_models(&id("openai-compat"), vec!["gpt-5.6-sol".into()]);
         p

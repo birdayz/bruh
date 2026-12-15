@@ -184,7 +184,7 @@ Environment=PATH=/home/u/bin:/usr/bin
 EnvironmentFile=-/home/u/.bruh/service.env
 Restart=on-failure
 RestartSec=5
-KillMode=mixed
+KillMode=process
 TimeoutStopSec=30
 LimitNOFILE=65536
 
@@ -266,6 +266,19 @@ fn daemon_options_are_validated_and_paths_made_absolute() {
         let result = parsed.and_then(|a| plan(&mut Fake::new(), &a.unwrap()));
         assert!(result.is_err(), "{bad:?} was accepted");
     }
+}
+
+#[test]
+fn no_resume_is_forwarded_to_the_daemon() {
+    let planned = plan(&mut Fake::new(), &args(&["install", "--no-resume"])).unwrap();
+    assert!(
+        planned
+            .service
+            .1
+            .contains(" daemon --web --no-resume --cwd "),
+        "{}",
+        planned.service.1
+    );
 }
 
 #[test]

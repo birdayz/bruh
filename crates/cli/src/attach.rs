@@ -340,6 +340,9 @@ pub(crate) async fn run(opts: &Opts, socket: &Path) -> Result<()> {
             link: link.clone(),
             source: speech_source,
         })),
+        // The daemon owns the conversation; quitting only detaches.
+        daemon: None,
+        exit: None,
     };
     let result = bruh_tui::run_attached(start, root, options).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
@@ -2001,8 +2004,9 @@ impl Link {
             }
             pb::SessionSwitchState::SESSION_SWITCH_STATE_UNSPECIFIED => return,
         };
-        let _ = self.news.send(News::Event(Event::SessionSwitch(Some(
-            SwitchProgress {
+        let _ = self
+            .news
+            .send(News::Event(Event::SessionSwitch(Some(SwitchProgress {
                 phase,
                 target_id: sw.target_conversation_id.clone(),
                 target_label: sw.target_label.clone(),
@@ -2011,8 +2015,7 @@ impl Link {
                 processes: sw.processes as usize,
                 active_agents: sw.active_agents as usize,
                 error: (!sw.error.is_empty()).then(|| sw.error.clone()),
-            },
-        ))));
+            }))));
     }
 
     fn notice(&self, message: String) {
@@ -3384,7 +3387,9 @@ async fn refresh_provider_readiness(
     providers: &HashMap<ProviderId, LoginProvider>,
 ) -> Result<()> {
     link.online()?;
-    let request = link.client.list_providers(pb::ListProvidersRequest::default());
+    let request = link
+        .client
+        .list_providers(pb::ListProvidersRequest::default());
     let list = link.answer(request).await?.into_owned();
     let available: HashMap<_, _> = list
         .providers
@@ -3610,10 +3615,10 @@ impl RemoteStore {
     }
 
     fn summary_to_info(s: pb::ConversationSummary) -> SessionInfo {
-        let provider = s
-            .provider
-            .as_option()
-            .map_or_else(|| ProviderId::default_instance("anthropic"), ProviderId::from);
+        let provider = s.provider.as_option().map_or_else(
+            || ProviderId::default_instance("anthropic"),
+            ProviderId::from,
+        );
         SessionInfo {
             path: PathBuf::from(s.path.unwrap_or_default()),
             name: s.name.filter(|name| !name.is_empty()),

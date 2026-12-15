@@ -8,9 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, ensure};
 use bruh_core::plugin::PluginRecord;
-use bruh_core::session::{
-    AuxiliaryCall, ExecutionTrace, Loaded, Meta, SessionRecord, UsageSample,
-};
+use bruh_core::session::{AuxiliaryCall, ExecutionTrace, Loaded, Meta, SessionRecord, UsageSample};
 use bruh_core::{Item, Usage};
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +65,7 @@ pub(crate) enum Record {
     Auxiliary(AuxiliaryCall),
     Execution(ExecutionTrace),
     Compacted(Vec<Item>),
+    Durable(bruh_core::durable::Fact),
 }
 
 /// A usage record's `data`: the provider's counts, flattened, with the
@@ -151,6 +150,7 @@ impl From<SessionRecord> for Record {
             SessionRecord::Auxiliary(call) => Self::Auxiliary(call),
             SessionRecord::Execution(trace) => Self::Execution(trace),
             SessionRecord::Compacted(items) => Self::Compacted(items),
+            SessionRecord::Durable(fact) => Self::Durable(fact),
         }
     }
 }
@@ -182,6 +182,7 @@ impl Record {
             Self::Auxiliary(call) => SessionRecord::Auxiliary(call),
             Self::Execution(trace) => SessionRecord::Execution(trace),
             Self::Compacted(items) => SessionRecord::Compacted(items),
+            Self::Durable(fact) => SessionRecord::Durable(fact),
         };
         out.push(record);
         Ok(())

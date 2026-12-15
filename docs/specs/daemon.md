@@ -106,15 +106,21 @@ A terminal that closes unexpectedly takes no daemon-owned work with it.
 - `Restart=on-failure` with `StartLimitIntervalSec=0` retries without limit,
   for example a bind before Tailscale is up. The daemon exits 0 only after a
   signal, so this does not restart a deliberate stop.
-- `KillMode=mixed` with `TimeoutStopSec=30`: bruh runs its own bounded
-  teardown, and systemd is the backstop ([lifecycle](lifecycle.md)).
+- `KillMode=process` with `TimeoutStopSec=30`: `SIGTERM` goes to bruh alone,
+  and bruh runs its own bounded teardown ([lifecycle](lifecycle.md)). It
+  kills what it owns, except supervised `bash` commands of the turns it
+  suspends: those keep running for the next daemon to reattach (RFC 0035), so
+  systemd must not kill the rest of the unit when bruh exits. The crash reaper,
+  which outlives bruh in the same unit, is the backstop for a daemon that dies
+  without its teardown. (Until RFC 0035 this was `KillMode=mixed`.)
 - `LimitNOFILE=65536`.
 - No sandboxing directives: the agent works with the account's full authority.
 
 **Upgrades.** Unless `--no-auto-restart` is given, `<unit>-upgrade.path`
 (`PathChanged=` on the binary) starts a oneshot `<unit>-upgrade.service`. It
-waits 2 s, then runs `systemctl try-restart <unit>.service`. A restart cancels
-running turns; journals survive.
+waits 2 s, then runs `systemctl try-restart <unit>.service`. A restart
+suspends running turns instead of ending them: the new daemon adopts and
+continues them ([Continuing work after a restart](#continuing-work-after-a-restart)).
 
 **Ownership.** Every file bruh writes starts with a `Managed by` header.
 - Install refuses to overwrite a file without that header unless `--force` is
@@ -278,6 +284,43 @@ entries. If a child is deleted or its transcript epoch changes while paging, the
 terminal retries from a fresh `Watch` snapshot rather than ending the root's
 attachment. A replacement snapshot is not a transport reconnect; losing the
 stream is (below).
+
+## Continuing work after a restart
+
+**implemented** ([RFC 0035](../rfcs/0035-durable-execution.md)). The daemon is the
+durable executor. A shutdown (SIGTERM, SIGINT, a service restart) *suspends*
+each conversation: the root's loop ends without stopping or recording the turn
+it is running, so the journal still says the turn is running; its processes get
+their grace as usual. Its agents are suspended the same way (`Agents::suspend`):
+their turns and owed replies stay in their journals, and no requester is told
+"was stopped". Deliberate ends keep stopping the turn:
+deleting a conversation, switching sessions, idle reclamation (which only ever
+reaps idle conversations) and an explicit stop.
+
+The next daemon continues the work with no client attached. The rule is level
+triggered: at startup and every 30 s it lists the session store's index of
+journals that may need work (`SessionStore::working`) and, for each:
+
+- maps an agent's journal (`agents/<root stem>/<name>-<created>.jsonl`) to its
+  root journal, and skips a root this daemon already hosts;
+- leaves a journal not modified for 24 hours alone, logging it once;
+- first folds the listed journals: ones with no running turn, owed reply or
+  queued input were stale entries and are forgotten without opening anything;
+- opens the rest through the path a `Watch` uses (`Agent::recover`), at most
+  four at a time. The conversation's driver runs the recovered turn at once. A
+  journal another process holds the writer lease of is skipped and stays in the
+  index;
+- once opened, if the root and every agent are idle, with empty inboxes and
+  nothing owed, forgets the entry (`forget_working`).
+
+Before the first adoption it waits until the host's MCP servers have each been
+applied once (ready, failed or waiting for authorization), at most 30 s, so a
+resumed turn does not start without tools it used. Shutdown joins the job before
+conversations suspend, so nothing is adopted behind it.
+
+`--no-resume` (`bruh daemon`, `bruh web`, and so `bruh service install`, which
+forwards daemon flags) turns the job off. Journals still record the facts, and
+a client opening a suspended conversation still continues it.
 
 ## Losing the daemon
 

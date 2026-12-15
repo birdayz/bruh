@@ -71,6 +71,35 @@ This is not a guarantee against container, service manager, or system shutdown. 
 ordinary `background: true` mode keeps ownership; a one-shot run stops any
 remaining root background work once it has finished its turns.
 
+## Detached commands
+
+A local `bash` command ([core tools](core-tools.md#bash)) runs under a
+supervisor and its group is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md)):
+owned like any other group while bruh runs, so Esc, `tasks cancel`,
+`agents delete`, a closed session, a handled signal and a one-shot exit end it
+exactly as above, and a crash ends it through the reaper. Its spool still tells
+a later bruh how far it got: a command that finished before the crash is
+answered with its recorded result instead of being run again, and one that was
+killed reads as cut off.
+
+One thing differs, so that a planned hand-off can leave it running for the next
+executor to reattach by call id: `process::suspend_detached()` sets a
+process-wide, one-way flag and withdraws detached groups from the reaper.
+Called before teardown, it makes `Scope::terminate`, `process::shutdown`,
+`kill_all`, the observed scope teardown and the drop of a detached `Group`
+leave detached groups running. Everything else in the tree is torn down as
+before. Without the flag, teardown kills detached groups like any other.
+
+Only the daemon (and `bruh web`) sets it, when a signal ends it: its successor
+adopts the suspended turns ([daemon](daemon.md#continuing-work-after-a-restart)),
+and its service unit uses `KillMode=process` so systemd leaves them alone. The
+in-process frontends never set it: a TUI that suspends its turn still ends the
+commands it started, and `--resume` finds them cut off or finished.
+
+An explicit kill (a timeout, an output cap) is not teardown and still happens.
+A scope that is closing still kills a group adopted into it at once, a reattach
+included.
+
 ## Stop is not delete
 
 | Operation | Ends | Keeps |
@@ -102,10 +131,29 @@ a daemon, `sudo` processes bruh may not signal — is outside this guarantee.
 ## Signals
 
 TUI, plain, and one-shot modes install handlers for `SIGTERM`, `SIGHUP` (the
-terminal closed), `SIGINT` and `SIGQUIT` when the frontend starts. The first one:
+terminal closed), `SIGINT` and `SIGQUIT` when the frontend starts. What the
+signal does to a running turn depends on whether the human asked to stop
+([RFC 0035](../rfcs/0035-durable-execution.md)):
 
-1. runs `process::shutdown(GRACE)` while the frontend keeps running, so turns
-   and operations reap what they started;
+| Signal | TUI, plain | One-shot |
+|---|---|---|
+| `SIGHUP`, `SIGTERM` | **suspend**: the turn is dropped without being recorded, so its journal still says it is running and the next executor (a daemon, or `bruh --resume`) continues it | stop |
+| `SIGINT`, `SIGQUIT` | stop: `TurnEnded(Stopped)`, terminal | stop |
+
+A closed terminal that the TUI notices first (its keys end) suspends the same
+way, and so does a terminal that fails while a turn runs: neither is the human
+asking to stop. Suspending happens *before* anything is killed, so that killing a
+tool's process group cannot journal the kill as the call's result.
+
+The first signal:
+
+1. in the TUI, asks the terminal to end through its exit channel
+   (`bruh_tui::exit_channel`): it suspends or stops its roots' turns itself, then
+   returns, bounded by the teardown deadline. In plain mode a suspending signal
+   drops the frontend (and with it the turn) at once and calls `Agent::suspend`;
+   a stopping one runs `process::shutdown(GRACE)` while the frontend keeps
+   running, so turns and operations reap what they started, then ends the turn
+   with `Agent::interrupt`;
 2. drops the frontend (its terminal guards restore the terminal);
 3. runs the normal teardown — agents, the root's operations, compute ports and
    mounts, computer connections, MCP, configuration — under one 10 s deadline,
@@ -170,8 +218,8 @@ remains.
 
 | Frontend | Normal end | Signal | `SIGKILL`/crash |
 |---|---|---|---|
-| in-process TUI, plain, one-shot | graceful teardown, bounded | graceful teardown, bounded; exit `128+n` | reaper |
-| web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0 | reaper |
+| in-process TUI, plain, one-shot | graceful teardown, bounded. Quitting the TUI mid-turn, beside a running daemon, asks *(b)ackground / (s)top / (c)ancel*: background suspends the turn for the daemon to adopt; without a daemon it stops, as before | graceful teardown, bounded; exit `128+n`; a hangup or `SIGTERM` suspends the turn (TUI, plain) rather than stopping it | reaper; the turn stays running in its journal, and `--resume` continues it |
+| web, daemon | each conversation closes gracefully (also when idle-reaped, which happens only with no running work and no attachment) | graceful server close, exit 0; a running turn is suspended, not stopped, and the next daemon continues it | reaper; the journal says the turn is running and the next daemon continues it |
 | attached terminal ([daemon](daemon.md)) | a running turn is stopped by number, then it detaches; the daemon keeps the conversation | detaches; nothing is stopped | nothing to reap: it owns no work |
 
 The plain CLI’s turn-scoped renderer stops accepting events when the core
@@ -189,11 +237,38 @@ Other shutdown paths, including piped-input EOF, keep their existing signals.
 A user-requested local service that must outlive the invocation may use Bash's
 explicit `detach: true`, outside this ownership tree.
 
+### Durable turns in the in-process frontends
+
+The in-process frontends are executors only while the human is there (RFC 0035):
+
+- **Opening a journal to continue it** (`--resume`, the session picker, a script
+  or plain-mode session switch) uses `Agent::recover`, so a turn cut off by a
+  crash continues once the frontend is up: calls that are safe to repeat run
+  again, effectful ones are answered as lost, and a runtime note tells the model.
+  A fork copies the journal and never continues the source's turn; a one-shot run
+  given a new prompt ends the cut-off turn (`Agent::resume`).
+- **Quitting mid-turn.** With a daemon answering on its socket (the `--socket`
+  or default one), `:q`, Ctrl-D and Ctrl-C ask *(b)ackground / (s)top /
+  (c)ancel*. Background ends every root's driver with `Root::suspend`, leaves
+  the journal working, and exits; the daemon's rescan adopts it. Without a daemon
+  there is nothing to hand the turn to, so quitting stops it as before and asks
+  nothing. Child agents are suspended with the root (`Agents::suspend`).
+- **Working index.** A running turn is listed in the store's working index, where
+  executors look for work. One-shot runs (`-p`, `--prompt-stdin`) are never
+  listed (`Agent::set_working_index(false)`): they still journal every fact and
+  `--resume` can continue them, but a daemon never adopts them.
+- **Startup.** An interactive start with no daemon running looks at the index.
+  For each journal whose lease is free and that still needs work it shows one
+  notice, "N sessions were interrupted; bruh --resume <path> continues one", and
+  resumes nothing. Stale entries are dropped from the index.
+
 Attachment is explicit (`bruh --attach`); ordinary `bruh` retains in-process
 ownership. Browser and attached terminal watch the same daemon-owned conversation
 through `BruhService.Watch`; neither connection owns its work. Replacing the
 binary does not transfer that work, and restarting the daemon still closes its
-conversations; attached terminals reconnect and reopen them from their journals
+conversations, but a running turn is suspended and continued by the next daemon
+([daemon](daemon.md#continuing-work-after-a-restart)); attached terminals
+reconnect and reopen them from their journals
 ([daemon](daemon.md#losing-the-daemon)). Graceful drain and successor handoff
 are not implemented; the absence of an exact-build handshake is not a hot-upgrade
 guarantee.

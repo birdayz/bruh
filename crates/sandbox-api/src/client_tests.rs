@@ -58,12 +58,7 @@ fn endpoints() {
 #[test]
 fn ssh_arguments() {
     assert_eq!(
-        ssh_args(
-            Some("user"),
-            "vm-host",
-            Some(2222),
-            DEFAULT_REMOTE_COMMAND
-        ),
+        ssh_args(Some("user"), "vm-host", Some(2222), DEFAULT_REMOTE_COMMAND),
         [
             "-o",
             "BatchMode=yes",

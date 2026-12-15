@@ -552,7 +552,9 @@ mod tests {
                     path: PathBuf::from(format!("/sessions/conversation-{i:02}.jsonl")),
                     name: Some(format!("Session {i:02} · 界 e\u{301}")),
                     meta: Meta {
-                        provider: bruh_core::provider::ProviderId::default_instance("openai-compat"),
+                        provider: bruh_core::provider::ProviderId::default_instance(
+                            "openai-compat",
+                        ),
                         model: "gpt-5.4".into(),
                         cwd: "/projects/bruh".into(),
                     },
