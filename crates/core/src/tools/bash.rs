@@ -413,6 +413,7 @@ impl Tool for Bash {
         let timeout = args.timeout_ms.map(Duration::from_millis);
 
         let elevated = args.sudo;
+        let background = args.background;
         // Owns everything it touches, so the runtime can hold it after `run`
         // has returned. The process `Group` guard lives in here rather than outside it:
         // dropping this future is what cancellation *is*, and the guard is the
@@ -448,8 +449,19 @@ impl Tool for Bash {
             // Sudo and detached launches have no supervisor, so a spool of
             // theirs only ever says "cut off".
             let supervised = cfg!(unix) && !detach && elevation.is_none();
+            //
+            // Not the call's spool for a background command: the call's result
+            // is its receipt, and once that is journaled the call's spool is
+            // collected while the command still runs. Nothing reattaches a
+            // background task yet (RFC 0035, left for later), so its command
+            // gets a spool of its own that goes with it.
+            let spool_journal = if background {
+                journal.clone().without_call()
+            } else {
+                journal.clone()
+            };
             let mut spool = if cfg!(unix) {
-                crate::spool::Spool::for_call(&journal)
+                crate::spool::Spool::for_call(&spool_journal)
                     .filter(|spool| supervised || spool.durable())
             } else {
                 None
@@ -2723,6 +2735,40 @@ mod tests {
         let other = call(&journal, "call-2", &ctx, args).await;
         assert_eq!(other.text, first.text);
         assert_eq!(read(&ctx, "counter"), "ran\nran\n");
+    }
+
+    #[tokio::test]
+    async fn a_background_command_outlives_the_collection_of_its_calls_spool() {
+        use crate::tool::Tool as _;
+        let (dir, ctx) = fixture();
+        let journal = dir.path().join("session.jsonl");
+        let scope = || crate::process::Journal::new(Some(&journal)).with_call("bg");
+        let args = json!({
+            "command": "while [ ! -e release ]; do sleep 0.02; done; echo finished",
+            "background": true
+        });
+        let ToolOut::Deferred(pending) = scope().enter(Bash::default().run(args, &ctx)).await
+        else {
+            panic!("a background command is deferred");
+        };
+        let task = tokio::spawn(scope().enter(pending));
+        // The receipt is journaled at once, and the agent then collects the
+        // call's spool, while the command is still starting or running.
+        for _ in 0..20 {
+            crate::spool::collect(&journal, &["bg".to_string()]);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !spool_of(&journal, "bg").exists(),
+            "it used the call's spool"
+        );
+        std::fs::write(ctx.cwd.join("release"), "").unwrap();
+        let done = tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("the command never finished")
+            .unwrap();
+        assert!(!done.is_error, "{}", done.text);
+        assert_eq!(done.text, "finished\n");
     }
 
     #[tokio::test]

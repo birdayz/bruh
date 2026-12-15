@@ -269,6 +269,8 @@ attempt still runs out of attempts.
 
 - A background task whose call already returned its receipt keeps running
   under a suspend, but nothing reattaches its notification after the restart.
+  Its command does not use its call's spool, which is collected as soon as the
+  receipt is journaled: it gets a temporary one that goes with the task.
 - `spool::remove_all` has no caller: sessions cannot be deleted through the
   store yet.
 - Reply delivery after a restart is at least once: a crash between delivering a
