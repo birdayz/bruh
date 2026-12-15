@@ -11,7 +11,7 @@ import {
   ReasoningTrigger,
 } from "./ai-elements/reasoning";
 import { Shimmer } from "./ai-elements/shimmer";
-import { CommitCard } from "./commit-card";
+import { CommitCard, PushLine } from "./commit-card";
 import { TestResultsCard } from "./test-results-card";
 import { AgentCard } from "./agent-card";
 import { Tool, ToolContent } from "./ai-elements/tool";
@@ -177,6 +177,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   colorOf,
   creatorModel = "",
   creatorEffort = "",
+  pushed,
 }: {
   block: Block;
   onPreview: (file: Attachment) => void;
@@ -187,6 +188,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   /** The model and effort of the agent this transcript is of: what agents it starts inherit. */
   creatorModel?: string;
   creatorEffort?: string;
+  /** Where each of its commits was pushed, one line per commit (`pushedLines`). */
+  pushed?: string;
 }) {
   const identity = <Identity speaker={speaker} />;
   if (block.kind === "tool") {
@@ -214,9 +217,12 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           : "output-available";
     const widgets = toolWidgets(block);
     // Commits a command made, or a script's commands: under the call either way.
-    const commits = block.commits && block.commits.length > 0 && (
+    // A push it sent, and every commit card a push in the conversation covers.
+    const pushedTo = pushed?.split("\n");
+    const commits = ((block.commits && block.commits.length > 0) || (block.pushes && block.pushes.length > 0)) && (
       <div className="tool-commits">
-        {block.commits.map((commit) => <CommitCard key={commit.hash} commit={commit} />)}
+        {block.commits?.map((commit, i) => <CommitCard key={commit.hash} commit={commit} pushedTo={pushedTo?.[i] || undefined} />)}
+        {block.pushes?.map((push) => <PushLine key={`${push.remote}/${push.branch}`} push={push} />)}
       </div>
     );
     // Agents it started, from what it asked for.

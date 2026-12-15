@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ArrowUp } from "lucide-react";
 import {
   Commit as CommitRoot,
   CommitActions,
@@ -23,7 +24,7 @@ import {
   CommitSeparator,
   CommitTimestamp,
 } from "./ai-elements/commit";
-import type { Commit } from "@/lib/chat";
+import type { Commit, Push } from "@/lib/chat";
 
 const initials = (name: string) =>
   name
@@ -33,8 +34,11 @@ const initials = (name: string) =>
     .map((part) => part[0]!.toUpperCase())
     .join("") || "?";
 
-/** AI Elements' Commit for one commit a command made: closed, its files inside. */
-export function CommitCard({ commit }: { commit: Commit }) {
+/**
+ * AI Elements' Commit for one commit a command made: closed, its files inside.
+ * `pushedTo` (`origin/main`) when a push in the conversation sent it.
+ */
+export function CommitCard({ commit, pushedTo }: { commit: Commit; pushedTo?: string }) {
   const [open, setOpen] = useState(false);
   const files = commit.files ?? [];
   const date = commit.date ? new Date(commit.date) : null;
@@ -44,7 +48,7 @@ export function CommitCard({ commit }: { commit: Commit }) {
   const omitted = commit.files_omitted ?? 0;
   const fileCount = files.length + omitted;
   return (
-    <CommitRoot className="commit-card" open={open} onOpenChange={setOpen}>
+    <CommitRoot className="commit-card" data-pushed={pushedTo ? "" : undefined} open={open} onOpenChange={setOpen}>
       <CommitHeader aria-label={`Commit ${commit.hash.slice(0, 7)}: ${commit.subject}`}>
         <CommitAuthor className="commit-card-author gap-3">
           {commit.author && <CommitAuthorAvatar initials={initials(commit.author)} title={commit.author} />}
@@ -57,6 +61,15 @@ export function CommitCard({ commit }: { commit: Commit }) {
                 <>
                   <CommitSeparator />
                   <span className="commit-card-branch">{commit.branch}</span>
+                </>
+              )}
+              {pushedTo && (
+                <>
+                  <CommitSeparator />
+                  <span className="commit-card-pushed" title={`Pushed to ${pushedTo}`}>
+                    <ArrowUp size={12} aria-hidden />
+                    {pushedTo}
+                  </span>
                 </>
               )}
               {commit.author && (
@@ -122,5 +135,21 @@ export function CommitCard({ commit }: { commit: Commit }) {
         </CommitContent>
       )}
     </CommitRoot>
+  );
+}
+
+/** One push a command sent: how many commits went to which branch, and the range. */
+export function PushLine({ push }: { push: Push }) {
+  const count = (push.commits?.length ?? 0) + (push.commits_omitted ?? 0);
+  const where = `${push.remote}/${push.branch}`;
+  const range = push.from ? `${push.from.slice(0, 7)}..${push.to.slice(0, 7)}` : `new branch at ${push.to.slice(0, 7)}`;
+  return (
+    <div className="push-line" aria-label={`Pushed ${count} commit${count === 1 ? "" : "s"} to ${where}`}>
+      <ArrowUp size={13} aria-hidden className="push-line-icon" />
+      <span>
+        Pushed {count} commit{count === 1 ? "" : "s"} to <span className="push-line-ref">{where}</span>
+      </span>
+      <span className="push-line-range">{range}</span>
+    </div>
   );
 }

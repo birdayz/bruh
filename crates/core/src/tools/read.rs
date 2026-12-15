@@ -255,6 +255,7 @@ impl ToolRenderer for Read {
             },
             exit: None,
             commits: Vec::new(),
+            pushes: Vec::new(),
             tests: None,
         }))
     }

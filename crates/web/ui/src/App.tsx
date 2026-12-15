@@ -106,6 +106,8 @@ import {
   isBusy,
   lastGeolocOf,
   lastPromptOf,
+  pushedCommits,
+  pushedLines,
   reduceBatch,
   viewedAgent,
   type AgentView,
@@ -1226,6 +1228,8 @@ export default function App() {
   );
   const chat = chats.find((c) => c.id === state.id);
   const blocks = agent?.blocks ?? [];
+  // Where each commit shown went, from every push in this transcript.
+  const pushed = useMemo(() => pushedCommits(agent?.blocks ?? []), [agent?.blocks]);
   const lastUser = lastPromptOf(agent);
   const loadingConversation = connection === "connecting" && !state.ready;
   const empty =
@@ -1615,6 +1619,7 @@ export default function App() {
                           colorOf={colorOf}
                           creatorModel={agent?.status.model}
                           creatorEffort={agent?.status.effort}
+                          pushed={pushedLines(block, pushed)}
                         />
                       </Suspense>
                     ))}

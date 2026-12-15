@@ -989,6 +989,7 @@ mod execution_tests {
             omitted: Default::default(),
             files: Vec::new(),
             commits: Vec::new(),
+            pushes: Vec::new(),
             tests: Vec::new(),
         }));
         let mut view = AgentView::new("root");

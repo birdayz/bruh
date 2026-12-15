@@ -590,14 +590,19 @@ impl Invocation {
                     .done
                     .sort_by_key(|(index, _)| index.unwrap_or(usize::MAX));
                 let mut commits = Vec::new();
+                let mut pushes = Vec::new();
                 let mut tests = Vec::new();
                 for (_, child) in &mut collected.done {
                     done.images.append(&mut child.images);
                     done.metadata.notes.append(&mut child.metadata.notes);
                     commits.extend(child.take_commits());
+                    pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
                 }
-                done = done.with_commits(commits).with_tests(tests);
+                done = done
+                    .with_commits(commits)
+                    .with_pushes(pushes)
+                    .with_tests(tests);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -1305,6 +1310,7 @@ impl Host for InvocationHost {
         if !done.images.is_empty()
             || !done.metadata.notes.is_empty()
             || !done.commits().is_empty()
+            || !done.pushes().is_empty()
             || !done.tests().is_empty()
         {
             done.text.clear();

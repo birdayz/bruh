@@ -50,6 +50,8 @@ export type CodeExecution = {
   files?: FileDiff[];
   /** Commits its commands made, in call order (read by `parseCommits`). */
   commits?: Commit[];
+  /** Pushes its commands sent, in call order (read by `parsePushes`). */
+  pushes?: Push[];
   /** Test runs its commands reported, in call order (read by `parseTests`). */
   tests?: TestReport[];
 };
@@ -134,6 +136,60 @@ export function parseCommits(text?: string): Commit[] | undefined {
     return commits.length ? commits : undefined;
   } catch { /* Unknown presentation: no commits. */ }
   return undefined;
+}
+/** A remote branch a push moved, and the commits it brought there. */
+export type Push = {
+  remote: string;
+  branch: string;
+  /** Where the remote-tracking ref was; absent for a new branch. */
+  from?: string;
+  to: string;
+  /** Full hashes, oldest first. */
+  commits?: string[];
+  /** Older commits past the listed ones. */
+  commits_omitted?: number;
+};
+/** Pushes a shell command or a script's commands sent, from the presentation. */
+export function parsePushes(text?: string): Push[] | undefined {
+  try {
+    const p = JSON.parse(text ?? "");
+    if ((p?.kind !== "command" && p?.kind !== "code_execution") || !Array.isArray(p.pushes)) return undefined;
+    const pushes = (p.pushes as unknown[]).filter((x): x is Push => {
+      const push = x as Push;
+      return !!push && typeof push.remote === "string" && typeof push.branch === "string" && typeof push.to === "string"
+        && (push.commits == null || (Array.isArray(push.commits) && push.commits.every((c) => typeof c === "string")));
+    });
+    return pushes.length ? pushes : undefined;
+  } catch { /* Unknown presentation: no pushes. */ }
+  return undefined;
+}
+/**
+ * Where each commit of the conversation went: hash → `remote/branch`, from every
+ * push in it, whichever call showed the commit. The transcript is append-only;
+ * a card learns it was pushed from this, not from a change to its own call.
+ */
+export function pushedCommits(blocks: Block[]): Map<string, string> {
+  const pushed = new Map<string, string>();
+  for (const block of blocks)
+    for (const push of block.pushes ?? [])
+      for (const hash of push.commits ?? [])
+        if (!pushed.has(hash)) pushed.set(hash, `${push.remote}/${push.branch}`);
+  return pushed;
+}
+/**
+ * One line per commit of `block`: where it was pushed, or empty. A string, so a
+ * memoized block re-renders only when its own commits' state changes. A
+ * summary line's abbreviated hash matches the full one it starts.
+ */
+export function pushedLines(block: Block, pushed: Map<string, string>): string | undefined {
+  if (!block.commits?.length || !pushed.size) return undefined;
+  const lines = block.commits.map((commit) => {
+    const exact = pushed.get(commit.hash);
+    if (exact || commit.hash.length >= 40) return exact ?? "";
+    for (const [hash, where] of pushed) if (hash.startsWith(commit.hash)) return where;
+    return "";
+  });
+  return lines.some(Boolean) ? lines.join("\n") : undefined;
 }
 /** A test run a command reported, as core read it from the output. */
 export type TestReport = {
@@ -268,6 +324,8 @@ export type Block = {
   diff?: FileDiff;
   /** Commits the call (or a script's nested calls) made. */
   commits?: Commit[];
+  /** Pushes it sent. */
+  pushes?: Push[];
   /** Test runs it reported. */
   tests?: TestReport[];
 };
@@ -465,6 +523,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             commits: parseCommits(e.value.presentationJson) ?? old.commits,
+            pushes: parsePushes(e.value.presentationJson) ?? old.pushes,
             tests: parseTests(e.value.presentationJson) ?? old.tests,
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,

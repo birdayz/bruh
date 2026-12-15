@@ -2441,6 +2441,32 @@ button.history-heading:hover {
 .commit-card-branch {
   font-family: var(--font-mono);
 }
+.commit-card-pushed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  color: var(--color-green-600, #16a34a);
+}
+.push-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 2px 4px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+.push-line-icon {
+  color: var(--color-green-600, #16a34a);
+}
+.push-line-ref,
+.push-line-range {
+  font-family: var(--font-mono);
+}
+.push-line-ref {
+  color: var(--foreground);
+}
 .commit-card-body {
   margin: 0 0 8px;
   color: var(--muted-foreground);

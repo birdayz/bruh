@@ -7,7 +7,9 @@
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
  * see each vendor's logo (the models stay invented). Flags are read once at load. Sending
- * gets a canned streamed reply that Stop ends; state resets on reload.
+ * gets a canned streamed reply that Stop ends; state resets on reload. In `/c/long`, a
+ * message that says "push" gets a quiet commit and push instead, which marks the
+ * earlier commit card as pushed.
  */
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
@@ -384,6 +386,37 @@ async function* answer(): AsyncGenerator<Change> {
   yield { case: "entry", value: bot(canned) };
 }
 
+const shown = "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b"; // the commit `/c/long` shows
+const made = "9c3e5a1f7b2d4e6a8c0b1d3f5e7a9c2b4d6f8e0a";
+const pushCommand = "git add -A && git commit -qm 'Test that a dropdown keeps the panel open' && git push -q";
+/** A quiet commit and its push: nothing printed, everything from git's own record. */
+async function* pushScene(): AsyncGenerator<Change> {
+  await pause(500);
+  yield { case: "entry", value: { kind: { case: "reasoning", value: { text: "Commit the new test, then push both commits." } } } };
+  await pause(600);
+  yield { case: "entry", value: call("push", "bash", { command: pushCommand }) };
+  await pause(1400);
+  yield { case: "entry", value: { kind: { case: "toolResult", value: {
+    id: "push", elapsedMs: 1310n, output: "",
+    presentationJson: JSON.stringify({
+      kind: "command", shell: { command: pushCommand }, output_lines: 0,
+      commits: [{
+        hash: made, branch: "main", subject: "Test that a dropdown keeps the panel open",
+        author: "Demo Person", email: "demo@example.com", date: new Date().toISOString(),
+        files: [{ path: "src/components/settings.test.tsx", status: "modified", added: 9, removed: 0 }],
+        added: 9, removed: 0,
+      }],
+      pushes: [{ remote: "origin", branch: "main", from: "1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e", to: made, commits: [shown, made] }],
+    }),
+  } } } };
+  const text = "Committed the test and pushed both commits to `origin/main`.";
+  for (const word of text.match(/\S+\s*/g) ?? []) {
+    await pause(40);
+    yield { case: "delta", value: { kind: Delta_Kind.TEXT, text: word } };
+  }
+  yield { case: "entry", value: bot(text) };
+}
+
 async function reply(stream: Stream, id: string, agent: string, prompt: string) {
   const emit = (change: Change) => stream.push(update(agent, change));
   const settle = (state: AgentState) => agent === "root" && emit({ case: "status", value: statusOf(id, { state }) });
@@ -391,7 +424,7 @@ async function reply(stream: Stream, id: string, agent: string, prompt: string) 
   if (stream.turn) return; // a turn is running: the message joins it
   const turn = (stream.turn = new AbortController());
   settle(AgentState.RUNNING);
-  for await (const change of answer()) {
+  for await (const change of id === "long" && /push/i.test(prompt) ? pushScene() : answer()) {
     if (turn.signal.aborted) break;
     emit(change);
   }
