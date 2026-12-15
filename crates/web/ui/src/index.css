@@ -249,10 +249,6 @@ a {
 .app-brand .wordmark {
   font-size: 18px;
 }
-.app-brand .brand-mark {
-  width: 20px;
-  height: 20px;
-}
 .app-bar-page {
   display: flex;
   flex: 1 1 auto;
@@ -305,19 +301,24 @@ a {
   letter-spacing: -0.045em;
   line-height: 1;
 }
-.brand-period {
-  color: var(--brand);
+.brand-wordmark {
+  flex: none;
+  height: 1.2em;
+  width: auto;
+  aspect-ratio: 2360 / 850;
 }
 .brand-mark {
   display: inline-flex;
   flex: none;
   width: 24px;
   height: 24px;
-  color: var(--brand);
 }
 .brand-mark svg {
   width: 100%;
   height: 100%;
+}
+.brand-cursor {
+  fill: var(--brand);
 }
 /* One height, whatever is picked: the project is in its name and tooltip. */
 .new-chat {
