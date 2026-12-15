@@ -1,0 +1,33 @@
+{% set groups = [
+  ('Getting started', 'play', [
+    ('Install bruh', 'start.html#install'),
+    ('Quick start', 'start.html#quick-start'),
+    ('Providers', 'start.html#providers'),
+    ('Authentication', 'guide.html#auth')]),
+  ('Working with bruh', 'command', [
+    ('Terminal and CLI', 'guide.html#use'),
+    ('Web UI', 'web.html'),
+    ('Keep sessions running', 'web.html#keep-it-running'),
+    ('Background tasks', 'guide.html#background-tasks'),
+    ('Compaction', 'guide.html#compaction')]),
+  ('Automation', 'layers', [
+    ('Script mode', 'start.html#script-mode'),
+    ('The browser pane', 'web.html#the-browser-pane'),
+    ('MCP servers', 'guide.html#mcp-servers'),
+    ('Code review', 'guide.html#code-review'),
+    ('Widgets', 'web.html#experimental-widgets')]),
+  ('Reference', 'list', [
+    ('Configuration', 'start.html#configuration'),
+    ('Design', 'guide.html#design'),
+    ('Docker compute', 'compute.html'),
+    ('Native plugins', 'guide.html#native-plugins'),
+    ('Diagnostics', 'guide.html#diagnostics')])
+] %}
+<nav class="directory" aria-label="Documentation">
+  {% for heading, symbol, links in groups %}
+  <section>
+    <h3>{{ icon(symbol)|safe }}{{ heading }}</h3>
+    {% for label, url in links %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+  </section>
+  {% endfor %}
+</nav>
