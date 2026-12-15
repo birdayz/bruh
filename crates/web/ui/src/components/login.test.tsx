@@ -193,7 +193,7 @@ it("waits for the session without offering the form", async () => {
   expect(container.querySelector(".login-loading")?.getAttribute("role")).toBe("status");
   expect(container.querySelector("form")).toBeNull();
   expect(container.querySelector("#access-key")).toBeNull();
-  expect(container.querySelector(".login-wordmark")?.textContent).toBe("bruh.");
+  expect(container.querySelector(".login-wordmark .brand-wordmark")?.getAttribute("aria-label")).toBe("bruh");
 });
 
 it("keeps the landscape decorative", async () => {

@@ -1,11 +1,9 @@
+import { CircleXIcon, FolderIcon, MonitorIcon } from "lucide-react";
 import { Agent, AgentContent, AgentHeader, AgentInstructions, AgentTools } from "./ai-elements/agent";
+import { CardPreview } from "./card-preview";
 import type { AgentSpawn } from "@/lib/chat";
 
-/**
- * AI Elements' Agent for an agent a call started: who, on what, told what, with
- * which tools. One that names no model runs on its creator's: `creator` says
- * which, and the card marks it inherited.
- */
+/** A start, not the agent's current state. Only the call that failed owns its error. */
 export function AgentCard({
   spawn,
   color,
@@ -15,32 +13,42 @@ export function AgentCard({
   color?: string;
   creator?: { model: string; effort?: string };
 }) {
-  const asked = [spawn.provider, spawn.model].filter(Boolean).join(" · ") || undefined;
-  const inherited = !asked && !!creator?.model;
-  const model = asked ?? (creator?.model || undefined);
+  const inherited = !spawn.provider && !spawn.model;
+  const model = inherited ? creator?.model : spawn.model;
   const effort = spawn.effort || (inherited ? creator?.effort : undefined);
-  const status = [effort && `${effort} effort`, inherited && "inherited"].filter(Boolean).join(" · ");
-  const where = [spawn.computer && `on ${spawn.computer}`, spawn.cwd && `in ${spawn.cwd}`].filter(Boolean).join(" ");
   return (
     <Agent className="agent-card" data-failed={spawn.failed || undefined} style={color ? { borderLeftColor: color } : undefined}>
       <AgentHeader
         name={spawn.name}
-        model={model}
         color={color}
-        status={
-          spawn.failed ? <span className="agent-card-status failed">did not start</span>
-            : <span className="agent-card-status" title={inherited ? "Runs on the model of the agent that started it" : undefined}>
-                {status || (model ? "" : "creator's model")}
-              </span>
-        }
-      />
-      {(spawn.task || spawn.tools || where) && (
-        <AgentContent className="agent-card-content">
-          {where && <p className="agent-card-where">{where}</p>}
-          {spawn.task && <AgentInstructions className="agent-card-task">{spawn.task}</AgentInstructions>}
-          {spawn.tools && <AgentTools tools={spawn.tools} />}
-        </AgentContent>
-      )}
+        status={spawn.failed && <span className="agent-card-failed"><CircleXIcon size={14} />Start failed</span>}
+      >
+        <div className="agent-card-meta">
+          {spawn.provider && <span>{spawn.provider}</span>}
+          {model && <span className="font-mono">{model}</span>}
+          {inherited && <span>{model ? "inherited" : "creator's model"}</span>}
+          {effort && <span>{effort} effort</span>}
+        </div>
+      </AgentHeader>
+      <AgentContent>
+        {spawn.error && (
+          <div className="agent-card-error">
+            <CardPreview text={spawn.error} label="error">{text => <p>{text}</p>}</CardPreview>
+          </div>
+        )}
+        {spawn.task && (
+          <AgentInstructions className="agent-card-task">
+            <CardPreview text={spawn.task} label="task">{text => <p>{text}</p>}</CardPreview>
+          </AgentInstructions>
+        )}
+        {(spawn.computer || spawn.cwd || spawn.tools) && (
+          <div className="agent-card-settings">
+            {spawn.computer && <span><MonitorIcon size={14} aria-label="Computer" />{spawn.computer}</span>}
+            {spawn.cwd && <span><FolderIcon size={14} aria-label="Directory" /><code>{spawn.cwd}</code></span>}
+            {spawn.tools && <AgentTools tools={spawn.tools} />}
+          </div>
+        )}
+      </AgentContent>
     </Agent>
   );
 }

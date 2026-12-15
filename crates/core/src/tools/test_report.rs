@@ -70,6 +70,8 @@ pub struct Scan {
     suites_omitted: usize,
     failures: Vec<TestFailure>,
     failures_omitted: usize,
+    /// Tests the runner's filter left out (libtest's `N filtered out`).
+    filtered: usize,
     omitted_names: std::collections::HashSet<String>,
     capture: Option<Capture>,
     /// libtest: the binary its next result belongs to (`Running …`).
@@ -164,7 +166,9 @@ impl Scan {
             _ => {}
         }
         let total = self.counts.passed + self.counts.failed + self.counts.skipped;
-        if total == 0 && self.failures.is_empty() && self.suites.is_empty() {
+        // A run that ran nothing is still worth a report when the runner said
+        // so itself (a filter that matched no test); otherwise there was none.
+        if total == 0 && self.failures.is_empty() && self.suites.is_empty() && !self.summarised {
             return None;
         }
         for failure in &mut self.failures {
@@ -189,6 +193,7 @@ impl Scan {
             suites_omitted: self.suites_omitted,
             failures: self.failures,
             failures_omitted: self.failures_omitted,
+            filtered: self.filtered,
         })
     }
 
@@ -251,6 +256,7 @@ impl Scan {
             }
         }
         self.failures_omitted += other.failures_omitted;
+        self.filtered += other.filtered;
     }
 
     /// A runner's own totals for one run: they replace what per-test lines
@@ -446,6 +452,7 @@ impl Scan {
             let duration = rest
                 .split_once("finished in ")
                 .and_then(|(_, d)| duration(d));
+            self.filtered += number_before(rest, " filtered out").unwrap_or(0);
             self.found(TestRunner::Cargo);
             self.summary(counts, duration);
             let name = self.cargo_next.take().unwrap_or_default();

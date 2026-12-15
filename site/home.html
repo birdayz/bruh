@@ -1,0 +1,63 @@
+{% extends 'base.html' %}
+{% block main %}
+<main id="main" class="wrap home">
+  <div class="hero">
+    <div class="intro">
+      <p class="eyebrow">Pre-release · Rust · MIT</p>
+      <h1>An agent harness for your terminal and browser<span>.</span></h1>
+      <p>bruh runs agents for coding and personal automation. The model calls its tools, MCP servers, Firefox and sub-agents from one TypeScript module, so only the result reaches its context. Run it in the terminal, in the browser, or as a daemon you attach to.</p>
+      <div class="links">
+        <a class="primary" href="start.html">Get started <span aria-hidden="true">→</span></a>
+        <a href="guide.html">Guide {{ icon('chevron-right')|safe }}</a>
+      </div>
+    </div>
+    <section class="interfaces" aria-label="bruh interfaces">
+      <div class="switcher" role="group" aria-label="Choose view" hidden>
+        <button aria-pressed="true" aria-controls="script"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>Script</button>
+        <button aria-pressed="false" aria-controls="tui"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 7 7-7 7m9 0h7"/></svg>Terminal</button>
+        <button aria-pressed="false" aria-controls="web"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/></svg>Web UI</button>
+      </div>
+      <div id="script" tabindex="0" aria-label="A script the model writes">
+<pre><span>// Has Northwind paid the October invoice?</span>
+<b>await</b> secrets.<em>unlock</em>({ reason: <strong>'Sign in to Northwind'</strong> });
+<b>const</b> [login] = (<b>await</b> secrets.<em>list</em>({ query: <strong>'Northwind'</strong> })).items;
+
+<b>await</b> browser.<em>navigate</em>(<strong>'https://portal.northwind.example/'</strong>);
+<b>const</b> page = <b>await</b> browser.<em>readPage</em>();
+<b>await</b> browser.<em>formFill</em>({
+  [page.<em>ref</em>(<strong>'email'</strong>, <strong>'Email'</strong>)]: login.fields.username,
+  [page.<em>ref</em>(<strong>'password'</strong>, <strong>'Password'</strong>)]: login.fields.password,
+});
+<b>await</b> browser.<em>click</em>(page.<em>ref</em>(<strong>'button'</strong>, <strong>'Sign in'</strong>));
+<b>return await</b> browser.<em>text</em>();</pre>
+        <p><i>password</i> is a handle. bruh types it after you approve.</p>
+      </div>
+      <div id="tui" hidden>
+        <a href="tui-coding.gif"><img src="tui-coding.gif" alt="Open full-size: bruh in the terminal fixing a bug in a Rust crate"></a>
+        <a href="guide.html#use"><code>bruh</code> <span>Terminal guide →</span></a>
+      </div>
+      <div id="web" hidden>
+        <a href="web-approval.png"><img src="web-approval.png" alt="Open full-size: approving a secret for a login form, with the live browser pane"></a>
+        <a href="web.html"><code>bruh web</code> <span>Web UI guide →</span></a>
+      </div>
+    </section>
+  </div>
+  <section class="features" aria-label="Highlights">
+    <div><h2>Script mode</h2><p>Oxc strips the types, QuickJS runs the module in-process. One provider step can batch many tool calls.</p></div>
+    <div><h2>Firefox, live</h2><p>The agent drives Firefox over WebDriver BiDi. Watch it in the web UI, take over, hand it back.</p></div>
+    <div><h2>Secrets by handle</h2><p>Bitwarden and Vaultwarden values stay out of the model's context. You approve every release.</p></div>
+    <div><h2>Sessions that stay</h2><p>The daemon keeps conversations running. Terminals and browsers attach to the same sessions.</p></div>
+  </section>
+  <section class="install">
+    <div>
+      <h2>Build from source on Linux</h2>
+      <p>Needs Rust and a C compiler · <a href="start.html#quick-start">Quick start</a> · <a href="start.html#providers">Providers</a></p>
+    </div>
+    <pre><code class="language-sh">{{ install }}</code></pre>
+  </section>
+  <section class="docs-index">
+    <h2>Documentation</h2>
+    {% include 'navigation.html' %}
+  </section>
+</main>
+{% endblock %}

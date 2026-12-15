@@ -312,17 +312,29 @@ totals, `FAILED`/`ERROR` short summaries, verbose per-file lines), Jest
 runner, what the counts count, passed, failed (when the counts are of tests,
 never fewer than the failures listed), skipped, the run's duration, up to 64 suites with their counts where
 the runner gave them, and up to 20 failures with their suite and up to 20
-lines / 1500 bytes of what they printed; the rest counted. Remote shells read
-the text that came back.
+lines / 1500 bytes of what they printed; the rest counted, and how many tests
+the runner's filter left out where it said (libtest's `N filtered out`,
+summed). A run that ran nothing is reported when the runner printed its own
+summary saying so (a filter that matched no test: all counts zero, with what it
+left out); a test command whose output has no runner summary and no results
+(stopped at a compile error) has no report. Remote shells read the text that
+came back.
 
 The report rides on the tool result and its presentation (`Command::tests`), so
 a command is presented when it ran tests. Like commits, that presentation
 cannot be rebuilt from the call and its result, so it is journaled with them (an
 execution record with no nested calls) and restored on resume; a script's nested runs gather on
 `CodeExecution::tests` in call order (at most 8). The web transcript shows each
-as AI Elements' TestResults under the call: runner and total, passed/failed/
-skipped badges, duration, a bar, each failure with its suite and output, then
-the suites, closed.
+as AI Elements' TestResults under the call: runner, total in the reported unit
+and duration when known. A single outcome needs just one count ("1 test
+passed"); mixed results show the breakdown and a proportional bar. A zero
+total says no tests matched when the runner counted filtered tests, otherwise
+that no tests ran. Show filtered counts separately, outside the total. Show
+failures with their suite and output; long output and long failure lists
+expand in place. The suites start closed. A suite the output did not name
+(`cargo test -q` prints no
+`Running` lines) is numbered by its runner ("cargo test run 2"); a lone one is
+not listed, since it would only repeat the totals.
 
 Status markers: **implemented** — the code does this and there is a test.
 **intended** — specified, not yet built.

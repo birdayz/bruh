@@ -1,19 +1,23 @@
+import { useState } from "react";
+import { CheckCircle2Icon, CircleDashedIcon, CircleXIcon } from "lucide-react";
 import {
   Test,
   TestError,
-  TestErrorMessage,
   TestErrorStack,
+  TestName,
   TestResults,
   TestResultsContent,
   TestResultsDuration,
   TestResultsHeader,
   TestResultsProgress,
   TestResultsSummary,
+  TestStatus,
   TestSuite,
   TestSuiteContent,
   TestSuiteName,
   TestSuiteStats,
 } from "./ai-elements/test-results";
+import { CardPreview } from "./card-preview";
 import type { TestReport } from "@/lib/chat";
 
 const RUNNERS: Record<TestReport["runner"], string> = {
@@ -28,74 +32,105 @@ const RUNNERS: Record<TestReport["runner"], string> = {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-/**
- * AI Elements' TestResults for one run a command reported: totals and their
- * bar, each failure with what it printed, then the suites, closed.
- */
+const outcomes = [
+  { key: "passed", icon: CheckCircle2Icon, color: "text-success" },
+  { key: "failed", icon: CircleXIcon, color: "text-destructive" },
+  { key: "skipped", icon: CircleDashedIcon, color: "text-warning" },
+] as const;
+
+/** A single outcome needs only one count. The bar compares mixed outcomes. */
 export function TestResultsCard({ report }: { report: TestReport }) {
-  const total = report.passed + report.failed + report.skipped;
-  const unit = report.unit ?? "tests";
+  const { passed, failed, skipped, filtered, unit = "tests" } = report;
+  const total = passed + failed + skipped;
   const unitWord = unit === "tests" ? "test" : unit === "packages" ? "package" : "target";
-  const summary = { passed: report.passed, failed: report.failed, skipped: report.skipped, total, duration: report.duration_ms };
-  const failures = report.failures ?? [];
-  const suites = report.suites ?? [];
+  const runner = RUNNERS[report.runner] ?? report.runner;
+  const visible = outcomes.filter(({ key }) => report[key] > 0);
+  const mixed = visible.length > 1;
   return (
-    <TestResults className="test-results-card" summary={summary} data-failed={report.failed > 0 || undefined}>
+    <TestResults className="test-results-card" summary={{ passed, failed, skipped, total, duration: report.duration_ms }} data-failed={failed > 0 || undefined}>
       <TestResultsHeader className="test-results-header">
-        <div className="test-results-title">
-          <span className="test-results-runner">{RUNNERS[report.runner] ?? report.runner}</span>
-          <span className="test-results-unit">{plural(total, unitWord)}</span>
-        </div>
-        <TestResultsSummary />
-        <TestResultsDuration />
-      </TestResultsHeader>
-      {total > 0 && (
-        <div className="test-results-progress">
-          <TestResultsProgress>
-            <div className="flex h-2 overflow-hidden rounded-full bg-muted">
-              <div className="bg-green-500 transition-all" style={{ width: `${(report.passed / total) * 100}%` }} />
-              <div className="bg-red-500 transition-all" style={{ width: `${(report.failed / total) * 100}%` }} />
-            </div>
-            <div className="flex justify-between text-muted-foreground text-xs">
-              <span>{report.passed}/{plural(total, unitWord)} passed</span>
-              <span>{((report.passed / total) * 100).toFixed(0)}%</span>
-            </div>
-          </TestResultsProgress>
-        </div>
-      )}
-      {(failures.length > 0 || suites.length > 0) && (
-        <TestResultsContent className="test-results-content">
-          {failures.map((failure) => (
-            <div className="test-results-failure" key={`${failure.suite ?? ""}\u0000${failure.name}`}>
-              <Test name={failure.name} status="failed" />
-              {(failure.message || failure.suite) && (
-                <TestError>
-                  {failure.suite && <TestErrorMessage>{failure.suite}</TestErrorMessage>}
-                  {failure.message && <TestErrorStack>{failure.message}</TestErrorStack>}
-                </TestError>
-              )}
-            </div>
+        <span className="test-results-runner">{runner}</span>
+        {mixed && <span className="test-results-unit">{plural(total, unitWord)}</span>}
+        <TestResultsSummary className="test-results-summary" data-mixed={mixed || undefined}>
+          {total === 0 && (
+            <span className="text-warning"><CircleDashedIcon size={14} />No {unit} {filtered ? "matched" : "ran"}</span>
+          )}
+          {visible.map(({ key, icon: Icon, color }) => (
+            <span className={color} key={key}>
+              <Icon size={14} />{mixed ? report[key] : plural(total, unitWord)} {key}
+            </span>
           ))}
-          {!!report.failures_omitted && (
-            <p className="test-results-more">{plural(report.failures_omitted, "more failure")}</p>
-          )}
-          {suites.length > 0 && (
-            <TestSuite name={plural(suites.length + (report.suites_omitted ?? 0), "suite")} status={report.failed > 0 ? "failed" : "passed"}>
-              <TestSuiteName />
-              <TestSuiteContent>
-                {suites.map((suite, index) => (
-                  <Test key={`${index}\u0000${suite.name}`} name={suite.name || "unnamed"} status={suite.failed ? "failed" : "passed"} duration={suite.duration_ms}>
-                    <span className={suite.failed ? "test-suite-status failed" : "test-suite-status"} aria-hidden />
-                    <span className="test-suite-name">{suite.name || "unnamed"}</span>
-                    {suite.counts && <TestSuiteStats className="test-suite-stats" {...suite.counts} />}
-                  </Test>
-                ))}
-                {!!report.suites_omitted && <p className="test-results-more">{plural(report.suites_omitted, "more suite")}</p>}
-              </TestSuiteContent>
-            </TestSuite>
-          )}
-        </TestResultsContent>
-      )}
+          {!!filtered && <span className="test-results-filtered">{filtered} filtered out</span>}
+        </TestResultsSummary>
+        <TestResultsDuration className="test-results-duration" />
+        {mixed && (
+          <TestResultsProgress className="test-results-progress" aria-hidden>
+            {visible.map(({ key, color }) => <span key={key} className={color} style={{ flexGrow: report[key] }} />)}
+          </TestResultsProgress>
+        )}
+      </TestResultsHeader>
+      <Failures report={report} />
+      <Suites report={report} runner={runner} />
     </TestResults>
+  );
+}
+
+const FAILURE_PREVIEW = 3;
+function Failures({ report }: { report: TestReport }) {
+  const [all, setAll] = useState(false);
+  const failures = report.failures ?? [];
+  const { failures_omitted } = report;
+  if (!failures.length && !failures_omitted) return null;
+  return (
+    <TestResultsContent className="test-results-content">
+      {(all ? failures : failures.slice(0, FAILURE_PREVIEW)).map((failure, index) => (
+        <div className="test-results-failure" key={index}>
+          <Test name={failure.name} status="failed" className="test-failure-name">
+            <TestStatus />
+            <TestName />
+          </Test>
+          {failure.suite && <p className="test-failure-suite">{failure.suite}</p>}
+          {failure.message && (
+            <TestError className="test-failure-output">
+              <CardPreview text={failure.message} label="output">
+                {text => <TestErrorStack>{text}</TestErrorStack>}
+              </CardPreview>
+            </TestError>
+          )}
+        </div>
+      ))}
+      {failures.length > FAILURE_PREVIEW && (
+        <button type="button" className="text-button test-results-toggle" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer failures" : `Show ${plural(failures.length - FAILURE_PREVIEW, "more failure")}`}
+        </button>
+      )}
+      {!!failures_omitted && <p className="test-results-more">{plural(failures_omitted, "more failure")} omitted</p>}
+    </TestResultsContent>
+  );
+}
+
+function Suites({ report, runner }: { report: TestReport; runner: string }) {
+  const suites = report.suites ?? [];
+  const { suites_omitted } = report;
+  // A lone unnamed suite (cargo test -q) only repeats the totals.
+  if (!suites.length || (suites.length === 1 && !suites[0].name && !suites_omitted)) return null;
+  return (
+    <TestSuite name={plural(suites.length + (suites_omitted ?? 0), "suite")} className="test-suites">
+      <TestSuiteName className="test-suites-toggle" />
+      <TestSuiteContent>
+        {suites.map((suite, index) => {
+          const counts = suite.counts;
+          const status = suite.failed ? "failed" : counts && !counts.passed ? "skipped" : "passed";
+          return (
+            <Test key={index} className="test-suite-row" name={suite.name || `${runner} run ${index + 1}`} status={status}>
+              <TestStatus role="img" aria-label={status} />
+              <TestName className="test-suite-name" title={suite.name ? undefined : "The output did not name this suite"} />
+              {counts && <TestSuiteStats className="test-suite-stats" {...counts} />}
+            </Test>
+          );
+        })}
+        {!!suites_omitted && <p className="test-results-more">{plural(suites_omitted, "more suite")} omitted</p>}
+      </TestSuiteContent>
+    </TestSuite>
   );
 }

@@ -45,10 +45,13 @@ so streaming never moves the transcript), tool status/results (with a card for
 each commit a command or script made, AI Elements' Commit, see
 [core tools § Commits](core-tools.md#commits); each test run, AI Elements'
 TestResults, see [§ Test results](core-tools.md#test-results); and each agent an
-`agents` create call or a script's `agents.spawn` started, AI Elements' Agent:
+`agents` create call or a script's `agents.spawn` tried to start, AI Elements' Agent:
 name in its colour, provider and model, effort, computer and directory,
-instructions and restricted tools, read from the call's arguments, and whether
-the start failed), stop,
+instructions and restricted tools, read from the call's arguments. Mark the
+creator's model as inherited when no model or provider was requested. Group
+multiple starts in one compact list. A failed start shows the reason under
+that agent, from the tool's error output or the nested call's own error result,
+not the script's overall result. Long errors and tasks expand in place), stop,
 explicit retry, model/effort settings, context usage, upload previews, downloads,
 and visible network/error states. Do not fabricate token counts, costs or models.
 Switch themes in the sidebar's **Workspace menu**, not in the home or

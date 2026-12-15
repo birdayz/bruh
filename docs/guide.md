@@ -10,6 +10,12 @@ crates/kimi-code  provider: Kimi Code, using a subscription-backed Console key
 crates/google-ai  provider: Gemini, on a Google AI Ultra plan or with a Gemini API key
 crates/openai-compat  provider: OpenAI-compatible Chat Completions, including Ollama
 crates/cli        frontend: argument parsing, terminal UI, stdout, daemon wiring
+crates/tui        the terminal UI
+crates/web        the web server and the embedded UI
+crates/script     the script tool: Oxc and QuickJS
+crates/browser    Firefox over WebDriver BiDi, live view
+crates/secrets    vault providers, handles, approval
+crates/deepseek   provider: DeepSeek
 crates/review     code review: plan, validate, merge, verify, render, post (see Code review)
 skills/bruh-code-review  the skill that tells an agent how to call it
 ```
@@ -497,11 +503,47 @@ middleware, and tool gates use that same native plugin entry point.
 [OpenCode]: https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/session/compaction.ts
 [Codex]: https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs
 
+## Native plugins
+
+To build a binary with extra providers, create a separate Rust binary crate. Point these paths at the same bruh checkout
+and pin that checkout to a revision. The application owns the choice of
+providers; bruh does not load code from its YAML configuration.
+
+```toml
+[dependencies]
+bruh-cli = { path = "../bruh/crates/cli" }
+bruh-core = { path = "../bruh/crates/core" }
+anyhow = "1"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+
+[patch.crates-io]
+rquickjs-sys = { path = "../bruh/third_party/rquickjs-sys" }
+```
+
+Cargo only applies patches from the workspace root: add that patch to your own
+root manifest even though bruh's workspace already declares it. Implement
+`bruh_cli::NativePlugin` and link it with `Extensions::default().register_plugin(…)`.
+The plugin registers provider kinds through `ProcessPluginHost`; its optional
+session hook uses `bruh_core::PluginHost` to install tools and commands. Before
+starting any threads, return `unsafe { bruh_cli::run(extensions) }` from `main`:
+startup removes inherited credentials before creating its runtime. See
+[the offline example](../crates/cli/examples/extension/src/main.rs) for a provider
+factory, browser sign-in, a named setup action and an instance-bound tool and
+command. The [native plugin spec](specs/plugins.md) has the contracts.
+
+Use your executable (including when starting the daemon) and configure its
+provider under `providers.<kind>.<name>` in `~/.bruh/config.yaml`. For example,
+with the offline example's `providers: {example-echo: {work: {label: hello}}}`,
+run `bruh-example-extension --provider example-echo/work --plain -p 'Hello'`.
+
 ## Tests
 
 ```
 cargo test
 ```
+
+`cargo clippy --workspace --all-targets -- -D warnings` must be clean as well.
 
 All tests run without network access. The agent loop is tested against a scripted provider —
 control flow is the point of the loop, and a live model will not reproduce the
@@ -510,6 +552,9 @@ same control flow twice.
 Provider wire layers are tested against recorded streams such as
 `crates/anthropic/tests/fixtures/*.sse`, replayed a byte at a time, with
 identifiers and signatures replaced by fixture values.
+
+Tests that drive a real Firefox, Docker, a VM or a terminal are marked `#[ignore]`;
+run them with `cargo test -- --ignored` on a machine that has them.
 
 ### Linux test prerequisites
 
