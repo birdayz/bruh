@@ -1,6 +1,6 @@
 # Documentation site
 
-The site at <https://nerden.de/bruh/>: the GitHub Pages project site of this
+The site at <https://nerden.de/bruh>: the GitHub Pages project site of this
 repository, under the custom domain of the `birdayz.github.io` user site.
 
 `build.py` renders `README.md` (install, quick start, script mode), `docs/guide.md`,

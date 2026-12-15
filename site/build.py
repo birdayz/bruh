@@ -1,4 +1,4 @@
-"""Render the user-facing Markdown as the GitHub Pages project site (nerden.de/bruh/)."""
+"""Render the user-facing Markdown as the GitHub Pages project site (nerden.de/bruh)."""
 
 import json
 import posixpath

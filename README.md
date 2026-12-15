@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://nerden.de/bruh/">Documentation</a> · <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#script-mode">Script mode</a> · <a href="docs/guide.md">Guide</a> · <a href="#web-ui">Web UI</a>
+  <a href="https://nerden.de/bruh">Documentation</a> · <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#script-mode">Script mode</a> · <a href="docs/guide.md">Guide</a> · <a href="#web-ui">Web UI</a>
 </p>
 
 <p align="center">
