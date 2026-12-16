@@ -182,8 +182,10 @@ paths remain distinct; an isolated container or partition cookie does not block
 a default-store cookie. The first saved session cookie also wins over a later
 duplicate of that identity. This guard reads only the already-normalized private
 launch copy, never the personal source. Cookie DB schema 6–15 stores expiry in
-seconds and 16–17 in milliseconds; unknown schemas or unreadable cookie state
-fail with a credential-free diagnostic rather than blindly overwrite it.
+seconds and 16–17 in milliseconds; an empty database (schema 0, no tables, as
+Firefox leaves after discarding a corrupt one) holds no persistent cookie and
+suppresses nothing. Other unknown schemas or unreadable cookie state fail with
+a credential-free diagnostic rather than blindly overwrite it.
 Expired persistent rows do not suppress restoration. The observation precedes
 process startup: a persistent cookie expiring during launch can still be omitted
 from saved-cookie restoration. This does not infer server-side session validity,

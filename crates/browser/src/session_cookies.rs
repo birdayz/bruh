@@ -223,6 +223,17 @@ impl PersistentCookies {
         let version: i32 = db
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| copied_db_error())?;
+        // An empty database (a zero-byte file Firefox left behind after
+        // discarding a corrupt one) holds no persistent cookie: Firefox creates
+        // its schema on open, so nothing can collide with a saved cookie.
+        if version == 0 {
+            let objects: i64 = db
+                .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
+                .map_err(|_| copied_db_error())?;
+            if objects == 0 {
+                return Ok(None);
+            }
+        }
         let elapsed = now
             .duration_since(UNIX_EPOCH)
             .context("system clock is before the Unix epoch")?;
@@ -538,6 +549,16 @@ mod tests {
             write_saved(profile.path(), &[]);
             assert!(load(profile.path()).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn an_empty_cookie_database_has_no_persistent_cookie_to_win() {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(profile.path().join("cookies.sqlite"), b"").unwrap();
+        let cookie = saved("auth.example.test", "session", "/", "fixture-secret");
+        write_saved(profile.path(), std::slice::from_ref(&cookie));
+        assert_eq!(load_at(profile.path(), now()).unwrap(), vec![cookie]);
+        assert!(std::fs::read(profile.path().join("cookies.sqlite")).unwrap().is_empty());
     }
 
     #[test]
