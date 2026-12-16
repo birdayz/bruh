@@ -30,7 +30,10 @@ const WORKSPACE: &str = "/workspace";
 const GUEST: &str = "/usr/local/bin/bruh-sandbox-guestd";
 /// Upper bound on how long `connect` waits for host keys and the guest.
 const READY: Duration = Duration::from_secs(180);
-const IAP_TOKEN_REFRESH: Duration = Duration::from_secs(20 * 60);
+pub(crate) const IAP_TOKEN_REFRESH: Duration = Duration::from_secs(20 * 60);
+/// How soon a failed refresh is tried again: until one succeeds, every new
+/// tunnel a bridge opens carries the old token.
+pub(crate) const IAP_TOKEN_RETRY: Duration = Duration::from_secs(30);
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -665,12 +668,17 @@ impl Gce {
         ));
         let (weak, api) = (Arc::downgrade(&token), self.api.clone());
         tokio::spawn(async move {
+            let mut wait = IAP_TOKEN_REFRESH;
             loop {
-                tokio::time::sleep(IAP_TOKEN_REFRESH).await;
+                tokio::time::sleep(wait).await;
                 let Some(token) = weak.upgrade() else { return };
-                if let Ok(fresh) = api.token().await {
-                    *token.lock().unwrap() = fresh;
-                }
+                wait = match api.token().await {
+                    Ok(fresh) => {
+                        *token.lock().unwrap() = fresh;
+                        IAP_TOKEN_REFRESH
+                    }
+                    Err(_) => IAP_TOKEN_RETRY,
+                };
             }
         });
         Ok(Some(token))

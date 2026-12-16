@@ -859,13 +859,25 @@ impl Accumulator {
                 let item = match block {
                     Block::Text(text) if !text.is_empty() => Some(Item::assistant(text)),
                     Block::Thinking(block) => {
+                        let text: String = block["thinking"].as_str().unwrap().into();
                         if block["signature"].as_str().is_none_or(str::is_empty) {
-                            return Err(self.wire_failure(format!("thinking block at index {index} closed without a nonempty signature")));
+                            // Nothing unsigned may ever be replayed as thinking, but one
+                            // such block is not worth the whole response. Said through
+                            // the event channel: a frontend shows it, stderr would not.
+                            let _ = tx.send(Event::Notice {
+                                source: PROVIDER.into(),
+                                message: format!(
+                                    "response {} thinking block at index {index} closed without a signature; keeping its text as reasoning that is never replayed as thinking",
+                                    self.response_id.as_deref().unwrap_or("unknown"),
+                                ),
+                            });
+                            (!text.is_empty()).then_some(Item::Reasoning { text, opaque: None })
+                        } else {
+                            Some(Item::Reasoning {
+                                text,
+                                opaque: Some(Opaque::new(PROVIDER, &self.model, block)),
+                            })
                         }
-                        Some(Item::Reasoning {
-                            text: block["thinking"].as_str().unwrap().into(),
-                            opaque: Some(Opaque::new(PROVIDER, &self.model, block)),
-                        })
                     }
                     Block::Redacted(block) => Some(Item::Reasoning {
                         text: "[Reasoning redacted]".into(),
@@ -2097,6 +2109,32 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn unsigned_thinking_keeps_its_text_unreplayable_and_empty_is_dropped() {
+        let (tx, mut rx) = bruh_core::event::channel();
+        let mut a = started_accumulator(&tx);
+        for event in [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+            json!({"type":"content_block_stop","index":1}),
+        ] {
+            a.event(&event, &tx).unwrap();
+        }
+        assert_eq!(a.items.len(), 1);
+        assert!(
+            matches!(&a.items[0], Item::Reasoning { text, opaque: None } if text == "hm"),
+            "{:?}",
+            a.items
+        );
+        // Each unsigned block is said once, as a notice a frontend shows.
+        let notices = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|event| matches!(event, Event::Notice { source, message } if source == PROVIDER && message.contains("without a signature")))
+            .count();
+        assert_eq!(notices, 2);
     }
 
     #[test]

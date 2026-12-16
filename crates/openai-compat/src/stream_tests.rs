@@ -478,7 +478,7 @@ async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
                 "401 Unauthorized",
                 include_str!("../tests/fixtures/catalog_401.json"),
             ),
-            ("200 OK", r#"{"data":[{"id":"listed"}]}"#),
+            ("200 OK", r#"{"data":[{"id":"listed","context_window":4096}]}"#),
         ] {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0_u8; 4096];
@@ -506,7 +506,228 @@ async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
              providers.openai-compat.<name>.api_key"
         )
     );
+    // Within the back-off, the window is unknown without asking again.
+    assert_eq!(provider.context_window("listed").await, None);
     assert_eq!(provider.models().await, ["listed"]);
     assert_eq!(provider.catalog_error(), None);
+    // A successful load lifts the back-off: the cached catalog answers, and
+    // the server, which served its two replies, is not asked again.
+    assert_eq!(provider.context_window("listed").await, Some(4096));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn models_endpoint_discovers_context_windows_and_explicit_setting_overrides() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = serde_json::json!({
+        "data": [
+            { "id": "m-window", "context_window": 131_072 },
+            { "id": "m-length", "context_length": 65_536 },
+            { "id": "m-max-ctx", "max_context_length": 32_768 },
+            { "id": "m-max-in", "max_input_tokens": 200_000 },
+            { "id": "m-vllm", "max_model_len": 40_960 },
+            { "id": "m-limits-win", "limits": { "context_window": 262_144 } },
+            { "id": "m-limits-in", "limits": { "max_input_tokens": 500_000 } },
+            { "id": "m-zero-fallback", "context_window": 0, "context_length": 16_384 },
+            { "id": "m-zero-only", "context_window": 0, "limits": { "context_window": 0 } },
+            { "id": "m-none" }
+        ]
+    })
+    .to_string();
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let provider = OpenAiCompat::new().with_base_url(format!("http://{addr}/v1"));
+    for (model, expected) in [
+        ("m-window", Some(131_072)),
+        ("m-length", Some(65_536)),
+        ("m-max-ctx", Some(32_768)),
+        ("m-max-in", Some(200_000)),
+        ("m-vllm", Some(40_960)),
+        ("m-limits-win", Some(262_144)),
+        ("m-limits-in", Some(500_000)),
+        ("m-zero-fallback", Some(16_384)),
+        ("m-zero-only", None),
+        ("m-none", None),
+        ("unlisted", None),
+    ] {
+        assert_eq!(provider.context_window(model).await, expected, "{model}");
+    }
+    server.await.unwrap();
+
+    // Explicit config overrides any /models-advertised window without hitting /models.
+    let overridden = OpenAiCompat::from_settings(
+        serde_json::from_value(serde_json::json!({
+            "base_url": format!("http://{addr}/v1"),
+            "context_window": 1_048_576
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    *overridden.models.lock().await = Some(vec![ModelEntry {
+        id: "m-window".into(),
+        context_window: Some(131_072),
+    }]);
+    assert_eq!(overridden.context_window("m-window").await, Some(1_048_576));
+}
+
+#[tokio::test]
+async fn failed_models_catalog_returns_none_for_unset_context_window() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = "<UnknownOperationException/>";
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+
+    let provider = OpenAiCompat::new().with_base_url(format!("http://{addr}/v1"));
+    assert_eq!(provider.context_window("us.amazon.ergo-1.0").await, None);
+    assert!(
+        provider
+            .catalog_error()
+            .is_some_and(|err| err.contains("404 Not Found"))
+    );
+    // Asked before every request: a gateway without `/models` is not asked
+    // again each turn. Listing the models explicitly still asks.
+    assert_eq!(provider.context_window("us.amazon.ergo-1.0").await, None);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    provider.models().await;
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Once the back-off has passed, context_window asks again.
+    let mut provider = provider;
+    provider.catalog_retry = Duration::ZERO;
+    assert_eq!(provider.context_window("us.amazon.ergo-1.0").await, None);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn sse_transient_provider_errors_are_retryable_only_before_measured_usage() {
+    let provider = OpenAiCompat::new();
+    let transient_errors = [
+        r#"{"type":"server_error","message":"internal error"}"#,
+        r#"{"code":"internal_server_error","message":"boom"}"#,
+        r#"{"type":"rate_limit_error","message":"slow down"}"#,
+        r#"{"code":"rate_limit_exceeded","message":"too many requests"}"#,
+        r#"{"code":429,"message":"rate limited"}"#,
+        r#"{"code":500,"message":"server error"}"#,
+        r#"{"code":503,"message":"overloaded"}"#,
+    ];
+    for payload in transient_errors {
+        let (tx, _rx) = bruh_core::event::channel();
+        let wire = format!("data: {{\"error\":{payload}}}\n\n");
+        let error = read_stream(
+            wire::Accumulator::new("ergo", Instant::now()),
+            stream::iter([Ok(Bytes::from(wire))]),
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(provider.is_retryable(&error), "{payload}: {error:#}");
+        assert!(
+            error
+                .downcast_ref::<bruh_core::provider::ResponseFailure>()
+                .is_none(),
+            "{payload}"
+        );
+        assert!(
+            format!("{error:#}").starts_with("openai-compat: stream interrupted: "),
+            "{error:#}"
+        );
+
+        // Once usage has been measured, even a transient error becomes a
+        // non-retryable ResponseFailure preserving usage.
+        let (tx, _rx) = bruh_core::event::channel();
+        let measured_wire = format!(
+            "data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":20,\"completion_tokens\":5}}}}\n\n\
+             data: {{\"error\":{payload}}}\n\n"
+        );
+        let error = read_stream(
+            wire::Accumulator::new("ergo", Instant::now()),
+            stream::iter([Ok(Bytes::from(measured_wire))]),
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            !provider.is_retryable(&error),
+            "measured {payload}: {error:#}"
+        );
+        let failure = error
+            .downcast_ref::<bruh_core::provider::ResponseFailure>()
+            .expect("measured error must preserve ResponseFailure");
+        assert_eq!(failure.usage().input, 20);
+        assert_eq!(failure.usage().output, 5);
+    }
+
+    let non_retryable_errors = [
+        r#"{"type":"invalid_request_error","message":"bad input"}"#,
+        r#"{"code":"context_length_exceeded","message":"too long"}"#,
+        r#"{"code":400,"message":"bad request"}"#,
+        r#"{"code":401,"message":"unauthorized"}"#,
+        // Vendor codes past HTTP's range are not statuses.
+        r#"{"code":600,"message":"vendor"}"#,
+        r#"{"code":1301,"message":"content filtered"}"#,
+        r#""unexpected error""#,
+    ];
+    for payload in non_retryable_errors {
+        let (tx, _rx) = bruh_core::event::channel();
+        let wire = format!("data: {{\"error\":{payload}}}\n\n");
+        let error = read_stream(
+            wire::Accumulator::new("ergo", Instant::now()),
+            stream::iter([Ok(Bytes::from(wire))]),
+            &tx,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(!provider.is_retryable(&error), "{payload}: {error:#}");
+        assert!(
+            error
+                .downcast_ref::<bruh_core::provider::ResponseFailure>()
+                .is_none(),
+            "{payload}"
+        );
+    }
+
+    // Null error field in a normal chunk must not fail the stream.
+    let (tx, _rx) = bruh_core::event::channel();
+    let null_err_wire = "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n\
+                         data: [DONE]\n\n";
+    let response = read_stream(
+        wire::Accumulator::new("ergo", Instant::now()),
+        stream::iter([Ok(Bytes::from(null_err_wire))]),
+        &tx,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(&response.items[..], [Item::Message { text, .. }] if text == "ok"));
 }

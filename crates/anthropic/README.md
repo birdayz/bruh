@@ -29,6 +29,14 @@ URL; messages go to `{base_url}/v1/messages` and the catalog is read from
 `{base_url}/v1/models`. An instance with its own key or origin keeps its catalog
 in memory only, so one account never inherits another's cached model menu.
 
+`extra_headers` maps header names to value templates sent on every messages
+request (not on the catalog). A template is literal text plus
+`{conversation_id}`, the opaque per-agent, per-session routing id; `{{` and `}}`
+are literal braces. A header using `{conversation_id}` is left out of a request
+that has none. Unknown variables, invalid names or values, and names the provider
+owns (`x-api-key`, `anthropic-version`, `anthropic-beta`, `user-agent`,
+`authorization`, `content-type`, `accept`, ...) fail startup.
+
 Every request carries `x-api-key`, `anthropic-version: 2023-06-01`, the public
 `interleaved-thinking-2025-05-14` beta and bruh's own `User-Agent`
 (`bruh/<version>`). The system prompt is sent as given. Tool names that already
@@ -207,7 +215,10 @@ context limit) is an ordinary failure.
 
 Own-model thinking replays only when its block parses with string `thinking`
 and nonempty `signature` fields, or string `data` for redacted thinking. Thinking
-may open with an empty signature placeholder, but must close with a signature.
+may open with an empty signature placeholder. A thinking block that closes
+without a signature does not fail the response: its text is kept as reasoning
+that is never replayed as native thinking (an empty one is dropped), and a
+notice says so.
 Native thinking and redacted blocks retain their original fields; only fields
 updated by streaming deltas change. Their provenance records the actual model
 reported by `message_start`, not the requested route or alias. Replay requires

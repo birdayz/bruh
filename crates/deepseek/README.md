@@ -20,6 +20,14 @@ must be an absolute HTTP(S) URL. Omitted fields fall back to `DEEPSEEK_BASE_URL`
 `DEEPSEEK_MODEL` (otherwise `deepseek-v4-pro`). Construction is local; `ready()`
 reports a missing key.
 
+`extra_headers` maps header names to value templates sent on every completion
+request (not on `GET /models`). A template is literal text plus
+`{conversation_id}`, the opaque per-agent, per-session routing id; `{{` and `}}`
+are literal braces. A header using `{conversation_id}` is left out of a request
+that has none. Unknown variables, invalid names or values, and names the
+provider owns (`authorization`, `content-type`, `accept`, `user-agent`, ...) fail
+startup.
+
 ```yaml
 providers:
   deepseek:

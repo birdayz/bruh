@@ -279,7 +279,13 @@ fn thinking_signatures_are_complete_snapshots_and_native_fields_survive() {
         stopped(0),
     ];
     unsigned.extend(text(1));
-    measured_failure(complete(unsigned, json!("end_turn")), "nonempty signature");
+    let response = replay(complete(unsigned, json!("end_turn"))).unwrap();
+    assert!(
+        matches!(&response.items[0], Item::Reasoning { text, opaque: None } if text == "t"),
+        "{:?}",
+        response.items
+    );
+    assert!(response.items[0].own_opaque(PROVIDER, MODEL).is_none());
     let mut initial = vec![
         block(
             0,
