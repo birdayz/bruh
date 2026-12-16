@@ -811,7 +811,9 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
     let source = r#"
         const git = 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com';
         const init = (repo) => 'mkdir ' + repo + ' && cd ' + repo + ' && GIT_CONFIG_GLOBAL=/dev/null git init -q -b main';
-        await bash(init('one') + ' && printf one > a.txt && git add a.txt && ' + git + " commit -q -m 'Quiet'");
+        await bash('GIT_CONFIG_GLOBAL=/dev/null git init -q --bare remote.git');
+        await bash(init('one') + ' && git remote add origin ../remote.git');
+        await bash("cd one && printf one > a.txt && git add a.txt && " + git + " commit -q -m 'Quiet' && git push -q -u origin main");
         await bash(init('two'));
         await Promise.all([
             bash("cd one && while [ ! -e ../two-done ]; do sleep 0.01; done && printf two > b.txt && git add b.txt && " + git + " commit -m 'Slow first'"),
@@ -840,11 +842,17 @@ async fn commits_a_scripts_commands_made_reach_its_presentation() {
         }
     }
     let exec = shown.expect("the script is presented");
-    // `-q` prints no summary line, so that commit is not seen; the rest come
-    // in call order, not the order they finished.
+    // `-q` prints no summary line, and git's reflog still names that commit;
+    // they come in call order, not the order they finished.
     let subjects: Vec<_> = exec.commits.iter().map(|c| c.subject.as_str()).collect();
-    assert_eq!(subjects, ["Slow first", "Fast second", "Last"]);
-    assert_eq!(exec.commits[0].files[0].path, "b.txt");
+    assert_eq!(subjects, ["Quiet", "Slow first", "Fast second", "Last"]);
+    assert_eq!(exec.commits[1].files[0].path, "b.txt");
+    // Its push reaches the script's presentation too, naming that commit.
+    let [push] = exec.pushes.as_slice() else {
+        panic!("one push: {:?}", exec.pushes)
+    };
+    assert_eq!((push.remote.as_str(), push.branch.as_str()), ("origin", "main"));
+    assert_eq!(push.commits, std::slice::from_ref(&exec.commits[0].hash));
 }
 
 #[cfg(unix)]
