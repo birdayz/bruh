@@ -478,7 +478,7 @@ async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
                 "401 Unauthorized",
                 include_str!("../tests/fixtures/catalog_401.json"),
             ),
-            ("200 OK", r#"{"data":[{"id":"listed"}]}"#),
+            ("200 OK", r#"{"data":[{"id":"listed","context_window":4096}]}"#),
         ] {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = [0_u8; 4096];
@@ -506,8 +506,13 @@ async fn a_refused_catalog_reports_why_until_a_load_succeeds() {
              providers.openai-compat.<name>.api_key"
         )
     );
+    // Within the back-off, the window is unknown without asking again.
+    assert_eq!(provider.context_window("listed").await, None);
     assert_eq!(provider.models().await, ["listed"]);
     assert_eq!(provider.catalog_error(), None);
+    // A successful load lifts the back-off: the cached catalog answers, and
+    // the server, which served its two replies, is not asked again.
+    assert_eq!(provider.context_window("listed").await, Some(4096));
     server.await.unwrap();
 }
 
