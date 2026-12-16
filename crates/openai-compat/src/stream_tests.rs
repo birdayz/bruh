@@ -585,15 +585,20 @@ async fn failed_models_catalog_returns_none_for_unset_context_window() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let body = "<UnknownOperationException/>";
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
     let server = tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.unwrap();
-        let mut buf = [0_u8; 4096];
-        let _ = sock.read(&mut buf).await;
-        let response = format!(
-            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        sock.write_all(response.as_bytes()).await.unwrap();
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(response.as_bytes()).await.unwrap();
+        }
     });
 
     let provider = OpenAiCompat::new().with_base_url(format!("http://{addr}/v1"));
@@ -603,7 +608,13 @@ async fn failed_models_catalog_returns_none_for_unset_context_window() {
             .catalog_error()
             .is_some_and(|err| err.contains("404 Not Found"))
     );
-    server.await.unwrap();
+    // Asked before every request: a gateway without `/models` is not asked
+    // again each turn. Listing the models explicitly still asks.
+    assert_eq!(provider.context_window("us.amazon.ergo-1.0").await, None);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    provider.models().await;
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    server.abort();
 }
 
 #[tokio::test]

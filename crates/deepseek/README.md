@@ -25,7 +25,8 @@ request (not on `GET /models`). A template is literal text plus
 `{conversation_id}`, the opaque per-agent, per-session routing id; `{{` and `}}`
 are literal braces. A header using `{conversation_id}` is left out of a request
 that has none. Unknown variables, invalid names or values, and names the
-provider owns (`authorization`, `content-type`, `accept`, ...) fail startup.
+provider owns (`authorization`, `content-type`, `accept`, `user-agent`, ...) fail
+startup.
 
 ```yaml
 providers:

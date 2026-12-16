@@ -135,7 +135,7 @@ fn is_retryable_stream_error(error: &Value) -> bool {
         Some("internal_server_error" | "rate_limit_exceeded")
     ) || error["code"]
         .as_u64()
-        .is_some_and(|status| status == 429 || status >= 500);
+        .is_some_and(|status| status == 429 || (500..600).contains(&status));
     transient_type || transient_code
 }
 

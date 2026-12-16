@@ -326,7 +326,8 @@ separate native protocol or exact-build handshake. Open:
   as well as tokens (`docs/specs/plugins.md`). Measured live on Claude: Haiku
   compacted at exactly 80 of 100 images; 45 near-500 KB images tripped the byte
   level with the summary at 30.2 MB under the 32 MiB cap. Left:
-  - *kimi-code and openai-compat declare no limits.* Probe with valid 1x1 PNGs
+  - *kimi-code declares no limits; openai-compat only one configured with
+    `max_request_bytes` (its default and its image count stay unprobed).* Probe with valid 1x1 PNGs
     padded by a `tEXt` chunk (cheap in tokens, heavy in bytes) — invalid images
     are refused before the size check on some services, which hides the limit.
   - *Thrash when each step brings half a limit.* 25 near-500 KB images per step

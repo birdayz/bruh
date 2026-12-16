@@ -63,10 +63,6 @@ impl HeaderTemplates {
         Ok(Self(entries))
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// The headers to send on one request.
     pub fn render(&self, conversation_id: Option<&str>) -> Vec<(HeaderName, HeaderValue)> {
         self.0

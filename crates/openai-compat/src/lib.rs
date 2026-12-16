@@ -86,7 +86,15 @@ pub struct OpenAiCompat {
     catalog_timeout: Duration,
     /// Why the last `/models` load failed; see [`Provider::catalog_error`].
     catalog_error: std::sync::Mutex<Option<String>>,
+    /// When the last `/models` load failed: `context_window`, asked before
+    /// every request, does not ask again until [`CATALOG_RETRY`] has passed.
+    catalog_failed_at: std::sync::Mutex<Option<std::time::Instant>>,
 }
+
+/// How long `context_window` trusts a failed `/models` load before asking
+/// again. A gateway without `/models` would otherwise cost a request (or a
+/// [`CATALOG_TIMEOUT`]) before every turn; an explicit model listing always asks.
+const CATALOG_RETRY: Duration = Duration::from_secs(300);
 
 impl EffortSettings {
     fn validate(self) -> Result<EffortOptions> {
@@ -142,6 +150,7 @@ impl OpenAiCompat {
             models: tokio::sync::Mutex::new(None),
             catalog_timeout: CATALOG_TIMEOUT,
             catalog_error: std::sync::Mutex::new(None),
+            catalog_failed_at: std::sync::Mutex::new(None),
         }
     }
 
@@ -282,6 +291,11 @@ impl OpenAiCompat {
                 let cached = self.models.lock().await;
                 if cached.is_none() {
                     self.remember_catalog_error(Some(format!("{error:#}")));
+                    *self
+                        .catalog_failed_at
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(std::time::Instant::now());
                 }
                 return None;
             }
@@ -371,6 +385,14 @@ impl Provider for OpenAiCompat {
     async fn context_window(&self, model: &str) -> Option<u64> {
         if let Some(window) = self.context_window {
             return Some(window);
+        }
+        let failed_recently = self
+            .catalog_failed_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some_and(|at| at.elapsed() < CATALOG_RETRY);
+        if failed_recently && self.models.lock().await.is_none() {
+            return None;
         }
         self.catalog()
             .await?

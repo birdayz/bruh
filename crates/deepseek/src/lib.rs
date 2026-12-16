@@ -126,7 +126,7 @@ impl DeepSeek {
         }
 
         let extra_headers =
-            HeaderTemplates::parse(&settings.extra_headers, &[]).context("deepseek")?;
+            HeaderTemplates::parse(&settings.extra_headers, &["user-agent"]).context("deepseek")?;
         let mut provider = Self::new();
         provider.extra_headers = extra_headers;
         if let Some(base_url) = settings.base_url {

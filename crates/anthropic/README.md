@@ -215,7 +215,10 @@ context limit) is an ordinary failure.
 
 Own-model thinking replays only when its block parses with string `thinking`
 and nonempty `signature` fields, or string `data` for redacted thinking. Thinking
-may open with an empty signature placeholder, but must close with a signature.
+may open with an empty signature placeholder. A thinking block that closes
+without a signature does not fail the response: its text is kept as reasoning
+that is never replayed as native thinking (an empty one is dropped), and a
+notice says so.
 Native thinking and redacted blocks retain their original fields; only fields
 updated by streaming deltas change. Their provenance records the actual model
 reported by `message_start`, not the requested route or alias. Replay requires
