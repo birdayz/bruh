@@ -169,3 +169,21 @@ it("reads core's pushes and marks every card of the conversation a push covered"
   expect(el.querySelector(".push-line")?.textContent).toContain("Pushed 3 commits to origin/topic");
   expect(el.querySelector(".push-line")?.textContent).toContain("new branch at 4f1c2ab");
 });
+
+it("shows each of a script's pushes to one branch, and updates them in place", async () => {
+  const entries = (tos: string[]) => [
+    create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "script", args: JSON.stringify({ source: "await bash('git push')" }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "ok", presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source: "await bash('git push')", calls: [],
+      pushes: tos.map((to, i) => ({ remote: "origin", branch: "main", from: (i ? tos[i - 1] : "0".repeat(40)), to, commits: [to] })),
+    }) } } }),
+  ];
+  const render = async (tos: string[]) => {
+    const [block] = blocksOf(entries(tos), 0).blocks;
+    await act(async () => root.render(<TranscriptBlock block={block} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
+    return [...el.querySelectorAll(".push-line .push-line-range")].map((range) => range.textContent);
+  };
+  const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+  expect(await render([a, b])).toEqual(["0000000..aaaaaaa", "aaaaaaa..bbbbbbb"]);
+  expect(await render([a, c])).toEqual(["0000000..aaaaaaa", "aaaaaaa..ccccccc"]);
+});

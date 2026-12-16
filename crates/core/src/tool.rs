@@ -71,8 +71,8 @@ impl ToolPresentation {
     }
 
     /// Within [`PRESENTATION_LINE_BYTES`] per line, [`PRESENTATION_DIFF_BYTES`]
-    /// of diff text and [`PRESENTATION_COMMIT_BYTES`] of commits; counts stay
-    /// whole.
+    /// of diff text, [`PRESENTATION_COMMIT_BYTES`] of commits and
+    /// [`PRESENTATION_PUSH_COMMITS`] pushed hashes; counts stay whole.
     pub fn bounded(mut self) -> Self {
         let mut budget = PRESENTATION_DIFF_BYTES;
         match &mut self {
@@ -473,7 +473,8 @@ pub struct Push {
     pub remote: String,
     /// The branch on it (`main`).
     pub branch: String,
-    /// Where the remote-tracking ref was before; `None` for a new branch.
+    /// Where this command's pushes started the ref: its value after any fetch
+    /// in the same command; `None` when the push created the branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// Where it is now: the full object name.

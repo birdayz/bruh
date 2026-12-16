@@ -515,10 +515,11 @@ pub(crate) fn ref_log_command(refname: &str) -> String {
 
 /// Where this command's pushes to a ref started, from [`ref_log_command`]'s
 /// output and the ref's value `before` the command: the value before the
-/// oldest of the newest run of `update by push` entries the command added
-/// (`None` inside: the push created the ref). `None` when the ref's newest
-/// entry is no push (a fetch moved it, or it has no reflog) or the output
-/// stopped short.
+/// oldest of the newest run of `update by push` entries the command added.
+/// A reflog that ends inside that run (the push created the ref, or older
+/// entries expired) starts it at `before`: `None` inside only for a new
+/// branch. `None` when the ref's newest entry is no push (a fetch moved it,
+/// or it has no reflog) or the output stopped short.
 pub(crate) fn pushed_from(output: &str, before: Option<&String>) -> Option<Option<String>> {
     let mut entries = Vec::new();
     let mut ended = false;
@@ -539,7 +540,10 @@ pub(crate) fn pushed_from(output: &str, before: Option<&String>) -> Option<Optio
     {
         pushed += 1;
     }
-    Some(entries.get(pushed).map(|(hash, _)| (*hash).to_owned()))
+    Some(match entries.get(pushed) {
+        Some((hash, _)) => Some((*hash).to_owned()),
+        None => before.cloned(),
+    })
 }
 
 /// The script that says what a push sent: how many commits moved the ref
@@ -620,15 +624,17 @@ fn shell_dir(dir: &str) -> String {
 }
 
 /// How long everything run after a command may take together: the snapshot
-/// after it, each commit's description and each push's range. Past it, the
+/// after it, each commit's description, and each push's reflog read and
+/// range. Past it, the
 /// rest is not asked: without the snapshot, the summary lines alone name the
 /// commits and no push is seen; a commit not described keeps its summary line
 /// or reflog entry; a push not measured is left out.
 pub const SHOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What one script run after a command (the snapshot, a description, a
-/// push's range) may print before it counts as not answered: enough for
-/// [`MAX_COMMIT_FILES`] files' worth many times over.
+/// What any one script this module runs (a snapshot before or after the
+/// command, a description, a push's reflog read or range) may print before it
+/// counts as not answered: enough for [`MAX_COMMIT_FILES`] files' worth many
+/// times over.
 pub const MAX_SHOW_BYTES: usize = 4 * 1024 * 1024;
 
 /// Separates the three parts of what [`show_command`] prints.
@@ -918,6 +924,19 @@ mod tests {
                 pushes: true
             })
         );
+        // The snapshots go where the commits are, whichever git came first.
+        for command in ["git -C a push && git -C b commit -m x", "git -C b commit -m x && git -C a push"] {
+            assert_eq!(
+                git_run(command),
+                Some(GitRun {
+                    dir: Some("b".into()),
+                    commits: true,
+                    pushes: true
+                }),
+                "{command}"
+            );
+        }
+        assert_eq!(git_run("git -C a push").and_then(|run| run.dir), Some("a".into()));
         assert_eq!(
             git_run("git commit -qm x && git push"),
             Some(GitRun {
@@ -1291,6 +1310,8 @@ when input is empty\" -m 'Body.'"
         assert_eq!(pushed_from(&twice, Some(&x)), Some(Some(x.clone())));
         // A new branch: the push created the ref.
         assert_eq!(pushed_from(&log(&[(&l, "update by push")]), None), Some(None));
+        // An existing branch whose older entries expired: from where it was.
+        assert_eq!(pushed_from(&log(&[(&l, "update by push")]), Some(&x)), Some(Some(x.clone())));
         // Moved by a fetch alone, or with no reflog: no push.
         assert_eq!(pushed_from(&log(&[(&u, "fetch origin: fast-forward")]), Some(&x)), None);
         assert_eq!(pushed_from("E\n", Some(&x)), None);
@@ -1491,6 +1512,30 @@ when input is empty\" -m 'Body.'"
         assert_eq!(pick.subject, "F1");
         assert_ne!(pick.hash, f1);
 
+        // A revert, a patch applied with `am`, and a pull that merged: one card
+        // each, from git's own reflog messages.
+        sh("cd work && git checkout -q main");
+        let reverted = step(format!("{ada} revert --no-edit HEAD >/dev/null")).await;
+        let [revert] = &reverted.commits[..] else {
+            panic!("{reverted:?}")
+        };
+        assert!(revert.subject.starts_with("Revert "), "{revert:?}");
+        sh("cd work && git format-patch -q -1 -o ../patches HEAD && git reset -q --hard HEAD~1");
+        let applied = step(format!("{ada} am -q ../patches/*.patch")).await;
+        let [patch] = &applied.commits[..] else {
+            panic!("{applied:?}")
+        };
+        assert_eq!(patch.subject, revert.subject);
+        sh(&format!(
+            "cd other && {ada} pull -q --rebase && printf v > v.txt && git add v.txt && {ada} commit -qm Upstream2 && git push -q && \
+             cd ../work && printf w > w.txt && git add w.txt && {ada} commit -qm Local2"
+        ));
+        let merged = step(format!("{ada} pull -q --no-rebase --no-edit")).await;
+        let [merge] = &merged.commits[..] else {
+            panic!("{merged:?}")
+        };
+        assert!(merge.subject.starts_with("Merge branch 'main'"), "{merge:?}");
+
         // A repository the command made inside this one: all of it is new.
         sh("mkdir work/sub");
         let nested = step(format!("cd sub && git init -q -b main && {ada} commit -q --allow-empty -m Nested")).await;
@@ -1498,6 +1543,49 @@ when input is empty\" -m 'Body.'"
             panic!("{nested:?}")
         };
         assert_eq!(inner.subject, "Nested");
+    }
+
+    /// A user who shows signatures in logs gets a signature check per signed
+    /// entry; the count takes none of them for entries.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shown_signatures_do_not_count_as_reflog_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let sh = |command: &str| {
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(command)
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        // SSH signing, verified against an allowed-signers file, so git
+        // prints "Good signature" lines on stdout for each signed entry.
+        sh("ssh-keygen -q -t ed25519 -N '' -C ada -f key && printf 'ada@example.com %s\\n' \"$(cat key.pub)\" > allowed && \
+            git init -q -b main repo && cd repo && \
+            git config user.name Ada && git config user.email ada@example.com && git config gpg.format ssh && \
+            git config user.signingkey ../key && git config gpg.ssh.allowedSignersFile ../allowed && \
+            git config commit.gpgsign true && git config log.showSignature true && \
+            for n in 1 2 3; do git commit -q --allow-empty -m \"Old $n\"; done");
+        let repo = root.join("repo");
+        let shows = std::process::Command::new("git")
+            .args(["reflog", "show", "--format=%h", "HEAD"])
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&shows.stdout).contains("Good"), "signatures are shown");
+        let command = "git commit -q --allow-empty -m New".to_owned();
+        let watch = watch(&command, runner(repo.clone())).await;
+        assert_eq!(watch.as_ref().and_then(|w| w.before.as_ref()).map(|b| b.reflog), Some(3));
+        sh("cd repo && git commit -q --allow-empty -m New");
+        let made = describe(watch, &command, "", runner(repo)).await;
+        let subjects: Vec<_> = made.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["New"]);
     }
 
     #[tokio::test(start_paused = true)]

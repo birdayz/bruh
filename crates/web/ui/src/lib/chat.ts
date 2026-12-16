@@ -141,7 +141,7 @@ export function parseCommits(text?: string): Commit[] | undefined {
 export type Push = {
   remote: string;
   branch: string;
-  /** Where the remote-tracking ref was; absent for a new branch. */
+  /** Where this command's pushes started the ref (after any fetch in the same command); absent when the push created the branch. */
   from?: string;
   to: string;
   /** Full hashes, oldest first. */
