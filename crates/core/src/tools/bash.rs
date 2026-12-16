@@ -436,7 +436,7 @@ impl Tool for Bash {
             } else {
                 None
             };
-            // The describing git runs with the same PATH as the command's.
+            // The snapshots and descriptions run git with the same PATH as the command's.
             let describe_path = path.clone();
             // The agent whose call this is, read where the command starts, as
             // its process scope is.
@@ -480,6 +480,10 @@ impl Tool for Bash {
                 _ => {}
             }
             let mut pipe_log = None;
+            // What the repository looked like before a command whose git can
+            // commit or push. A reattached run has no before: its summary
+            // lines say what it made.
+            let mut git_watch = None;
             let mut done = if let (Some(spool), Some(pgid)) = (
                 &spool,
                 match found {
@@ -518,6 +522,10 @@ impl Tool for Bash {
                 .await
             } else {
                 let spooled = spool.as_ref().filter(|_| supervised);
+                git_watch = super::commit::watch(&command, |script, left| {
+                    run_git_script(script, &cwd, describe_path.clone(), left)
+                })
+                .await;
                 // Where the shell records pipeline stages killed by a signal. Without
                 // a temporary file the command runs unwatched rather than not at all.
                 // Elevated commands are not watched: root may not append to a file
@@ -674,11 +682,11 @@ impl Tool for Bash {
             }
             // Describing runs as the user; the sudo lock is for the next.
             drop(elevation_permit);
-            let commits = super::commit::describe(&command, &done.text, |script, left| {
-                describe_commit(script, &cwd, describe_path.clone(), left)
+            let git = super::commit::describe(git_watch, &command, &done.text, |script, left| {
+                run_git_script(script, &cwd, describe_path.clone(), left)
             })
             .await;
-            done.with_commits(commits)
+            done.with_commits(git.commits).with_pushes(git.pushes)
         };
 
         if args.background {
@@ -694,11 +702,13 @@ impl Tool for Bash {
     }
 }
 
-/// What a describing script printed in `cwd` within `left`, for
-/// [`super::commit::describe`]: `None` when it failed, ran out of time or
+/// What a read-only git script printed in `cwd` within `left`, for
+/// [`super::commit::watch`] (the snapshot before a command) and
+/// [`super::commit::describe`] (the snapshot after it, each commit's
+/// description and each push's range): `None` when it failed, ran out of time or
 /// printed more than [`super::commit::MAX_SHOW_BYTES`]. Its whole process
 /// group is stopped then, or when this is dropped.
-async fn describe_commit(
+async fn run_git_script(
     script: String,
     cwd: &Path,
     path: Option<std::ffi::OsString>,
@@ -1407,8 +1417,14 @@ impl ToolRenderer for Bash {
         let command = args.get("command")?.as_str()?;
         let shell = bruh_shell::describe(command);
         let commits = done.commits().to_vec();
+        let pushes = done.pushes().to_vec();
         let tests = done.tests().first().cloned().map(Box::new);
-        if shell.cd.is_none() && shell.actions.is_empty() && commits.is_empty() && tests.is_none() {
+        if shell.cd.is_none()
+            && shell.actions.is_empty()
+            && commits.is_empty()
+            && pushes.is_empty()
+            && tests.is_none()
+        {
             return None;
         }
         let (output_lines, exit) = output_shape(&done.text, done.is_error);
@@ -1417,6 +1433,7 @@ impl ToolRenderer for Bash {
             output_lines,
             exit,
             commits,
+            pushes,
             tests,
         }))
     }
@@ -1587,6 +1604,63 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_quiet_commit_and_its_push_are_presented() {
+        let (_d, ctx) = fixture();
+        let git = "git -c user.name=Ada -c user.email=ada@example.com";
+        let setup = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && \
+             git init -q --bare remote.git && git init -q -b main repo && git -C repo remote add origin ../remote.git";
+        let out = run(&Bash::default(), &ctx, json!({ "command": setup })).await;
+        assert!(!out.is_error, "{}", out.text);
+        // `-q` prints no summary line: git's own record says what was made.
+        let command = format!(
+            "cd repo && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && \
+             printf 'x\\n' > a.txt && git add a.txt && {git} commit -qm 'Add a' && git push -q -u origin main"
+        );
+        let args = json!({ "command": command });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+        assert!(!out.is_error, "{}", out.text);
+        let [commit] = out.commits() else {
+            panic!("one commit: {}: {:?}", out.text, out.commits());
+        };
+        assert_eq!(
+            (commit.subject.as_str(), commit.author.as_str()),
+            ("Add a", "Ada")
+        );
+        let [push] = out.pushes() else {
+            panic!("one push: {:?}", out.pushes());
+        };
+        assert_eq!(
+            (push.remote.as_str(), push.branch.as_str()),
+            ("origin", "main")
+        );
+        assert_eq!(push.commits, std::slice::from_ref(&commit.hash));
+        let Some(ToolPresentation::Command(shown)) = Bash::default().render(&args, &out) else {
+            panic!("a commit and a push are presented");
+        };
+        assert_eq!(
+            (shown.commits.as_slice(), shown.pushes.as_slice()),
+            (out.commits(), out.pushes())
+        );
+        // A push alone is presented too, though the command did nothing else.
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": format!("export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && {git} -C repo commit -q --allow-empty -m Empty") }),
+        )
+        .await;
+        assert_eq!(out.commits().len(), 1, "{}", out.text);
+        let args = json!({ "command": "git -C repo push -q" });
+        let out = run(&Bash::default(), &ctx, args.clone()).await;
+        assert!(out.commits().is_empty());
+        assert_eq!(out.pushes().len(), 1, "{}", out.text);
+        assert!(matches!(
+            Bash::default().render(&args, &out),
+            Some(ToolPresentation::Command(Command { ref pushes, .. })) if pushes.len() == 1
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_commit_the_command_made_comes_with_its_details_and_a_presentation() {
         let (_d, ctx) = fixture();
         std::fs::create_dir(ctx.cwd.join("repo")).unwrap();
@@ -1685,11 +1759,11 @@ mod tests {
     async fn a_describing_script_must_succeed_within_its_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let left = Duration::from_secs(5);
-        let ok = describe_commit("printf described".into(), dir.path(), None, left).await;
+        let ok = run_git_script("printf described".into(), dir.path(), None, left).await;
         assert_eq!(ok.as_deref(), Some("described"));
         // A description that then fails is none.
         assert!(
-            describe_commit("printf described; exit 1".into(), dir.path(), None, left)
+            run_git_script("printf described; exit 1".into(), dir.path(), None, left)
                 .await
                 .is_none()
         );
@@ -1699,7 +1773,7 @@ mod tests {
             super::super::commit::MAX_SHOW_BYTES + 1
         );
         assert!(
-            describe_commit(flood, dir.path(), None, left)
+            run_git_script(flood, dir.path(), None, left)
                 .await
                 .is_none()
         );
@@ -1720,7 +1794,7 @@ mod tests {
             "tool",
             "#!/bin/sh\nfor a in \"$@\"; do case $a in commit) echo '[main 1a2b3c4] Stubbed'; exit 0;; -s) printf '1a2b3c4d\\0Stub Git\\0s@g\\0d\\0Stubbed'; exit 0;; esac; done\n",
         );
-        let found = describe_commit("git show".into(), dir.path(), Some(plain), left).await;
+        let found = run_git_script("git show".into(), dir.path(), Some(plain), left).await;
         assert_eq!(found.as_deref(), Some("stub git\n"));
         // And through the tool: the git the command ran describes the commit.
         let bash = Bash::default().with_path(Some(tool));

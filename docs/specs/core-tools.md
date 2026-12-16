@@ -244,28 +244,50 @@ and keeps its line breaks, as [markdown.md](markdown.md) specifies for tool rows
 
 ### Commits
 
-**implemented.** A command that commits and whose output carries git's summary
-line, `[branch abc1234] subject` (with `(root-commit)` before a first commit's
-hash, `detached HEAD` as the branch), made that commit. `git commit`,
-`cherry-pick` and `revert` print one per commit; `merge`, `am`, `pull` and
-`rebase` print one only on a path that runs `git commit` (`--continue` after a
-conflict), so a plain merge, rebase, `am` or `pull` is not seen. The summary line alone is not
-proof — `git log` with a custom format or a printed file can contain one — so
-the command must also run `git` with one of those subcommands, after any of
-git's own options (`git -c k=v -C repo cherry-pick …`), as a command the shell
-parse finds (anywhere in it: after `&&`, on a later line, inside `if` or a
-loop; `/usr/bin/git` too; through `sudo`, `env`, `timeout`, `nice`, `xargs`,
-`command`, `exec` or `nohup`), not as another command's words (`echo git
-commit`). `bash` then runs one read-only describing script per commit (three `git show`
+**implemented.** The command says whether to look, and git says what happened.
+A command whose shell parse runs `git` with a subcommand that can commit
+(`commit`, `cherry-pick`, `revert`, `merge`, `am`, `pull`, `rebase`) or push
+(`push`), after any of git's own options (`git -c k=v -C repo cherry-pick …`),
+as a command the shell parse finds (anywhere in it: after `&&`, on a later
+line, inside `if` or a loop; `/usr/bin/git` too; through `sudo`, `env`,
+`timeout`, `nice`, `xargs`, `command`, `exec` or `nohup`), not as another
+command's words (`echo git commit`), is watched. Git invoked inside a script file
+the command runs (`./release.sh`) is not visible to the parse and is not watched.
+
+Before a watched command runs, `bash` takes a read-only snapshot of the
+repository it runs in (at most 5 s): its git directory, how many entries
+`HEAD`'s reflog has, the branch `HEAD` is on and every remote-tracking ref. No
+repository there is an empty one, so a command that creates one shows all it
+made. After the command, a second snapshot also reads `HEAD`'s newest 64 reflog
+entries (counted from their own tagged lines, with signature checks off, so
+`log.showSignature` adds none). The entries the command added name the commits it made, oldest first,
+whatever it printed (`-q` included): a commit (`commit`, `--amend`, initial,
+a resolved merge), a merge or pull that made a merge commit, a cherry-pick,
+revert, `am` and each rebase step that wrote a commit. A fast-forward, checkout,
+reset or rebase's start and finish moved `HEAD` to a commit that already existed and is
+none. Git writes reflog messages untranslated. Each commit's branch is the
+one its summary line named, else the one `HEAD` is on after the command, else
+`detached HEAD`. Another process committing in the same worktree while the
+command runs is indistinguishable from it.
+
+Git's summary line, `[branch abc1234] subject` (with `(root-commit)` before a
+first commit's hash, `detached HEAD` as the branch), still counts for a
+committing command: it adds a commit the snapshots did not see (one made after
+a later or non-leading `cd`, one in another repository, or every one when a
+snapshot failed or the call was reattached after a restart and has no before).
+The line alone is not proof — `git log` with a custom format or a printed file
+can contain one — so the command must also run a committing git.
+
+`bash` then runs one read-only describing script per commit (three `git show`
 calls: header, statuses, counts; the hash as a commit, past any file or ref of
 that name; a merge's files and counts both against its first parent; no pager,
 colour or external diff; git's stderr discarded; at most 4 MiB on every computer,
-and 10 s for all of a call's commits together), on the
+and 10 s for the second snapshot, every commit and every push of a call together), on the
 same computer and from where the command ran, first changing into the directory
-a leading `cd` of the command changed into and then the one its committing
+a leading `cd` of the command changed into and then the one its watched
 `git -C` named:
-local shells run it themselves, remote ones through their transport, with the
-same script and parser (`bruh_core::tools::commit`), so each computer's own
+local shells run the snapshots and scripts themselves, remote ones through their transport, with the
+same scripts and parsers (`bruh_core::tools::commit`), so each computer's own
 shell expands `~`. A commit made after a later or non-leading `cd` in the
 same command is looked for in the leading one's directory (or where the command
 ran) and, not found there, keeps its summary line. Text a login shell prints first is
@@ -276,20 +298,44 @@ counted, and the lines added and removed over all of them; at most 16 commits
 per call, more not listed. Output that stops short of the
 counts lists no files rather than files that would read as binary. When git
 cannot say more (it failed, ran out of time or bytes, or a transport cut its
-output off), the summary line's branch, abbreviated hash and subject stand
-alone. `git commit -q` prints no summary line and is not seen.
+output off), the summary line's branch, abbreviated hash and subject (or the
+reflog entry's hash and subject) stand alone.
 
-The commits ride on the tool result and its presentation (`Command::commits`),
-so a command that is not exploration is still presented when it committed.
+A command that runs `git push` reports each remote-tracking ref the push moved
+(`Command::pushes`, at most 16): the remote, the branch, where the push started
+(none for a new branch), where the ref is, and the commits it brought there,
+oldest first: those past where it started, or for a new branch those on no
+other branch of that remote; at most 256 listed, older ones counted. Where it
+started comes from the ref's own reflog: the value before the oldest of the
+newest run of `update by push` entries the command added. A fetch in the same
+command (`git pull --rebase && git push`) moved the ref first, so the commits it
+fetched are not counted as pushed. A ref whose newest reflog entry is not
+`update by push`, or that has no reflog (`core.logAllRefUpdates=false`), moved
+some other way and is no push. A push to a URL, or a remote without
+remote-tracking refs, moves none and is not seen. The snapshots are of one
+repository: where the first committing git's `-C` points, else the first
+pushing one's; a push in another repository than the commits' is not seen. A push is a fact about
+hashes, not a change to an earlier card: the transcript is append-only, so a
+frontend marks every commit card of the conversation whose hash a push listed
+as pushed (to that remote and branch), whichever call showed it.
+
+The commits and pushes ride on the tool result and its presentation
+(`Command::commits`, `Command::pushes`), so a command that is not exploration is
+still presented when it committed or pushed.
 That presentation cannot be rebuilt from the call and its result, so it is
 journaled with them (an execution record with no nested calls) and restored on
 resume, as a script's is. A presentation carries at most 128 KiB of commit text:
 each commit keeps its header, its body clipped to what is left, then the files
-that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. A
-script's nested calls' commits gather on its `CodeExecution::commits`, in call
-order (a counted call's, past the itemized ones, after them). The web transcript shows each as AI Elements' Commit card under the tool
+that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. Its
+pushes keep their remote and branch (1 KiB each) and, over all of them, the
+newest 1024 commit hashes, older ones counted. A
+script's nested calls' commits and pushes gather on its `CodeExecution::commits`
+and `CodeExecution::pushes`, in call order (a counted call's, past the itemized ones, after them). The web transcript shows each as AI Elements' Commit card under the tool
 call (a command's or a script's): author initials, subject, short hash, branch, author, relative date and
 total counts, opening to the body and the files with their status and counts.
+A card whose commit a push in the conversation listed shows where it went
+(`pushed to origin/main`). Each push also appears under its call as one line:
+how many commits, the remote and branch, and the range.
 
 ### Test results
 

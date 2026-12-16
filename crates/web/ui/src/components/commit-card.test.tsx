@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { EntrySchema } from "@/gen/bruh/web/v1/web_pb";
-import { blocksOf, parseCommits, type Commit } from "@/lib/chat";
+import { blocksOf, parseCommits, parsePushes, pushedCommits, pushedLines, type Block, type Commit } from "@/lib/chat";
 import { TranscriptBlock } from "./transcript";
 // The JSON core writes; tool.rs pins its own serialization to the same file.
 import presentation from "./commit-presentation.json";
@@ -132,4 +132,58 @@ it("dates a commit relatively: minutes, hours, then days", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("reads core's pushes and marks every card of the conversation a push covered", async () => {
+  const [push] = parsePushes(JSON.stringify(presentation))!;
+  expect(push).toMatchObject({ remote: "origin", branch: "main", commits_omitted: 3 });
+  expect(parsePushes(JSON.stringify({ kind: "diff", pushes: [push] }))).toBeUndefined();
+  expect(parsePushes(JSON.stringify({ kind: "command", pushes: [{ remote: "origin" }] }))).toBeUndefined();
+  // A commit shown by one call, pushed by a later one; a summary-only hash
+  // matches the full one it abbreviates.
+  const later = { ...commit, hash: "5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f", subject: "Not pushed" };
+  const shown: Block = { key: 1, kind: "tool", text: "", name: "bash", args: '{"command":"git commit -qm x"}', output: "", commits: [commit, { ...later }] };
+  const pushing: Block = { key: 2, kind: "tool", text: "", name: "bash", args: '{"command":"git push -q"}', output: "",
+    pushes: [{ remote: "origin", branch: "main", from: "0".repeat(40), to: commit.hash, commits: [commit.hash] }] };
+  const pushed = pushedCommits([shown, pushing]);
+  expect(pushedLines(shown, pushed)).toBe("origin/main\n");
+  expect(pushedLines(pushing, pushed)).toBeUndefined();
+  expect(pushedLines({ ...shown, commits: [{ ...commit, hash: "4f1c2ab" }] }, pushed)).toBe("origin/main");
+  await act(async () => root.render(<>
+    <TranscriptBlock block={shown} pushed={pushedLines(shown, pushed)} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />
+    <TranscriptBlock block={pushing} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />
+  </>));
+  const [first, second] = [...el.querySelectorAll(".commit-card")];
+  expect(first.hasAttribute("data-pushed")).toBe(true);
+  expect(first.querySelector(".commit-card-pushed")?.textContent).toBe("origin/main");
+  expect(second.hasAttribute("data-pushed")).toBe(false);
+  // The push itself: under its call, as one line.
+  const line = el.querySelector(".push-line")!;
+  expect(line.getAttribute("aria-label")).toBe("Pushed 1 commit to origin/main");
+  expect(line.textContent).toContain("0000000..4f1c2ab");
+  // A new branch has no from.
+  await act(async () => root.render(
+    <TranscriptBlock block={{ ...pushing, pushes: [{ remote: "origin", branch: "topic", to: commit.hash, commits: [commit.hash], commits_omitted: 2 }] }}
+      onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+  ));
+  expect(el.querySelector(".push-line")?.textContent).toContain("Pushed 3 commits to origin/topic");
+  expect(el.querySelector(".push-line")?.textContent).toContain("new branch at 4f1c2ab");
+});
+
+it("shows each of a script's pushes to one branch, and updates them in place", async () => {
+  const entries = (tos: string[]) => [
+    create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "script", args: JSON.stringify({ source: "await bash('git push')" }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "ok", presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source: "await bash('git push')", calls: [],
+      pushes: tos.map((to, i) => ({ remote: "origin", branch: "main", from: (i ? tos[i - 1] : "0".repeat(40)), to, commits: [to] })),
+    }) } } }),
+  ];
+  const render = async (tos: string[]) => {
+    const [block] = blocksOf(entries(tos), 0).blocks;
+    await act(async () => root.render(<TranscriptBlock block={block} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
+    return [...el.querySelectorAll(".push-line .push-line-range")].map((range) => range.textContent);
+  };
+  const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+  expect(await render([a, b])).toEqual(["0000000..aaaaaaa", "aaaaaaa..bbbbbbb"]);
+  expect(await render([a, c])).toEqual(["0000000..aaaaaaa", "aaaaaaa..ccccccc"]);
 });

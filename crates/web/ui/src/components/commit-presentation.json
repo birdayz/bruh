@@ -43,5 +43,17 @@
       "author": "",
       "date": ""
     }
+  ],
+  "pushes": [
+    {
+      "remote": "origin",
+      "branch": "main",
+      "from": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+      "to": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      "commits": [
+        "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+      ],
+      "commits_omitted": 3
+    }
   ]
 }

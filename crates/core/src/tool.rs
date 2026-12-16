@@ -71,8 +71,8 @@ impl ToolPresentation {
     }
 
     /// Within [`PRESENTATION_LINE_BYTES`] per line, [`PRESENTATION_DIFF_BYTES`]
-    /// of diff text and [`PRESENTATION_COMMIT_BYTES`] of commits; counts stay
-    /// whole.
+    /// of diff text, [`PRESENTATION_COMMIT_BYTES`] of commits and
+    /// [`PRESENTATION_PUSH_COMMITS`] pushed hashes; counts stay whole.
     pub fn bounded(mut self) -> Self {
         let mut budget = PRESENTATION_DIFF_BYTES;
         match &mut self {
@@ -82,10 +82,34 @@ impl ToolPresentation {
                     diff.bound(&mut budget);
                 }
                 bound_commits(&mut execution.commits);
+                bound_pushes(&mut execution.pushes);
             }
-            ToolPresentation::Command(command) => bound_commits(&mut command.commits),
+            ToolPresentation::Command(command) => {
+                bound_commits(&mut command.commits);
+                bound_pushes(&mut command.pushes);
+            }
         }
         self
+    }
+}
+
+/// Commit hashes one presentation lists over all its pushes; older ones are
+/// counted in `commits_omitted`.
+pub const PRESENTATION_PUSH_COMMITS: usize = 1024;
+
+/// Each push keeps its remote and branch (at most [`PRESENTATION_LINE_BYTES`]
+/// each) and its newest commits while [`PRESENTATION_PUSH_COMMITS`] lasts; the
+/// older ones are counted.
+fn bound_pushes(pushes: &mut [Push]) {
+    let mut left = PRESENTATION_PUSH_COMMITS;
+    for push in pushes {
+        clip_to(&mut push.remote, PRESENTATION_LINE_BYTES);
+        clip_to(&mut push.branch, PRESENTATION_LINE_BYTES);
+        let keep = push.commits.len().min(left);
+        let older = push.commits.len() - keep;
+        push.commits.drain(..older);
+        push.commits_omitted += older;
+        left -= keep;
     }
 }
 
@@ -160,6 +184,9 @@ pub struct CodeExecution {
     /// one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
+    /// Pushes its nested commands sent, in the order of their calls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushes: Vec<Push>,
     /// Test runs its nested commands reported, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<TestReport>,
@@ -260,6 +287,9 @@ pub struct Command {
     /// Commits the command made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<Commit>,
+    /// Pushes the command sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushes: Vec<Push>,
     /// The tests it ran, as its output reported them. Boxed: most commands
     /// run none, and a presentation stays small.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,10 +402,11 @@ pub struct TestFailure {
 /// A commit a command made, as `git show` describes it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Commit {
-    /// The full object name; the summary line's abbreviation when `git show`
-    /// could not describe it.
+    /// The full object name; when `git show` could not describe it, what named
+    /// it: a summary line's abbreviation or a reflog entry's full name.
     pub hash: String,
-    /// The branch git named in its summary line, when it named one.
+    /// The branch git named in its summary line, else the one `HEAD` was on
+    /// after the command, else `detached HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub subject: String,
@@ -428,6 +459,36 @@ pub enum CommitFileStatus {
 /// Commits one result carries at most; more are not listed.
 pub const MAX_COMMITS: usize = 16;
 
+/// Pushes (remote branches moved) one result carries at most.
+pub const MAX_PUSHES: usize = 16;
+
+/// Commits one push lists at most; the rest are counted.
+pub const MAX_PUSH_COMMITS: usize = 256;
+
+/// A remote branch a push moved, as its remote-tracking ref shows it. A
+/// frontend marks the commits it lists, wherever they were shown, as pushed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Push {
+    /// The remote's name (`origin`).
+    pub remote: String,
+    /// The branch on it (`main`).
+    pub branch: String,
+    /// Where this command's pushes started the ref: its value after any fetch
+    /// in the same command; `None` when the push created the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Where it is now: the full object name.
+    pub to: String,
+    /// The full object names of the commits it brought to that branch, oldest
+    /// first (for a new branch: those on no other branch of the remote), at
+    /// most [`MAX_PUSH_COMMITS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<String>,
+    /// Older commits past the listed ones.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub commits_omitted: usize,
+}
+
 /// Test reports one result carries at most (a script's nested commands).
 pub const MAX_TEST_REPORTS: usize = 8;
 
@@ -437,6 +498,7 @@ pub const MAX_TEST_REPORTS: usize = 8;
 pub(crate) struct Effects {
     pub(crate) files: Vec<Diff>,
     pub(crate) commits: Vec<Commit>,
+    pub(crate) pushes: Vec<Push>,
     pub(crate) tests: Vec<TestReport>,
 }
 
@@ -906,6 +968,29 @@ impl Done {
         tests.unwrap_or_default()
     }
 
+    /// Pushes the call sent.
+    pub fn pushes(&self) -> &[Push] {
+        self.effects.as_deref().map_or(&[], |e| &e.pushes)
+    }
+
+    /// The same result, carrying the pushes it sent (at most [`MAX_PUSHES`]).
+    pub fn with_pushes(mut self, mut pushes: Vec<Push>) -> Self {
+        pushes.truncate(MAX_PUSHES);
+        self.effects_mut().pushes = pushes;
+        self.tidy_effects();
+        self
+    }
+
+    /// Takes the pushes out, leaving the result without them.
+    pub(crate) fn take_pushes(&mut self) -> Vec<Push> {
+        let pushes = self
+            .effects
+            .as_deref_mut()
+            .map(|e| std::mem::take(&mut e.pushes));
+        self.tidy_effects();
+        pushes.unwrap_or_default()
+    }
+
     /// Takes the commits out, leaving the result without them.
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
         let commits = self
@@ -921,11 +1006,9 @@ impl Done {
     }
 
     fn tidy_effects(&mut self) {
-        if self
-            .effects
-            .as_deref()
-            .is_some_and(|e| e.files.is_empty() && e.commits.is_empty() && e.tests.is_empty())
-        {
+        if self.effects.as_deref().is_some_and(|e| {
+            e.files.is_empty() && e.commits.is_empty() && e.pushes.is_empty() && e.tests.is_empty()
+        }) {
             self.effects = None;
         }
     }
@@ -2015,6 +2098,7 @@ mod tests {
             output_lines: 40,
             exit: Some(101),
             commits: Vec::new(),
+            pushes: Vec::new(),
             tests: Some(Box::new(TestReport {
                 runner: TestRunner::Cargo,
                 unit: TestUnit::Tests,
@@ -2052,7 +2136,8 @@ mod tests {
         assert_eq!(back, presentation);
     }
 
-    /// The JSON the web reads commits from (`parseCommits`, the commit card),
+    /// The JSON the web reads commits and pushes from (`parseCommits`,
+    /// `parsePushes`, the commit card),
     /// pinned by one fixture both sides test against.
     #[test]
     fn commits_serialize_as_the_web_reads_them() {
@@ -2073,6 +2158,14 @@ mod tests {
             output_lines: 2,
             exit: None,
             tests: None,
+            pushes: vec![Push {
+                remote: "origin".into(),
+                branch: "main".into(),
+                from: Some("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c".into()),
+                to: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into(),
+                commits: vec!["1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into()],
+                commits_omitted: 3,
+            }],
             commits: vec![
                 Commit {
                     hash: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b".into(),
@@ -2113,10 +2206,43 @@ mod tests {
         });
         let json = serde_json::to_value(&presentation).unwrap();
         assert_eq!(json["commits"], fixture["commits"]);
+        assert_eq!(json["pushes"], fixture["pushes"]);
         assert_eq!(json["kind"], fixture["kind"]);
         // And back, as a journal reads it.
         let back: ToolPresentation = serde_json::from_value(json).unwrap();
         assert_eq!(back, presentation);
+    }
+
+    #[test]
+    fn pushes_keep_their_newest_commits_within_the_bound() {
+        let push = |n: usize| Push {
+            remote: "origin".into(),
+            branch: "b".repeat(PRESENTATION_LINE_BYTES + 10),
+            from: None,
+            to: "t".into(),
+            commits: (0..n).map(|i| format!("{i:040}")).collect(),
+            commits_omitted: 5,
+        };
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("git push"),
+            output_lines: 0,
+            exit: None,
+            commits: Vec::new(),
+            pushes: vec![push(1000), push(100)],
+            tests: None,
+        })
+        .bounded();
+        let ToolPresentation::Command(command) = presentation else {
+            unreachable!()
+        };
+        let [first, second] = command.pushes.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(first.branch.len(), PRESENTATION_LINE_BYTES);
+        assert_eq!((first.commits.len(), first.commits_omitted), (1000, 5));
+        // What is left for the second: its newest 24, the older 76 counted.
+        assert_eq!((second.commits.len(), second.commits_omitted), (24, 81));
+        assert_eq!(second.commits[0], format!("{:040}", 76));
     }
 
     #[test]
@@ -2165,6 +2291,7 @@ mod tests {
             calls: Vec::new(),
             omitted: Default::default(),
             files: Vec::new(),
+            pushes: done.pushes().to_vec(),
             commits: done.commits().to_vec(),
             tests: Vec::new(),
         };
@@ -2207,6 +2334,7 @@ mod tests {
             output_lines: 0,
             exit: None,
             tests: None,
+            pushes: Vec::new(),
             commits: (0..MAX_COMMITS).map(commit).collect(),
         })
         .bounded();
@@ -2246,6 +2374,7 @@ mod tests {
                 .chain((1..56).map(|_| added("é".repeat(600), 10)))
                 .collect(),
             commits: Vec::new(),
+            pushes: Vec::new(),
             tests: Vec::new(),
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();

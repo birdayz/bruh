@@ -31,7 +31,7 @@ import {
 } from "./gen/bruh/web/v1/web_pb";
 
 // Transcript rendering is not involved in the composer.
-vi.mock("./components/transcript", () => ({ TranscriptBlock: ({ block }: { block: { text: string; output?: string } }) => <div className="test-transcript">{block.text}{block.output}</div> }));
+vi.mock("./components/transcript", () => ({ TranscriptBlock: ({ block, pushed }: { block: { text: string; output?: string }; pushed?: string }) => <div className="test-transcript" data-pushed={pushed}>{block.text}{block.output}</div> }));
 const cachedRows = vi.hoisted(() => new Map<string, Uint8Array>());
 vi.mock("./lib/transcript-storage", () => ({ transcriptStorage: {
   get: vi.fn(async (id: string) => cachedRows.get(id)),
@@ -447,6 +447,25 @@ it("puts the transcript scrolling policy on the scroll wrapper, not its content"
   expect(scroll).not.toBeNull();
   expect(scroll?.firstElementChild).toBe(container.querySelector(".transcript"));
   expect(scroll?.parentElement).toBe(container.querySelector(".conversation"));
+});
+
+it("marks a commit card pushed when a later call's push sent it", async () => {
+  const hash = "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b";
+  const commit = { hash, branch: "main", subject: "Quiet commit", author: "Ada", date: "" };
+  const call = (id: string, command: string, presentation: object) => [
+    create(EntrySchema, { kind: { case: "toolCall", value: { id, name: "bash", args: JSON.stringify({ command }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id, output: "", presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: 0, ...presentation }) } } }),
+  ];
+  await renderNew();
+  await snapshot([{ status: status("root"), transcript: [
+    ...call("c", "git commit -qm x", { commits: [commit] }),
+    ...call("p", "git push -q", { pushes: [{ remote: "origin", branch: "main", from: "0".repeat(40), to: hash, commits: [hash] }] }),
+  ] }] as never);
+  // The blocks come from the entries, the pushed map from every block: the
+  // commit's block is told where its commit went, the push's has no cards.
+  const [committed, pushing] = [...container.querySelectorAll(".test-transcript")];
+  expect(committed.getAttribute("data-pushed")).toBe("origin/main");
+  expect(pushing.hasAttribute("data-pushed")).toBe(false);
 });
 
 it("watches a fresh conversation and keeps each chat's draft but not its attachments", async () => {

@@ -1632,6 +1632,27 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
         timeout: Duration::from_millis(args.timeout_ms.unwrap_or(120_000)),
     };
     let work = async move {
+        // What the repository looked like before, when the command's git can
+        // commit or push: through the same transport, as `describe` asks.
+        use bruh_core::tools::commit;
+        let ask = |script: String, left: Duration| {
+            let computer = computer.clone();
+            let cwd = cwd.clone();
+            async move {
+                let request = ExecRequest {
+                    command: script,
+                    cwd,
+                    timeout: left,
+                };
+                match computer.exec(request).await {
+                    Ok(out) if out.exit_code == 0 && !out.truncated => {
+                        Some(String::from_utf8_lossy(&out.output).into_owned())
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let watch = commit::watch(&command, ask).await;
         let done = match computer.exec(request).await {
             Ok(out) => {
                 let mut text = String::from_utf8_lossy(&out.output).into_owned();
@@ -1661,29 +1682,11 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
             }
             Err(error) => Done::err(bruh_core::diagnostics::model_error(&error)),
         };
-        // Commits it made, described by the same read-only `git show` the
-        // local shell runs, through this computer's transport and shell (which
-        // expands its own `~`). Cut-off output is no description.
-        use bruh_core::tools::commit;
-        let commits = commit::describe(&command, &done.text, |script, left| {
-            let computer = computer.clone();
-            let cwd = cwd.clone();
-            async move {
-                let request = ExecRequest {
-                    command: script,
-                    cwd,
-                    timeout: left,
-                };
-                match computer.exec(request).await {
-                    Ok(out) if out.exit_code == 0 && !out.truncated => {
-                        Some(String::from_utf8_lossy(&out.output).into_owned())
-                    }
-                    _ => None,
-                }
-            }
-        })
-        .await;
-        let done = done.with_commits(commits);
+        // Commits it made and pushes it sent, described by the same read-only
+        // scripts the local shell runs, through this computer's transport and
+        // shell (which expands its own `~`). Cut-off output is no description.
+        let git = commit::describe(watch, &command, &done.text, ask).await;
+        let done = done.with_commits(git.commits).with_pushes(git.pushes);
         // Tests it ran, read from what came back (only as much as the
         // transport kept).
         match bruh_core::tools::test_report::of_text(&command, &done.text) {
