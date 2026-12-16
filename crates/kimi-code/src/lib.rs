@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_core::event::EventTx;
+use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::{
     EffortOptions, Interrupted, Provider, Request, Response, RetryDeadline,
     is_retryable_interrupted, parse_retry_after_secs, retry_deadline, sse,
@@ -53,6 +54,9 @@ pub struct Settings {
     pub api_key: Option<String>,
     /// The default model for this instance.
     pub model: Option<String>,
+    /// Headers sent on every completion request. A value may use
+    /// `{conversation_id}`; see [`HeaderTemplates`].
+    pub extra_headers: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +73,7 @@ pub struct KimiCode {
     base_url: String,
     api_key: Option<String>,
     default_model: String,
+    extra_headers: HeaderTemplates,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
     quota_cache: bruh_core::provider::quota::QuotaCache<[u8; 32]>,
     /// Why the last catalog load failed; see [`Provider::catalog_error`].
@@ -95,6 +100,7 @@ impl KimiCode {
                 .filter(|key| !key.is_empty()),
             default_model: std::env::var("KIMI_CODE_MODEL")
                 .unwrap_or_else(|_| DEFAULT_MODEL.into()),
+            extra_headers: HeaderTemplates::default(),
             models: tokio::sync::Mutex::new(None),
             quota_cache: bruh_core::provider::quota::QuotaCache::new(),
             catalog_error: std::sync::Mutex::new(None),
@@ -122,7 +128,10 @@ impl KimiCode {
             }
         }
 
+        let extra_headers = HeaderTemplates::parse(&settings.extra_headers, &["user-agent"])
+            .context("kimi-code")?;
         let mut provider = Self::new();
+        provider.extra_headers = extra_headers;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -317,6 +326,12 @@ impl Provider for KimiCode {
                     .post(format!("{}/chat/completions", self.base_url)),
             )
             .header("accept", "text/event-stream")
+            .headers(
+                self.extra_headers
+                    .render(req.conversation_id)
+                    .into_iter()
+                    .collect(),
+            )
             .json(&body)
             .send()
             .await

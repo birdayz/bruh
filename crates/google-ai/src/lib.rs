@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_core::event::EventTx;
+use bruh_core::headers::HeaderTemplates;
 use bruh_core::provider::quota::{
     QuotaApplicability, QuotaError, QuotaErrorKind, QuotaMeasure, QuotaMeter, QuotaRefresh,
     QuotaReport, QuotaSnapshot,
@@ -86,6 +87,10 @@ pub struct Settings {
     pub model: Option<String>,
     /// How plan requests present the access token; default `bearer`.
     pub api_auth: ApiAuth,
+    /// Headers sent on every generation request. A value may use
+    /// `{conversation_id}`; see [`HeaderTemplates`].
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_headers: std::collections::BTreeMap<String, String>,
 }
 
 /// How a plan request presents its access token to the Gemini API.
@@ -119,6 +124,10 @@ pub struct ApiKeySettings {
     pub model: Option<String>,
     /// Which Gemini method turns go to; default `interactions`.
     pub api: Api,
+    /// Headers sent on every generation request. A value may use
+    /// `{conversation_id}`; see [`HeaderTemplates`].
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_headers: std::collections::BTreeMap<String, String>,
 }
 
 /// The Gemini method an API-key instance sends turns to.
@@ -166,6 +175,7 @@ pub struct GoogleAi {
     access: Access,
     api: Api,
     http: reqwest::Client,
+    extra_headers: HeaderTemplates,
     base_url: String,
     default_model: String,
     caps: std::sync::Mutex<HashMap<String, Cap>>,
@@ -265,6 +275,14 @@ fn auth_path(settings: &Settings) -> Result<PathBuf> {
     }
 }
 
+fn extra_headers(
+    provider: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<HeaderTemplates> {
+    HeaderTemplates::parse(headers, &["x-goog-api-key", "dpop", "user-agent"])
+        .context(provider.to_string())
+}
+
 fn blank(provider: &str, fields: &[(&str, Option<&str>)]) -> Result<()> {
     for (field, value) in fields {
         if value.is_some_and(|value| value.trim().is_empty()) {
@@ -302,9 +320,10 @@ impl GoogleAi {
             ],
         )?;
         let base_url = check_plan_base_url(settings.base_url.as_deref())?;
+        let extra_headers = extra_headers(PLAN_PROVIDER, &settings.extra_headers)?;
         let path = auth_path(&settings)?;
         let (endpoint, client_error) = token_endpoint(&settings);
-        Ok(Self::new(
+        let mut provider = Self::new(
             Access::Plan {
                 path,
                 endpoint,
@@ -315,7 +334,9 @@ impl GoogleAi {
             settings
                 .model
                 .unwrap_or_else(|| catalog::DEFAULT_PLAN_MODEL.into()),
-        ))
+        );
+        provider.extra_headers = extra_headers;
+        Ok(provider)
     }
 
     /// A `gemini` instance with an API key from settings or `GEMINI_API_KEY`.
@@ -328,6 +349,7 @@ impl GoogleAi {
             ],
         )?;
         let base_url = check_base_url(API_KEY_PROVIDER, settings.base_url.as_deref())?;
+        let extra_headers = extra_headers(API_KEY_PROVIDER, &settings.extra_headers)?;
         let key = settings.api_key.or_else(|| {
             std::env::var("GEMINI_API_KEY")
                 .ok()
@@ -341,6 +363,7 @@ impl GoogleAi {
                 .unwrap_or_else(|| catalog::DEFAULT_PLAN_MODEL.into()),
         );
         provider.api = settings.api;
+        provider.extra_headers = extra_headers;
         Ok(provider)
     }
 
@@ -374,6 +397,7 @@ impl GoogleAi {
             access,
             api: Api::Interactions,
             http: http_client(),
+            extra_headers: HeaderTemplates::default(),
             base_url,
             default_model,
             caps: std::sync::Mutex::new(HashMap::new()),
@@ -787,6 +811,11 @@ impl Provider for GoogleAi {
         };
         let url = format!("{}{path}", self.base_url);
         let mut rejected: Option<String> = None;
+        let extra_headers: reqwest::header::HeaderMap = self
+            .extra_headers
+            .render(req.conversation_id)
+            .into_iter()
+            .collect();
         let mut propagation = 0;
         let mut nonce_retried = false;
         let response = loop {
@@ -795,6 +824,7 @@ impl Provider for GoogleAi {
                 .post(&url)
                 .header(reqwest::header::USER_AGENT, USER_AGENT)
                 .header(reqwest::header::ACCEPT, "text/event-stream")
+                .headers(extra_headers.clone())
                 .json(&body);
             let (request, credential) = self.authorize(request, &url, rejected.as_deref()).await?;
             let response = request.send().await.map_err(|error| {

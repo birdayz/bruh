@@ -481,3 +481,77 @@ async fn a_refused_request_is_classified_like_interactions() {
     assert!(error.to_string().contains("API key not valid"), "{error:#}");
     assert!(!is_retryable_interrupted(&error));
 }
+
+fn header_settings(pairs: &[(&str, &str)], base_url: &str) -> crate::ApiKeySettings {
+    crate::ApiKeySettings {
+        api_key: Some("AIza-test".into()),
+        base_url: Some(base_url.into()),
+        extra_headers: pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..crate::ApiKeySettings::default()
+    }
+}
+
+async fn sent_headers(
+    api: Api,
+    conversation_id: Option<&str>,
+) -> std::collections::HashMap<String, String> {
+    let (origin, requests) = serve(|_, _| Reply::sse(text_turn("STOP"))).await;
+    let mut settings = header_settings(
+        &[
+            ("X-Claude-Code-Session-Id", "{conversation_id}"),
+            ("X-Team", "core"),
+        ],
+        &origin,
+    );
+    settings.api = api;
+    let mut provider = GoogleAi::api_key_from_settings(settings).unwrap();
+    provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let items = [user("hi")];
+    let mut req = request(HYDROGEN, &items, &[], None);
+    req.conversation_id = conversation_id;
+    let _ = run(&provider, req).await;
+    requests.lock().unwrap()[0].headers.clone()
+}
+
+#[tokio::test]
+async fn extra_headers_carry_the_conversation_id_and_are_omitted_without_one() {
+    for api in [Api::Interactions, Api::GenerateContent] {
+        let sent = sent_headers(api, Some("session-1")).await;
+        assert_eq!(sent["x-claude-code-session-id"], "session-1");
+        assert_eq!(sent["x-team"], "core");
+        assert_eq!(sent["x-goog-api-key"], "AIza-test");
+        let sent = sent_headers(api, None).await;
+        assert!(!sent.contains_key("x-claude-code-session-id"));
+        assert_eq!(sent["x-team"], "core");
+    }
+}
+
+#[test]
+fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
+    for pairs in [
+        &[("X-A", "{session}")][..],
+        &[("X-Goog-Api-Key", "k")][..],
+        &[("Authorization", "Bearer x")][..],
+        &[("DPoP", "proof")][..],
+        &[("User-Agent", "x")][..],
+    ] {
+        let error = GoogleAi::api_key_from_settings(header_settings(pairs, "http://127.0.0.1:9"))
+            .err()
+            .expect("must fail");
+        assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
+        let settings = crate::Settings {
+            extra_headers: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..crate::Settings::default()
+        };
+        let error = GoogleAi::plan_from_settings(settings)
+            .err()
+            .expect("must fail");
+        assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
+    }
+}

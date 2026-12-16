@@ -33,6 +33,14 @@ existing builders. Explicit values must not be blank (including whitespace-only
 strings), and `base_url` must be an absolute HTTP or HTTPS URL. Validation is
 local: constructing an instance does not contact Kimi or validate a key remotely.
 
+`extra_headers` maps header names to value templates sent on every completion
+request (not on `GET /models` or the quota call). A template is literal text plus
+`{conversation_id}`, the opaque per-agent, per-session routing id; `{{` and `}}`
+are literal braces. A header using `{conversation_id}` is left out of a request
+that has none. Unknown variables, invalid names or values, and names the
+provider owns (`authorization`, `content-type`, `accept`, `user-agent`, ...) fail
+startup.
+
 Omitted fields retain the ambient defaults used by `KimiCode::new()` and
 `Default`: `KIMI_CODE_BASE_URL` (otherwise `https://api.kimi.ai/coding/v1`),
 `KIMI_CODE_API_KEY` (otherwise no key), and `KIMI_CODE_MODEL` (otherwise `k3`).

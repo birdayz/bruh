@@ -7,7 +7,10 @@ file and the doc comments in `src/` specify what is particular to this provider.
 ## Instance settings
 
 `Settings` is a public, deserializable configuration with optional `base_url`,
-`api_key`, and `model` string fields; unknown fields are rejected.
+`api_key`, and `model` string fields, plus optional `extra_headers`,
+`efforts`, `context_window`, and `max_request_bytes`; unknown fields are
+rejected. Explicit `context_window` and `max_request_bytes` must be positive
+integers.
 `OpenAiCompat::from_settings(settings)` applies those explicit values using the
 existing builders. Explicit values must not be blank (including whitespace-only
 strings), and `base_url` must be an absolute HTTP or HTTPS URL. Validation is
@@ -21,6 +24,38 @@ Omitted fields retain the ambient defaults used by `OpenAiCompat::new()` and
 the new instance and never change environment variables. The existing
 constructors and builders keep their behavior, including removal of trailing
 slashes from the base URL. An API key remains optional for local servers.
+
+## Extra headers
+
+`extra_headers` maps header names to value templates, sent on every
+chat-completion request of the instance (not on `GET /models`). A template is
+literal text plus `{conversation_id}`, the opaque per-agent, per-session routing
+id; `{{` and `}}` are literal braces. A header that uses `{conversation_id}` is
+left out of a request that has none. Unknown variables, invalid names or values,
+and names the provider owns (`authorization`, `content-type`, `accept`, ...) fail
+startup.
+
+## Reasoning efforts
+
+`/models` does not list reasoning efforts, so an instance offers none unless
+`efforts` configures them. `efforts.levels` is nonempty, unique, nonblank, and
+in increasing order; `efforts.default` is optional and must be one of the levels.
+The levels apply to every model of the instance, and a selected level is sent as
+`reasoning_effort`. Without the setting no effort is offered or sent and the
+server picks. Validation is local.
+
+```yaml
+providers:
+  openai-compat:
+    ergo:
+      base_url: https://gateway.example/v1
+      model: us.amazon.ergo-1.0
+      extra_headers:
+        X-Claude-Code-Session-Id: "{conversation_id}"
+      efforts:
+        levels: [low, medium, high, xhigh, max]
+        default: high
+```
 
 ## Images
 
@@ -38,10 +73,19 @@ Tool declarations, history calls, and response decoding use
 `[A-Za-z0-9_-]{1,64}` and restore exact neutral tool names from the request's
 advertised tools and `ToolCall` history.
 
-## Request limits
+## Context window and request limits
 
-None are declared: the servers behind this protocol differ, and none has been
-measured. Only the token window triggers compaction.
+- **Context window:** When `context_window` is set on the instance, it applies
+  to every model of the instance and overrides `GET /models` without contacting
+  the server. When unset, `GET /models` inspects each model entry for a
+  positive integer in `context_window`, `context_length`,
+  `max_context_length`, `max_input_tokens`, `max_model_len`, or nested
+  `limits.context_window` / `limits.max_input_tokens`. If neither supplies a
+  window, `context_window` returns `None`.
+- **Request limits:** None are declared by default because the servers behind
+  this protocol differ. Setting `max_request_bytes` declares
+  `RequestLimits { bytes: Some(max_request_bytes), ..Default::default() }` so
+  compaction and image fitting stay under gateway payload limits.
 
 ## Timeouts, SSE framing, and retries
 
@@ -55,12 +99,16 @@ measured. Only the token window triggers compaction.
   lines; strict UTF-8 decoding across chunk boundaries; stops immediately on
   `[DONE]` without waiting for EOF or inspecting trailing bytes.
 - **Retries (`is_retryable`):** connect, timeout, and request send errors; HTTP
-  `408`, `429`, and `5xx` responses; and interrupted streams (read errors, idle
-  timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON) are
-  classified as retryable. Other `4xx` responses, invalid UTF-8 inside an event,
-  oversized SSE events, malformed payloads/usage/tool calls, provider `"error"`
-  objects, incomplete `finish_reason` values, missing `finish_reason` at
-  `[DONE]`, and empty completions are not retryable.
+  `408`, `429`, and `5xx` responses; interrupted streams (read errors, idle
+  timeouts, EOF before `[DONE]`, or truncated trailing UTF-8/JSON); and
+  transient SSE `"error"` frames received before usage is measured (`type` of
+  `"server_error"` or `"rate_limit_error"`, `code` of
+  `"internal_server_error"` or `"rate_limit_exceeded"`, or numeric `code`
+  `429` or `>= 500`) are classified as retryable. Other `4xx` responses, invalid
+  UTF-8 inside an event, oversized SSE events, malformed payloads/usage/tool
+  calls, non-transient provider `"error"` objects, any error after usage has
+  been measured (`ResponseFailure`), incomplete `finish_reason` values, missing
+  `finish_reason` at `[DONE]`, and empty completions are not retryable.
 
 ## Structured output
 
