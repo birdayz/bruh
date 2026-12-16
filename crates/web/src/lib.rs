@@ -676,6 +676,10 @@ async fn asset(uri: Uri, headers: HeaderMap) -> Response {
             "font/woff2"
         } else if path.ends_with(".svg") {
             "image/svg+xml"
+        } else if path.ends_with(".png") {
+            "image/png"
+        } else if path.ends_with(".webmanifest") {
+            "application/manifest+json"
         } else {
             "application/octet-stream"
         };

@@ -846,6 +846,32 @@ async fn embedded_shell_auth_origin_cookie_and_limits() {
                 .contains("<div id=\"root\"")
         );
     }
+    // A phone's home screen reads the manifest and PNG icons, signed in or not.
+    let mut req = request("GET", "/manifest.webmanifest");
+    req.headers_mut().remove("cookie");
+    let response = call(&server, req).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/manifest+json"
+    );
+    let manifest: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let icons = manifest["icons"].as_array().unwrap();
+    assert!(icons.iter().any(|icon| icon["purpose"] == "maskable"));
+    let paths = icons
+        .iter()
+        .map(|icon| icon["src"].as_str().unwrap())
+        .chain(["/apple-touch-icon.png"]);
+    for path in paths {
+        let mut req = request("GET", path);
+        req.headers_mut().remove("cookie");
+        let response = call(&server, req).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["content-type"], "image/png", "{path}");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.starts_with(b"\x89PNG"), "{path}");
+    }
     for invalid in ["/c/", "/c/..", "/c/a/b", "/c/a%2Fb", "/c/a%20b", "/c"] {
         assert_eq!(
             call(&server, request("GET", invalid)).await.status(),

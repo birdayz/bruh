@@ -11,6 +11,7 @@ are rendered from the SVGs with `rsvg-convert`.
 |------|-----|
 | `mark-dark.svg` | App icon: stone prompt and a persimmon cursor on an ink tile |
 | `mark-light.svg` | App icon for light backgrounds |
+| `mark-maskable.svg` | App icon without rounded corners, the mark inside the maskable safe zone (home screens, iOS) |
 | `icon-{16..512}.png` | Rendered app icons (favicons, desktop entries) |
 | `wordmark-on-dark.svg` | Wordmark for dark backgrounds (README, GitHub dark mode, site) |
 | `wordmark-on-light.svg` | Wordmark for light backgrounds |
@@ -27,3 +28,8 @@ with the `b` cut out of the cursor so it shows whatever is behind it.
 
 Render PNGs: `for s in 16 32 64 128 256 512; do rsvg-convert -w $s mark-dark.svg -o icon-$s.png; done`
 and `rsvg-convert -w 1280 social-preview.svg -o social-preview.png`.
+
+The web UI's home-screen icons in `crates/web/ui/public` (Firefox and Chrome on Android
+do not use an SVG favicon there): `icon-192.png` and `icon-512.png` from `mark-dark.svg`,
+`icon-maskable-512.png` (`-w 512`) and `apple-touch-icon.png` (`-w 180`) from
+`mark-maskable.svg`. `manifest.webmanifest` and `index.html` name them.
