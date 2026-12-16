@@ -185,6 +185,18 @@ async fn extra_headers_carry_the_conversation_id_and_are_omitted_without_one() {
     assert_eq!(sent["x-team"], "core");
 }
 
+#[tokio::test]
+async fn extra_headers_stay_off_the_models_request() {
+    let (origin, seen) = bruh_core::headers::capture_request_headers();
+    let mut provider = OpenAiCompat::from_settings(headers(&[("X-Team", "core")]))
+        .unwrap()
+        .with_base_url(format!("{origin}/v1"));
+    provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    provider.models().await;
+    let sent = seen.try_iter().last().expect("GET /models was sent");
+    assert!(!sent.contains_key("x-team"), "{sent:?}");
+}
+
 #[test]
 fn extra_headers_reject_unknown_variables_and_reserved_names() {
     for pairs in [

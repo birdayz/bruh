@@ -186,6 +186,7 @@ fn extra_headers_reject_unknown_variables_and_reserved_names() {
     for pairs in [
         &[("X-A", "{session}")][..],
         &[("Authorization", "Bearer x")][..],
+        &[("User-Agent", "x")][..],
         &[("bad name", "v")][..],
     ] {
         let error = DeepSeek::from_settings(headers(pairs))

@@ -81,7 +81,9 @@ advertised tools and `ToolCall` history.
   positive integer in `context_window`, `context_length`,
   `max_context_length`, `max_input_tokens`, `max_model_len`, or nested
   `limits.context_window` / `limits.max_input_tokens`. If neither supplies a
-  window, `context_window` returns `None`.
+  window, `context_window` returns `None`. After a failed `GET /models`,
+  `context_window` (asked before every request) returns `None` without asking
+  again for 5 minutes; listing the models always asks.
 - **Request limits:** None are declared by default because the servers behind
   this protocol differ. Setting `max_request_bytes` declares
   `RequestLimits { bytes: Some(max_request_bytes), ..Default::default() }` so
@@ -104,7 +106,7 @@ advertised tools and `ToolCall` history.
   transient SSE `"error"` frames received before usage is measured (`type` of
   `"server_error"` or `"rate_limit_error"`, `code` of
   `"internal_server_error"` or `"rate_limit_exceeded"`, or numeric `code`
-  `429` or `>= 500`) are classified as retryable. Other `4xx` responses, invalid
+  `429` or `5xx`) are classified as retryable. Other `4xx` responses, invalid
   UTF-8 inside an event, oversized SSE events, malformed payloads/usage/tool
   calls, non-transient provider `"error"` objects, any error after usage has
   been measured (`ResponseFailure`), incomplete `finish_reason` values, missing

@@ -614,6 +614,11 @@ async fn failed_models_catalog_returns_none_for_unset_context_window() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     provider.models().await;
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // Once the back-off has passed, context_window asks again.
+    let mut provider = provider;
+    provider.catalog_retry = Duration::ZERO;
+    assert_eq!(provider.context_window("us.amazon.ergo-1.0").await, None);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
     server.abort();
 }
 
@@ -683,6 +688,9 @@ async fn sse_transient_provider_errors_are_retryable_only_before_measured_usage(
         r#"{"code":"context_length_exceeded","message":"too long"}"#,
         r#"{"code":400,"message":"bad request"}"#,
         r#"{"code":401,"message":"unauthorized"}"#,
+        // Vendor codes past HTTP's range are not statuses.
+        r#"{"code":600,"message":"vendor"}"#,
+        r#"{"code":1301,"message":"content filtered"}"#,
         r#""unexpected error""#,
     ];
     for payload in non_retryable_errors {

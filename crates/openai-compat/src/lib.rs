@@ -86,9 +86,11 @@ pub struct OpenAiCompat {
     catalog_timeout: Duration,
     /// Why the last `/models` load failed; see [`Provider::catalog_error`].
     catalog_error: std::sync::Mutex<Option<String>>,
-    /// When the last `/models` load failed: `context_window`, asked before
-    /// every request, does not ask again until [`CATALOG_RETRY`] has passed.
+    /// When the last `/models` load failed, set and cleared with
+    /// `catalog_error`: `context_window`, asked before every request, does
+    /// not ask again until `catalog_retry` has passed.
     catalog_failed_at: std::sync::Mutex<Option<std::time::Instant>>,
+    catalog_retry: Duration,
 }
 
 /// How long `context_window` trusts a failed `/models` load before asking
@@ -151,6 +153,7 @@ impl OpenAiCompat {
             catalog_timeout: CATALOG_TIMEOUT,
             catalog_error: std::sync::Mutex::new(None),
             catalog_failed_at: std::sync::Mutex::new(None),
+            catalog_retry: CATALOG_RETRY,
         }
     }
 
@@ -291,11 +294,6 @@ impl OpenAiCompat {
                 let cached = self.models.lock().await;
                 if cached.is_none() {
                     self.remember_catalog_error(Some(format!("{error:#}")));
-                    *self
-                        .catalog_failed_at
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(std::time::Instant::now());
                 }
                 return None;
             }
@@ -309,7 +307,13 @@ impl OpenAiCompat {
         Some(models)
     }
 
+    /// Records a failed `/models` load (why, and when) or clears it.
     fn remember_catalog_error(&self, error: Option<String>) {
+        *self
+            .catalog_failed_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            error.is_some().then(std::time::Instant::now);
         *self
             .catalog_error
             .lock()
@@ -390,8 +394,8 @@ impl Provider for OpenAiCompat {
             .catalog_failed_at
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some_and(|at| at.elapsed() < CATALOG_RETRY);
-        if failed_recently && self.models.lock().await.is_none() {
+            .is_some_and(|at| at.elapsed() < self.catalog_retry);
+        if failed_recently {
             return None;
         }
         self.catalog()
