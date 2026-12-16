@@ -43,7 +43,10 @@ later step's, and a tab that joined mid-step, or whose window starts mid-step,
 stamps the right ones. Journals from before the measurement read "Thought". Always closed until the reader opens it,
 so streaming never moves the transcript), tool status/results (with a card for
 each commit a command or script made, AI Elements' Commit, see
-[core tools § Commits](core-tools.md#commits); each test run, AI Elements'
+[core tools § Commits](core-tools.md#commits); each merge, with a graph of where
+the two lines forked and met, the commits each side brought, its conflicts and
+their resolutions, a stopped merge open on its conflicts, see
+[§ Merges](core-tools.md#merges); each test run, AI Elements'
 TestResults, see [§ Test results](core-tools.md#test-results); and each agent an
 `agents` create call or a script's `agents.spawn` tried to start, AI Elements' Agent:
 name in its colour, provider and model, effort, computer and directory,

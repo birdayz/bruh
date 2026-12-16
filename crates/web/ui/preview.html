@@ -52,7 +52,7 @@
     document.body.className = "off";
     document.body.textContent = "Start with npm run demo.";
   } else {
-    const scenes = { "/": "Home", "/?many": "Home, many projects", "/?empty": "Home, empty", "/?login": "Sign in", "/c/new": "New conversation", "/c/chat0": "Conversation", "/c/long": "Long transcript", "/c/agents": "Agents and computer" };
+    const scenes = { "/": "Home", "/?many": "Home, many projects", "/?empty": "Home, empty", "/?login": "Sign in", "/c/new": "New conversation", "/c/chat0": "Conversation", "/c/long": "Long transcript", "/c/cards": "Cards", "/c/merges": "Merges", "/c/agents": "Agents and computer" };
     const sizes = { Phone: [390, 844], Tablet: [768, 1024], "Tablet wide": [1024, 768], Desktop: [1366, 768], Fluid: null };
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem("bruh-preview")); } catch {}

@@ -319,6 +319,23 @@ hashes, not a change to an earlier card: the transcript is append-only, so a
 frontend marks every commit card of the conversation whose hash a push listed
 as pushed (to that remote and branch), whichever call showed it.
 
+### Merges
+
+**planned; the web card is implemented against demo data.** A command that runs
+a merging git (`merge`, or `pull` that merged or fast-forwarded) reports each
+merge (`Command::merges`): its outcome (`merged`: a merge commit;
+`fast_forward`: the branch moved and nothing was committed; `conflicted`: git
+stopped with `MERGE_HEAD` set), what was merged as the command named it, the
+branch merged into, both tips before, their merge base, and the merge commit or
+new tip. It lists the commits brought in (reachable from the merged tip, not
+from the old one) and the commits the target gained since the fork, newest
+first, each with hash, subject, author and date; older ones are counted. A
+stopped merge lists its unmerged paths, git's conflict kind and the conflict
+regions in each. A merge commit lists the paths its parents conflicted in,
+recomputed read-only with `git merge-tree --write-tree --name-only`, and how
+each was resolved: as ours, as theirs, edited, or deleted. The merge commit
+itself is still one of the call's commits; a frontend shows it as its merge.
+
 The commits and pushes ride on the tool result and its presentation
 (`Command::commits`, `Command::pushes`), so a command that is not exploration is
 still presented when it committed or pushed.

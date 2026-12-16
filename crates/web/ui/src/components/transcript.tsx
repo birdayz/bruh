@@ -12,6 +12,7 @@ import {
 } from "./ai-elements/reasoning";
 import { Shimmer } from "./ai-elements/shimmer";
 import { CommitCard, PushLine } from "./commit-card";
+import { MergeCard } from "./merge-card";
 import { TestResultsCard } from "./test-results-card";
 import { AgentCard } from "./agent-card";
 import { Tool, ToolContent } from "./ai-elements/tool";
@@ -219,9 +220,16 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     // Commits a command made, or a script's commands: under the call either way.
     // A push it sent, and every commit card a push in the conversation covers.
     const pushedTo = pushed?.split("\n");
-    const commits = ((block.commits && block.commits.length > 0) || (block.pushes && block.pushes.length > 0)) && (
+    // A merge commit is its merge's card, not a commit card of its own.
+    const mergeCommits = new Set(block.merges?.flatMap((merge) => merge.outcome === "merged" && merge.result ? [merge.result] : []));
+    const commitIndex = (hash?: string) => (hash ? block.commits?.findIndex((commit) => commit.hash === hash) ?? -1 : -1);
+    const commits = ((block.commits && block.commits.length > 0) || (block.pushes && block.pushes.length > 0) || (block.merges && block.merges.length > 0)) && (
       <div className="tool-commits">
-        {block.commits?.map((commit, i) => <CommitCard key={commit.hash} commit={commit} pushedTo={pushedTo?.[i] || undefined} />)}
+        {block.commits?.map((commit, i) => mergeCommits.has(commit.hash) ? null : <CommitCard key={commit.hash} commit={commit} pushedTo={pushedTo?.[i] || undefined} />)}
+        {block.merges?.map((merge, i) => {
+          const at = merge.outcome === "merged" ? commitIndex(merge.result) : -1;
+          return <MergeCard key={`${i}/${merge.ours}/${merge.theirs}`} merge={merge} commit={at >= 0 ? block.commits![at] : undefined} pushedTo={at >= 0 ? pushedTo?.[at] || undefined : undefined} />;
+        })}
         {block.pushes?.map((push, i) => <PushLine key={`${i}/${push.remote}/${push.branch}/${push.to}`} push={push} />)}
       </div>
     );

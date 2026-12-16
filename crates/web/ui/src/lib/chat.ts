@@ -52,6 +52,8 @@ export type CodeExecution = {
   commits?: Commit[];
   /** Pushes its commands sent, in call order (read by `parsePushes`). */
   pushes?: Push[];
+  /** Merges its commands made or stopped in, in call order (read by `parseMerges`). */
+  merges?: Merge[];
   /** Test runs its commands reported, in call order (read by `parseTests`). */
   tests?: TestReport[];
 };
@@ -161,6 +163,69 @@ export function parsePushes(text?: string): Push[] | undefined {
     });
     return pushes.length ? pushes : undefined;
   } catch { /* Unknown presentation: no pushes. */ }
+  return undefined;
+}
+/** A commit a merge names: one it brought in, or one its target gained since they forked. */
+export type MergeCommit = { hash: string; subject: string; author?: string; date?: string };
+/** A file both sides changed so that git could not combine them, and what became of it. */
+export type MergeConflict = {
+  path: string;
+  /** git's name for the conflict: content, add/add, modify/delete, rename/delete, … */
+  kind?: string;
+  /** Conflicted regions in the file, where git counted them. */
+  hunks?: number;
+  /** How the merge commit resolved it; absent while it is still unresolved. */
+  resolution?: "ours" | "theirs" | "edited" | "deleted";
+};
+/**
+ * One merge a command ran (`git merge`, or `git pull` that merged): what went
+ * into which branch, where the two lines forked, what each side brought, and
+ * the conflicts on the way.
+ */
+export type Merge = {
+  /** `merged`: a merge commit; `fast_forward`: the branch moved, no commit; `conflicted`: stopped, nothing committed. */
+  outcome: "merged" | "fast_forward" | "conflicted";
+  /** What was merged, as the command named it: `feat/x`, `origin/main`, a hash. */
+  from: string;
+  /** The branch merged into; `detached HEAD` when none. */
+  into: string;
+  /** `into`'s tip before. */
+  ours: string;
+  /** The tip merged in. */
+  theirs: string;
+  /** Where the two forked (`git merge-base`). */
+  base?: string;
+  /** The merge commit, or for a fast-forward the new tip. */
+  result?: string;
+  /** Commits brought in: reachable from `theirs`, not from `ours`; newest first. */
+  incoming?: MergeCommit[];
+  incoming_omitted?: number;
+  /** Commits `into` gained since the fork; newest first. A fast-forward has none. */
+  diverged?: MergeCommit[];
+  diverged_omitted?: number;
+  conflicts?: MergeConflict[];
+  /** git's merge strategy, as its summary line named it (`ort`). */
+  strategy?: string;
+  /** `pull` when a pull merged. */
+  via?: "merge" | "pull";
+};
+const MERGE_OUTCOMES = new Set(["merged", "fast_forward", "conflicted"]);
+/** Merges a shell command or a script's commands ran, from the presentation. */
+export function parseMerges(text?: string): Merge[] | undefined {
+  try {
+    const p = JSON.parse(text ?? "");
+    if ((p?.kind !== "command" && p?.kind !== "code_execution") || !Array.isArray(p.merges)) return undefined;
+    const isCommit = (c: unknown) => !!c && typeof (c as MergeCommit).hash === "string" && typeof (c as MergeCommit).subject === "string";
+    const merges = (p.merges as unknown[]).filter((x): x is Merge => {
+      const m = x as Merge;
+      return !!m && MERGE_OUTCOMES.has(m.outcome) && typeof m.from === "string" && typeof m.into === "string"
+        && typeof m.ours === "string" && typeof m.theirs === "string"
+        && (m.incoming == null || (Array.isArray(m.incoming) && m.incoming.every(isCommit)))
+        && (m.diverged == null || (Array.isArray(m.diverged) && m.diverged.every(isCommit)))
+        && (m.conflicts == null || (Array.isArray(m.conflicts) && m.conflicts.every((c) => c && typeof c.path === "string")));
+    });
+    return merges.length ? merges : undefined;
+  } catch { /* Unknown presentation: no merges. */ }
   return undefined;
 }
 /**
@@ -326,6 +391,8 @@ export type Block = {
   commits?: Commit[];
   /** Pushes it sent. */
   pushes?: Push[];
+  /** Merges it made, fast-forwarded or stopped in. */
+  merges?: Merge[];
   /** Test runs it reported. */
   tests?: TestReport[];
 };
@@ -524,6 +591,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             commits: parseCommits(e.value.presentationJson) ?? old.commits,
             pushes: parsePushes(e.value.presentationJson) ?? old.pushes,
+            merges: parseMerges(e.value.presentationJson) ?? old.merges,
             tests: parseTests(e.value.presentationJson) ?? old.tests,
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,

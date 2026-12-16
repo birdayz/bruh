@@ -2697,6 +2697,380 @@ button.history-heading:hover {
     flex-basis: 100%;
   }
 }
+/* Merges: `from` is the merge colour, `into` the muted line it joins. */
+.merge-card {
+  --merge: #7c4dcc;
+  --merge-soft: #f1ebfb;
+  --merge-into: #8f897c;
+  container-type: inline-size;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.dark .merge-card {
+  --merge: #b39af0;
+  --merge-soft: #2c2540;
+  --merge-into: #8a857a;
+}
+.merge-card[data-outcome="fast_forward"] {
+  --merge: var(--success);
+  --merge-soft: var(--success-soft);
+}
+.merge-card[data-outcome="conflicted"] {
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.merge-card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 8px 4px 12px;
+}
+.merge-card-toggle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.merge-card-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.merge-card-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--merge-soft);
+  color: var(--merge);
+}
+.merge-card[data-outcome="conflicted"] .merge-card-icon {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.merge-card-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+.merge-card-headline {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.merge-card-ref {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.merge-card-ref[data-side="from"] {
+  background: var(--merge-soft);
+  color: var(--merge);
+}
+/* Separators sit in the gap before each item; one that starts a line is clipped. */
+.merge-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 13px;
+  margin-left: -13px;
+  padding-left: 13px;
+  clip-path: inset(-4px -4px -4px 13px);
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.merge-card-meta > * {
+  position: relative;
+}
+.merge-card-meta > *::before {
+  content: "·";
+  position: absolute;
+  left: -9px;
+}
+.merge-card-hash {
+  font-family: var(--font-mono);
+}
+.merge-card-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.merge-card-conflict-count {
+  color: var(--success);
+}
+.merge-card-conflict-count[data-unresolved] {
+  color: var(--warning);
+  font-weight: 500;
+}
+.merge-card-chevron {
+  flex: none;
+  margin-top: 8px;
+  color: var(--muted-foreground);
+  transition: transform 0.15s;
+}
+.merge-card-toggle[data-state="open"] .merge-card-chevron {
+  transform: rotate(180deg);
+}
+.merge-graph {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  grid-template-rows: 24px 24px;
+  align-items: center;
+  column-gap: 2px;
+  margin: 2px 12px 8px 52px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.merge-graph[data-outcome="fast_forward"] {
+  grid-template-rows: 28px;
+}
+.merge-graph-label {
+  grid-column: 1;
+  max-width: 18ch;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merge-graph-label[data-side="from"] {
+  color: var(--merge);
+}
+.merge-graph svg {
+  grid-column: 2;
+  display: block;
+  overflow: visible;
+}
+.merge-graph-line {
+  stroke: var(--merge-into);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.merge-graph-line[data-side="from"] {
+  stroke: var(--merge);
+}
+.merge-graph-lead {
+  stroke-dasharray: 2 4;
+  opacity: 0.7;
+}
+.merge-graph-join[data-pending] {
+  stroke: var(--warning);
+  stroke-dasharray: 3 3;
+}
+.merge-graph-dot {
+  fill: var(--merge);
+  stroke: var(--card);
+  stroke-width: 2;
+}
+.merge-graph-dot[data-side="into"],
+.merge-graph-base {
+  fill: var(--merge-into);
+  stroke: var(--card);
+  stroke-width: 2;
+}
+.merge-graph-was {
+  fill: var(--card);
+  stroke: var(--merge-into);
+  stroke-width: 2;
+}
+.merge-graph-more {
+  fill: var(--merge);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 5px;
+}
+.merge-graph-more[data-side="into"] {
+  fill: var(--muted-foreground);
+}
+.merge-graph-node {
+  fill: var(--merge);
+}
+.merge-graph-node-core {
+  fill: var(--card);
+}
+.merge-graph-node[data-pending] {
+  fill: var(--warning-soft);
+  stroke: var(--warning);
+  stroke-width: 2;
+  stroke-dasharray: 3 2.5;
+}
+.merge-graph circle:has(title) {
+  cursor: default;
+}
+.merge-card-content {
+  border-top: 1px solid var(--border);
+}
+.merge-card-section {
+  padding: 10px 12px;
+}
+.merge-card-section + .merge-card-section,
+.merge-card-hint + .merge-card-section {
+  border-top: 1px solid var(--border);
+}
+.merge-card-section-title {
+  margin: 0 0 6px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+.merge-card-section-title .merge-card-ref {
+  font-size: 11.5px;
+  line-height: 18px;
+}
+.merge-card-commits {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* The lane the commits sit on, running through their dots. */
+.merge-card-commits::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--merge);
+  opacity: 0.35;
+}
+.merge-card-commits[data-side="into"]::before {
+  background: var(--merge-into);
+}
+.merge-card-commit {
+  position: relative;
+  display: grid;
+  grid-template-columns: 10px auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+}
+.merge-card-commit-dot {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--card);
+  border-radius: 999px;
+  background: var(--merge);
+  box-sizing: border-box;
+}
+.merge-card-commits[data-side="into"] .merge-card-commit-dot {
+  background: var(--merge-into);
+}
+.merge-card-commit .merge-card-hash {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.merge-card-commit-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merge-card-commit-meta {
+  display: flex;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.merge-card-conflicts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.merge-card-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 26px;
+}
+.merge-card-conflict-icon {
+  flex: none;
+  color: var(--warning);
+}
+.merge-card-conflict[data-resolved] .merge-card-conflict-icon {
+  color: var(--success);
+}
+.merge-card-conflict-path {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.merge-card-conflict-kind {
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--soft);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+}
+.merge-card-conflict-hunks,
+.merge-card-conflict-resolution {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.merge-card-conflict:not([data-resolved]) .merge-card-conflict-resolution {
+  color: var(--warning);
+  font-weight: 500;
+}
+.merge-card-hint {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--warning-soft);
+  color: var(--foreground);
+  font-size: 12.5px;
+}
+.merge-card-hint code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.merge-card-file-list {
+  margin: 0 -8px;
+}
+.merge-card-more {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+@container (max-width: 480px) {
+  .merge-card-commit {
+    grid-template-columns: 10px auto minmax(0, 1fr);
+  }
+  .merge-card-commit-meta {
+    display: none;
+  }
+  .merge-graph {
+    margin-left: 12px;
+  }
+}
 .commit-card-more {
   padding: 2px 8px;
   color: var(--muted-foreground);

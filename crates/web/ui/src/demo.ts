@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards` and `/c/agents`. Layout checks use
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges` and `/c/agents`. Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
  * see each vendor's logo (the models stay invented). Flags are read once at load. Sending
@@ -72,7 +72,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", agents: "Polish the settings panel" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", agents: "Polish the settings panel" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -300,6 +300,100 @@ const cardTurn: Entry[] = [
   }, "Tests  2 failed | 47 passed | 3 skipped (52)\nDuration  1.34s"),
 ];
 
+// The merges page: a clean merge, a pull that fast-forwarded, one that stopped on conflicts and its resolution.
+const hex = (seed: string) => {
+  let h = 2166136261;
+  for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
+  return Array.from({ length: 40 }, (_, i) => {
+    h = Math.imul(h ^ seed.charCodeAt(i % seed.length) ^ i, 16777619) >>> 0;
+    return (h >>> 7 & 15).toString(16);
+  }).join("");
+};
+const authors = ["Demo Person", "Rosa Kim", "Malik Osei", "Jun Takeda"];
+const logOf = (subjects: string[], minutes: number, step = 40) => subjects.map((subject, i) => ({
+  hash: hex(subject), subject, author: authors[(i * 3 + subject.length) % authors.length], date: new Date(at(-(minutes + i * step))).toISOString(),
+}));
+const mergeResult = (id: string, command: string, output: string, elapsedMs: bigint, extra: object, isError = false): Entry =>
+  ({ kind: { case: "toolResult", value: {
+    id, output, elapsedMs, isError,
+    presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: output.split("\n").length, ...(isError && { exit: 1 }), ...extra }),
+  } } });
+const searchLog = logOf([
+  "Search: rank exact title matches first", "Search: debounce the query while typing", "Search: highlight matches in results",
+  "Search: keyboard navigation between results", "Search: empty state with recent queries", "Search: index tags alongside titles",
+], 25);
+const mainLog = logOf(["Bump the date library", "Fix the footer link colour in dark mode"], 70, 90);
+const searchMerge = hex("merge search");
+const searchFiles = [
+  { path: "src/search/index.ts", status: "modified", added: 142, removed: 38 },
+  { path: "src/search/rank.ts", status: "added", added: 96, removed: 0 },
+  { path: "src/search/results.tsx", status: "modified", added: 88, removed: 21 },
+  { path: "src/search/highlight.ts", status: "added", added: 41, removed: 0 },
+  { path: "src/search/search.test.ts", status: "modified", added: 124, removed: 6 },
+  { path: "src/components/empty-state.tsx", status: "renamed", from: "src/components/blank.tsx", added: 12, removed: 9 },
+  { path: "public/icons/search.svg", status: "added" },
+] as const;
+const pullLog = logOf(["Translate the settings panel into Polish", "Drop the unused analytics hook", "CI: cache the browser download"], 180, 60);
+const a11yLog = logOf([
+  "Settings: label every control", "Settings: trap focus inside the open panel", "Settings: announce saved changes",
+  "Settings: visible focus rings in both themes", "Settings: reduce motion when asked", "Settings: Escape closes and restores focus",
+  "Settings: larger touch targets on phones", "Dropdown: aria-expanded on the trigger", "Dropdown: type-ahead selection",
+  "Theme picker: radio group semantics",
+], 300, 25);
+const a11yMerge = hex("merge a11y");
+const a11yMain = [...pullLog, { hash: searchMerge, subject: "Merge branch 'feat/search'", author: "Demo Person", date: new Date(at(-12)).toISOString() }];
+const a11yConflicts = [
+  { path: "src/components/settings.tsx", kind: "content", hunks: 3 },
+  { path: "src/components/dropdown.tsx", kind: "content", hunks: 1 },
+  { path: "src/styles/focus.css", kind: "modify/delete", hunks: 1 },
+];
+const a11yBase = { from: "feat/settings-a11y", into: "main", ours: a11yMain[0].hash, theirs: a11yLog[0].hash, base: hex("a11y base"),
+  incoming: a11yLog, incoming_omitted: 4, diverged: a11yMain, diverged_omitted: 8, strategy: "ort" };
+const mergeTurn: Entry[] = [
+  user("Merge the search branch and push."),
+  call("m1", "bash", { command: "git merge --no-ff feat/search && git push" }),
+  mergeResult("m1", "git merge --no-ff feat/search && git push", "Merge made by the 'ort' strategy.\n src/search/index.ts | 142 ++++---\n 7 files changed, 503 insertions(+), 74 deletions(-)", 1840n, {
+    commits: [{
+      hash: searchMerge, branch: "main", subject: "Merge branch 'feat/search'", author: "Demo Person", email: "demo@example.com",
+      date: new Date(at(-12)).toISOString(), files: searchFiles, added: 503, removed: 74,
+    }],
+    merges: [{ outcome: "merged", from: "feat/search", into: "main", ours: mainLog[0].hash, theirs: searchLog[0].hash, base: hex("search base"),
+      result: searchMerge, incoming: searchLog, diverged: mainLog, strategy: "ort" }],
+    pushes: [{ remote: "origin", branch: "main", from: mainLog[0].hash, to: searchMerge, commits: [...searchLog.map((c) => c.hash).reverse(), searchMerge] }],
+  }),
+  user("Pull what the others pushed."),
+  call("m2", "bash", { command: "git pull --ff-only" }),
+  mergeResult("m2", "git pull --ff-only", "Updating 3f2a1c0..9e8d7c6\nFast-forward\n 5 files changed, 61 insertions(+), 112 deletions(-)", 920n, {
+    merges: [{ outcome: "fast_forward", via: "pull", from: "origin/main", into: "main", ours: searchMerge, theirs: pullLog[0].hash, base: searchMerge,
+      result: pullLog[0].hash, incoming: pullLog }],
+  }),
+  user("Now bring in the accessibility branch."),
+  call("m3", "bash", { command: "git merge feat/settings-a11y" }),
+  mergeResult("m3", "git merge feat/settings-a11y",
+    "Auto-merging src/components/settings.tsx\nCONFLICT (content): Merge conflict in src/components/settings.tsx\nAuto-merging src/components/dropdown.tsx\nCONFLICT (content): Merge conflict in src/components/dropdown.tsx\nCONFLICT (modify/delete): src/styles/focus.css deleted in HEAD and modified in feat/settings-a11y.\nAutomatic merge failed; fix conflicts and then commit the result.\n(exit 1)",
+    2210n, { merges: [{ outcome: "conflicted", ...a11yBase, conflicts: a11yConflicts }] }, true),
+  bot("Three files conflict. `settings.tsx` needs both sides: our focus fix and their focus trap. I’ll combine them by hand, keep our dropdown, and take their `focus.css`."),
+  call("m4", "bash", { command: "git add -A && git commit --no-edit" }),
+  mergeResult("m4", "git add -A && git commit --no-edit", "[main 7d41e09] Merge branch 'feat/settings-a11y'", 410n, {
+    commits: [{
+      hash: a11yMerge, branch: "main", subject: "Merge branch 'feat/settings-a11y'", author: "Demo Person", email: "demo@example.com",
+      date: new Date(at(-1)).toISOString(),
+      files: [
+        { path: "src/components/settings.tsx", status: "modified", added: 64, removed: 18 },
+        { path: "src/components/dropdown.tsx", status: "modified", added: 31, removed: 7 },
+        { path: "src/styles/focus.css", status: "added", added: 22, removed: 0 },
+        { path: "src/components/theme-picker.tsx", status: "modified", added: 19, removed: 11 },
+        { path: "src/components/settings.test.tsx", status: "modified", added: 88, removed: 2 },
+      ],
+      added: 224, removed: 38,
+    }],
+    merges: [{ outcome: "merged", ...a11yBase, result: a11yMerge, conflicts: [
+      { ...a11yConflicts[0], resolution: "edited" }, { ...a11yConflicts[1], resolution: "ours" }, { ...a11yConflicts[2], resolution: "theirs" },
+    ] }],
+  }),
+  bot("Merged. All three conflicts are resolved and the merge commit is on `main`."),
+];
+
 // The agents page: a busy root with three sub-agents and background tasks.
 const crew = [
   { name: "visuals", model: "aurora-2-lite", request: "Tidy spacing in the sidebar and check both themes.", said: "Spacing and contrast are updated in both themes." },
@@ -328,7 +422,7 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : turn;
   const team = !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
     status: statusOf(id, {
       name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,
