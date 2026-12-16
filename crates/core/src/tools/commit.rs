@@ -25,11 +25,14 @@ pub(crate) const MAX_COMMIT_FILES: usize = 300;
 /// Message text kept per commit, in bytes.
 const MAX_MESSAGE_BYTES: usize = 8 * 1024;
 
-/// One commit as git's summary line names it.
+/// One commit as a summary line or a reflog entry names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Made {
+    /// The branch a summary line named, else the one `HEAD` is on after the
+    /// command, else `detached HEAD`.
     pub(crate) branch: String,
-    pub(crate) short: String,
+    /// The summary line's abbreviation, or a reflog entry's full object name.
+    pub(crate) hash: String,
     pub(crate) subject: String,
 }
 
@@ -44,7 +47,7 @@ pub(crate) fn made(command: &str, output: &str) -> Vec<Made> {
     let mut found: Vec<Made> = Vec::new();
     for line in output.lines() {
         if let Some(made) = summary(line.trim_end())
-            && !found.iter().any(|m| m.short == made.short)
+            && !found.iter().any(|m| m.hash == made.hash)
         {
             found.push(made);
             if found.len() == MAX_COMMITS {
@@ -55,11 +58,11 @@ pub(crate) fn made(command: &str, output: &str) -> Vec<Made> {
     found
 }
 
-/// Git's subcommands that can make a commit and print its summary line.
-/// `commit`, `cherry-pick` and `revert` print one per commit. The others print
-/// one only on a path that runs `git commit` (`merge --continue`, `rebase
-/// --continue` after a conflict); a plain merge, rebase, `am` or `pull` prints
-/// none, and its commits are not seen.
+/// Git's subcommands that can make a commit: a command running one is
+/// watched, and the `HEAD` reflog entries it adds name the commits it made,
+/// a plain merge's, rebase's, `am`'s or `pull`'s too. Their summary lines
+/// (`commit`, `cherry-pick` and `revert` print one per commit, the others only
+/// on a path that runs `git commit`) add only what the snapshots missed.
 const COMMITTING: [&str; 7] = [
     "commit",
     "cherry-pick",
@@ -73,7 +76,9 @@ const COMMITTING: [&str; 7] = [
 /// What a command's git can change, as its shell parse shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct GitRun {
-    /// The directory the first such git's `-C` options name together.
+    /// The directory the `-C` options of the first committing git name
+    /// together, else those of the first pushing one. A push in another
+    /// repository than the commits' is not seen.
     pub(crate) dir: Option<String>,
     /// It runs one of [`COMMITTING`].
     pub(crate) commits: bool,
@@ -87,7 +92,9 @@ pub(crate) struct GitRun {
 /// `timeout`, …): what it can change, and where. The shell parse decides what
 /// is a command, so `echo git commit` is not one.
 pub(crate) fn git_run(command: &str) -> Option<GitRun> {
-    let mut found: Option<GitRun> = None;
+    // Where the first committing git runs, else the first pushing one: the
+    // snapshots are of one repository, and commits are what a card shows.
+    let (mut commit_dir, mut push_dir) = (None, None);
     for invocation in bruh_shell::invocations(command) {
         let Some(name) = invocation.name.as_deref() else {
             continue;
@@ -95,17 +102,21 @@ pub(crate) fn git_run(command: &str) -> Option<GitRun> {
         let Some((dir, subcommand)) = git_directory(name, &invocation.args) else {
             continue;
         };
-        let run = found.get_or_insert_with(|| GitRun {
-            dir,
-            ..GitRun::default()
-        });
-        if subcommand == "push" {
-            run.pushes = true;
+        let first = if subcommand == "push" {
+            &mut push_dir
         } else {
-            run.commits = true;
-        }
+            &mut commit_dir
+        };
+        first.get_or_insert(dir);
     }
-    found
+    if commit_dir.is_none() && push_dir.is_none() {
+        return None;
+    }
+    Some(GitRun {
+        commits: commit_dir.is_some(),
+        pushes: push_dir.is_some(),
+        dir: commit_dir.or(push_dir).flatten(),
+    })
 }
 
 /// Programs that run the command after their own options, and those options
@@ -202,7 +213,7 @@ fn summary(line: &str) -> Option<Made> {
     }
     Some(Made {
         branch: branch.into(),
-        short: short.into(),
+        hash: short.into(),
         subject: subject.trim().into(),
     })
 }
@@ -330,13 +341,13 @@ where
         _ => Vec::new(),
     };
     for line in lines {
-        if !made.iter().any(|m| m.short.starts_with(&line.short)) {
+        if !made.iter().any(|m| m.hash.starts_with(&line.hash)) {
             made.push(line);
         }
     }
     made.truncate(MAX_COMMITS);
     for made in &made {
-        let described = ask(in_repo(&show_command(&made.short))).await;
+        let described = ask(in_repo(&show_command(&made.hash))).await;
         effects.commits.push(
             described
                 .and_then(|out| parse(made, &out))
@@ -355,12 +366,16 @@ where
             else {
                 continue;
             };
-            let script = in_repo(&pushed_command(
-                refname,
-                remote,
-                from.map(String::as_str),
-                to,
-            ));
+            // Where this command's pushes started, from the ref's own reflog: a
+            // fetch in the same command moved it first, and its commits are
+            // not the push's.
+            let Some(from) = ask(in_repo(&ref_log_command(refname)))
+                .await
+                .and_then(|out| pushed_from(&out, from))
+            else {
+                continue;
+            };
+            let script = in_repo(&pushed_command(refname, remote, from.as_deref(), to));
             let Some(push) = ask(script)
                 .await
                 .and_then(|out| parse_pushed(&out, remote, branch, from, to))
@@ -388,18 +403,18 @@ pub(crate) fn made_between(before: &Snapshot, after: &Snapshot, lines: &[Made]) 
         let Some(subject) = commit_subject(message) else {
             continue;
         };
-        if made.iter().any(|m| &m.short == hash) {
+        if made.iter().any(|m| &m.hash == hash) {
             continue;
         }
         let branch = lines
             .iter()
-            .find(|line| hash.starts_with(&line.short))
+            .find(|line| hash.starts_with(&line.hash))
             .map(|line| line.branch.clone())
             .or_else(|| after.branch.clone())
             .unwrap_or_else(|| "detached HEAD".into());
         made.push(Made {
             branch,
-            short: hash.clone(),
+            hash: hash.clone(),
             subject: subject.into(),
         });
     }
@@ -440,7 +455,9 @@ pub(crate) fn commit_subject(message: &str) -> Option<&str> {
 /// there is no repository; with `log`, `HEAD`'s newest reflog entries too.
 /// Read-only, like [`show_command`].
 pub(crate) fn snapshot_command(log: bool) -> String {
-    let git = "git -c core.quotepath=off -c color.ui=false --no-pager";
+    // A user's log.showSignature would print a signature check per entry,
+    // and the count would take those lines for entries.
+    let git = "git -c core.quotepath=off -c color.ui=false -c log.showSignature=false --no-pager";
     let log = if log {
         format!(
             "; {git} reflog show -n {REFLOG_ENTRIES} --format='L%x09%H%x09%gs' HEAD 2>/dev/null"
@@ -451,7 +468,7 @@ pub(crate) fn snapshot_command(log: bool) -> String {
     format!(
         "if {git} rev-parse --git-dir >/dev/null 2>&1; then \
          printf 'G\\t%s\\n' \"$({git} rev-parse --absolute-git-dir 2>/dev/null)\"; \
-         printf 'N\\t%s\\n' \"$({git} reflog show --format=%h HEAD 2>/dev/null | grep -c .)\"; \
+         printf 'N\\t%s\\n' \"$({git} reflog show --format='x%h' HEAD 2>/dev/null | grep -c '^x[0-9a-f]')\"; \
          printf 'B\\t%s\\n' \"$({git} symbolic-ref -q --short HEAD 2>/dev/null)\"; \
          {git} for-each-ref --format='R%09%(refname)%09%(objectname)' refs/remotes 2>/dev/null{log}; \
          fi; printf 'E\\n'"
@@ -486,10 +503,48 @@ pub(crate) fn parse_snapshot(output: &str) -> Option<Snapshot> {
     ended.then_some(snapshot)
 }
 
-/// The script that says what a push sent to `refname`: the message of its
-/// newest reflog entry (`update by push` for a push, empty without a reflog),
-/// how many commits it moved past `from` (past every other ref of `remote`
-/// for a new branch) and the newest [`MAX_PUSH_COMMITS`] of them.
+/// The script that prints `refname`'s newest reflog entries, newest first,
+/// then its end marker.
+pub(crate) fn ref_log_command(refname: &str) -> String {
+    use crate::process_run::quote;
+    format!(
+        "git -c log.showSignature=false --no-pager reflog show -n {REFLOG_ENTRIES} --format='F%x09%H%x09%gs' {} 2>/dev/null; printf 'E\\n'",
+        quote(refname)
+    )
+}
+
+/// Where this command's pushes to a ref started, from [`ref_log_command`]'s
+/// output and the ref's value `before` the command: the value before the
+/// oldest of the newest run of `update by push` entries the command added
+/// (`None` inside: the push created the ref). `None` when the ref's newest
+/// entry is no push (a fetch moved it, or it has no reflog) or the output
+/// stopped short.
+pub(crate) fn pushed_from(output: &str, before: Option<&String>) -> Option<Option<String>> {
+    let mut entries = Vec::new();
+    let mut ended = false;
+    for line in output.lines() {
+        match line.splitn(3, '\t').collect::<Vec<_>>()[..] {
+            ["F", hash, message] => entries.push((hash.trim(), message.trim())),
+            ["E"] => ended = true,
+            _ => {}
+        }
+    }
+    if !ended || entries.first().is_none_or(|(_, message)| *message != "update by push") {
+        return None;
+    }
+    let mut pushed = 0;
+    while let Some((hash, message)) = entries.get(pushed)
+        && *message == "update by push"
+        && before.is_none_or(|before| before != hash)
+    {
+        pushed += 1;
+    }
+    Some(entries.get(pushed).map(|(hash, _)| (*hash).to_owned()))
+}
+
+/// The script that says what a push sent: how many commits moved the ref
+/// past `from` (past every other ref of `remote` for a new branch) and the
+/// newest [`MAX_PUSH_COMMITS`] of them, oldest first.
 pub(crate) fn pushed_command(refname: &str, remote: &str, from: Option<&str>, to: &str) -> String {
     use crate::process_run::quote;
     let git = "git --no-pager";
@@ -507,27 +562,23 @@ pub(crate) fn pushed_command(refname: &str, remote: &str, from: Option<&str>, to
         ),
     };
     format!(
-        "printf 'G\\t%s\\n' \"$({git} reflog show -n 1 --format=%gs {r} 2>/dev/null)\"; \
-         printf 'K\\t%s\\n' \"$({git} rev-list --count {range} 2>/dev/null)\"; \
-         {git} rev-list --reverse -n {MAX_PUSH_COMMITS} {range} 2>/dev/null | while read -r h; do printf 'C\\t%s\\n' \"$h\"; done; printf 'E\\n'",
-        r = quote(refname),
+        "printf 'K\\t%s\\n' \"$({git} rev-list --count {range} 2>/dev/null)\"; \
+         {git} rev-list --reverse -n {MAX_PUSH_COMMITS} {range} 2>/dev/null | while read -r h; do printf 'C\\t%s\\n' \"$h\"; done; printf 'E\\n'"
     )
 }
 
-/// The push [`pushed_command`]'s output describes, or `None` when the ref
-/// moved some other way (a fetch) or the output stopped short.
+/// The push [`pushed_command`]'s output describes, or `None` when the
+/// output stopped short.
 pub(crate) fn parse_pushed(
     output: &str,
     remote: &str,
     branch: &str,
-    from: Option<&String>,
+    from: Option<String>,
     to: &str,
 ) -> Option<Push> {
-    let (mut moved_by, mut count, mut commits, mut ended) =
-        (String::new(), 0usize, Vec::new(), false);
+    let (mut count, mut commits, mut ended) = (0usize, Vec::new(), false);
     for line in output.lines() {
         match line.split_once('\t') {
-            Some(("G", message)) => moved_by = message.trim().to_owned(),
             Some(("K", n)) => count = n.trim().parse().unwrap_or(0),
             Some(("C", hash)) if commits.len() < MAX_PUSH_COMMITS => {
                 commits.push(hash.trim().to_owned())
@@ -536,13 +587,10 @@ pub(crate) fn parse_pushed(
             _ => {}
         }
     }
-    if !ended || !(moved_by.is_empty() || moved_by == "update by push") {
-        return None;
-    }
-    Some(Push {
+    ended.then(|| Push {
         remote: remote.into(),
         branch: branch.into(),
-        from: from.cloned(),
+        from,
         to: to.into(),
         commits_omitted: count.saturating_sub(commits.len()),
         commits,
@@ -571,12 +619,16 @@ fn shell_dir(dir: &str) -> String {
     }
 }
 
-/// How long describing all of one call's commits may take before the rest
-/// keep their summary lines alone.
+/// How long everything run after a command may take together: the snapshot
+/// after it, each commit's description and each push's range. Past it, the
+/// rest is not asked: without the snapshot, the summary lines alone name the
+/// commits and no push is seen; a commit not described keeps its summary line
+/// or reflog entry; a push not measured is left out.
 pub const SHOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What one describing script may print before the summary line alone is
-/// shown instead: enough for [`MAX_COMMIT_FILES`] files' worth many times over.
+/// What one script run after a command (the snapshot, a description, a
+/// push's range) may print before it counts as not answered: enough for
+/// [`MAX_COMMIT_FILES`] files' worth many times over.
 pub const MAX_SHOW_BYTES: usize = 4 * 1024 * 1024;
 
 /// Separates the three parts of what [`show_command`] prints.
@@ -610,7 +662,7 @@ pub(crate) fn show_command(hash: &str) -> String {
 /// the commit without files rather than files that would read as binary.
 pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     let start = output
-        .match_indices(&made.short)
+        .match_indices(&made.hash)
         .map(|(at, _)| at)
         .find(|&at| at == 0 || output.as_bytes()[at - 1] == b'\n')?;
     let mut parts = output[start..].splitn(3, PART);
@@ -621,7 +673,7 @@ pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     };
     let mut fields = header.splitn(5, '\0');
     let hash = fields.next()?.trim().to_owned();
-    if !hash.starts_with(&made.short) {
+    if !hash.starts_with(&made.hash) {
         return None;
     }
     let author = fields.next()?.to_owned();
@@ -682,11 +734,11 @@ pub(crate) fn parse(made: &Made, output: &str) -> Option<Commit> {
     })
 }
 
-/// What the summary line alone says, when `git show` could not be asked; its
-/// hash is the line's abbreviation.
+/// What the summary line or reflog entry alone says, when `git show` could
+/// not be asked: the line's abbreviated hash or the entry's full one.
 pub(crate) fn summary_only(made: &Made) -> Commit {
     Commit {
-        hash: made.short.clone(),
+        hash: made.hash.clone(),
         branch: Some(made.branch.clone()),
         subject: made.subject.clone(),
         body: String::new(),
@@ -777,7 +829,7 @@ mod tests {
         let made = made("git add -A && git commit -m 'Add the parser'", out);
         assert_eq!(
             made.iter()
-                .map(|m| (m.branch.as_str(), m.short.as_str(), m.subject.as_str()))
+                .map(|m| (m.branch.as_str(), m.hash.as_str(), m.subject.as_str()))
                 .collect::<Vec<_>>(),
             [
                 ("main", "1a2b3c4", "Add the parser"),
@@ -890,7 +942,7 @@ mod tests {
 
         let made = Made {
             branch: "main".into(),
-            short: "1a2b3c4".into(),
+            hash: "1a2b3c4".into(),
             subject: "s".into(),
         };
         let statuses: String = (0..301).map(|i| format!("M\0f{i}\0")).collect();
@@ -912,7 +964,7 @@ mod tests {
     fn login_noise_is_skipped_and_cut_off_output_lists_no_files() {
         let made = Made {
             branch: "main".into(),
-            short: "1a2b3c4".into(),
+            hash: "1a2b3c4".into(),
             subject: "s".into(),
         };
         let noisy = "Welcome to the box\n1a2b3c4d\0A\0a@b\0d\0Subject\x1eM\0f\0\x1e1\t0\tf\0";
@@ -958,7 +1010,7 @@ mod tests {
     fn parses_header_statuses_counts_renames_and_binaries() {
         let made = Made {
             branch: "main".into(),
-            short: "1a2b3c4".into(),
+            hash: "1a2b3c4".into(),
             subject: "s".into(),
         };
         let output = "1a2b3c4d5e6f\0Ada Lovelace\0ada@example.com\x002026-12-13T02:30:00+01:00\0Add the parser\n\nIt reads tokens.\n\x1e\
@@ -1005,7 +1057,7 @@ mod tests {
     fn output_for_another_commit_or_a_failed_git_is_not_this_commit() {
         let made = Made {
             branch: "main".into(),
-            short: "1a2b3c4".into(),
+            hash: "1a2b3c4".into(),
             subject: "s".into(),
         };
         assert!(parse(&made, "fffffff\0a\0b\0c\0m").is_none());
@@ -1074,7 +1126,7 @@ mod tests {
         );
         let made = made("git commit -m Move", &printed);
         assert_eq!(made.len(), 1, "{printed}");
-        let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
+        let commit = parse(&made[0], &sh(&show_command(&made[0].hash))).unwrap();
         assert_eq!(commit.subject, "Move");
         assert_eq!(commit.author, "Ada");
         assert_eq!(commit.files.len(), 1);
@@ -1099,8 +1151,8 @@ mod tests {
         let made = super::made("git commit -m 'Merge side'", &merged);
         assert_eq!(made.len(), 1, "{merged}");
         // A file named like the hash does not stop it.
-        sh(&format!("printf x > {}", made[0].short));
-        let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
+        sh(&format!("printf x > {}", made[0].hash));
+        let commit = parse(&made[0], &sh(&show_command(&made[0].hash))).unwrap();
         assert_eq!(
             (commit.subject.as_str(), commit.body.as_str()),
             ("Merge side", "Resolved.")
@@ -1122,7 +1174,7 @@ when input is empty\" -m 'Body.'"
         ));
         let made = super::made("git commit", &two);
         assert_eq!(made[0].subject, "Fix the parser when input is empty");
-        let commit = parse(&made[0], &sh(&show_command(&made[0].short))).unwrap();
+        let commit = parse(&made[0], &sh(&show_command(&made[0].hash))).unwrap();
         assert_eq!(
             (commit.subject.as_str(), commit.body.as_str()),
             ("Fix the parser when input is empty", "Body.")
@@ -1180,13 +1232,13 @@ when input is empty\" -m 'Body.'"
         };
         let line = Made {
             branch: "topic".into(),
-            short: "b2b2b2b".into(),
+            hash: "b2b2b2b".into(),
             subject: "Second".into(),
         };
         let made = made_between(&before, &after, &[line]);
         let got: Vec<_> = made
             .iter()
-            .map(|m| (m.short.as_str(), m.branch.as_str(), m.subject.as_str()))
+            .map(|m| (m.hash.as_str(), m.branch.as_str(), m.subject.as_str()))
             .collect();
         let (a, b) = ("a1".repeat(20), "b2".repeat(20));
         assert_eq!(
@@ -1218,40 +1270,42 @@ when input is empty\" -m 'Body.'"
     }
 
     #[test]
-    fn a_ref_a_fetch_moved_is_no_push() {
+    fn a_push_starts_where_the_commands_own_pushes_did() {
+        let (x, u, l, m) = ("x".repeat(40), "u".repeat(40), "l".repeat(40), "m".repeat(40));
+        let log = |entries: &[(&str, &str)]| {
+            entries
+                .iter()
+                .map(|(hash, message)| format!("F\t{hash}\t{message}\n"))
+                .collect::<String>()
+                + "E\n"
+        };
+        // A plain push: from where the ref was.
+        let plain = log(&[(&l, "update by push"), (&x, "update by push")]);
+        assert_eq!(pushed_from(&plain, Some(&x)), Some(Some(x.clone())));
+        // A fetch first (`git pull --rebase && git push`): from where the fetch
+        // left it, so the fetched commits are not the push's.
+        let fetched = log(&[(&l, "update by push"), (&u, "fetch origin: fast-forward"), (&x, "update by push")]);
+        assert_eq!(pushed_from(&fetched, Some(&x)), Some(Some(u.clone())));
+        // Two pushes in one command: from before the first.
+        let twice = log(&[(&m, "update by push"), (&l, "update by push"), (&x, "update by push")]);
+        assert_eq!(pushed_from(&twice, Some(&x)), Some(Some(x.clone())));
+        // A new branch: the push created the ref.
+        assert_eq!(pushed_from(&log(&[(&l, "update by push")]), None), Some(None));
+        // Moved by a fetch alone, or with no reflog: no push.
+        assert_eq!(pushed_from(&log(&[(&u, "fetch origin: fast-forward")]), Some(&x)), None);
+        assert_eq!(pushed_from("E\n", Some(&x)), None);
+        assert_eq!(pushed_from(&plain.replace("E\n", ""), Some(&x)), None);
+    }
+
+    #[test]
+    fn a_push_lists_the_newest_commits_and_counts_the_rest() {
         let from = "a".repeat(40);
         let to = "b".repeat(40);
-        let push = parse_pushed(
-            "G\tupdate by push\nK\t300\nC\tc1\nC\tc2\nE\n",
-            "origin",
-            "main",
-            Some(&from),
-            &to,
-        )
-        .unwrap();
+        let push = parse_pushed("K\t300\nC\tc1\nC\tc2\nE\n", "origin", "main", Some(from.clone()), &to).unwrap();
         assert_eq!(push.commits, ["c1", "c2"]);
         assert_eq!(push.commits_omitted, 298);
         assert_eq!(push.from.as_deref(), Some(from.as_str()));
-        assert!(
-            parse_pushed(
-                "G\tfetch origin: fast-forward\nK\t1\nC\tc1\nE\n",
-                "origin",
-                "main",
-                Some(&from),
-                &to
-            )
-            .is_none()
-        );
-        assert!(
-            parse_pushed(
-                "G\tupdate by push\nK\t1\nC\tc1\n",
-                "origin",
-                "main",
-                Some(&from),
-                &to
-            )
-            .is_none()
-        );
+        assert!(parse_pushed("K\t1\nC\tc1\n", "origin", "main", Some(from), &to).is_none());
     }
 
     /// Runs a script in `dir` as a shell tool would, without the user's git
@@ -1393,5 +1447,65 @@ when input is empty\" -m 'Body.'"
         );
         // Pushing nothing new is no push.
         assert!(step("git push -q".into()).await.pushes.is_empty());
+
+        // A new branch lists only what no other branch of the remote has.
+        let topic = step(format!(
+            "git checkout -q -b topic && printf t > t.txt && git add t.txt && {ada} commit -qm Topic && git push -q -u origin topic"
+        ))
+        .await;
+        let ([made], [push]) = (&topic.commits[..], &topic.pushes[..]) else {
+            panic!("{topic:?}")
+        };
+        assert_eq!((push.branch.as_str(), push.from.as_deref()), ("topic", None));
+        assert_eq!(push.commits, std::slice::from_ref(&made.hash));
+
+        // Someone else pushed; this command fetches it, replays its commit on
+        // top and pushes. Only its own commit was sent.
+        sh(&format!(
+            "git clone -q -b main remote.git other && cd other && printf u > u.txt && git add u.txt && {ada} commit -qm Upstream && git push -q"
+        ));
+        sh(&format!("cd work && git checkout -q main && printf l > l.txt && git add l.txt && {ada} commit -qm Local"));
+        let upstream = sh("git -C other rev-parse HEAD").trim().to_owned();
+        let synced = step(format!("{ada} pull -q --rebase && git push -q")).await;
+        let ([replayed], [push]) = (&synced.commits[..], &synced.pushes[..]) else {
+            panic!("{synced:?}")
+        };
+        assert_eq!(replayed.subject, "Local");
+        assert_eq!(push.from.as_deref(), Some(upstream.as_str()));
+        assert_eq!(push.commits, std::slice::from_ref(&replayed.hash));
+
+        // A rebase: one card per commit it wrote, none for its start or
+        // finish; a cherry-pick: one for the pick.
+        sh(&format!(
+            "cd work && git checkout -q -b feat HEAD~1 && printf 1 > f1.txt && git add f1.txt && {ada} commit -qm F1 && \
+             printf 2 > f2.txt && git add f2.txt && {ada} commit -qm F2"
+        ));
+        let rebased = step(format!("{ada} rebase -q main")).await;
+        let subjects: Vec<_> = rebased.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["F1", "F2"]);
+        let f1 = rebased.commits[0].hash.clone();
+        let picked = step(format!("git checkout -q topic && {ada} cherry-pick {f1} >/dev/null")).await;
+        let [pick] = &picked.commits[..] else {
+            panic!("{picked:?}")
+        };
+        assert_eq!(pick.subject, "F1");
+        assert_ne!(pick.hash, f1);
+
+        // A repository the command made inside this one: all of it is new.
+        sh("mkdir work/sub");
+        let nested = step(format!("cd sub && git init -q -b main && {ada} commit -q --allow-empty -m Nested")).await;
+        let [inner] = &nested.commits[..] else {
+            panic!("{nested:?}")
+        };
+        assert_eq!(inner.subject, "Nested");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_snapshot_that_never_answers_is_none_after_its_timeout() {
+        let watch = watch("git commit -qm x", |_, _| std::future::pending::<Option<String>>())
+            .await
+            .unwrap();
+        assert!(watch.run.commits);
+        assert!(watch.before.is_none());
     }
 }

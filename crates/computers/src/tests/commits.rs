@@ -18,10 +18,13 @@ impl Computer for Scripted {
         anyhow::bail!("unused")
     }
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput> {
-        let describing = request.command.contains(" show ");
+        // `show_command`'s header part: a commit description, not a snapshot
+        // or a push's range.
+        let describing = request.command.contains(" show -s --format=");
         self.requests.lock().unwrap().push(request);
         if describing {
-            // Each description takes a while (a paused clock in the test).
+            // Each description takes a while (a paused clock in the test);
+            // the snapshots answer at once.
             tokio::time::sleep(Duration::from_secs(3)).await;
         }
         Ok(self.answers.lock().unwrap().remove(0))
@@ -180,7 +183,7 @@ async fn remote_test_runs_are_read_from_what_came_back() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_quiet_remote_commit_and_its_push_come_from_the_snapshots() {
     let old = "0".repeat(40);
     let new = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
@@ -207,7 +210,9 @@ async fn a_quiet_remote_commit_and_its_push_come_from_the_snapshots() {
                 0,
                 false,
             ),
-            answer(&format!("G\tupdate by push\nK\t1\nC\t{new}\nE\n"), 0, false),
+            // The ref's reflog: this push, from where it was before.
+            answer(&format!("F\t{new}\tupdate by push\nF\t{old}\tupdate by push\nE\n"), 0, false),
+            answer(&format!("K\t1\nC\t{new}\nE\n"), 0, false),
         ]),
         requests: Mutex::new(Vec::new()),
     });
@@ -247,5 +252,5 @@ async fn a_quiet_remote_commit_and_its_push_come_from_the_snapshots() {
         ("origin", "main", Some(old.as_str()))
     );
     assert_eq!(push.commits, [new]);
-    assert_eq!(computer.requests.lock().unwrap().len(), 5);
+    assert_eq!(computer.requests.lock().unwrap().len(), 6);
 }

@@ -82,10 +82,34 @@ impl ToolPresentation {
                     diff.bound(&mut budget);
                 }
                 bound_commits(&mut execution.commits);
+                bound_pushes(&mut execution.pushes);
             }
-            ToolPresentation::Command(command) => bound_commits(&mut command.commits),
+            ToolPresentation::Command(command) => {
+                bound_commits(&mut command.commits);
+                bound_pushes(&mut command.pushes);
+            }
         }
         self
+    }
+}
+
+/// Commit hashes one presentation lists over all its pushes; older ones are
+/// counted in `commits_omitted`.
+pub const PRESENTATION_PUSH_COMMITS: usize = 1024;
+
+/// Each push keeps its remote and branch (at most [`PRESENTATION_LINE_BYTES`]
+/// each) and its newest commits while [`PRESENTATION_PUSH_COMMITS`] lasts; the
+/// older ones are counted.
+fn bound_pushes(pushes: &mut [Push]) {
+    let mut left = PRESENTATION_PUSH_COMMITS;
+    for push in pushes {
+        clip_to(&mut push.remote, PRESENTATION_LINE_BYTES);
+        clip_to(&mut push.branch, PRESENTATION_LINE_BYTES);
+        let keep = push.commits.len().min(left);
+        let older = push.commits.len() - keep;
+        push.commits.drain(..older);
+        push.commits_omitted += older;
+        left -= keep;
     }
 }
 
@@ -378,10 +402,11 @@ pub struct TestFailure {
 /// A commit a command made, as `git show` describes it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Commit {
-    /// The full object name; the summary line's abbreviation when `git show`
-    /// could not describe it.
+    /// The full object name; when `git show` could not describe it, what named
+    /// it: a summary line's abbreviation or a reflog entry's full name.
     pub hash: String,
-    /// The branch git named in its summary line, when it named one.
+    /// The branch git named in its summary line, else the one `HEAD` was on
+    /// after the command, else `detached HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub subject: String,
@@ -2185,6 +2210,38 @@ mod tests {
         // And back, as a journal reads it.
         let back: ToolPresentation = serde_json::from_value(json).unwrap();
         assert_eq!(back, presentation);
+    }
+
+    #[test]
+    fn pushes_keep_their_newest_commits_within_the_bound() {
+        let push = |n: usize| Push {
+            remote: "origin".into(),
+            branch: "b".repeat(PRESENTATION_LINE_BYTES + 10),
+            from: None,
+            to: "t".into(),
+            commits: (0..n).map(|i| format!("{i:040}")).collect(),
+            commits_omitted: 5,
+        };
+        let presentation = ToolPresentation::Command(Command {
+            shell: bruh_shell::describe("git push"),
+            output_lines: 0,
+            exit: None,
+            commits: Vec::new(),
+            pushes: vec![push(1000), push(100)],
+            tests: None,
+        })
+        .bounded();
+        let ToolPresentation::Command(command) = presentation else {
+            unreachable!()
+        };
+        let [first, second] = command.pushes.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(first.branch.len(), PRESENTATION_LINE_BYTES);
+        assert_eq!((first.commits.len(), first.commits_omitted), (1000, 5));
+        // What is left for the second: its newest 24, the older 76 counted.
+        assert_eq!((second.commits.len(), second.commits_omitted), (24, 81));
+        assert_eq!(second.commits[0], format!("{:040}", 76));
     }
 
     #[test]

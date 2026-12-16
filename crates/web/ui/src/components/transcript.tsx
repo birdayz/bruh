@@ -222,7 +222,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     const commits = ((block.commits && block.commits.length > 0) || (block.pushes && block.pushes.length > 0)) && (
       <div className="tool-commits">
         {block.commits?.map((commit, i) => <CommitCard key={commit.hash} commit={commit} pushedTo={pushedTo?.[i] || undefined} />)}
-        {block.pushes?.map((push) => <PushLine key={`${push.remote}/${push.branch}`} push={push} />)}
+        {block.pushes?.map((push, i) => <PushLine key={`${i}/${push.remote}/${push.branch}/${push.to}`} push={push} />)}
       </div>
     );
     // Agents it started, from what it asked for.

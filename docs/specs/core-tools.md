@@ -259,7 +259,8 @@ repository it runs in (at most 5 s): its git directory, how many entries
 `HEAD`'s reflog has, the branch `HEAD` is on and every remote-tracking ref. No
 repository there is an empty one, so a command that creates one shows all it
 made. After the command, a second snapshot also reads `HEAD`'s newest 64 reflog
-entries. The entries the command added name the commits it made, oldest first,
+entries (counted from their own tagged lines, with signature checks off, so
+`log.showSignature` adds none). The entries the command added name the commits it made, oldest first,
 whatever it printed (`-q` included): a commit (`commit`, `--amend`, initial,
 a resolved merge), a merge or pull that made a merge commit, a cherry-pick,
 revert, `am` and each rebase step that wrote a commit. A fast-forward, checkout,
@@ -301,13 +302,19 @@ output off), the summary line's branch, abbreviated hash and subject (or the
 reflog entry's hash and subject) stand alone.
 
 A command that runs `git push` reports each remote-tracking ref the push moved
-(`Command::pushes`, at most 16): the remote, the branch, where the ref was (none
-for a new branch), where it is, and the commits it brought there, oldest first:
-those past where it was, or for a new branch those on no other branch of that
-remote; at most 256 listed, older ones counted. A ref whose newest reflog
-entry is not `update by push` moved some other way (a fetch in the same
-command) and is no push. A push to a URL, or a remote without
-remote-tracking refs, moves none and is not seen. A push is a fact about
+(`Command::pushes`, at most 16): the remote, the branch, where the push started
+(none for a new branch), where the ref is, and the commits it brought there,
+oldest first: those past where it started, or for a new branch those on no
+other branch of that remote; at most 256 listed, older ones counted. Where it
+started comes from the ref's own reflog: the value before the oldest of the
+newest run of `update by push` entries the command added. A fetch in the same
+command (`git pull --rebase && git push`) moved the ref first, so the commits it
+fetched are not counted as pushed. A ref whose newest reflog entry is not
+`update by push`, or that has no reflog (`core.logAllRefUpdates=false`), moved
+some other way and is no push. A push to a URL, or a remote without
+remote-tracking refs, moves none and is not seen. The snapshots are of one
+repository: where the first committing git's `-C` points, else the first
+pushing one's; a push in another repository than the commits' is not seen. A push is a fact about
 hashes, not a change to an earlier card: the transcript is append-only, so a
 frontend marks every commit card of the conversation whose hash a push listed
 as pushed (to that remote and branch), whichever call showed it.
@@ -319,7 +326,9 @@ That presentation cannot be rebuilt from the call and its result, so it is
 journaled with them (an execution record with no nested calls) and restored on
 resume, as a script's is. A presentation carries at most 128 KiB of commit text:
 each commit keeps its header, its body clipped to what is left, then the files
-that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. A
+that fit (paths clipped to 1 KiB), the rest counted; totals stay whole. Its
+pushes keep their remote and branch (1 KiB each) and, over all of them, the
+newest 1024 commit hashes, older ones counted. A
 script's nested calls' commits and pushes gather on its `CodeExecution::commits`
 and `CodeExecution::pushes`, in call order (a counted call's, past the itemized ones, after them). The web transcript shows each as AI Elements' Commit card under the tool
 call (a command's or a script's): author initials, subject, short hash, branch, author, relative date and

@@ -436,7 +436,7 @@ impl Tool for Bash {
             } else {
                 None
             };
-            // The describing git runs with the same PATH as the command's.
+            // The snapshots and descriptions run git with the same PATH as the command's.
             let describe_path = path.clone();
             // The agent whose call this is, read where the command starts, as
             // its process scope is.
@@ -523,7 +523,7 @@ impl Tool for Bash {
             } else {
                 let spooled = spool.as_ref().filter(|_| supervised);
                 git_watch = super::commit::watch(&command, |script, left| {
-                    describe_commit(script, &cwd, describe_path.clone(), left)
+                    run_git_script(script, &cwd, describe_path.clone(), left)
                 })
                 .await;
                 // Where the shell records pipeline stages killed by a signal. Without
@@ -683,7 +683,7 @@ impl Tool for Bash {
             // Describing runs as the user; the sudo lock is for the next.
             drop(elevation_permit);
             let git = super::commit::describe(git_watch, &command, &done.text, |script, left| {
-                describe_commit(script, &cwd, describe_path.clone(), left)
+                run_git_script(script, &cwd, describe_path.clone(), left)
             })
             .await;
             done.with_commits(git.commits).with_pushes(git.pushes)
@@ -702,11 +702,13 @@ impl Tool for Bash {
     }
 }
 
-/// What a describing script printed in `cwd` within `left`, for
-/// [`super::commit::describe`]: `None` when it failed, ran out of time or
+/// What a read-only git script printed in `cwd` within `left`, for
+/// [`super::commit::watch`] (the snapshot before a command) and
+/// [`super::commit::describe`] (the snapshot after it, each commit's
+/// description and each push's range): `None` when it failed, ran out of time or
 /// printed more than [`super::commit::MAX_SHOW_BYTES`]. Its whole process
 /// group is stopped then, or when this is dropped.
-async fn describe_commit(
+async fn run_git_script(
     script: String,
     cwd: &Path,
     path: Option<std::ffi::OsString>,
@@ -1757,11 +1759,11 @@ mod tests {
     async fn a_describing_script_must_succeed_within_its_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let left = Duration::from_secs(5);
-        let ok = describe_commit("printf described".into(), dir.path(), None, left).await;
+        let ok = run_git_script("printf described".into(), dir.path(), None, left).await;
         assert_eq!(ok.as_deref(), Some("described"));
         // A description that then fails is none.
         assert!(
-            describe_commit("printf described; exit 1".into(), dir.path(), None, left)
+            run_git_script("printf described; exit 1".into(), dir.path(), None, left)
                 .await
                 .is_none()
         );
@@ -1771,7 +1773,7 @@ mod tests {
             super::super::commit::MAX_SHOW_BYTES + 1
         );
         assert!(
-            describe_commit(flood, dir.path(), None, left)
+            run_git_script(flood, dir.path(), None, left)
                 .await
                 .is_none()
         );
@@ -1792,7 +1794,7 @@ mod tests {
             "tool",
             "#!/bin/sh\nfor a in \"$@\"; do case $a in commit) echo '[main 1a2b3c4] Stubbed'; exit 0;; -s) printf '1a2b3c4d\\0Stub Git\\0s@g\\0d\\0Stubbed'; exit 0;; esac; done\n",
         );
-        let found = describe_commit("git show".into(), dir.path(), Some(plain), left).await;
+        let found = run_git_script("git show".into(), dir.path(), Some(plain), left).await;
         assert_eq!(found.as_deref(), Some("stub git\n"));
         // And through the tool: the git the command ran describes the commit.
         let bash = Bash::default().with_path(Some(tool));

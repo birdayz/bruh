@@ -107,7 +107,7 @@ export function agentSpawns(block: Pick<Block, "name" | "args" | "isError" | "ou
     return spawn ? [spawn] : [];
   });
 }
-/** A commit a command made, as core's `git show` described it. */
+/** A commit a command made, as core's `git show` described it (named by git's summary line or its reflog). */
 export type Commit = {
   hash: string;
   branch?: string;
@@ -115,7 +115,7 @@ export type Commit = {
   body?: string;
   author: string;
   email?: string;
-  /** ISO 8601; empty when only git's summary line was seen. */
+  /** ISO 8601; empty when `git show` could not describe it, and only its summary line or reflog entry named it. */
   date: string;
   files?: { path: string; status: "added" | "modified" | "deleted" | "renamed" | "copied"; from?: string; added?: number; removed?: number }[];
   files_omitted?: number;
