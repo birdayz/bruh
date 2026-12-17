@@ -148,6 +148,60 @@ pub trait Factory: Send + Sync {
 /// Models shown per provider when no provider is named; naming it shows all.
 const MODELS_SHOWN: usize = 40;
 
+/// A journal being opened, on a blocking thread.
+type Opening = tokio::task::JoinHandle<Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)>>;
+
+fn open_journal(factory: &Arc<dyn Factory>, path: &Path) -> Opening {
+    let (factory, path) = (factory.clone(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || factory.open_journal(&path))
+}
+
+/// Journals opened a few agents ahead of a restore, which reopens agents
+/// one at a time, parents first: reading and decoding the next ones overlaps
+/// rebuilding this one. One opened for an agent whose restore then fails is
+/// closed again when its handle is dropped.
+struct Prefetch {
+    paths: std::vec::IntoIter<Option<PathBuf>>,
+    ahead: std::collections::VecDeque<Option<Opening>>,
+    factory: Arc<dyn Factory>,
+}
+
+impl Prefetch {
+    const AHEAD: usize = 4;
+
+    fn new(factory: &Arc<dyn Factory>, specs: &[Spec]) -> Self {
+        let paths: Vec<_> = specs
+            .iter()
+            .map(|spec| spec.journal.clone().filter(|_| !spec.deleted))
+            .collect();
+        let mut prefetch = Self {
+            paths: paths.into_iter(),
+            ahead: Default::default(),
+            factory: factory.clone(),
+        };
+        prefetch.start();
+        prefetch
+    }
+
+    /// Open journals until `AHEAD` are being opened; a deleted agent, which
+    /// most of a long session's are, has none to open and does not count.
+    fn start(&mut self) {
+        while self.ahead.iter().flatten().count() < Self::AHEAD
+            && let Some(path) = self.paths.next()
+        {
+            let opening = path.map(|path| open_journal(&self.factory, &path));
+            self.ahead.push_back(opening);
+        }
+    }
+
+    /// The next spec's journal, in the order the specs were given.
+    fn next(&mut self) -> Option<Opening> {
+        let next = self.ahead.pop_front().flatten();
+        self.start();
+        next
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Live agents besides the root.
@@ -499,6 +553,8 @@ struct Slot {
     suspension: Arc<Suspension>,
     /// The process groups its operations own, for a graceful retirement.
     scope: bruh_core::process::Scope,
+    /// Its accepted history, read without its journal.
+    snapshots: bruh_core::snapshot::SnapshotHandle,
     colour: usize,
 }
 
@@ -864,13 +920,15 @@ impl Agents {
         }
         let mut restored = Vec::new();
         let mut failed = Vec::new();
+        let mut journals = Prefetch::new(&self.shared.factory, &specs);
         // Parents first: the manifest is in creation order.
         for spec in specs {
+            let journal = journals.next();
             if spec.deleted {
                 self.shared.table.lock().unwrap().gone.push(spec);
                 continue;
             }
-            match self.reopen(&spec, generation).await {
+            match self.reopen(&spec, generation, journal).await {
                 Ok(()) => restored.push(spec.name.clone()),
                 Err(error) => {
                     let reason = diagnostic_error(&error);
@@ -915,7 +973,7 @@ impl Agents {
             name: name.to_string(),
             life,
         };
-        match self.reopen(&spec, generation).await {
+        match self.reopen(&spec, generation, None).await {
             Ok(()) => {
                 self.save();
                 self.touch();
@@ -941,7 +999,24 @@ impl Agents {
         }
     }
 
-    async fn reopen(&self, spec: &Spec, generation: u64) -> Result<()> {
+    /// `journal` is `spec`'s journal already being opened, if it is. One a
+    /// failed reopen did not use is closed again before this returns, so a
+    /// later attempt finds no writer left behind.
+    async fn reopen(&self, spec: &Spec, generation: u64, journal: Option<Opening>) -> Result<()> {
+        let mut journal = journal;
+        let reopened = self.reopen_from(spec, generation, &mut journal).await;
+        if let Some(unused) = journal {
+            drop(unused.await);
+        }
+        reopened
+    }
+
+    async fn reopen_from(
+        &self,
+        spec: &Spec,
+        generation: u64,
+        journal: &mut Option<Opening>,
+    ) -> Result<()> {
         let limits = self.shared.limits.pin()?;
         let (depth, creator) = {
             let table = self.shared.table.lock().unwrap();
@@ -979,10 +1054,10 @@ impl Agents {
         );
         let mut owed = Owed::default();
         if let Some(path) = &spec.journal {
-            let path = path.clone();
-            let factory = self.shared.factory.clone();
-            let (writer, records) =
-                tokio::task::spawn_blocking(move || factory.open_journal(&path)).await??;
+            let opening = journal
+                .take()
+                .unwrap_or_else(|| open_journal(&self.shared.factory, path));
+            let (writer, records) = opening.await??;
             agent = agent.with_session(writer);
             let fold = bruh_core::durable::Durable::fold(&records);
             // Not `resume`: a turn this agent was in the middle of continues
@@ -1371,6 +1446,7 @@ impl Agents {
         let operations = agent.tasks().activity();
         let scope = agent.tasks().scope().clone();
         let cost = agent.cost();
+        let snapshots = agent.snapshots();
         let name = spec.name.clone();
         let suspension = Suspension::new();
         let driver = tokio::spawn(drive(
@@ -1412,6 +1488,7 @@ impl Agents {
             driver: Some(Driver(driver)),
             suspension,
             scope,
+            snapshots,
             colour,
         });
         drop(table);
@@ -1983,6 +2060,21 @@ impl Agents {
     }
 
     /// Live agents, in tree order: each followed by its descendants.
+    /// An open agent's accepted history, as its journal holds it, without
+    /// reading the journal.
+    pub fn records(&self, name: &str) -> Option<Arc<Vec<SessionRecord>>> {
+        let snapshots = {
+            let table = self.shared.table.lock().unwrap();
+            table
+                .slots
+                .iter()
+                .find(|slot| slot.spec.name == name)?
+                .snapshots
+                .clone()
+        };
+        snapshots.capture().ok().map(|snapshot| snapshot.records)
+    }
+
     pub fn entries(&self) -> Vec<Entry> {
         let table = self.shared.table.lock().unwrap();
         let mut out = Vec::new();

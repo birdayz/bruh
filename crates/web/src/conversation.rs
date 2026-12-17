@@ -1152,7 +1152,7 @@ fn update(agent: &str, change: Change) -> pb::WatchResponse {
     }
 }
 
-type PreparedConversation = (Arc<dyn SessionStore>, Vec<SessionRecord>, String, u64);
+type PreparedConversation = (Arc<dyn SessionStore>, Arc<Vec<SessionRecord>>, String, u64);
 
 /// The provider, model and effort a browser picked, kept beside the journal.
 #[derive(Serialize, Deserialize)]
@@ -1469,26 +1469,29 @@ impl Conversation {
                         ),
                     );
                     session.agent = agent.with_session(writer);
-                    if is_new_fork {
-                        // A fork starts from a copy of history, never from
-                        // someone else's running turn.
-                        session.agent.resume(loaded.records.clone())?;
-                    } else {
-                        // A turn the last executor was cut off in continues
-                        // here (RFC 0035): recovery queued a runtime note, so
-                        // the driver below runs it with no client attached.
-                        let recovery = session.agent.recover(loaded.records.clone())?;
-                        if let Some(reason) = &recovery.gave_up {
-                            eprintln!("conversation {id}: {reason}");
-                        }
-                    }
-                    if fork_metadata.as_ref().is_some_and(|metadata| {
+                    // Asked before the history moves into the agent: none of
+                    // it is copied for this.
+                    let unmeasured = fork_metadata.as_ref().is_some_and(|metadata| {
                         !loaded
                             .records
                             .iter()
                             .skip(metadata.provenance.record_count)
                             .any(|record| matches!(record, SessionRecord::Usage(_)))
-                    }) {
+                    });
+                    if is_new_fork {
+                        // A fork starts from a copy of history, never from
+                        // someone else's running turn.
+                        session.agent.resume(loaded.records)?;
+                    } else {
+                        // A turn the last executor was cut off in continues
+                        // here (RFC 0035): recovery queued a runtime note, so
+                        // the driver below runs it with no client attached.
+                        let recovery = session.agent.recover(loaded.records)?;
+                        if let Some(reason) = &recovery.gave_up {
+                            eprintln!("conversation {id}: {reason}");
+                        }
+                    }
+                    if unmeasured {
                         session.agent.invalidate_context_measurement();
                     }
                     let info = server.store.metadata(&path).ok();
@@ -1496,13 +1499,8 @@ impl Conversation {
                     let title = info.and_then(|info| info.name).unwrap_or_default();
                     // Replay may durably repair unanswered calls. The initial
                     // view must include those destination-only records too.
-                    let records = session
-                        .agent
-                        .snapshots()
-                        .capture()?
-                        .records
-                        .as_ref()
-                        .clone();
+                    // The agent's own, shared rather than copied.
+                    let records = session.agent.snapshots().capture()?.records;
                     Ok((server.store.clone(), records, title, title_revision))
                 }
                 None => {
@@ -1525,7 +1523,7 @@ impl Conversation {
                         ),
                     );
                     session.agent = agent.with_session(Box::new(writer));
-                    Ok((store, Vec::new(), String::new(), 0))
+                    Ok((store, Arc::default(), String::new(), 0))
                 }
             }
         })();
@@ -1723,10 +1721,7 @@ impl Conversation {
             for failure in failed {
                 eprintln!("agents: could not restore {failure}");
             }
-            let mut restored = Vec::new();
-            for entry in agents.entries() {
-                restored.push(load_agent(server, &entry).await);
-            }
+            let restored = load_agents(server, agents, agents.entries()).await;
             conversation.view.lock().unwrap().agents.extend(restored);
             conversation.refresh_agents();
         }
@@ -2236,10 +2231,7 @@ impl Conversation {
         let Some(server) = self.server.upgrade() else {
             return;
         };
-        let mut views = Vec::new();
-        for entry in agents.entries() {
-            views.push(load_agent(&server, &entry).await);
-        }
+        let views = load_agents(&server, agents, agents.entries()).await;
         {
             let mut view = self.view.lock().unwrap();
             view.agents.truncate(1);
@@ -3190,6 +3182,43 @@ impl Drop for ConversationLease {
 /// running turns and owed replies stay in their journals for the next host.
 async fn suspend_agents(agents: &bruh_agents::Agents, grace: Duration) {
     agents.suspend(grace).await;
+}
+
+/// Every agent's view as its journal has it, in `entries` order. A few
+/// journals are read at once: each read is parallel already, but a small one
+/// cannot use every thread.
+///
+/// An open agent's history is the one its journal holds, already in memory:
+/// that is read rather than the journal.
+async fn load_agents(
+    server: &Arc<Server>,
+    agents: &bruh_agents::Agents,
+    entries: Vec<bruh_agents::Entry>,
+) -> Vec<AgentView> {
+    use futures_util::StreamExt;
+    futures_util::stream::iter(entries)
+        .map(|entry| async move {
+            let held = entry
+                .journal
+                .as_ref()
+                .and_then(|_| agents.records(&entry.name));
+            match held {
+                Some(records) => {
+                    let mut view = AgentView::with_records(&entry.name, records.iter());
+                    view.measured = records.iter().any(|record| {
+                        matches!(
+                            record,
+                            SessionRecord::Usage(_) | SessionRecord::AuxiliaryUsage(_)
+                        )
+                    });
+                    view
+                }
+                None => load_agent(server, &entry).await,
+            }
+        })
+        .buffered(4)
+        .collect()
+        .await
 }
 
 /// An agent's view as its journal has it.
