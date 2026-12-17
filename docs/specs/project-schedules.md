@@ -68,12 +68,15 @@ timing (the one-off time as given, or the cron fields and timezone), its target
 (a new conversation per run, the calling conversation, or another one by its
 `sessions` id), its message, its state and next run, and for a recurring one
 the three runs after that. An update also lists which of name, message, timing
-and target differ. A deleted schedule keeps the definition it had and has no
+and target differ, and what the definition was before, so a frontend can say
+each one's "from … to …". A deleted schedule keeps the definition it had and has no
 next run. Reads (`get`, `list`, `runs`) and failed calls add nothing. The
 web shows each change as a card under the script
-([web § Protocol](web.md#protocol) carries it as a `Schedule` effect): the
-cron fields in words when they have a common shape, and the expression itself
-otherwise, never a guess.
+([web § Protocol](web.md#protocol) carries it as a `Schedule` effect), one
+line closed: "Schedule created" (changed, paused, resumed, deleted) and its
+name, then the cron fields and timezone as written (in words on hover, for the
+common shapes only), the next run and the target; for an update, each changed
+field from → to instead. Open: the message and the following runs.
 
 ## Execution and history
 

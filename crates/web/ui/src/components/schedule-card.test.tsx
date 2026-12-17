@@ -38,8 +38,9 @@ const base: MessageInitShape<typeof ScheduleSchema> = {
 const scheduleOf = (init: MessageInitShape<typeof ScheduleSchema>) =>
   create(ScheduleSchema, { ...base, ...init } as MessageInitShape<typeof ScheduleSchema>);
 const show = (init: MessageInitShape<typeof ScheduleSchema>) => act(async () => root.render(<ScheduleCard schedule={scheduleOf(init)} />));
-const row = (name: string) => [...el.querySelectorAll(".schedule-card-facts > div")].find((d) => d.querySelector("dt")?.textContent === name)!;
-const fact = (name: string) => row(name).querySelector("dd")!;
+const meta = () => el.querySelector(".schedule-card-meta")!.textContent;
+const label = () => el.querySelector(".schedule-card-label")?.textContent;
+const open = () => act(async () => el.querySelector<HTMLElement>(".schedule-card-header")!.click());
 
 it("shows a script's schedules under it, from its effects", async () => {
   const source = "await schedule.create({...})";
@@ -50,60 +51,60 @@ it("shows a script's schedules under it, from its effects", async () => {
     }), effects: [packEffect(scheduleOf({ action: Action.CREATED })), packEffect(scheduleOf({ action: Action.DELETED, name: "Old" }))] } } }),
   ], 0).blocks;
   await act(async () => root.render(<TranscriptBlock block={block} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
-  const cards = [...el.querySelectorAll(".tool-schedules .schedule-card")];
-  expect(cards.map((c) => c.getAttribute("aria-label"))).toEqual(["Scheduled: Hourly build check", "Deleted schedule: Old"]);
+  const cards = [...el.querySelectorAll(".tool-schedules .schedule-card .schedule-card-header")];
+  expect(cards.map((c) => c.getAttribute("aria-label"))).toEqual(["Schedule created: Hourly build check", "Schedule deleted: Old"]);
 });
 
-it("says when a recurring schedule runs, where its message goes, and when it runs next", async () => {
+it("says it is a schedule, what happened, the cron, the next run and where, the rest inside", async () => {
   await show({ action: Action.CREATED, nextAt: timestampFromMs(noon + hour), upcoming: [2, 3].map((n) => timestampFromMs(noon + n * hour)) });
   expect(el.querySelector(".schedule-card")?.getAttribute("data-action")).toBe("created");
-  expect(fact("When").textContent).toContain("Every hour");
-  expect(fact("When").querySelector("code")?.textContent).toBe("0 * * * *");
-  expect(fact("To").textContent).toBe("A new conversation each run");
+  expect(label()).toBe("Schedule created");
+  expect(meta()).toBe("0 * * * * UTCnext in 1 hr.→ new chat");
+  expect(el.querySelector(".schedule-card-timing")?.getAttribute("title")).toBe("Every hour");
+  expect(el.querySelector(".schedule-card-meta time")?.getAttribute("dateTime")).toBe("2027-01-19T13:00:00.000Z");
+  expect(el.querySelector(".schedule-card-message")).toBeNull();
+  await open();
   expect(el.querySelector(".schedule-card-message")?.textContent).toBe("Check the build.");
-  const next = el.querySelector(".schedule-card-next")!;
-  expect(next.querySelector("time")?.getAttribute("dateTime")).toBe("2027-01-19T13:00:00.000Z");
-  expect(next.textContent).toContain("in 1 hour");
-  expect(next.querySelector(".schedule-card-then")?.textContent).toMatch(/^then \d\d:00, \d\d:00$/);
+  expect(el.querySelector(".schedule-card-runs")?.textContent?.split(" · ")).toHaveLength(2);
 });
 
-it("shows an expression it cannot say in words as the expression", async () => {
-  await show({ action: Action.CREATED, timing: { case: "cron", value: { expression: "0 9-17 * * *", timezone: "UTC" } } });
-  expect(fact("When").textContent).toContain("Cron 0 9-17 * * *");
-});
-
-it("says a one-off's time and its target conversation", async () => {
+it("says a one-off's time and its target", async () => {
   await show({ action: Action.CREATED, timing: { case: "at", value: "2027-01-19T14:30:00+01:00" }, target: { kind: Kind.THIS } });
-  expect(fact("When").textContent).toMatch(/^Once, /);
-  expect(fact("When").querySelector("code")).toBeNull();
-  expect(fact("To").textContent).toBe("This conversation");
+  expect(el.querySelector(".schedule-card-timing")?.textContent).toMatch(/^at /);
+  expect(meta()).toContain("→ this chat");
   await show({ action: Action.CREATED, target: { kind: Kind.SESSION, sessionId: "s0123456789ab" } });
-  expect(fact("To").textContent).toBe("Conversation s0123456789ab");
+  expect(meta()).toContain("→ s0123456789ab");
 });
 
-it("marks what an update changed in place", async () => {
-  await show({ action: Action.UPDATED, changed: [Field.TIMING, Field.MESSAGE] });
-  expect(row("When").hasAttribute("data-changed")).toBe(true);
-  expect(row("To").hasAttribute("data-changed")).toBe(false);
-  expect(el.querySelector(".schedule-card-message")?.hasAttribute("data-changed")).toBe(true);
-  expect(el.querySelector(".schedule-card-footer")?.textContent).toBe("Changed timing and message");
+it("says what each changed field was and is", async () => {
+  await show({
+    action: Action.UPDATED, changed: [Field.TIMING, Field.TARGET, Field.MESSAGE],
+    timing: { case: "cron", value: { expression: "*/15 * * * *", timezone: "UTC" } }, target: { kind: Kind.THIS }, message: "New text.",
+    previous: { name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "UTC" } }, target: { kind: Kind.NEW }, message: "Old text." },
+  });
+  expect(label()).toBe("Schedule changed");
+  const rows = [...el.querySelectorAll(".schedule-card-diff li")].map((li) => [...li.children].map((c) => c.textContent));
+  expect(rows).toEqual([
+    ["cron", "0 * * * *", "→", "*/15 * * * * UTC"],
+    ["target", "new chat", "→", "this chat"],
+    ["message", "changed (see below)"],
+  ]);
+  // Changed facts are said in the diff, not twice.
+  expect(meta()).toBe("");
+  await open();
+  expect([...el.querySelectorAll(".schedule-card-message")].map((p) => p.textContent)).toEqual(["Old text.", "New text."]);
 });
 
-it("shows a paused schedule without a next run, and a deleted one as gone", async () => {
+it("a paused or deleted schedule has no next run", async () => {
   await show({ action: Action.PAUSED, state: State.PAUSED });
-  expect(el.querySelector(".schedule-card-state")?.textContent).toBe("Paused");
-  expect(el.querySelector(".schedule-card-next")).toBeNull();
+  expect(label()).toBe("Schedule paused");
+  expect(el.querySelector(".schedule-card-meta time")).toBeNull();
   await show({ action: Action.DELETED, nextAt: timestampFromMs(noon + hour) });
   expect(el.querySelector(".schedule-card")?.getAttribute("data-action")).toBe("deleted");
-  expect(el.querySelector(".schedule-card-next")).toBeNull();
-  expect(el.querySelector(".schedule-card-footer")?.textContent).toContain("No further runs");
+  expect(el.querySelector(".schedule-card-meta time")).toBeNull();
 });
 
-it("names an action this build does not know plainly, and folds a long message", async () => {
-  await show({ action: 99 as Action, message: "line one\nline two\nline three" });
-  expect(el.querySelector(".schedule-card-verb")?.textContent).toBe("Schedule");
-  const toggle = el.querySelector<HTMLButtonElement>(".schedule-card-more")!;
-  expect(toggle.textContent).toBe("Show full message");
-  await act(async () => toggle.click());
-  expect(el.querySelector(".schedule-card-message")?.hasAttribute("data-full")).toBe(true);
+it("names an action this build does not know plainly", async () => {
+  await show({ action: 99 as Action });
+  expect(label()).toBe("Schedule");
 });

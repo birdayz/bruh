@@ -223,6 +223,12 @@ fn schedule_changes_travel_typed_and_come_back() {
         next_at: Some(1_800_000_000_123),
         upcoming: vec![1_800_003_600_123, 1_800_007_200_123],
         changed: vec![ScheduleField::Timing, ScheduleField::Target],
+        previous: Some(Box::new(bruh_core::tool::SchedulePrevious {
+            name: "Hourly status check".into(),
+            timing: ScheduleTiming::At("2027-01-19T14:30:00+01:00".into()),
+            target: ScheduleTarget::New,
+            message: "Check the build.".into(),
+        })),
     };
     let cron = ScheduleTiming::Cron {
         cron: "0 * * * *".into(),

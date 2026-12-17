@@ -3944,6 +3944,17 @@ pub struct Schedule {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec"
     )]
     pub changed: ::buffa::alloc::vec::Vec<::buffa::EnumValue<schedule::Field>>,
+    /// The definition before an update that changed something.
+    ///
+    /// Field 12: `previous`
+    #[serde(
+        rename = "previous",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub previous: ::buffa::MessageField<
+        schedule::Previous,
+        ::buffa::Inline<schedule::Previous>,
+    >,
     #[serde(flatten)]
     pub timing: ::core::option::Option<__buffa::oneof::schedule::Timing>,
     #[serde(skip)]
@@ -3962,6 +3973,7 @@ impl ::core::fmt::Debug for Schedule {
             .field("next_at", &self.next_at)
             .field("upcoming", &self.upcoming)
             .field("changed", &self.changed)
+            .field("previous", &self.previous)
             .field("timing", &self.timing)
             .finish()
     }
@@ -4061,6 +4073,14 @@ impl ::buffa::Message for Schedule {
                 .sum::<u64>();
             size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
         }
+        if self.previous.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.previous.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4141,6 +4161,14 @@ impl ::buffa::Message for Schedule {
             for v in &self.changed {
                 ::buffa::types::encode_int32(v.to_i32(), buf);
             }
+        }
+        if self.previous.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                12u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.previous.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4297,6 +4325,17 @@ impl ::buffa::Message for Schedule {
                     );
                 }
             }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.previous.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4315,6 +4354,7 @@ impl ::buffa::Message for Schedule {
         self.next_at = ::buffa::MessageField::none();
         self.upcoming.clear();
         self.changed.clear();
+        self.previous = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -4375,6 +4415,12 @@ impl<'de> ::serde::Deserialize<'de> for Schedule {
                 > = None;
                 let mut __f_changed: ::core::option::Option<
                     ::buffa::alloc::vec::Vec<::buffa::EnumValue<schedule::Field>>,
+                > = None;
+                let mut __f_previous: ::core::option::Option<
+                    ::buffa::MessageField<
+                        schedule::Previous,
+                        ::buffa::Inline<schedule::Previous>,
+                    >,
                 > = None;
                 let mut __oneof_timing: ::core::option::Option<
                     __buffa::oneof::schedule::Timing,
@@ -4537,6 +4583,17 @@ impl<'de> ::serde::Deserialize<'de> for Schedule {
                                 map.next_value_seed(_S)?
                             });
                         }
+                        "previous" => {
+                            __f_previous = Some(
+                                map
+                                    .next_value::<
+                                        ::buffa::MessageField<
+                                            schedule::Previous,
+                                            ::buffa::Inline<schedule::Previous>,
+                                        >,
+                                    >()?,
+                            );
+                        }
                         "at" => {
                             let v: ::core::option::Option<
                                 ::buffa::alloc::string::String,
@@ -4617,6 +4674,9 @@ impl<'de> ::serde::Deserialize<'de> for Schedule {
                 }
                 if let ::core::option::Option::Some(v) = __f_changed {
                     __r.changed = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_previous {
+                    __r.previous = v;
                 }
                 __r.timing = __oneof_timing;
                 Ok(__r)
@@ -5618,6 +5678,427 @@ pub mod schedule {
             }
         }
     }
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize)]
+    #[serde(default)]
+    pub struct Previous {
+        /// Field 1: `name`
+        #[serde(
+            rename = "name",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub name: ::buffa::alloc::string::String,
+        /// Field 4: `target`
+        #[serde(
+            rename = "target",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+        )]
+        pub target: ::buffa::MessageField<
+            super::schedule::Target,
+            ::buffa::Inline<super::schedule::Target>,
+        >,
+        /// Field 5: `message`
+        #[serde(
+            rename = "message",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub message: ::buffa::alloc::string::String,
+        #[serde(flatten)]
+        pub timing: ::core::option::Option<
+            super::__buffa::oneof::schedule::previous::Timing,
+        >,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for Previous {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("Previous")
+                .field("name", &self.name)
+                .field("target", &self.target)
+                .field("message", &self.message)
+                .field("timing", &self.timing)
+                .finish()
+        }
+    }
+    impl Previous {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule.Previous";
+    }
+    ::buffa::impl_default_instance!(Previous);
+    impl ::buffa::MessageName for Previous {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "Schedule.Previous";
+        const FULL_NAME: &'static str = "bruh.web.v1.Schedule.Previous";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule.Previous";
+    }
+    impl ::buffa::Message for Previous {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            if !self.name.is_empty() {
+                size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+            }
+            if let ::core::option::Option::Some(ref v) = self.timing {
+                match v {
+                    super::__buffa::oneof::schedule::previous::Timing::At(x) => {
+                        size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                    }
+                    super::__buffa::oneof::schedule::previous::Timing::Cron(x) => {
+                        let __slot = __cache.reserve();
+                        let inner = x.compute_size(__cache);
+                        __cache.set(__slot, inner);
+                        size
+                            += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                + inner as u64;
+                    }
+                }
+            }
+            if self.target.is_set() {
+                let __slot = __cache.reserve();
+                let inner_size = self.target.compute_size(__cache);
+                __cache.set(__slot, inner_size);
+                size
+                    += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                        + inner_size as u64;
+            }
+            if !self.message.is_empty() {
+                size += 1u64 + ::buffa::types::string_encoded_len(&self.message) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            __cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            if !self.name.is_empty() {
+                ::buffa::types::put_string_field(1u32, &self.name, buf);
+            }
+            if let ::core::option::Option::Some(ref v) = self.timing {
+                match v {
+                    super::__buffa::oneof::schedule::previous::Timing::At(x) => {
+                        ::buffa::types::put_string_field(2u32, x, buf);
+                    }
+                    super::__buffa::oneof::schedule::previous::Timing::Cron(x) => {
+                        ::buffa::types::put_len_delimited_header(
+                            3u32,
+                            u64::from(__cache.consume_next()),
+                            buf,
+                        );
+                        x.write_to(__cache, buf);
+                    }
+                }
+            }
+            if self.target.is_set() {
+                ::buffa::types::put_len_delimited_header(
+                    4u32,
+                    u64::from(__cache.consume_next()),
+                    buf,
+                );
+                self.target.write_to(__cache, buf);
+            }
+            if !self.message.is_empty() {
+                ::buffa::types::put_string_field(5u32, &self.message, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.name, buf)?;
+                }
+                2u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    self.timing = ::core::option::Option::Some(
+                        super::__buffa::oneof::schedule::previous::Timing::At(
+                            ::buffa::types::decode_string(buf)?,
+                        ),
+                    );
+                }
+                3u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    if let ::core::option::Option::Some(
+                        super::__buffa::oneof::schedule::previous::Timing::Cron(
+                            ref mut existing,
+                        ),
+                    ) = self.timing
+                    {
+                        ::buffa::Message::merge_length_delimited(
+                            &mut **existing,
+                            buf,
+                            ctx,
+                        )?;
+                    } else {
+                        let mut val = ::core::default::Default::default();
+                        ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                        self.timing = ::core::option::Option::Some(
+                            super::__buffa::oneof::schedule::previous::Timing::Cron(
+                                ::buffa::alloc::boxed::Box::new(val),
+                            ),
+                        );
+                    }
+                }
+                4u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::Message::merge_length_delimited(
+                        self.target.get_or_insert_default(),
+                        buf,
+                        ctx,
+                    )?;
+                }
+                5u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.message, buf)?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.name.clear();
+            self.timing = ::core::option::Option::None;
+            self.target = ::buffa::MessageField::none();
+            self.message.clear();
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for Previous {
+        const PROTO_FQN: &'static str = "bruh.web.v1.Schedule.Previous";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl<'de> ::serde::Deserialize<'de> for Previous {
+        fn deserialize<D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            struct _V;
+            impl<'de> ::serde::de::Visitor<'de> for _V {
+                type Value = Previous;
+                fn expecting(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.write_str("struct Previous")
+                }
+                #[allow(clippy::field_reassign_with_default)]
+                fn visit_map<A: ::serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> ::core::result::Result<Previous, A::Error> {
+                    let mut __f_name: ::core::option::Option<
+                        ::buffa::alloc::string::String,
+                    > = None;
+                    let mut __f_target: ::core::option::Option<
+                        ::buffa::MessageField<
+                            super::schedule::Target,
+                            ::buffa::Inline<super::schedule::Target>,
+                        >,
+                    > = None;
+                    let mut __f_message: ::core::option::Option<
+                        ::buffa::alloc::string::String,
+                    > = None;
+                    let mut __oneof_timing: ::core::option::Option<
+                        super::__buffa::oneof::schedule::previous::Timing,
+                    > = None;
+                    while let Some(key) = map
+                        .next_key::<::buffa::alloc::string::String>()?
+                    {
+                        match key.as_str() {
+                            "name" => {
+                                __f_name = Some({
+                                    struct _S;
+                                    impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                        type Value = ::buffa::alloc::string::String;
+                                        fn deserialize<D: ::serde::Deserializer<'de>>(
+                                            self,
+                                            d: D,
+                                        ) -> ::core::result::Result<
+                                            ::buffa::alloc::string::String,
+                                            D::Error,
+                                        > {
+                                            ::buffa::json_helpers::proto_string::deserialize(d)
+                                        }
+                                    }
+                                    map.next_value_seed(_S)?
+                                });
+                            }
+                            "target" => {
+                                __f_target = Some(
+                                    map
+                                        .next_value::<
+                                            ::buffa::MessageField<
+                                                super::schedule::Target,
+                                                ::buffa::Inline<super::schedule::Target>,
+                                            >,
+                                        >()?,
+                                );
+                            }
+                            "message" => {
+                                __f_message = Some({
+                                    struct _S;
+                                    impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                        type Value = ::buffa::alloc::string::String;
+                                        fn deserialize<D: ::serde::Deserializer<'de>>(
+                                            self,
+                                            d: D,
+                                        ) -> ::core::result::Result<
+                                            ::buffa::alloc::string::String,
+                                            D::Error,
+                                        > {
+                                            ::buffa::json_helpers::proto_string::deserialize(d)
+                                        }
+                                    }
+                                    map.next_value_seed(_S)?
+                                });
+                            }
+                            "at" => {
+                                let v: ::core::option::Option<
+                                    ::buffa::alloc::string::String,
+                                > = map
+                                    .next_value_seed(
+                                        ::buffa::json_helpers::NullableDeserializeSeed(
+                                            ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                                ::buffa::alloc::string::String,
+                                            >::new(),
+                                        ),
+                                    )?;
+                                if let Some(v) = v {
+                                    if __oneof_timing.is_some() {
+                                        return Err(
+                                            ::serde::de::Error::custom(
+                                                "multiple oneof fields set for 'timing'",
+                                            ),
+                                        );
+                                    }
+                                    __oneof_timing = Some(
+                                        super::__buffa::oneof::schedule::previous::Timing::At(v),
+                                    );
+                                }
+                            }
+                            "cron" => {
+                                let v: ::core::option::Option<super::schedule::Cron> = map
+                                    .next_value_seed(
+                                        ::buffa::json_helpers::NullableDeserializeSeed(
+                                            ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                                super::schedule::Cron,
+                                            >::new(),
+                                        ),
+                                    )?;
+                                if let Some(v) = v {
+                                    if __oneof_timing.is_some() {
+                                        return Err(
+                                            ::serde::de::Error::custom(
+                                                "multiple oneof fields set for 'timing'",
+                                            ),
+                                        );
+                                    }
+                                    __oneof_timing = Some(
+                                        super::__buffa::oneof::schedule::previous::Timing::Cron(
+                                            ::buffa::alloc::boxed::Box::new(v),
+                                        ),
+                                    );
+                                }
+                            }
+                            _ => {
+                                map.next_value::<::serde::de::IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    let mut __r = <Previous as ::core::default::Default>::default();
+                    if let ::core::option::Option::Some(v) = __f_name {
+                        __r.name = v;
+                    }
+                    if let ::core::option::Option::Some(v) = __f_target {
+                        __r.target = v;
+                    }
+                    if let ::core::option::Option::Some(v) = __f_message {
+                        __r.message = v;
+                    }
+                    __r.timing = __oneof_timing;
+                    Ok(__r)
+                }
+            }
+            d.deserialize_map(_V)
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Previous {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __PREVIOUS_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.Schedule.Previous",
+        to_json: ::buffa::type_registry::any_to_json::<Previous>,
+        from_json: ::buffa::type_registry::any_from_json::<Previous>,
+        is_wkt: false,
+    };
+    pub mod previous {
+        #[allow(unused_imports)]
+        use super::*;
+        #[doc(inline)]
+        pub use super::super::__buffa::oneof::schedule::previous::Timing;
+        #[doc(inline)]
+        pub use super::super::__buffa::view::oneof::schedule::previous::Timing as TimingView;
+    }
     #[doc(inline)]
     pub use super::__buffa::oneof::schedule::Timing;
     #[doc(inline)]
@@ -5628,6 +6109,10 @@ pub mod schedule {
     pub use super::__buffa::view::schedule::TargetView;
     #[doc(inline)]
     pub use super::__buffa::view::schedule::TargetOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::schedule::PreviousView;
+    #[doc(inline)]
+    pub use super::__buffa::view::schedule::PreviousOwnedView;
     #[doc(inline)]
     pub use super::__buffa::view::oneof::schedule::Timing as TimingView;
 }

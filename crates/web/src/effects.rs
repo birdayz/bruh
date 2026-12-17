@@ -10,8 +10,8 @@
 
 use bruh_core::tool::{
     Commit, CommitFile, CommitFileStatus, Push, ScheduleAction, ScheduleChange, ScheduleField,
-    ScheduleState, ScheduleTarget, ScheduleTiming, TestCounts, TestFailure, TestReport, TestRunner,
-    TestSuite, TestUnit, ToolPresentation,
+    SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming, TestCounts, TestFailure,
+    TestReport, TestRunner, TestSuite, TestUnit, ToolPresentation,
 };
 use buffa::{Message, MessageName};
 use buffa_types::google::protobuf::Any;
@@ -343,14 +343,42 @@ fn millis_of(at: &Timestamp) -> i64 {
     at.seconds * 1000 + i64::from(at.nanos) / 1_000_000
 }
 
-pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
-    use pb::__buffa::oneof::schedule::Timing;
-    use pb::schedule::{Action, Field, State, target::Kind};
-    let (kind, session_id) = match &change.target {
+fn cron_to_proto(cron: &str, timezone: &str) -> Box<pb::schedule::Cron> {
+    Box::new(pb::schedule::Cron {
+        expression: cron.to_owned(),
+        timezone: timezone.to_owned(),
+        ..Default::default()
+    })
+}
+
+fn target_to_proto(target: &ScheduleTarget) -> pb::schedule::Target {
+    use pb::schedule::target::Kind;
+    let (kind, session_id) = match target {
         ScheduleTarget::New => (Kind::New, String::new()),
         ScheduleTarget::This => (Kind::This, String::new()),
         ScheduleTarget::Session(id) => (Kind::Session, id.clone()),
     };
+    pb::schedule::Target {
+        kind: kind.into(),
+        session_id,
+        ..Default::default()
+    }
+}
+
+fn target_from_proto(target: Option<&pb::schedule::Target>) -> ScheduleTarget {
+    use pb::schedule::target::Kind;
+    match target.and_then(|t| t.kind.as_known()) {
+        Some(Kind::KIND_THIS) => ScheduleTarget::This,
+        Some(Kind::KIND_SESSION) => {
+            ScheduleTarget::Session(target.map(|t| t.session_id.clone()).unwrap_or_default())
+        }
+        _ => ScheduleTarget::New,
+    }
+}
+
+pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
+    use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
+    use pb::schedule::{Action, Field, State};
     pb::Schedule {
         action: match change.action {
             ScheduleAction::Created => Action::Created,
@@ -364,18 +392,9 @@ pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
         name: change.name.clone(),
         timing: Some(match &change.timing {
             ScheduleTiming::At(at) => Timing::At(at.clone()),
-            ScheduleTiming::Cron { cron, timezone } => Timing::Cron(Box::new(pb::schedule::Cron {
-                expression: cron.clone(),
-                timezone: timezone.clone(),
-                ..Default::default()
-            })),
+            ScheduleTiming::Cron { cron, timezone } => Timing::Cron(cron_to_proto(cron, timezone)),
         }),
-        target: pb::schedule::Target {
-            kind: kind.into(),
-            session_id,
-            ..Default::default()
-        }
-        .into(),
+        target: target_to_proto(&change.target).into(),
         message: change.message.clone(),
         state: match change.state {
             ScheduleState::Active => State::Active,
@@ -398,15 +417,44 @@ pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
                 .into()
             })
             .collect(),
+        previous: change
+            .previous
+            .as_deref()
+            .map(|was| pb::schedule::Previous {
+                name: was.name.clone(),
+                timing: Some(match &was.timing {
+                    ScheduleTiming::At(at) => Was::At(at.clone()),
+                    ScheduleTiming::Cron { cron, timezone } => {
+                        Was::Cron(cron_to_proto(cron, timezone))
+                    }
+                }),
+                target: target_to_proto(&was.target).into(),
+                message: was.message.clone(),
+                ..Default::default()
+            })
+            .into(),
         ..Default::default()
     }
 }
 
 /// None for a change this side cannot name: an unknown action or no timing.
 pub fn schedule_from_proto(schedule: &pb::Schedule) -> Option<ScheduleChange> {
-    use pb::__buffa::oneof::schedule::Timing;
-    use pb::schedule::{Action, Field, State, target::Kind};
-    let target = schedule.target.as_option();
+    use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
+    use pb::schedule::{Action, Field, State};
+    let previous = schedule.previous.as_option().and_then(|was| {
+        Some(Box::new(SchedulePrevious {
+            name: was.name.clone(),
+            timing: match was.timing.as_ref()? {
+                Was::At(at) => ScheduleTiming::At(at.clone()),
+                Was::Cron(cron) => ScheduleTiming::Cron {
+                    cron: cron.expression.clone(),
+                    timezone: cron.timezone.clone(),
+                },
+            },
+            target: target_from_proto(was.target.as_option()),
+            message: was.message.clone(),
+        }))
+    });
     Some(ScheduleChange {
         action: match schedule.action.as_known()? {
             Action::ACTION_CREATED => ScheduleAction::Created,
@@ -425,13 +473,7 @@ pub fn schedule_from_proto(schedule: &pb::Schedule) -> Option<ScheduleChange> {
                 timezone: cron.timezone.clone(),
             },
         },
-        target: match target.and_then(|t| t.kind.as_known()) {
-            Some(Kind::KIND_THIS) => ScheduleTarget::This,
-            Some(Kind::KIND_SESSION) => {
-                ScheduleTarget::Session(target.map(|t| t.session_id.clone()).unwrap_or_default())
-            }
-            _ => ScheduleTarget::New,
-        },
+        target: target_from_proto(schedule.target.as_option()),
         message: schedule.message.clone(),
         state: match schedule.state.as_known() {
             Some(State::STATE_PAUSED) => ScheduleState::Paused,
@@ -451,5 +493,6 @@ pub fn schedule_from_proto(schedule: &pb::Schedule) -> Option<ScheduleChange> {
                 Field::FIELD_UNSPECIFIED => None,
             })
             .collect(),
+        previous,
     })
 }

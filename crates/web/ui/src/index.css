@@ -2697,7 +2697,7 @@ button.history-heading:hover {
     flex-basis: 100%;
   }
 }
-/* Schedules: the action's tone colours the icon, a stripe and the changed facts. */
+/* Schedules: one line, like a commit; the action's tone colours the icon. */
 .tool-schedules {
   display: flex;
   flex-direction: column;
@@ -2708,12 +2708,8 @@ button.history-heading:hover {
 .schedule-card {
   --tone: #3d63dd;
   --tone-soft: #edf1fd;
-  --changed: #3d63dd;
-  container-type: inline-size;
-  position: relative;
   min-width: 0;
   overflow: hidden;
-  padding: 10px 12px 10px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--card);
@@ -2723,42 +2719,34 @@ button.history-heading:hover {
 .dark .schedule-card {
   --tone: #8da4ef;
   --tone-soft: #232a45;
-  --changed: #8da4ef;
 }
-.schedule-card::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
-  background: var(--tone);
-}
-.schedule-card[data-action="updated"] {
-  --tone: var(--muted-foreground);
-  --tone-soft: var(--soft);
-}
-.schedule-card[data-action="paused"] {
-  --tone: var(--warning);
-  --tone-soft: var(--warning-soft);
-}
-.schedule-card[data-action="resumed"] {
-  --tone: var(--success);
-  --tone-soft: var(--success-soft);
-}
-.schedule-card[data-action="deleted"] {
-  --tone: var(--destructive);
-  --tone-soft: var(--destructive-soft);
-}
+.schedule-card[data-action="updated"] { --tone: var(--muted-foreground); --tone-soft: var(--soft); }
+.schedule-card[data-action="paused"] { --tone: var(--warning); --tone-soft: var(--warning-soft); }
+.schedule-card[data-action="resumed"] { --tone: var(--success); --tone-soft: var(--success-soft); }
+.schedule-card[data-action="deleted"] { --tone: var(--destructive); --tone-soft: var(--destructive-soft); }
 .schedule-card-header {
   display: flex;
+  width: 100%;
   align-items: center;
   gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.schedule-card-header:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .schedule-card-icon {
   display: grid;
   flex: none;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 999px;
   background: var(--tone-soft);
   color: var(--tone);
@@ -2766,160 +2754,106 @@ button.history-heading:hover {
 .schedule-card-title {
   display: flex;
   flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.schedule-card-line {
+  display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 8px;
-  min-width: 0;
 }
-.schedule-card-verb {
-  color: var(--muted-foreground);
+.schedule-card-label {
+  color: var(--tone);
   font-size: 12px;
+  font-weight: 600;
+}
+.schedule-card[data-action="updated"] .schedule-card-label {
+  color: var(--foreground);
 }
 .schedule-card-name {
-  font-weight: 600;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 .schedule-card[data-action="deleted"] .schedule-card-name {
   color: var(--muted-foreground);
   text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--destructive) 60%, transparent);
 }
-.schedule-card-state {
-  flex: none;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 20px;
-}
-.schedule-card-facts {
-  display: grid;
-  gap: 2px;
-  margin: 8px 0 0 38px;
-}
-.schedule-card-facts > div {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
-  align-items: baseline;
-  border-radius: 6px;
-}
-.schedule-card-facts dt {
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.schedule-card-facts dd {
+.schedule-card-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.schedule-card-cron {
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--soft);
+  gap: 0 6px;
   color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.schedule-card-meta:empty {
+  display: none;
+}
+.schedule-card-meta > * + *::before {
+  content: "·";
+  margin-right: 6px;
+}
+.schedule-card code {
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
-.schedule-card-zone {
+.schedule-card-chevron {
+  flex: none;
   color: var(--muted-foreground);
+  transition: transform 0.15s;
+}
+.schedule-card-header[data-state="open"] .schedule-card-chevron {
+  transform: rotate(180deg);
+}
+/* An update: each changed field, from → to. */
+.schedule-card-diff {
+  display: grid;
+  grid-template-columns: auto auto auto minmax(0, 1fr);
+  gap: 1px 8px;
+  margin: -4px 0 0;
+  padding: 0 12px 8px 46px;
+  list-style: none;
   font-size: 12px;
 }
-.schedule-card-arrow {
-  align-self: center;
-  margin-right: -2px;
+.schedule-card-diff li {
+  display: contents;
+}
+.schedule-card-diff li > span:first-child {
   color: var(--muted-foreground);
 }
-/* What an update changed: marked in place, not listed apart. */
-[data-changed] > dd,
-.schedule-card-message[data-changed] {
-  box-shadow: inset 2px 0 0 var(--changed);
-  padding-left: 6px;
+.schedule-card-diff li > :nth-child(2) {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted-foreground) 50%, transparent);
 }
-.schedule-card .schedule-card-facts [data-changed] > dt::after {
-  content: " •";
-  color: var(--changed);
+.schedule-card-diff li > span[aria-label="to"] {
+  color: var(--muted-foreground);
+}
+.schedule-card-diff li:has(> :nth-child(2):last-child) > :nth-child(2) {
+  grid-column: span 3;
+  text-decoration: none;
+}
+.schedule-card-content {
+  padding: 8px 12px 10px 46px;
+  border-top: 1px solid var(--border);
 }
 .schedule-card-message {
-  display: flex;
-  gap: 8px;
-  margin: 8px 0 0 38px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: var(--soft);
-  color: var(--foreground);
-}
-.schedule-card-message svg {
-  flex: none;
-  margin-top: 3px;
-  color: var(--muted-foreground);
-}
-.schedule-card-message p {
-  display: -webkit-box;
   margin: 0;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.schedule-card-message[data-full] p {
-  display: block;
-}
-.schedule-card[data-action="deleted"] .schedule-card-message {
+.schedule-card-message[data-was] {
+  margin-bottom: 4px;
   color: var(--muted-foreground);
+  text-decoration: line-through;
 }
-.schedule-card-more {
-  margin: 2px 0 0 38px;
+.schedule-card-runs,
+.schedule-card-id {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
   font-size: 12px;
-}
-.schedule-card-next {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin: 8px 0 0 38px;
   font-variant-numeric: tabular-nums;
-}
-.schedule-card-next-label {
-  padding: 0 6px;
-  border-radius: 5px;
-  background: var(--tone-soft);
-  color: var(--tone);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-}
-.schedule-card-next time {
-  font-weight: 500;
-}
-.schedule-card-relative,
-.schedule-card-then {
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.schedule-card-footer {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  margin: 8px 0 0 38px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-@container (max-width: 420px) {
-  .schedule-card-facts,
-  .schedule-card-message,
-  .schedule-card-more,
-  .schedule-card-next,
-  .schedule-card-footer {
-    margin-left: 0;
-  }
 }
 /* Merges: `from` is the merge colour, `into` the muted line it joins. */
 .merge-card {

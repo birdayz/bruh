@@ -278,4 +278,16 @@ message Schedule {
   repeated google.protobuf.Timestamp upcoming = 10;
   // What an update changed; empty for any other action.
   repeated Field changed = 11;
+  // The definition before an update that changed something.
+  Previous previous = 12;
+
+  message Previous {
+    string name = 1;
+    oneof timing {
+      string at = 2;
+      Cron cron = 3;
+    }
+    Target target = 4;
+    string message = 5;
+  }
 }

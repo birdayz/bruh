@@ -530,6 +530,19 @@ pub struct ScheduleChange {
     /// What an update changed; empty for any other action.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<ScheduleField>,
+    /// What it was before an update that changed something, so a frontend
+    /// can say "from … to …".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Box<SchedulePrevious>>,
+}
+
+/// A schedule's definition before an update.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SchedulePrevious {
+    pub name: String,
+    pub timing: ScheduleTiming,
+    pub target: ScheduleTarget,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

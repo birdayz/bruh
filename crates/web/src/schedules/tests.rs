@@ -217,6 +217,12 @@ async fn a_change_says_what_holds_after_it() {
                 [ScheduleField::Name, ScheduleField::Target]
             );
             assert_eq!(renamed.target, ScheduleTarget::New);
+            let was = renamed.previous.expect("what it was");
+            assert_eq!(
+                (was.name.as_str(), was.target),
+                ("Hourly", ScheduleTarget::This)
+            );
+            assert!(resumed.previous.is_none());
             Ok(())
         })
         .await

@@ -16,8 +16,8 @@ use axum::{
 };
 use bruh_core::switching::session_handle;
 use bruh_core::tool::{
-    SCHEDULE_UPCOMING, ScheduleAction, ScheduleChange, ScheduleField, ScheduleState,
-    ScheduleTarget, ScheduleTiming as ScheduleCalendar,
+    SCHEDULE_UPCOMING, ScheduleAction, ScheduleChange, ScheduleField, SchedulePrevious,
+    ScheduleState, ScheduleTarget, ScheduleTiming as ScheduleCalendar,
 };
 use chrono::{DateTime, Utc};
 use croner::parser::{CronParser, Seconds, Year};
@@ -190,6 +190,7 @@ impl Job {
             next_at: self.next_at,
             upcoming,
             changed,
+            previous: None,
         }
     }
 
@@ -214,7 +215,17 @@ impl Job {
             ("paused" | "finished", "active") => ScheduleAction::Resumed,
             _ => ScheduleAction::Updated,
         };
-        self.change(action, changed, source)
+        let mut change = self.change(action, changed, source);
+        if !change.changed.is_empty() {
+            let was = before.change(action, Vec::new(), source);
+            change.previous = Some(Box::new(SchedulePrevious {
+                name: was.name,
+                timing: was.timing,
+                target: was.target,
+                message: was.message,
+            }));
+        }
+        change
     }
 }
 

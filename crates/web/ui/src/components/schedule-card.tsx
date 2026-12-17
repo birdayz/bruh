@@ -1,148 +1,115 @@
-import { useState } from "react";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
-import {
-  AlarmClockIcon, ArrowRightIcon, CalendarSyncIcon, MessageSquareTextIcon, PauseIcon, PlayIcon, Trash2Icon,
-} from "lucide-react";
+import { CalendarClockIcon, ChevronDownIcon } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Schedule_Action as Action, Schedule_Field as Field, Schedule_State as State, Schedule_Target_Kind as Kind,
+  type Schedule_Cron as Cron, type Schedule_Target as Target,
 } from "@/gen/bruh/web/v1/effects_pb";
 import type { Schedule } from "@/lib/chat";
 import { describeCron } from "@/lib/cron";
 
-const ACTIONS: Partial<Record<Action, string>> = {
-  [Action.CREATED]: "Scheduled",
-  [Action.UPDATED]: "Changed schedule",
-  [Action.PAUSED]: "Paused schedule",
-  [Action.RESUMED]: "Resumed schedule",
-  [Action.DELETED]: "Deleted schedule",
-};
-const TONES: Partial<Record<Action, string>> = {
-  [Action.CREATED]: "created",
-  [Action.UPDATED]: "updated",
-  [Action.PAUSED]: "paused",
-  [Action.RESUMED]: "resumed",
-  [Action.DELETED]: "deleted",
-};
-const FIELDS: Partial<Record<Field, string>> = {
-  [Field.NAME]: "name",
-  [Field.MESSAGE]: "message",
-  [Field.TIMING]: "timing",
-  [Field.TARGET]: "target",
+const ACTIONS: Partial<Record<Action, [label: string, tone: string]>> = {
+  [Action.CREATED]: ["Schedule created", "created"],
+  [Action.UPDATED]: ["Schedule changed", "updated"],
+  [Action.PAUSED]: ["Schedule paused", "paused"],
+  [Action.RESUMED]: ["Schedule resumed", "resumed"],
+  [Action.DELETED]: ["Schedule deleted", "deleted"],
 };
 
-const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-/** "in 42 minutes", "in 3 hours", "tomorrow": how far off, roughly. */
-function fromNow(ms: number, now = Date.now()) {
-  const minutes = Math.round((ms - now) / 60_000);
+const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" });
+function fromNow(ms: number) {
+  const minutes = Math.round((ms - Date.now()) / 60_000);
   if (Math.abs(minutes) < 60) return relative.format(minutes, "minute");
   const hours = Math.round(minutes / 60);
   if (Math.abs(hours) < 24) return relative.format(hours, "hour");
   return relative.format(Math.round(hours / 24), "day");
 }
 
-/** A time as the schedule keeps it: in its own timezone, which it names when it is not the reader's. */
-function when(ms: number, timeZone?: string, withDay = true) {
-  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const zone = timeZone && timeZone !== local ? timeZone : undefined;
-  const format = new Intl.DateTimeFormat("en-GB", {
-    timeZone: zone, hour: "2-digit", minute: "2-digit",
-    ...(withDay && { weekday: "short", day: "numeric", month: "short" }),
-  });
-  return format.format(new Date(ms));
+/** In the schedule's own timezone. */
+const when = (ms: number, timeZone?: string) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    .format(new Date(ms));
+
+type Timing = Schedule["timing"];
+
+/** The timing as written: the cron fields (in words on hover) or the one-off time. */
+function TimingText({ timing, zone = true }: { timing: Timing | { case: "cron"; value: Cron }; zone?: boolean }) {
+  if (timing.case === "cron") {
+    const { expression, timezone } = timing.value;
+    return (
+      <span className="schedule-card-timing" title={describeCron(expression)}>
+        <code>{expression}</code>{zone && ` ${timezone}`}
+      </span>
+    );
+  }
+  if (timing.case === "at") {
+    const at = Date.parse(timing.value);
+    return <span className="schedule-card-timing" title={timing.value}>at {Number.isNaN(at) ? timing.value : when(at)}</span>;
+  }
+  return null;
 }
 
-/** One-off times keep the offset they were given in; the reader sees them in their own zone. */
-function once(at: string) {
-  const ms = Date.parse(at);
-  return Number.isNaN(ms) ? at : `Once, ${when(ms)}`;
-}
+const targetText = (target?: Target) =>
+  target?.kind === Kind.THIS ? "this chat" : target?.kind === Kind.SESSION ? target.sessionId : "new chat";
 
 /**
  * A project schedule a call created, changed, paused, resumed or deleted, as
- * the scheduler stored it afterwards: when it runs, where its message goes,
- * the message itself, and when it runs next.
+ * the scheduler stored it afterwards. Closed: what happened, the timing, the
+ * next run and where it goes; an update also says what each changed field was
+ * and is. Open: the message and the runs after the next.
  */
 export function ScheduleCard({ schedule }: { schedule: Schedule }) {
-  const [full, setFull] = useState(false);
-  const { action, name, message, timing, target } = schedule;
+  const { action, name, message, timing, target, previous } = schedule;
+  const [label, tone] = ACTIONS[action] ?? ["Schedule", "updated"];
   const deleted = action === Action.DELETED;
-  const paused = schedule.state === State.PAUSED;
-  const finished = schedule.state === State.FINISHED;
-  const cron = timing.case === "cron" ? timing.value : undefined;
-  const zone = cron?.timezone;
-  const nextAt = schedule.nextAt && timestampMs(schedule.nextAt);
+  const zone = timing.case === "cron" ? timing.value.timezone : undefined;
+  const nextAt = schedule.nextAt && !deleted ? timestampMs(schedule.nextAt) : undefined;
+  const changed = new Set(schedule.changed);
+  // Same zone on both sides: said once, after the new cron.
+  const sameZone = timing.case === "cron" && previous?.timing.case === "cron" && previous.timing.value.timezone === timing.value.timezone;
+  const diffs = previous ? [
+    changed.has(Field.TIMING) && previous.timing.case && (
+      <li key="timing"><span>{timing.case === "cron" && previous.timing.case === "cron" ? "cron" : "timing"}</span>
+        <TimingText timing={previous.timing} zone={!sameZone} /><span aria-label="to">→</span><TimingText timing={timing} /></li>
+    ),
+    changed.has(Field.TARGET) && (
+      <li key="target"><span>target</span><span>{targetText(previous.target)}</span><span aria-label="to">→</span><span>{targetText(target)}</span></li>
+    ),
+    changed.has(Field.NAME) && (
+      <li key="name"><span>name</span><span>{previous.name}</span><span aria-label="to">→</span><span>{name}</span></li>
+    ),
+    changed.has(Field.MESSAGE) && <li key="message"><span>message</span><span>changed (see below)</span></li>,
+  ].filter(Boolean) : [];
   const upcoming = schedule.upcoming.map(timestampMs);
-  const changed = schedule.changed.flatMap((field) => FIELDS[field] ?? []);
-  const verb = ACTIONS[action] ?? "Schedule";
-  const Icon = deleted ? Trash2Icon : action === Action.PAUSED ? PauseIcon : action === Action.RESUMED ? PlayIcon : cron ? CalendarSyncIcon : AlarmClockIcon;
-  const words = cron && describeCron(cron.expression);
-  const timingText = cron ? words ?? `Cron ${cron.expression}` : timing.case === "at" ? once(timing.value) : "No timing";
-  const targetText = target?.kind === Kind.THIS ? "This conversation"
-    : target?.kind === Kind.SESSION ? `Conversation ${target.sessionId}`
-    : cron ? "A new conversation each run" : "A new conversation";
-  const long = message.length > 160 || message.includes("\n");
   return (
-    <article className="schedule-card" data-action={TONES[action] ?? "updated"} aria-label={`${verb}: ${name}`}>
-      <header className="schedule-card-header">
-        <span className="schedule-card-icon" aria-hidden><Icon size={15} /></span>
-        <div className="schedule-card-title">
-          <span className="schedule-card-verb">{verb}</span>
-          <span className="schedule-card-name">{name}</span>
-        </div>
-        {!deleted && (paused || finished) && (
-          <span className="schedule-card-state">{paused ? "Paused" : "Done"}</span>
+    <Collapsible className="schedule-card" data-action={tone}>
+      <CollapsibleTrigger className="schedule-card-header" aria-label={`${label}: ${name}`}>
+        <span className="schedule-card-icon" aria-hidden><CalendarClockIcon size={14} /></span>
+        <span className="schedule-card-title">
+          <span className="schedule-card-line">
+            <span className="schedule-card-label">{label}</span>
+            <span className="schedule-card-name">{name}</span>
+          </span>
+          <span className="schedule-card-meta">
+            {!changed.has(Field.TIMING) && <TimingText timing={timing} />}
+            {nextAt !== undefined && (
+              <time dateTime={new Date(nextAt).toISOString()} title={when(nextAt, zone)}>next {fromNow(nextAt)}</time>
+            )}
+            {!changed.has(Field.TARGET) && <span>→ {targetText(target)}</span>}
+            {schedule.state === State.PAUSED && !deleted && action !== Action.PAUSED && <span>paused</span>}
+          </span>
+        </span>
+        <ChevronDownIcon className="schedule-card-chevron" size={14} aria-hidden />
+      </CollapsibleTrigger>
+      {diffs.length > 0 && <ul className="schedule-card-diff">{diffs}</ul>}
+      <CollapsibleContent className="schedule-card-content">
+        {changed.has(Field.MESSAGE) && previous && <p className="schedule-card-message" data-was="">{previous.message}</p>}
+        <p className="schedule-card-message">{message}</p>
+        {upcoming.length > 0 && (
+          <p className="schedule-card-runs">then {upcoming.map((ms) => when(ms, zone)).join(" · ")}</p>
         )}
-      </header>
-      <dl className="schedule-card-facts">
-        <div data-changed={changed.includes("timing") || undefined}>
-          <dt>When</dt>
-          <dd>
-            <span>{timingText}</span>
-            {cron && <code className="schedule-card-cron" title={words ? "Cron expression" : undefined}>{cron.expression}</code>}
-            {zone && <span className="schedule-card-zone">{zone}</span>}
-          </dd>
-        </div>
-        <div data-changed={changed.includes("target") || undefined}>
-          <dt>To</dt>
-          <dd><ArrowRightIcon size={12} aria-hidden className="schedule-card-arrow" />{targetText}</dd>
-        </div>
-      </dl>
-      <blockquote className="schedule-card-message" data-changed={changed.includes("message") || undefined} data-full={full || undefined}>
-        <MessageSquareTextIcon size={13} aria-hidden />
-        <p>{message}</p>
-      </blockquote>
-      {long && (
-        <button type="button" className="text-button schedule-card-more" aria-expanded={full} onClick={() => setFull(!full)}>
-          {full ? "Show less" : "Show full message"}
-        </button>
-      )}
-      {!deleted && nextAt !== undefined && (
-        <div className="schedule-card-next">
-          <span className="schedule-card-next-label">Next</span>
-          <time dateTime={new Date(nextAt).toISOString()} title={new Date(nextAt).toLocaleString()}>
-            {when(nextAt, zone)}
-          </time>
-          <span className="schedule-card-relative">{fromNow(nextAt)}</span>
-          {upcoming.length > 0 && (
-            <span className="schedule-card-then">
-              then {upcoming.map((ms) => when(ms, zone, sameDay(ms, nextAt, zone) ? false : true)).join(", ")}
-            </span>
-          )}
-        </div>
-      )}
-      {(changed.length > 0 || deleted) && (
-        <footer className="schedule-card-footer">
-          {changed.length > 0 && <span>Changed {andList(changed)}</span>}
-          {deleted && <span>No further runs. Past runs stay in the project's history.</span>}
-        </footer>
-      )}
-    </article>
+        <p className="schedule-card-id">id <code>{schedule.id}</code></p>
+      </CollapsibleContent>
+    </Collapsible>
   );
-}
-
-const andList = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
-
-function sameDay(a: number, b: number, timeZone?: string) {
-  const day = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
-  return day.format(new Date(a)) === day.format(new Date(b));
 }

@@ -49,6 +49,7 @@ pub mod __buffa {
         reg.register_json_any(super::__SCHEDULE_JSON_ANY);
         reg.register_json_any(super::schedule::__CRON_JSON_ANY);
         reg.register_json_any(super::schedule::__TARGET_JSON_ANY);
+        reg.register_json_any(super::schedule::__PREVIOUS_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_PROVIDERS_REQUEST_JSON_ANY);

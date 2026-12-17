@@ -13,4 +13,19 @@ pub mod schedule {
             >,
         ),
     }
+    pub mod previous {
+        #[allow(unused_imports)]
+        use super::*;
+        #[derive(Clone, Debug)]
+        pub enum Timing<'a> {
+            At(&'a str),
+            Cron(
+                ::buffa::alloc::boxed::Box<
+                    super::super::super::super::super::__buffa::view::schedule::CronView<
+                        'a,
+                    >,
+                >,
+            ),
+        }
+    }
 }
