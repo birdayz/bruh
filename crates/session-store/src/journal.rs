@@ -273,7 +273,7 @@ impl Journal {
             !self.failed,
             "journal write previously failed; close and reopen before appending"
         );
-        let encoded = encode_lines(records, &Decoding::host())?;
+        let encoded = encode_lines(records, Decoding::host().threads)?;
         self.failed = true;
         self.file.seek(SeekFrom::End(0))?;
         for lines in &encoded {
@@ -340,8 +340,8 @@ impl Decoding {
 }
 
 /// `records` as journal lines, in order, in chunks encoded by up to
-/// `decoding.threads` threads.
-fn encode_lines(records: &[SessionRecord], decoding: &Decoding) -> Result<Vec<Vec<u8>>> {
+/// `threads` threads.
+fn encode_lines(records: &[SessionRecord], threads: usize) -> Result<Vec<Vec<u8>>> {
     let encode = |chunk: &[SessionRecord]| -> Result<Vec<u8>> {
         let mut out = Vec::new();
         for record in chunk {
@@ -350,7 +350,7 @@ fn encode_lines(records: &[SessionRecord], decoding: &Decoding) -> Result<Vec<Ve
         }
         Ok(out)
     };
-    let threads = decoding.threads.clamp(1, records.len().max(1));
+    let threads = threads.clamp(1, records.len().max(1));
     if threads < 2 {
         return Ok(vec![encode(records)?]);
     }

@@ -158,47 +158,72 @@ fn open_journal(factory: &Arc<dyn Factory>, path: &Path) -> Opening {
 
 /// Journals opened a few agents ahead of a restore, which reopens agents
 /// one at a time, parents first: reading and decoding the next ones overlaps
-/// rebuilding this one. One opened for an agent whose restore then fails is
-/// closed again when its handle is dropped.
+/// rebuilding this one. Each opening waits in the table under its agent's
+/// name for whichever reopen of that agent comes first, restore's or a
+/// revive's, so the journal is never opened twice.
+///
+/// [`Agents::reopen`] waits for an opening it does not use and drops it,
+/// closing the journal before it returns. Openings this restore never
+/// reached (it was cancelled) are dropped from the table with it; their
+/// journals close once their blocking open finishes.
 struct Prefetch {
-    paths: std::vec::IntoIter<Option<PathBuf>>,
-    ahead: std::collections::VecDeque<Option<Opening>>,
-    factory: Arc<dyn Factory>,
+    shared: Arc<Shared>,
+    generation: u64,
+    journals: std::vec::IntoIter<(String, PathBuf)>,
+    /// Names opened ahead that this restore has not reached yet.
+    ahead: Vec<String>,
 }
 
 impl Prefetch {
     const AHEAD: usize = 4;
 
-    fn new(factory: &Arc<dyn Factory>, specs: &[Spec]) -> Self {
-        let paths: Vec<_> = specs
+    fn new(shared: &Arc<Shared>, generation: u64, specs: &[Spec]) -> Self {
+        // A deleted agent, which most of a long session's are, has none to
+        // open and does not count.
+        let journals: Vec<_> = specs
             .iter()
-            .map(|spec| spec.journal.clone().filter(|_| !spec.deleted))
+            .filter(|spec| !spec.deleted)
+            .filter_map(|spec| Some((spec.name.clone(), spec.journal.clone()?)))
             .collect();
         let mut prefetch = Self {
-            paths: paths.into_iter(),
-            ahead: Default::default(),
-            factory: factory.clone(),
+            shared: shared.clone(),
+            generation,
+            journals: journals.into_iter(),
+            ahead: Vec::new(),
         };
         prefetch.start();
         prefetch
     }
 
-    /// Open journals until `AHEAD` are being opened; a deleted agent, which
-    /// most of a long session's are, has none to open and does not count.
     fn start(&mut self) {
-        while self.ahead.iter().flatten().count() < Self::AHEAD
-            && let Some(path) = self.paths.next()
+        while self.ahead.len() < Self::AHEAD
+            && let Some((name, path)) = self.journals.next()
         {
-            let opening = path.map(|path| open_journal(&self.factory, &path));
-            self.ahead.push_back(opening);
+            let opening = open_journal(&self.shared.factory, &path);
+            let mut table = self.shared.table.lock().unwrap();
+            if table.generation != self.generation {
+                return;
+            }
+            table.prefetched.insert(name.clone(), opening);
+            self.ahead.push(name);
         }
     }
 
-    /// The next spec's journal, in the order the specs were given.
-    fn next(&mut self) -> Option<Opening> {
-        let next = self.ahead.pop_front().flatten();
+    /// The restore has reached `name`: open more ahead.
+    fn reached(&mut self, name: &str) {
+        self.ahead.retain(|ahead| ahead != name);
         self.start();
-        next
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        let mut table = self.shared.table.lock().unwrap();
+        if table.generation == self.generation {
+            for name in &self.ahead {
+                table.prefetched.remove(name);
+            }
+        }
     }
 }
 
@@ -439,6 +464,8 @@ struct Table {
     unopened: Vec<Spec>,
     /// Why each of `unopened` failed to reopen, last attempt.
     unopened_errors: std::collections::BTreeMap<String, String>,
+    /// Journals of `unopened` agents a restore has begun opening, by name.
+    prefetched: std::collections::HashMap<String, Opening>,
     /// Names reserved by a creation or reopen still building its agent, with
     /// the reserving token: no other creation may take one meanwhile.
     building: Vec<(String, u64)>,
@@ -870,6 +897,7 @@ impl Agents {
         table.manifest_unreadable = false;
         table.unopened.clear();
         table.unopened_errors.clear();
+        table.prefetched.clear();
         table.building.clear();
         table.gone.clear();
         table.root_generation = inbox.snapshot().generation;
@@ -920,14 +948,38 @@ impl Agents {
         }
         let mut restored = Vec::new();
         let mut failed = Vec::new();
-        let mut journals = Prefetch::new(&self.shared.factory, &specs);
+        let mut journals = Prefetch::new(&self.shared, generation, &specs);
         // Parents first: the manifest is in creation order.
         for spec in specs {
-            let journal = journals.next();
             if spec.deleted {
                 self.shared.table.lock().unwrap().gone.push(spec);
                 continue;
             }
+            // A message may have revived it meanwhile, or be reviving it with
+            // the journal opened for it here. Decided under the lock that
+            // revive reserves the name and takes that journal under.
+            let journal = {
+                let mut table = self.shared.table.lock().unwrap();
+                if table.slots.iter().any(|slot| slot.spec.name == spec.name) {
+                    Err(true)
+                } else if table.building.iter().any(|(name, _)| *name == spec.name) {
+                    Err(false)
+                } else if table.generation == generation {
+                    Ok(table.prefetched.remove(&spec.name))
+                } else {
+                    Ok(None)
+                }
+            };
+            journals.reached(&spec.name);
+            let journal = match journal {
+                Ok(journal) => journal,
+                Err(open) => {
+                    if open {
+                        restored.push(spec.name.clone());
+                    }
+                    continue;
+                }
+            };
             match self.reopen(&spec, generation, journal).await {
                 Ok(()) => restored.push(spec.name.clone()),
                 Err(error) => {
@@ -952,7 +1004,7 @@ impl Agents {
     /// rather than failing. Nothing for any other name; a failure keeps it
     /// saved and returns why.
     pub async fn revive(&self, name: &str) -> Result<()> {
-        let (spec, generation, life) = {
+        let (spec, generation, life, journal) = {
             let mut table = self.shared.table.lock().unwrap();
             if table.building.iter().any(|(building, _)| building == name) {
                 return Ok(());
@@ -966,14 +1018,16 @@ impl Agents {
                 return Ok(());
             };
             let life = reserve(&mut table, name);
-            (spec, table.generation, life)
+            // A restore may be opening its journal already.
+            let journal = table.prefetched.remove(name);
+            (spec, table.generation, life, journal)
         };
         let _reserved = Reservation {
             agents: self.handle(),
             name: name.to_string(),
             life,
         };
-        match self.reopen(&spec, generation, None).await {
+        match self.reopen(&spec, generation, journal).await {
             Ok(()) => {
                 self.save();
                 self.touch();
@@ -2059,7 +2113,6 @@ impl Agents {
         Some(inbox_of(&table, name)?.delivery())
     }
 
-    /// Live agents, in tree order: each followed by its descendants.
     /// An open agent's accepted history, as its journal holds it, without
     /// reading the journal.
     pub fn records(&self, name: &str) -> Option<Arc<Vec<SessionRecord>>> {
@@ -2075,6 +2128,7 @@ impl Agents {
         snapshots.capture().ok().map(|snapshot| snapshot.records)
     }
 
+    /// Live agents, in tree order: each followed by its descendants.
     pub fn entries(&self) -> Vec<Entry> {
         let table = self.shared.table.lock().unwrap();
         let mut out = Vec::new();

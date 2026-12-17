@@ -378,3 +378,119 @@ async fn unreadable_manifest_is_not_overwritten_and_save_failures_emit_events() 
     );
     s2.agents.shutdown(bruh_core::process::GRACE).await;
 }
+
+/// Gates a restore: `gated` builds only once released, and opening the
+/// journal of `slow` holds its lease until released.
+struct Gated {
+    inner: NamedInstances,
+    gated: &'static str,
+    building: tokio::sync::Notify,
+    build: tokio::sync::Semaphore,
+    slow: &'static str,
+    open: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+#[async_trait]
+impl Factory for Gated {
+    async fn build(&self, build: Build) -> Result<Agent> {
+        if build.spec.name == self.gated {
+            self.building.notify_one();
+            self.build.acquire().await.unwrap().forget();
+        }
+        if build.spec.name == self.slow {
+            bail!("{} cannot be built", self.slow);
+        }
+        self.inner.build(build).await
+    }
+    fn create_journal(&self, path: &Path, meta: &Meta) -> Result<Box<dyn SessionWriter>> {
+        self.inner.create_journal(path, meta)
+    }
+    fn open_journal(&self, path: &Path) -> Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)> {
+        let opened = self.inner.open_journal(path)?;
+        let slow = path
+            .file_name()
+            .is_some_and(|file| file.to_string_lossy().starts_with(self.slow));
+        if slow && let Some(released) = self.open.lock().unwrap().take() {
+            released.recv().unwrap();
+        }
+        Ok(opened)
+    }
+}
+
+fn gated(providers: Providers, gated: &'static str, slow: &'static str) -> Arc<Gated> {
+    Arc::new(Gated {
+        inner: NamedInstances { providers },
+        gated,
+        building: tokio::sync::Notify::new(),
+        build: tokio::sync::Semaphore::new(0),
+        slow,
+        open: std::sync::Mutex::new(None),
+    })
+}
+
+fn agents_with(factory: Arc<Gated>, s: &Session) -> Agents {
+    let agents = Agents::new(
+        factory,
+        Registry::new(),
+        vec![],
+        Limits {
+            depth: 3,
+            ..Limits::default()
+        },
+    );
+    agents.attach_root(s.root.inbox(), Some(&s.journal));
+    agents
+}
+
+#[tokio::test]
+async fn a_failed_restore_has_closed_the_journal_it_opened_ahead_before_it_returns() {
+    let (s, providers) = setup();
+    create(&s.agents, ROOT, "slow", "alpha").await;
+    s.agents.shutdown(bruh_core::process::GRACE).await;
+    let journal = manifest(&s)[0].journal.clone().unwrap();
+
+    let factory = gated(providers.clone(), "none", "slow");
+    let (release, released) = std::sync::mpsc::channel();
+    *factory.open.lock().unwrap() = Some(released);
+    // The open holds the journal's lease until well after the build failed.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = release.send(());
+    });
+    let agents = agents_with(factory.clone(), &s);
+    let (restored, failed) = agents.restore().await;
+    assert!(restored.is_empty());
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("cannot be built"), "{failed:?}");
+    // At once, not eventually: nothing still holds the journal.
+    drop(factory.inner.open_journal(&journal).unwrap());
+}
+
+#[tokio::test]
+async fn a_message_during_restore_revives_an_agent_with_the_journal_restore_opened_for_it() {
+    let (s, providers) = setup();
+    create(&s.agents, ROOT, "first", "alpha").await;
+    create(&s.agents, ROOT, "second", "alpha").await;
+    s.agents.shutdown(bruh_core::process::GRACE).await;
+
+    let factory = gated(providers.clone(), "first", "none");
+    let agents = agents_with(factory.clone(), &s);
+    let restoring = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.restore().await }
+    });
+    // Restore is rebuilding `first`, with `second`'s journal opened ahead.
+    tokio::time::timeout(Duration::from_secs(5), factory.building.notified())
+        .await
+        .unwrap();
+    agents.revive("second").await.unwrap();
+    assert!(agents.entry("second").is_some());
+    factory.build.add_permits(1);
+    let (restored, failed) = restoring.await.unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+    let mut restored = restored;
+    restored.sort();
+    assert_eq!(restored, ["first", "second"]);
+    assert_eq!(names(&agents), ["first", "second"]);
+    assert!(agents.unopened().is_empty());
+}

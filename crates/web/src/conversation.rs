@@ -3203,16 +3203,7 @@ async fn load_agents(
                 .as_ref()
                 .and_then(|_| agents.records(&entry.name));
             match held {
-                Some(records) => {
-                    let mut view = AgentView::with_records(&entry.name, records.iter());
-                    view.measured = records.iter().any(|record| {
-                        matches!(
-                            record,
-                            SessionRecord::Usage(_) | SessionRecord::AuxiliaryUsage(_)
-                        )
-                    });
-                    view
-                }
+                Some(records) => agent_view(&entry.name, &records),
                 None => load_agent(server, &entry).await,
             }
         })
@@ -3235,13 +3226,22 @@ async fn load_agent(server: &Arc<Server>, entry: &bruh_agents::Entry) -> AgentVi
         None => None,
     };
     match loaded {
-        Some(loaded) => {
-            let mut view = AgentView::with_records(&entry.name, &loaded.records);
-            view.measured = !loaded.usage.is_empty();
-            view
-        }
+        Some(loaded) => agent_view(&entry.name, &loaded.records),
         None => AgentView::new(&entry.name),
     }
+}
+
+/// An agent's view of `records`, its history: measured once any request,
+/// main or auxiliary, reported usage (as `Loaded::usage` counts them).
+fn agent_view(name: &str, records: &[SessionRecord]) -> AgentView {
+    let mut view = AgentView::with_records(name, records);
+    view.measured = records.iter().any(|record| {
+        matches!(
+            record,
+            SessionRecord::Usage(_) | SessionRecord::AuxiliaryUsage(_)
+        )
+    });
+    view
 }
 
 fn row_known(status: &pb::AgentStatus) -> bool {

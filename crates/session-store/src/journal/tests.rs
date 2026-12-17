@@ -686,8 +686,8 @@ fn windows_decoded_in_parallel_read_exactly_what_one_line_at_a_time_does() {
 fn records_encoded_on_several_threads_are_the_lines_one_thread_writes_in_order() {
     let (_dir, path) = varied_journal();
     let records = load(&path).unwrap().records;
-    let one = encode_lines(&records, &line_at_a_time()).unwrap().concat();
-    assert_eq!(encode_lines(&records, &tiny()).unwrap().concat(), one);
+    let one = encode_lines(&records, 1).unwrap().concat();
+    assert_eq!(encode_lines(&records, 3).unwrap().concat(), one);
     let lines: Vec<&[u8]> = one.split_inclusive(|b| *b == b'\n').collect();
     assert_eq!(lines.len(), records.len(), "one line for every record");
     let mut decoded = Vec::new();
@@ -695,7 +695,7 @@ fn records_encoded_on_several_threads_are_the_lines_one_thread_writes_in_order()
         decode::record(line).unwrap().flatten(&mut decoded).unwrap();
     }
     assert_eq!(decoded, records);
-    assert!(encode_lines(&[], &tiny()).unwrap().concat().is_empty());
+    assert!(encode_lines(&[], 3).unwrap().concat().is_empty());
 }
 
 #[test]
