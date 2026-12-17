@@ -764,9 +764,10 @@ impl CliFactory {
             format!("{SYSTEM_PROMPT}\n\n{machines}")
         } else {
             format!(
-                "{SYSTEM_PROMPT}\n\n{machines}\n\n{}\n\n{}",
+                "{SYSTEM_PROMPT}\n\n{machines}\n\n{}\n\n{}\n\n{}",
                 bruh_web::CHART_INSTRUCTIONS,
-                bruh_web::WIDGET_INSTRUCTIONS
+                bruh_web::WIDGET_INSTRUCTIONS,
+                bruh_web::PANEL_INSTRUCTIONS
             )
         };
         let home = std::env::var_os("HOME")

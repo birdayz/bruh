@@ -2407,11 +2407,19 @@ button.history-heading:hover {
   font-size: 12px;
   font-weight: 500;
 }
+/* Transparent in the app's scheme. A widget that declares
+   `color-scheme: light dark` draws on the card and follows the app's theme
+   through prefers-color-scheme; one that declares nothing keeps its own
+   opaque white page, as before. */
 .widget-block iframe {
   display: block;
   width: 100%;
   border: 0;
-  background: white;
+  background: transparent;
+  color-scheme: light;
+}
+.dark .widget-block iframe {
+  color-scheme: dark;
 }
 .widget-status {
   padding: 14px;

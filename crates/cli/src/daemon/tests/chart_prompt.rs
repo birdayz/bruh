@@ -165,6 +165,11 @@ async fn exercise_prompts(
             web,
             "{interface}"
         );
+        assert_eq!(
+            system.contains(bruh_web::PANEL_INSTRUCTIONS),
+            web,
+            "{interface}"
+        );
     }
 }
 

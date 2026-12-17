@@ -203,8 +203,11 @@ impl Kind {
                 format!(
                     "Publish a section to the session panel: a narrow column beside the \
                      conversation in the web UI where the user follows progress (plans, counts, \
-                     findings). Sections are yours, by id: setting an id again replaces that \
-                     section. Keep sections short and current; update them as work moves \
+                     findings). Use it whenever the user asks to be kept posted or to keep an \
+                     eye on something, and for work of several steps: publish a checklist or \
+                     progress section first, then patch it as each step finishes, rather than \
+                     reporting progress only in messages. Sections are yours, by id: setting an \
+                     id again replaces that section. Keep sections short and current; update them as work moves \
                      (panel.patch) rather than adding new ones. The column is about \
                      {DEFAULT_WIDTH_PX} px wide, about 44 characters of text per line: titles \
                      under 30 characters, notes a few words, tables at most 3 short columns; \

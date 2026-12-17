@@ -41,6 +41,13 @@ const data = await window.bruhWidget.ready;
 // not innerHTML; input is data, never executable source.
 ```
 
+Match the app: declare `:root { color-scheme: light dark }`, leave the page
+background transparent, and style dark colours under
+`@media (prefers-color-scheme: dark)`, which follows the app's light or dark
+theme. A widget that declares no colour scheme is drawn on an opaque white page.
+The same widget can also be shown in the session panel (`panel.set` with a
+`widget` block, about 284 px wide), where patching its data updates it in place.
+
 For input updates, listen for `bruh-widget-input` and read `event.detail` (or
 `window.bruhWidget.data`). The iframe automatically reports its height. Local UI
 interactions are ephemeral; they do not call the agent or persist application

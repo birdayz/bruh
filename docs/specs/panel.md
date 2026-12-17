@@ -73,6 +73,13 @@ code.
 
 ## Web
 
+A web conversation's system prompt (the root's, its agents', resumes' and
+forks') includes `crates/web/src/panel_prompt.md`: the panel exists, use it
+when the user asks to be kept posted or for multi-step work, keep it short.
+The tool description alone does not make agents use it unasked
+([eval](../../evals/session-panel/README.md)). A terminal conversation's prompt
+leaves it out.
+
 `Snapshot.panel` and the `WatchResponse.panel` update carry the whole panel
 as `Panel.sections_json`: a JSON array of sections, re-sent on every change
 (the limits keep it small). The client draws sections as cards in the right

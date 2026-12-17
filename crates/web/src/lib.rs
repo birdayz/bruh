@@ -68,6 +68,8 @@ pub use widgets::Widgets;
 pub const CHART_INSTRUCTIONS: &str = include_str!("chart_prompt.md");
 /// Stored frontend widget instructions, only for web agents.
 pub const WIDGET_INSTRUCTIONS: &str = include_str!("widget_prompt.md");
+/// What a web conversation's agents learn about the session panel.
+pub const PANEL_INSTRUCTIONS: &str = include_str!("panel_prompt.md");
 
 type HttpResult<T> = std::result::Result<T, (StatusCode, String)>;
 static ASSETS: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/ui/dist");
