@@ -23,6 +23,7 @@ import {
   LogOut,
   Moon,
   PanelLeft,
+  PanelRight,
   Plus,
   RefreshCw,
   Search,
@@ -59,7 +60,9 @@ import { useSidebarSwipe } from "./lib/sidebar-swipe";
 import { ChunkBoundary, useReloadableLazy } from "./components/chunk-boundary";
 import { PaneShell } from "./components/browser-shell";
 import type { Handback } from "./components/browser-pane";
-import { AgentsPanel } from "./components/agents";
+import { SIDE_PANEL_DEFAULT, SIDE_PANEL_MAX, SIDE_PANEL_MIN, SidePanel } from "./components/side-panel";
+import { usePanelDoc } from "./lib/side-panel";
+import { AgentState } from "./gen/bruh/web/v1/web_pb";
 import { ModelSelector } from "./components/model-selector";
 import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets";
 import { TasksPill } from "./components/tasks";
@@ -324,6 +327,22 @@ export default function App() {
     () => localStorage.getItem("bruh-only-project") === "1",
   );
   const [sidebar, setSidebar] = useState(() => !isMobileLayout());
+  /** PROTOTYPE: the right-hand panel, open or not, and its width. */
+  const [sidePanel, setSidePanelState] = useState(
+    () => !isMobileLayout() && localStorage.getItem("bruh-side-panel") !== "0",
+  );
+  const setSidePanel = useCallback((open: boolean) => {
+    setSidePanelState(open);
+    if (!isMobileLayout()) localStorage.setItem("bruh-side-panel", open ? "1" : "0");
+  }, []);
+  const [sidePanelWidth, setSidePanelWidthState] = useState(() => {
+    const saved = Number(localStorage.getItem("bruh-side-panel-width"));
+    return saved >= SIDE_PANEL_MIN && saved <= SIDE_PANEL_MAX ? saved : SIDE_PANEL_DEFAULT;
+  });
+  const setSidePanelWidth = useCallback((w: number) => {
+    setSidePanelWidthState(w);
+    localStorage.setItem("bruh-side-panel-width", String(w));
+  }, []);
   /** The layout's frame, which a phone's sideways swipe opens the sidebar on. */
   const [layout, setLayout] = useState<HTMLDivElement | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
@@ -1174,11 +1193,12 @@ export default function App() {
   // The phone's sheet is all there is: the chat behind it takes no focus and
   // no typing, so nothing meant for the page can reach the composer.
   const sheetOpen = (showBrowser || showPhone) && mobile;
+  const panelDoc = usePanelDoc(conversation);
   keyState.current = { blocked, sheetOpen };
   // What a phone's open drawer or sheet covers is out of reach of keys and
   // taps, so that Tab cannot wind up on the page behind it. The sidebar is
   // out of reach while it is shut, or shown only for a swipe.
-  const pageInert = sheetOpen || (mobile && sidebar);
+  const pageInert = sheetOpen || (mobile && (sidebar || sidePanel));
   /** Where a page puts its heading: the app bar, beside the brand. */
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -1188,7 +1208,11 @@ export default function App() {
     }
   }, [sheetOpen]);
   useSidebarSwipe(layout, { enabled: mobile && !sheetOpen, open: sidebar, onSettle: setSidebar });
-  const pane = paneWidth(browserWidth, windowWidth, sidebar && !mobile ? SIDEBAR_WIDTH : 0);
+  const pane = paneWidth(
+    browserWidth,
+    windowWidth,
+    (sidebar && !mobile ? SIDEBAR_WIDTH : 0) + (sidePanel && !mobile && !home ? sidePanelWidth : 0),
+  );
   const [BrowserPane, reloadBrowserPane] = useReloadableLazy(loadBrowserPane);
   /** The open pane's handback, which lets go of held input before control returns. */
   const handback = useRef<Handback["current"]>(null);
@@ -1566,15 +1590,6 @@ export default function App() {
               </>
             ) : (
               <>
-                <AgentsPanel
-                  agents={state.agents}
-                  viewing={agent?.name ?? ""}
-                  onView={(name) =>
-                    setViewing(name === root?.name ? null : name)
-                  }
-                  onDelete={deleteAgent}
-                  canDelete={state.ready && connection === "online"}
-                />
                 <Conversation
                   key={agent?.name}
                   className="conversation"
@@ -1865,7 +1880,8 @@ export default function App() {
       ) : (
         <div
           ref={setLayout}
-          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""}`}
+          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""} ${sidePanel && !home ? "with-side-panel" : ""}`}
+          style={{ "--side-panel-width": `${sidePanelWidth}px` } as React.CSSProperties}
           {...dragHandlers}
         >
           {/* One bar across the top, as in agy: the brand and the sidebar's
@@ -1881,6 +1897,26 @@ export default function App() {
               onToggle={sidebar && !mobile ? closeSidebar : openSidebar}
             />
             <div className="app-bar-page" ref={setBarSlot} />
+            {!home && (
+              <button
+                className="icon-button side-panel-toggle"
+                onClick={() => {
+                  setSidePanel(!sidePanel);
+                  if (mobile) setSidebar(false);
+                }}
+                aria-label={sidePanel ? "Collapse panel" : "Open panel"}
+                title={sidePanel ? "Collapse panel" : "Open panel"}
+                aria-expanded={sidePanel}
+              >
+                <PanelRight size={18} strokeWidth={1.9} />
+                {!sidePanel && state.agents.some((a) => a.status.state !== AgentState.IDLE) && (
+                  <i
+                    className={`dot ${state.agents.some((a) => a.status.state === AgentState.PAUSED) ? "warn" : ""}`}
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            )}
           </header>
           {/* On a phone it stays, faded out, for a swipe to fade it in. */}
           {(sidebar || mobile) && (
@@ -1948,6 +1984,32 @@ export default function App() {
           </main>
           )}
           {phonePane ?? browserPane}
+          {!home && mobile && (
+            <button
+              className="side-panel-scrim"
+              aria-label="Close panel"
+              onClick={() => setSidePanel(false)}
+              inert={sheetOpen || !sidePanel}
+            />
+          )}
+          {!home && (
+            <SidePanel
+              agents={state.agents}
+              viewing={agent?.name ?? ""}
+              onView={(name) => {
+                setViewing(name === root?.name ? null : name);
+                if (mobile) setSidePanel(false);
+              }}
+              onDelete={deleteAgent}
+              canDelete={state.ready && connection === "online"}
+              doc={panelDoc}
+              width={sidePanelWidth}
+              onWidth={setSidePanelWidth}
+              drawer={mobile}
+              inert={sheetOpen || (mobile && (sidebar || !sidePanel)) || (!mobile && !sidePanel)}
+              onClose={() => setSidePanel(false)}
+            />
+          )}
           {dropOverlay}
         </div>
       )}

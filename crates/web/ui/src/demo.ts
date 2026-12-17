@@ -3,7 +3,8 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules` and `/c/agents`. Layout checks use
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/agents` and `/c/panel`
+ * (prototype: the right-hand panel with a tree of agents and what they publish). Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
  * see each vendor's logo (the models stay invented). Flags are read once at load. Sending
@@ -14,7 +15,7 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
 import {
-  AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
+  AgentLiveStep_Kind, AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
   QuotaErrorKind, QuotaStatus, TaskStateKind, TurnEnded_Reason,
   type AgentStatusSchema, type AgentUpdateSchema, type EntrySchema, type QuotaReportSchema, type SnapshotSchema,
   type WatchResponseSchema,
@@ -28,6 +29,7 @@ import {
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
+import { setPanelSource, type PanelDoc, type StepState } from "@/lib/side-panel";
 
 type Entry = MessageInitShape<typeof EntrySchema>;
 // A result's effects, as the host packs them.
@@ -84,7 +86,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", agents: "Polish the settings panel" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", agents: "Polish the settings panel", panel: "Ship release 0.14" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -508,8 +510,118 @@ const job = (id: bigint, command: string, elapsedMs: bigint, state = TaskStateKi
   ({ id, state, elapsedMs, ready: state === TaskStateKind.FINISHED, tool: "bash", args: JSON.stringify({ command }) });
 const tasks = [job(1n, "npm run dev", 94_000n), job(2n, "npm test -- --watch", 41_000n), job(3n, "npm run lint", 12_000n, TaskStateKind.FINISHED)];
 
+// PROTOTYPE, the panel page: a release run by a tree of agents, and what they publish.
+const squad: (Status & { request: string; said: string })[] = [
+  { name: "research", parent: "root", depth: 1, provider: { type: kind("meridian"), name: "default" }, model: "meridian-1.5-sol", effort: "medium",
+    state: AgentState.RUNNING, phase: Phase.AWAITING_PROVIDER, liveStep: { kind: AgentLiveStep_Kind.REASONING, streamBytes: 2_400n },
+    turnElapsedMs: 48_000n, turnCalls: 9, answering: ["root"], contextTokens: 61_000n, contextWindow: 400_000n,
+    cost: { steps: 14, freshInput: 52_000n, cachedInput: 180_000n, output: 9_100n },
+    request: "Read the upstream changelogs for the bumped crates and flag anything that affects us.", said: "Reading tokio's release notes." },
+  { name: "changelog", parent: "research", depth: 2, model: "aurora-2-lite", effort: "low", lastReply: "Drafted 14 entries from 37 commits.",
+    contextTokens: 22_000n, cost: { steps: 6, freshInput: 18_000n, cachedInput: 40_000n, output: 6_200n },
+    request: "Draft CHANGELOG entries from the commits since 0.13.", said: "Drafted 14 entries from 37 commits." },
+  { name: "tests", parent: "root", depth: 1, model: "aurora-2-lite", effort: "low", state: AgentState.RUNNING, phase: Phase.RUNNING_TOOLS,
+    activity: { tool: "bash", args: JSON.stringify({ command: "cargo test --workspace -j 4" }) }, turnElapsedMs: 131_000n, turnCalls: 4, bgTasks: 1,
+    answering: ["root"], contextTokens: 158_000n, cost: { steps: 8, freshInput: 40_000n, cachedInput: 410_000n, output: 3_900n },
+    request: "Run the whole test suite and triage failures.", said: "Running the suite." },
+  { name: "review", parent: "root", depth: 1, model: "aurora-2-max", effort: "xhigh", state: AgentState.PAUSED,
+    pausedReason: "needs your OK to force-push release/0.14", contextTokens: 88_000n,
+    cost: { steps: 11, freshInput: 70_000n, cachedInput: 260_000n, output: 14_800n },
+    request: "Review the release diff.", said: "Two nits fixed; the branch needs a force-push." },
+  { name: "bench", parent: "root", depth: 1, provider: { type: kind("cobalt"), name: "default" }, model: "cobalt-4-flash", effort: "",
+    lastError: "Provider returned 429 (rate limited).", contextTokens: 12_000n, contextWindow: 1_000_000n,
+    cost: { steps: 3, freshInput: 9_000n, cachedInput: 8_000n, output: 1_100n },
+    request: "Run the benchmarks against 0.13.", said: "Three of five benchmarks are in." },
+];
+
+/** The panel page's agents' published sections, and a clock that moves them on. */
+const panelNow = Date.now();
+const testNames = ["core::journal::replay", "core::input::queue", "script::admission", "web::rpc::watch", "tui::markdown::stream", "agents::tree"];
+let testsDone = 142, testsFailed = 3, tick = 0;
+function panelDoc(): PanelDoc {
+  const testsOver = testsDone >= 180;
+  const step = (text: string, state: StepState, note?: string) => ({ text, state, note });
+  return { sections: [
+    { id: "plan", title: "Release 0.14", agent: "root", updatedAt: testsOver ? Date.now() : panelNow - 40_000,
+      badge: testsOver ? { text: "needs you", tone: "warn" } : { text: "on track", tone: "good" },
+      blocks: [
+        { type: "checklist", items: [
+          step("Bump workspace versions", "done"),
+          step("Draft the changelog", "done", "14 entries"),
+          step("Run the full test suite", testsOver ? "done" : "doing", `${testsDone}/180`),
+          step("Review the release diff", "doing", "waiting on you"),
+          step("Benchmarks against 0.13", "failed", "rate limited"),
+          step("Tag v0.14.0 and push", "todo"),
+          step("Announce", "skipped"),
+        ] },
+        { type: "fields", rows: [
+          { label: "Branch", value: "release/0.14", mono: true },
+          { label: "PR", value: "#231 · Release 0.14" },
+          { label: "CI", value: "3 of 4 checks green", tone: "warn" },
+        ] },
+      ] },
+    { id: "tests", title: "Test suite", agent: "tests", updatedAt: Date.now() - 2_000,
+      badge: testsOver ? { text: "done", tone: testsFailed ? "bad" : "good" } : { text: "running", tone: "info" },
+      blocks: [
+        { type: "progress", label: "cargo test --workspace", value: testsDone, max: 180,
+          note: testsOver ? "Finished in 4m 12s." : `About ${Math.ceil((180 - testsDone) / 18)} min left`, tone: testsOver ? (testsFailed ? "bad" : "good") : undefined },
+        { type: "stats", items: [
+          { label: "passed", value: String(testsDone - testsFailed - 4), tone: "good" },
+          { label: "failed", value: String(testsFailed), tone: testsFailed ? "bad" : undefined },
+          { label: "skipped", value: "4" },
+        ] },
+        { type: "list", items: [
+          { text: "`core::journal::replay_after_crash`", tone: "bad", note: "timed out after 30s" },
+          { text: "`web::rpc::watch_resumes`", tone: "bad", note: "port in use: flaky?" },
+          { text: "`tui::markdown::table_wraps`", tone: "bad", note: "snapshot changed" },
+          ...(testsFailed > 3 ? [{ text: "`agents::tree::delete_cascades`", tone: "bad" as const, note: "new" }] : []),
+        ] },
+      ] },
+    { id: "findings", title: "Upstream changes", agent: "research", updatedAt: panelNow - 95_000, badge: { text: "2 to check", tone: "warn" },
+      blocks: [
+        { type: "list", items: [
+          { text: "**tokio 1.44** changes `spawn_blocking` shutdown: the daemon's drain may wait longer.", tone: "warn" },
+          { text: "**rustls 0.24** drops a cipher suite the sandbox host still offers.", tone: "warn" },
+          { text: "No breaking changes in `reqwest`, `serde` or `clap`.", tone: "good" },
+        ] },
+        { type: "text", text: "Still reading `hyper`'s notes; the rest are done." },
+      ] },
+    { id: "bench", title: "Benchmarks", agent: "bench", updatedAt: panelNow - 260_000, badge: { text: "blocked", tone: "bad" },
+      blocks: [
+        { type: "table", columns: ["bench", "0.13", "0.14", "Δ"], align: ["left", "right", "right", "right"], rows: [
+          ["cold start", "412 ms", "388 ms", "−6%"],
+          ["replay 10k", "1.92 s", "1.41 s", "−27%"],
+          ["render 2k rows", "38 ms", "41 ms", "+8%"],
+        ] },
+        { type: "text", text: "Rate limited after three of five. Retrying in a few minutes, or switch me to another model." },
+      ] },
+  ] };
+}
+const panelWatchers = new Set<(doc: PanelDoc) => void>();
+let panelTimer: ReturnType<typeof setInterval> | undefined;
+setPanelSource((conversation, onChange) => {
+  if (conversation !== "panel") return () => {};
+  onChange(panelDoc());
+  panelWatchers.add(onChange);
+  panelTimer ??= setInterval(() => {
+    if (testsDone >= 180) return;
+    testsDone = Math.min(180, testsDone + 1);
+    if (testsDone === 166) testsFailed = 4;
+    const doc = panelDoc();
+    for (const watch of panelWatchers) watch(doc);
+    const name = testNames[tick++ % testNames.length];
+    const tests = squad.find((a) => a.name === "tests")!;
+    Object.assign(tests, testsDone >= 180
+      ? { state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined, turnElapsedMs: undefined, answering: [], lastReply: `${testsFailed} failures, details in the panel.` }
+      : { activity: { tool: "bash", args: JSON.stringify({ command: `cargo test --workspace -j 4  # ${name}` }) }, turnCalls: (tests.turnCalls ?? 0) + (tick % 6 === 0 ? 1 : 0) });
+    const { request: _r, said: _s, ...status } = tests;
+    live.get("panel")?.push(update("tests", { case: "status", value: statusOf("panel", { execution: undefined, ...status }) }));
+  }, 2_000);
+  return () => panelWatchers.delete(onChange);
+});
+
 function statusOf(id: string, over: Status = {}): Status {
-  const busy = id === "agents";
+  const busy = id === "agents" || id === "panel";
   return {
     name: "root", ...picked, cwd: started.get(id) ?? chats.find((c) => c.id === id)?.cwd ?? workspace,
     contextTokens: 35_000n, contextWindow: 200_000n, state: busy ? AgentState.RUNNING : AgentState.IDLE,
@@ -523,9 +635,12 @@ function statusOf(id: string, over: Status = {}): Status {
 }
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
-  const fresh = id.startsWith("new"), busy = id === "agents";
+  const fresh = id.startsWith("new"), busy = id === "agents" || id === "panel";
   const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : turn;
-  const team = !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
+  const team = id === "panel" ? squad.map(({ request, said, ...rest }) => ({
+    status: statusOf(id, { state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined, execution: undefined, ...rest }),
+    transcript: [say(Message_Role.USER, `[request #1 from ${rest.parent}]\n${request}`, Message_Origin.AGENT), bot(said)],
+  })) : !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
     status: statusOf(id, {
       name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,
       cost: { steps: 12 - 4 * i, freshInput: BigInt(24_000 - 8_000 * i), cachedInput: BigInt(96_000 - 30_000 * i), output: BigInt(4_800 - 1_500 * i) },
@@ -534,7 +649,11 @@ function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
     transcript: [say(Message_Role.USER, `[request #1 from root]\n${request}`, Message_Origin.AGENT), bot(said)],
   }));
   return {
-    conversationId: id, titleRevision: 1n, secretsEnabled: true, agents: [{ status: statusOf(id), transcript }, ...team],
+    conversationId: id, titleRevision: 1n, secretsEnabled: true,
+    agents: [{ status: statusOf(id, id === "panel" ? {
+      activity: { tool: "script", args: JSON.stringify({ source: "await panel.set({ id: \"plan\", … })" }) }, turnElapsedMs: 194_000n, turnCalls: 31,
+      contextTokens: 128_000n, cost: { steps: 41, freshInput: 120_000n, cachedInput: 1_400_000n, output: 31_000n },
+    } : {}), transcript }, ...team],
     title: fresh ? "" : chats.find((c) => c.id === id)?.title ?? scenes[id] ?? "Settings",
     browsers: { browsers: [{ agent: "root", running: false }] },
     taskList: busy ? { tasks } : undefined,
