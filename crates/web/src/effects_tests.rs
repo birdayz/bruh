@@ -202,3 +202,62 @@ fn counts_and_times_past_32_bits_saturate() {
     assert_eq!(millis(u64::MAX), u32::MAX);
     assert_eq!(millis(1750), 1750);
 }
+
+/// A script's schedule changes travel as `Schedule` effects, times as
+/// Timestamps, and come back as they were; one with an action this side cannot
+/// name is skipped.
+#[test]
+fn schedule_changes_travel_typed_and_come_back() {
+    use bruh_core::tool::{
+        ScheduleAction, ScheduleChange, ScheduleField, ScheduleState, ScheduleTarget,
+        ScheduleTiming,
+    };
+    let change = |action, timing, target| ScheduleChange {
+        action,
+        id: "7c1e".into(),
+        name: "Hourly status check".into(),
+        timing,
+        target,
+        message: "Check the build.".into(),
+        state: ScheduleState::Active,
+        next_at: Some(1_800_000_000_123),
+        upcoming: vec![1_800_003_600_123, 1_800_007_200_123],
+        changed: vec![ScheduleField::Timing, ScheduleField::Target],
+    };
+    let cron = ScheduleTiming::Cron {
+        cron: "0 * * * *".into(),
+        timezone: "Europe/Berlin".into(),
+    };
+    let execution: bruh_core::tool::CodeExecution = serde_json::from_value(serde_json::json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    execution.schedules = vec![
+        change(
+            ScheduleAction::Updated,
+            cron,
+            ScheduleTarget::Session("s0123456789ab".into()),
+        ),
+        change(
+            ScheduleAction::Created,
+            ScheduleTiming::At("2027-01-19T14:30:00+01:00".into()),
+            ScheduleTarget::This,
+        ),
+    ];
+    let presentation = ToolPresentation::CodeExecution(execution);
+    let (json, mut effects) = presentation_to_proto(Some(&presentation));
+    assert!(!json.as_deref().unwrap().contains("schedules"));
+    let wire: Value = serde_json::to_value(&effects[0]).unwrap();
+    assert_eq!(wire["@type"], pb::Schedule::TYPE_URL);
+    assert_eq!(wire["cron"]["expression"], "0 * * * *");
+    assert_eq!(wire["nextAt"], "2027-01-15T08:00:00.123Z");
+    assert_eq!(wire["target"]["kind"], "KIND_SESSION");
+    let mut future = unpack::<pb::Schedule>(&effects[0]).unwrap();
+    future.action = buffa::EnumValue::Unknown(99);
+    effects.push(pack(&future));
+    assert_eq!(
+        presentation_from_proto(json.as_deref(), &effects),
+        Some(presentation)
+    );
+}

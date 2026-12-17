@@ -13,6 +13,7 @@ import {
 import { Shimmer } from "./ai-elements/shimmer";
 import { CommitCard, PushLine } from "./commit-card";
 import { MergeCard } from "./merge-card";
+import { ScheduleCard } from "./schedule-card";
 import { Merge_Outcome } from "@/gen/bruh/web/v1/effects_pb";
 import { TestResultsCard } from "./test-results-card";
 import { AgentCard } from "./agent-card";
@@ -242,6 +243,12 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       </div>
     );
     // Test runs it reported, the same way.
+    // Schedules it created, changed or deleted.
+    const schedules = block.schedules && block.schedules.length > 0 && (
+      <div className="tool-schedules">
+        {block.schedules.map((schedule, index) => <ScheduleCard key={`${index}/${schedule.id}`} schedule={schedule} />)}
+      </div>
+    );
     const tests = block.tests && block.tests.length > 0 && (
       <div className="tool-tests">
         {block.tests.map((report, index) => <TestResultsCard key={index} report={report} />)}
@@ -289,6 +296,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           )}
           {agents}
           {commits}
+          {schedules}
           {tests}
         </div>
       );
@@ -349,6 +357,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         </div>}
         {agents}
         {commits}
+        {schedules}
         {tests}
       </div>
     );

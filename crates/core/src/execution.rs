@@ -38,6 +38,12 @@ pub struct Operation {
 
 /// A nested tool failure with the original text and, for shell exits, its
 /// reliable numeric status. Admission and protocol errors carry only text.
+/// What a host operation did, for its call's presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostEffect {
+    Schedule(crate::tool::ScheduleChange),
+}
+
 #[derive(Debug)]
 pub struct CallError {
     pub message: String,
@@ -65,6 +71,16 @@ pub trait Host: Send + Sync {
         None
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String>;
+    /// [`Host::call`], and what the operation did that a frontend shows as a
+    /// fact (a schedule it created), typed rather than read back from its
+    /// value. A host that wraps another delegates this, not just `call`.
+    async fn call_with_effects(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<(Value, Vec<HostEffect>), String> {
+        self.call(name, args).await.map(|value| (value, Vec::new()))
+    }
     /// Native nested tool execution can attach shell status provenance.
     /// Extension operations admitted by core use the message-only call contract.
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
@@ -592,17 +608,20 @@ impl Invocation {
                 let mut commits = Vec::new();
                 let mut pushes = Vec::new();
                 let mut tests = Vec::new();
+                let mut schedules = Vec::new();
                 for (_, child) in &mut collected.done {
                     done.images.append(&mut child.images);
                     done.metadata.notes.append(&mut child.metadata.notes);
                     commits.extend(child.take_commits());
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
+                    schedules.extend(child.take_schedules());
                 }
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
-                    .with_tests(tests);
+                    .with_tests(tests)
+                    .with_schedules(schedules);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -716,20 +735,23 @@ impl Invocation {
                     match CURRENT_CALL
                         .scope(
                             call_cx,
-                            extension.expect("validated extension").call(&name, parsed),
+                            extension
+                                .expect("validated extension")
+                                .call_with_effects(&name, parsed),
                         )
                         .await
                     {
-                        Ok(value) => {
-                            if let Some(schema) = output_schema {
-                                match validation::validate(&schema, &value) {
-                                    Ok(()) => ToolOut::Done(Done::json(value)),
-                                    Err(error) => {
-                                        ToolOut::err(format!("invalid host output: {error}"))
-                                    }
-                                }
+                        Ok((value, effects)) => {
+                            let schedules = effects
+                                .into_iter()
+                                .map(|HostEffect::Schedule(change)| change)
+                                .collect();
+                            if let Some(schema) = output_schema
+                                && let Err(error) = validation::validate(&schema, &value)
+                            {
+                                ToolOut::err(format!("invalid host output: {error}"))
                             } else {
-                                ToolOut::Done(Done::json(value))
+                                ToolOut::Done(Done::json(value).with_schedules(schedules))
                             }
                         }
                         Err(error) => ToolOut::err(error),
@@ -1312,6 +1334,7 @@ impl Host for InvocationHost {
             || !done.commits().is_empty()
             || !done.pushes().is_empty()
             || !done.tests().is_empty()
+            || !done.schedules().is_empty()
         {
             done.text.clear();
             done.output_kind = crate::tool::OutputKind::Text;

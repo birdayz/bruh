@@ -3211,7 +3211,7 @@ export type ToolResult = Message$1<"bruh.web.v1.ToolResult"> & {
 
   /**
    * What the call did beyond its text, each a message of effects.proto
-   * (Commit, Merge, Push, TestReport), in the order the call did them within
+   * (Commit, Merge, Push, TestReport, Schedule), in the order the call did them within
    * each kind. A client shows the kinds it knows and skips the others. They
    * are not repeated in `presentation_json`.
    *

@@ -3859,3 +3859,1775 @@ pub const __TEST_FAILURE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buff
     from_json: ::buffa::type_registry::any_from_json::<TestFailure>,
     is_wkt: false,
 };
+/// A project schedule a call created, changed or deleted, as the scheduler
+/// stored it afterwards (docs/specs/project-schedules.md): what will be sent,
+/// when, and where.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize)]
+#[serde(default)]
+pub struct Schedule {
+    /// Field 1: `action`
+    #[serde(
+        rename = "action",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub action: ::buffa::EnumValue<schedule::Action>,
+    /// Field 2: `id`
+    #[serde(
+        rename = "id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub id: ::buffa::alloc::string::String,
+    /// Field 3: `name`
+    #[serde(
+        rename = "name",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub name: ::buffa::alloc::string::String,
+    /// Field 6: `target`
+    #[serde(
+        rename = "target",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub target: ::buffa::MessageField<
+        schedule::Target,
+        ::buffa::Inline<schedule::Target>,
+    >,
+    /// The message each run delivers.
+    ///
+    /// Field 7: `message`
+    #[serde(
+        rename = "message",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub message: ::buffa::alloc::string::String,
+    /// After the change; a deleted schedule keeps the state it had.
+    ///
+    /// Field 8: `state`
+    #[serde(
+        rename = "state",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub state: ::buffa::EnumValue<schedule::State>,
+    /// The next run; absent while paused, finished or deleted.
+    ///
+    /// Field 9: `next_at`
+    #[serde(
+        rename = "nextAt",
+        alias = "next_at",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub next_at: ::buffa::MessageField<
+        ::buffa_types::google::protobuf::Timestamp,
+        ::buffa::Inline<::buffa_types::google::protobuf::Timestamp>,
+    >,
+    /// A recurring schedule's next runs after next_at, at most three.
+    ///
+    /// Field 10: `upcoming`
+    #[serde(
+        rename = "upcoming",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub upcoming: ::buffa::alloc::vec::Vec<::buffa_types::google::protobuf::Timestamp>,
+    /// What an update changed; empty for any other action.
+    ///
+    /// Field 11: `changed`
+    #[serde(
+        rename = "changed",
+        with = "::buffa::json_helpers::repeated_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec"
+    )]
+    pub changed: ::buffa::alloc::vec::Vec<::buffa::EnumValue<schedule::Field>>,
+    #[serde(flatten)]
+    pub timing: ::core::option::Option<__buffa::oneof::schedule::Timing>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for Schedule {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("Schedule")
+            .field("action", &self.action)
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("target", &self.target)
+            .field("message", &self.message)
+            .field("state", &self.state)
+            .field("next_at", &self.next_at)
+            .field("upcoming", &self.upcoming)
+            .field("changed", &self.changed)
+            .field("timing", &self.timing)
+            .finish()
+    }
+}
+impl Schedule {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule";
+}
+::buffa::impl_default_instance!(Schedule);
+impl ::buffa::MessageName for Schedule {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "Schedule";
+    const FULL_NAME: &'static str = "bruh.web.v1.Schedule";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule";
+}
+impl ::buffa::Message for Schedule {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.action.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.id) as u64;
+        }
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        if let ::core::option::Option::Some(ref v) = self.timing {
+            match v {
+                __buffa::oneof::schedule::Timing::At(x) => {
+                    size += 1u64 + ::buffa::types::string_encoded_len(x) as u64;
+                }
+                __buffa::oneof::schedule::Timing::Cron(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+            }
+        }
+        if self.target.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.target.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if !self.message.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.message) as u64;
+        }
+        {
+            let val = self.state.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if self.next_at.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.next_at.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        for v in &self.upcoming {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if !self.changed.is_empty() {
+            let payload: u64 = self
+                .changed
+                .iter()
+                .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
+                .sum::<u64>();
+            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.action.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if !self.id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.id, buf);
+        }
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.name, buf);
+        }
+        if let ::core::option::Option::Some(ref v) = self.timing {
+            match v {
+                __buffa::oneof::schedule::Timing::At(x) => {
+                    ::buffa::types::put_string_field(4u32, x, buf);
+                }
+                __buffa::oneof::schedule::Timing::Cron(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        5u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+            }
+        }
+        if self.target.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.target.write_to(__cache, buf);
+        }
+        if !self.message.is_empty() {
+            ::buffa::types::put_string_field(7u32, &self.message, buf);
+        }
+        {
+            let val = self.state.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(8u32, val, buf);
+            }
+        }
+        if self.next_at.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                9u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.next_at.write_to(__cache, buf);
+        }
+        for v in &self.upcoming {
+            ::buffa::types::put_len_delimited_header(
+                10u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if !self.changed.is_empty() {
+            let payload: u64 = self
+                .changed
+                .iter()
+                .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(11u32, payload, buf);
+            for v in &self.changed {
+                ::buffa::types::encode_int32(v.to_i32(), buf);
+            }
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.action = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.name, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                self.timing = ::core::option::Option::Some(
+                    __buffa::oneof::schedule::Timing::At(
+                        ::buffa::types::decode_string(buf)?,
+                    ),
+                );
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::schedule::Timing::Cron(ref mut existing),
+                ) = self.timing
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.timing = ::core::option::Option::Some(
+                        __buffa::oneof::schedule::Timing::Cron(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.target.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.message, buf)?;
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.state = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.next_at.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.upcoming.push(elem);
+            }
+            11u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let len = ::buffa::encoding::decode_varint(buf)?;
+                    let len = usize::try_from(len)
+                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
+                    if buf.remaining() < len {
+                        return ::core::result::Result::Err(
+                            ::buffa::DecodeError::UnexpectedEof,
+                        );
+                    }
+                    self.changed.reserve(len);
+                    let mut limited = buf.take(len);
+                    while limited.has_remaining() {
+                        self.changed
+                            .push(
+                                ::buffa::EnumValue::from(
+                                    ::buffa::types::decode_int32_packed(&mut limited)?,
+                                ),
+                            );
+                    }
+                    let leftover = limited.remaining();
+                    if leftover > 0 {
+                        limited.advance(leftover);
+                    }
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    self.changed
+                        .push(
+                            ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
+                        );
+                } else {
+                    return ::core::result::Result::Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.action = ::buffa::EnumValue::from(0);
+        self.id.clear();
+        self.name.clear();
+        self.timing = ::core::option::Option::None;
+        self.target = ::buffa::MessageField::none();
+        self.message.clear();
+        self.state = ::buffa::EnumValue::from(0);
+        self.next_at = ::buffa::MessageField::none();
+        self.upcoming.clear();
+        self.changed.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for Schedule {
+    const PROTO_FQN: &'static str = "bruh.web.v1.Schedule";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for Schedule {
+    fn deserialize<D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        struct _V;
+        impl<'de> ::serde::de::Visitor<'de> for _V {
+            type Value = Schedule;
+            fn expecting(
+                &self,
+                f: &mut ::core::fmt::Formatter<'_>,
+            ) -> ::core::fmt::Result {
+                f.write_str("struct Schedule")
+            }
+            #[allow(clippy::field_reassign_with_default)]
+            fn visit_map<A: ::serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> ::core::result::Result<Schedule, A::Error> {
+                let mut __f_action: ::core::option::Option<
+                    ::buffa::EnumValue<schedule::Action>,
+                > = None;
+                let mut __f_id: ::core::option::Option<::buffa::alloc::string::String> = None;
+                let mut __f_name: ::core::option::Option<
+                    ::buffa::alloc::string::String,
+                > = None;
+                let mut __f_target: ::core::option::Option<
+                    ::buffa::MessageField<
+                        schedule::Target,
+                        ::buffa::Inline<schedule::Target>,
+                    >,
+                > = None;
+                let mut __f_message: ::core::option::Option<
+                    ::buffa::alloc::string::String,
+                > = None;
+                let mut __f_state: ::core::option::Option<
+                    ::buffa::EnumValue<schedule::State>,
+                > = None;
+                let mut __f_next_at: ::core::option::Option<
+                    ::buffa::MessageField<
+                        ::buffa_types::google::protobuf::Timestamp,
+                        ::buffa::Inline<::buffa_types::google::protobuf::Timestamp>,
+                    >,
+                > = None;
+                let mut __f_upcoming: ::core::option::Option<
+                    ::buffa::alloc::vec::Vec<::buffa_types::google::protobuf::Timestamp>,
+                > = None;
+                let mut __f_changed: ::core::option::Option<
+                    ::buffa::alloc::vec::Vec<::buffa::EnumValue<schedule::Field>>,
+                > = None;
+                let mut __oneof_timing: ::core::option::Option<
+                    __buffa::oneof::schedule::Timing,
+                > = None;
+                while let Some(key) = map.next_key::<::buffa::alloc::string::String>()? {
+                    match key.as_str() {
+                        "action" => {
+                            __f_action = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::EnumValue<schedule::Action>;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::EnumValue<schedule::Action>,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::proto_enum::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "id" => {
+                            __f_id = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::alloc::string::String;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::alloc::string::String,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::proto_string::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "name" => {
+                            __f_name = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::alloc::string::String;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::alloc::string::String,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::proto_string::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "target" => {
+                            __f_target = Some(
+                                map
+                                    .next_value::<
+                                        ::buffa::MessageField<
+                                            schedule::Target,
+                                            ::buffa::Inline<schedule::Target>,
+                                        >,
+                                    >()?,
+                            );
+                        }
+                        "message" => {
+                            __f_message = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::alloc::string::String;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::alloc::string::String,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::proto_string::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "state" => {
+                            __f_state = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::EnumValue<schedule::State>;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::EnumValue<schedule::State>,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::proto_enum::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "nextAt" | "next_at" => {
+                            __f_next_at = Some(
+                                map
+                                    .next_value::<
+                                        ::buffa::MessageField<
+                                            ::buffa_types::google::protobuf::Timestamp,
+                                            ::buffa::Inline<::buffa_types::google::protobuf::Timestamp>,
+                                        >,
+                                    >()?,
+                            );
+                        }
+                        "upcoming" => {
+                            __f_upcoming = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::alloc::vec::Vec<
+                                        ::buffa_types::google::protobuf::Timestamp,
+                                    >;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::alloc::vec::Vec<
+                                            ::buffa_types::google::protobuf::Timestamp,
+                                        >,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::null_as_default(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "changed" => {
+                            __f_changed = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::buffa::alloc::vec::Vec<
+                                        ::buffa::EnumValue<schedule::Field>,
+                                    >;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::buffa::alloc::vec::Vec<
+                                            ::buffa::EnumValue<schedule::Field>,
+                                        >,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::repeated_enum::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "at" => {
+                            let v: ::core::option::Option<
+                                ::buffa::alloc::string::String,
+                            > = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            ::buffa::alloc::string::String,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_timing.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'timing'",
+                                        ),
+                                    );
+                                }
+                                __oneof_timing = Some(
+                                    __buffa::oneof::schedule::Timing::At(v),
+                                );
+                            }
+                        }
+                        "cron" => {
+                            let v: ::core::option::Option<schedule::Cron> = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            schedule::Cron,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_timing.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'timing'",
+                                        ),
+                                    );
+                                }
+                                __oneof_timing = Some(
+                                    __buffa::oneof::schedule::Timing::Cron(
+                                        ::buffa::alloc::boxed::Box::new(v),
+                                    ),
+                                );
+                            }
+                        }
+                        _ => {
+                            map.next_value::<::serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let mut __r = <Schedule as ::core::default::Default>::default();
+                if let ::core::option::Option::Some(v) = __f_action {
+                    __r.action = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_id {
+                    __r.id = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_name {
+                    __r.name = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_target {
+                    __r.target = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_message {
+                    __r.message = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_state {
+                    __r.state = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_next_at {
+                    __r.next_at = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_upcoming {
+                    __r.upcoming = v;
+                }
+                if let ::core::option::Option::Some(v) = __f_changed {
+                    __r.changed = v;
+                }
+                __r.timing = __oneof_timing;
+                Ok(__r)
+            }
+        }
+        d.deserialize_map(_V)
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for Schedule {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __SCHEDULE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.Schedule",
+    to_json: ::buffa::type_registry::any_to_json::<Schedule>,
+    from_json: ::buffa::type_registry::any_from_json::<Schedule>,
+    is_wkt: false,
+};
+pub mod schedule {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Action {
+        ACTION_UNSPECIFIED = 0i32,
+        ACTION_CREATED = 1i32,
+        /// Its name, message, timing or target changed, and nothing else.
+        ACTION_UPDATED = 2i32,
+        /// Stopped from running, with or without other changes.
+        ACTION_PAUSED = 3i32,
+        /// Armed again, with or without other changes.
+        ACTION_RESUMED = 4i32,
+        ACTION_DELETED = 5i32,
+    }
+    impl Action {
+        ///Idiomatic alias for [`Self::ACTION_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::ACTION_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::ACTION_CREATED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Created: Self = Self::ACTION_CREATED;
+        ///Idiomatic alias for [`Self::ACTION_UPDATED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Updated: Self = Self::ACTION_UPDATED;
+        ///Idiomatic alias for [`Self::ACTION_PAUSED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Paused: Self = Self::ACTION_PAUSED;
+        ///Idiomatic alias for [`Self::ACTION_RESUMED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Resumed: Self = Self::ACTION_RESUMED;
+        ///Idiomatic alias for [`Self::ACTION_DELETED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Deleted: Self = Self::ACTION_DELETED;
+    }
+    impl ::core::default::Default for Action {
+        fn default() -> Self {
+            Self::ACTION_UNSPECIFIED
+        }
+    }
+    impl ::serde::Serialize for Action {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            s.serialize_str(::buffa::Enumeration::proto_name(self))
+        }
+    }
+    impl<'de> ::serde::Deserialize<'de> for Action {
+        fn deserialize<D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            struct _V;
+            impl ::serde::de::Visitor<'_> for _V {
+                type Value = Action;
+                fn expecting(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.write_str(
+                        concat!("a string, integer, or null for ", stringify!(Action)),
+                    )
+                }
+                fn visit_str<E: ::serde::de::Error>(
+                    self,
+                    v: &str,
+                ) -> ::core::result::Result<Action, E> {
+                    <Action as ::buffa::Enumeration>::from_proto_name(v)
+                        .ok_or_else(|| { ::serde::de::Error::unknown_variant(v, &[]) })
+                }
+                fn visit_i64<E: ::serde::de::Error>(
+                    self,
+                    v: i64,
+                ) -> ::core::result::Result<Action, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Action as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_u64<E: ::serde::de::Error>(
+                    self,
+                    v: u64,
+                ) -> ::core::result::Result<Action, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Action as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_unit<E: ::serde::de::Error>(
+                    self,
+                ) -> ::core::result::Result<Action, E> {
+                    ::core::result::Result::Ok(::core::default::Default::default())
+                }
+            }
+            d.deserialize_any(_V)
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Action {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    impl ::buffa::Enumeration for Action {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::ACTION_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::ACTION_CREATED),
+                2i32 => ::core::option::Option::Some(Self::ACTION_UPDATED),
+                3i32 => ::core::option::Option::Some(Self::ACTION_PAUSED),
+                4i32 => ::core::option::Option::Some(Self::ACTION_RESUMED),
+                5i32 => ::core::option::Option::Some(Self::ACTION_DELETED),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::ACTION_UNSPECIFIED => "ACTION_UNSPECIFIED",
+                Self::ACTION_CREATED => "ACTION_CREATED",
+                Self::ACTION_UPDATED => "ACTION_UPDATED",
+                Self::ACTION_PAUSED => "ACTION_PAUSED",
+                Self::ACTION_RESUMED => "ACTION_RESUMED",
+                Self::ACTION_DELETED => "ACTION_DELETED",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "ACTION_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::ACTION_UNSPECIFIED)
+                }
+                "ACTION_CREATED" => ::core::option::Option::Some(Self::ACTION_CREATED),
+                "ACTION_UPDATED" => ::core::option::Option::Some(Self::ACTION_UPDATED),
+                "ACTION_PAUSED" => ::core::option::Option::Some(Self::ACTION_PAUSED),
+                "ACTION_RESUMED" => ::core::option::Option::Some(Self::ACTION_RESUMED),
+                "ACTION_DELETED" => ::core::option::Option::Some(Self::ACTION_DELETED),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::ACTION_UNSPECIFIED,
+                Self::ACTION_CREATED,
+                Self::ACTION_UPDATED,
+                Self::ACTION_PAUSED,
+                Self::ACTION_RESUMED,
+                Self::ACTION_DELETED,
+            ]
+        }
+    }
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum State {
+        STATE_UNSPECIFIED = 0i32,
+        STATE_ACTIVE = 1i32,
+        STATE_PAUSED = 2i32,
+        /// A one-off that has run.
+        STATE_FINISHED = 3i32,
+    }
+    impl State {
+        ///Idiomatic alias for [`Self::STATE_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::STATE_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::STATE_ACTIVE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Active: Self = Self::STATE_ACTIVE;
+        ///Idiomatic alias for [`Self::STATE_PAUSED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Paused: Self = Self::STATE_PAUSED;
+        ///Idiomatic alias for [`Self::STATE_FINISHED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Finished: Self = Self::STATE_FINISHED;
+    }
+    impl ::core::default::Default for State {
+        fn default() -> Self {
+            Self::STATE_UNSPECIFIED
+        }
+    }
+    impl ::serde::Serialize for State {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            s.serialize_str(::buffa::Enumeration::proto_name(self))
+        }
+    }
+    impl<'de> ::serde::Deserialize<'de> for State {
+        fn deserialize<D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            struct _V;
+            impl ::serde::de::Visitor<'_> for _V {
+                type Value = State;
+                fn expecting(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.write_str(
+                        concat!("a string, integer, or null for ", stringify!(State)),
+                    )
+                }
+                fn visit_str<E: ::serde::de::Error>(
+                    self,
+                    v: &str,
+                ) -> ::core::result::Result<State, E> {
+                    <State as ::buffa::Enumeration>::from_proto_name(v)
+                        .ok_or_else(|| { ::serde::de::Error::unknown_variant(v, &[]) })
+                }
+                fn visit_i64<E: ::serde::de::Error>(
+                    self,
+                    v: i64,
+                ) -> ::core::result::Result<State, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <State as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_u64<E: ::serde::de::Error>(
+                    self,
+                    v: u64,
+                ) -> ::core::result::Result<State, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <State as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_unit<E: ::serde::de::Error>(
+                    self,
+                ) -> ::core::result::Result<State, E> {
+                    ::core::result::Result::Ok(::core::default::Default::default())
+                }
+            }
+            d.deserialize_any(_V)
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for State {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    impl ::buffa::Enumeration for State {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::STATE_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::STATE_ACTIVE),
+                2i32 => ::core::option::Option::Some(Self::STATE_PAUSED),
+                3i32 => ::core::option::Option::Some(Self::STATE_FINISHED),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::STATE_UNSPECIFIED => "STATE_UNSPECIFIED",
+                Self::STATE_ACTIVE => "STATE_ACTIVE",
+                Self::STATE_PAUSED => "STATE_PAUSED",
+                Self::STATE_FINISHED => "STATE_FINISHED",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "STATE_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::STATE_UNSPECIFIED)
+                }
+                "STATE_ACTIVE" => ::core::option::Option::Some(Self::STATE_ACTIVE),
+                "STATE_PAUSED" => ::core::option::Option::Some(Self::STATE_PAUSED),
+                "STATE_FINISHED" => ::core::option::Option::Some(Self::STATE_FINISHED),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::STATE_UNSPECIFIED,
+                Self::STATE_ACTIVE,
+                Self::STATE_PAUSED,
+                Self::STATE_FINISHED,
+            ]
+        }
+    }
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Field {
+        FIELD_UNSPECIFIED = 0i32,
+        FIELD_NAME = 1i32,
+        FIELD_MESSAGE = 2i32,
+        FIELD_TIMING = 3i32,
+        FIELD_TARGET = 4i32,
+    }
+    impl Field {
+        ///Idiomatic alias for [`Self::FIELD_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::FIELD_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::FIELD_NAME`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Name: Self = Self::FIELD_NAME;
+        ///Idiomatic alias for [`Self::FIELD_MESSAGE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Message: Self = Self::FIELD_MESSAGE;
+        ///Idiomatic alias for [`Self::FIELD_TIMING`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Timing: Self = Self::FIELD_TIMING;
+        ///Idiomatic alias for [`Self::FIELD_TARGET`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Target: Self = Self::FIELD_TARGET;
+    }
+    impl ::core::default::Default for Field {
+        fn default() -> Self {
+            Self::FIELD_UNSPECIFIED
+        }
+    }
+    impl ::serde::Serialize for Field {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            s.serialize_str(::buffa::Enumeration::proto_name(self))
+        }
+    }
+    impl<'de> ::serde::Deserialize<'de> for Field {
+        fn deserialize<D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            struct _V;
+            impl ::serde::de::Visitor<'_> for _V {
+                type Value = Field;
+                fn expecting(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.write_str(
+                        concat!("a string, integer, or null for ", stringify!(Field)),
+                    )
+                }
+                fn visit_str<E: ::serde::de::Error>(
+                    self,
+                    v: &str,
+                ) -> ::core::result::Result<Field, E> {
+                    <Field as ::buffa::Enumeration>::from_proto_name(v)
+                        .ok_or_else(|| { ::serde::de::Error::unknown_variant(v, &[]) })
+                }
+                fn visit_i64<E: ::serde::de::Error>(
+                    self,
+                    v: i64,
+                ) -> ::core::result::Result<Field, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Field as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_u64<E: ::serde::de::Error>(
+                    self,
+                    v: u64,
+                ) -> ::core::result::Result<Field, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Field as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_unit<E: ::serde::de::Error>(
+                    self,
+                ) -> ::core::result::Result<Field, E> {
+                    ::core::result::Result::Ok(::core::default::Default::default())
+                }
+            }
+            d.deserialize_any(_V)
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Field {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    impl ::buffa::Enumeration for Field {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::FIELD_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::FIELD_NAME),
+                2i32 => ::core::option::Option::Some(Self::FIELD_MESSAGE),
+                3i32 => ::core::option::Option::Some(Self::FIELD_TIMING),
+                4i32 => ::core::option::Option::Some(Self::FIELD_TARGET),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::FIELD_UNSPECIFIED => "FIELD_UNSPECIFIED",
+                Self::FIELD_NAME => "FIELD_NAME",
+                Self::FIELD_MESSAGE => "FIELD_MESSAGE",
+                Self::FIELD_TIMING => "FIELD_TIMING",
+                Self::FIELD_TARGET => "FIELD_TARGET",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "FIELD_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::FIELD_UNSPECIFIED)
+                }
+                "FIELD_NAME" => ::core::option::Option::Some(Self::FIELD_NAME),
+                "FIELD_MESSAGE" => ::core::option::Option::Some(Self::FIELD_MESSAGE),
+                "FIELD_TIMING" => ::core::option::Option::Some(Self::FIELD_TIMING),
+                "FIELD_TARGET" => ::core::option::Option::Some(Self::FIELD_TARGET),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::FIELD_UNSPECIFIED,
+                Self::FIELD_NAME,
+                Self::FIELD_MESSAGE,
+                Self::FIELD_TIMING,
+                Self::FIELD_TARGET,
+            ]
+        }
+    }
+    /// Five cron fields in an IANA timezone.
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize, ::serde::Deserialize)]
+    #[serde(default)]
+    pub struct Cron {
+        /// Field 1: `expression`
+        #[serde(
+            rename = "expression",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub expression: ::buffa::alloc::string::String,
+        /// Field 2: `timezone`
+        #[serde(
+            rename = "timezone",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub timezone: ::buffa::alloc::string::String,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for Cron {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("Cron")
+                .field("expression", &self.expression)
+                .field("timezone", &self.timezone)
+                .finish()
+        }
+    }
+    impl Cron {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule.Cron";
+    }
+    ::buffa::impl_default_instance!(Cron);
+    impl ::buffa::MessageName for Cron {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "Schedule.Cron";
+        const FULL_NAME: &'static str = "bruh.web.v1.Schedule.Cron";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule.Cron";
+    }
+    impl ::buffa::Message for Cron {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            if !self.expression.is_empty() {
+                size
+                    += 1u64
+                        + ::buffa::types::string_encoded_len(&self.expression) as u64;
+            }
+            if !self.timezone.is_empty() {
+                size += 1u64 + ::buffa::types::string_encoded_len(&self.timezone) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            _cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            if !self.expression.is_empty() {
+                ::buffa::types::put_string_field(1u32, &self.expression, buf);
+            }
+            if !self.timezone.is_empty() {
+                ::buffa::types::put_string_field(2u32, &self.timezone, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.expression, buf)?;
+                }
+                2u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.timezone, buf)?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.expression.clear();
+            self.timezone.clear();
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for Cron {
+        const PROTO_FQN: &'static str = "bruh.web.v1.Schedule.Cron";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Cron {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __CRON_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.Schedule.Cron",
+        to_json: ::buffa::type_registry::any_to_json::<Cron>,
+        from_json: ::buffa::type_registry::any_from_json::<Cron>,
+        is_wkt: false,
+    };
+    /// Where each run's message goes.
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize, ::serde::Deserialize)]
+    #[serde(default)]
+    pub struct Target {
+        /// Field 1: `kind`
+        #[serde(
+            rename = "kind",
+            with = "::buffa::json_helpers::proto_enum",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+        )]
+        pub kind: ::buffa::EnumValue<super::schedule::target::Kind>,
+        /// Its `sessions` id, for KIND_SESSION.
+        ///
+        /// Field 2: `session_id`
+        #[serde(
+            rename = "sessionId",
+            alias = "session_id",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub session_id: ::buffa::alloc::string::String,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for Target {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("Target")
+                .field("kind", &self.kind)
+                .field("session_id", &self.session_id)
+                .finish()
+        }
+    }
+    impl Target {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule.Target";
+    }
+    ::buffa::impl_default_instance!(Target);
+    impl ::buffa::MessageName for Target {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "Schedule.Target";
+        const FULL_NAME: &'static str = "bruh.web.v1.Schedule.Target";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Schedule.Target";
+    }
+    impl ::buffa::Message for Target {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            {
+                let val = self.kind.to_i32();
+                if val != 0 {
+                    size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                }
+            }
+            if !self.session_id.is_empty() {
+                size
+                    += 1u64
+                        + ::buffa::types::string_encoded_len(&self.session_id) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            _cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            {
+                let val = self.kind.to_i32();
+                if val != 0 {
+                    ::buffa::types::put_int32_field(1u32, val, buf);
+                }
+            }
+            if !self.session_id.is_empty() {
+                ::buffa::types::put_string_field(2u32, &self.session_id, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::Varint,
+                    )?;
+                    self.kind = ::buffa::EnumValue::from(
+                        ::buffa::types::decode_int32(buf)?,
+                    );
+                }
+                2u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.session_id, buf)?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.kind = ::buffa::EnumValue::from(0);
+            self.session_id.clear();
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for Target {
+        const PROTO_FQN: &'static str = "bruh.web.v1.Schedule.Target";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Target {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __TARGET_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.Schedule.Target",
+        to_json: ::buffa::type_registry::any_to_json::<Target>,
+        from_json: ::buffa::type_registry::any_from_json::<Target>,
+        is_wkt: false,
+    };
+    pub mod target {
+        #[allow(unused_imports)]
+        use super::*;
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        #[repr(i32)]
+        pub enum Kind {
+            KIND_UNSPECIFIED = 0i32,
+            /// A fresh conversation in the project on every run.
+            KIND_NEW = 1i32,
+            /// The conversation the call was made from.
+            KIND_THIS = 2i32,
+            /// Another saved conversation of the project.
+            KIND_SESSION = 3i32,
+        }
+        impl Kind {
+            ///Idiomatic alias for [`Self::KIND_UNSPECIFIED`]; `Debug` prints the variant name.
+            #[allow(non_upper_case_globals)]
+            pub const Unspecified: Self = Self::KIND_UNSPECIFIED;
+            ///Idiomatic alias for [`Self::KIND_NEW`]; `Debug` prints the variant name.
+            #[allow(non_upper_case_globals)]
+            pub const New: Self = Self::KIND_NEW;
+            ///Idiomatic alias for [`Self::KIND_THIS`]; `Debug` prints the variant name.
+            #[allow(non_upper_case_globals)]
+            pub const This: Self = Self::KIND_THIS;
+            ///Idiomatic alias for [`Self::KIND_SESSION`]; `Debug` prints the variant name.
+            #[allow(non_upper_case_globals)]
+            pub const Session: Self = Self::KIND_SESSION;
+        }
+        impl ::core::default::Default for Kind {
+            fn default() -> Self {
+                Self::KIND_UNSPECIFIED
+            }
+        }
+        impl ::serde::Serialize for Kind {
+            fn serialize<S: ::serde::Serializer>(
+                &self,
+                s: S,
+            ) -> ::core::result::Result<S::Ok, S::Error> {
+                s.serialize_str(::buffa::Enumeration::proto_name(self))
+            }
+        }
+        impl<'de> ::serde::Deserialize<'de> for Kind {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                d: D,
+            ) -> ::core::result::Result<Self, D::Error> {
+                struct _V;
+                impl ::serde::de::Visitor<'_> for _V {
+                    type Value = Kind;
+                    fn expecting(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.write_str(
+                            concat!("a string, integer, or null for ", stringify!(Kind)),
+                        )
+                    }
+                    fn visit_str<E: ::serde::de::Error>(
+                        self,
+                        v: &str,
+                    ) -> ::core::result::Result<Kind, E> {
+                        <Kind as ::buffa::Enumeration>::from_proto_name(v)
+                            .ok_or_else(|| {
+                                ::serde::de::Error::unknown_variant(v, &[])
+                            })
+                    }
+                    fn visit_i64<E: ::serde::de::Error>(
+                        self,
+                        v: i64,
+                    ) -> ::core::result::Result<Kind, E> {
+                        let v32 = i32::try_from(v)
+                            .map_err(|_| {
+                                ::serde::de::Error::custom(
+                                    ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                                )
+                            })?;
+                        <Kind as ::buffa::Enumeration>::from_i32(v32)
+                            .ok_or_else(|| {
+                                ::serde::de::Error::custom(
+                                    ::buffa::alloc::format!("unknown enum value {v32}"),
+                                )
+                            })
+                    }
+                    fn visit_u64<E: ::serde::de::Error>(
+                        self,
+                        v: u64,
+                    ) -> ::core::result::Result<Kind, E> {
+                        let v32 = i32::try_from(v)
+                            .map_err(|_| {
+                                ::serde::de::Error::custom(
+                                    ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                                )
+                            })?;
+                        <Kind as ::buffa::Enumeration>::from_i32(v32)
+                            .ok_or_else(|| {
+                                ::serde::de::Error::custom(
+                                    ::buffa::alloc::format!("unknown enum value {v32}"),
+                                )
+                            })
+                    }
+                    fn visit_unit<E: ::serde::de::Error>(
+                        self,
+                    ) -> ::core::result::Result<Kind, E> {
+                        ::core::result::Result::Ok(::core::default::Default::default())
+                    }
+                }
+                d.deserialize_any(_V)
+            }
+        }
+        impl ::buffa::json_helpers::ProtoElemJson for Kind {
+            fn serialize_proto_json<S: ::serde::Serializer>(
+                v: &Self,
+                s: S,
+            ) -> ::core::result::Result<S::Ok, S::Error> {
+                ::serde::Serialize::serialize(v, s)
+            }
+            fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+                d: D,
+            ) -> ::core::result::Result<Self, D::Error> {
+                <Self as ::serde::Deserialize>::deserialize(d)
+            }
+        }
+        impl ::buffa::Enumeration for Kind {
+            fn from_i32(value: i32) -> ::core::option::Option<Self> {
+                match value {
+                    0i32 => ::core::option::Option::Some(Self::KIND_UNSPECIFIED),
+                    1i32 => ::core::option::Option::Some(Self::KIND_NEW),
+                    2i32 => ::core::option::Option::Some(Self::KIND_THIS),
+                    3i32 => ::core::option::Option::Some(Self::KIND_SESSION),
+                    _ => ::core::option::Option::None,
+                }
+            }
+            fn to_i32(&self) -> i32 {
+                *self as i32
+            }
+            fn proto_name(&self) -> &'static str {
+                match self {
+                    Self::KIND_UNSPECIFIED => "KIND_UNSPECIFIED",
+                    Self::KIND_NEW => "KIND_NEW",
+                    Self::KIND_THIS => "KIND_THIS",
+                    Self::KIND_SESSION => "KIND_SESSION",
+                }
+            }
+            fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+                match name {
+                    "KIND_UNSPECIFIED" => {
+                        ::core::option::Option::Some(Self::KIND_UNSPECIFIED)
+                    }
+                    "KIND_NEW" => ::core::option::Option::Some(Self::KIND_NEW),
+                    "KIND_THIS" => ::core::option::Option::Some(Self::KIND_THIS),
+                    "KIND_SESSION" => ::core::option::Option::Some(Self::KIND_SESSION),
+                    _ => ::core::option::Option::None,
+                }
+            }
+            fn values() -> &'static [Self] {
+                &[
+                    Self::KIND_UNSPECIFIED,
+                    Self::KIND_NEW,
+                    Self::KIND_THIS,
+                    Self::KIND_SESSION,
+                ]
+            }
+        }
+    }
+    #[doc(inline)]
+    pub use super::__buffa::oneof::schedule::Timing;
+    #[doc(inline)]
+    pub use super::__buffa::view::schedule::CronView;
+    #[doc(inline)]
+    pub use super::__buffa::view::schedule::CronOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::schedule::TargetView;
+    #[doc(inline)]
+    pub use super::__buffa::view::schedule::TargetOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::oneof::schedule::Timing as TimingView;
+}

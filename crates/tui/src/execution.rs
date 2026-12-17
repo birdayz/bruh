@@ -309,6 +309,7 @@ mod tests {
             commits: Vec::new(),
             pushes: Vec::new(),
             tests: Vec::new(),
+            schedules: Vec::new(),
         }
     }
 

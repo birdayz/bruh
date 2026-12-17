@@ -1,6 +1,6 @@
 // What a tool call did beyond its text, read from the world after it ran:
 // the commits a command made, the remote branches it pushed, the merges it
-// ran, the tests it reported.
+// ran, the tests it reported, the project schedules it changed.
 //
 // Each travels in `ToolResult.effects` as a `google.protobuf.Any`, so the set
 // of kinds is open: a client shows the kinds it knows and skips the rest, and
@@ -10,6 +10,8 @@
 syntax = "proto3";
 
 package bruh.web.v1;
+
+import "google/protobuf/timestamp.proto";
 
 // A commit a command made, as `git show` describes it.
 message Commit {
@@ -206,4 +208,74 @@ message TestFailure {
   // The suite it belongs to, when the output said.
   optional string suite = 2;
   string message = 3;
+}
+
+// A project schedule a call created, changed or deleted, as the scheduler
+// stored it afterwards (docs/specs/project-schedules.md): what will be sent,
+// when, and where.
+message Schedule {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    ACTION_CREATED = 1;
+    // Its name, message, timing or target changed, and nothing else.
+    ACTION_UPDATED = 2;
+    // Stopped from running, with or without other changes.
+    ACTION_PAUSED = 3;
+    // Armed again, with or without other changes.
+    ACTION_RESUMED = 4;
+    ACTION_DELETED = 5;
+  }
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_ACTIVE = 1;
+    STATE_PAUSED = 2;
+    // A one-off that has run.
+    STATE_FINISHED = 3;
+  }
+  enum Field {
+    FIELD_UNSPECIFIED = 0;
+    FIELD_NAME = 1;
+    FIELD_MESSAGE = 2;
+    FIELD_TIMING = 3;
+    FIELD_TARGET = 4;
+  }
+  // Five cron fields in an IANA timezone.
+  message Cron {
+    string expression = 1;
+    string timezone = 2;
+  }
+  // Where each run's message goes.
+  message Target {
+    enum Kind {
+      KIND_UNSPECIFIED = 0;
+      // A fresh conversation in the project on every run.
+      KIND_NEW = 1;
+      // The conversation the call was made from.
+      KIND_THIS = 2;
+      // Another saved conversation of the project.
+      KIND_SESSION = 3;
+    }
+    Kind kind = 1;
+    // Its `sessions` id, for KIND_SESSION.
+    string session_id = 2;
+  }
+  Action action = 1;
+  string id = 2;
+  string name = 3;
+  oneof timing {
+    // Once, at an RFC 3339 time with the offset it was given in.
+    string at = 4;
+    Cron cron = 5;
+  }
+  Target target = 6;
+  // The message each run delivers.
+  string message = 7;
+  // After the change; a deleted schedule keeps the state it had.
+  State state = 8;
+  // The next run; absent while paused, finished or deleted.
+  google.protobuf.Timestamp next_at = 9;
+  // A recurring schedule's next runs after next_at, at most three.
+  repeated google.protobuf.Timestamp upcoming = 10;
+  // What an update changed; empty for any other action.
+  repeated Field changed = 11;
 }

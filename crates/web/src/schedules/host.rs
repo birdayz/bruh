@@ -3,10 +3,11 @@ use crate::schedules::db::Patch;
 use async_trait::async_trait;
 use bruh_core::{
     Inbox,
-    execution::{Host, Operation, validation},
+    execution::{Host, HostEffect, Operation, validation},
     messaging::Sender,
     session_store::{SessionQuery, SessionStore},
     switching::session_handle,
+    tool::{ScheduleAction, ScheduleChange},
 };
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
@@ -53,10 +54,24 @@ impl Host for Scoped {
     }
 
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.call_with_effects(name, args)
+            .await
+            .map(|(value, _)| value)
+    }
+
+    async fn call_with_effects(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<(Value, Vec<HostEffect>), String> {
         if name.starts_with("schedule.") {
-            self.grant.call(name, args).await
+            let (value, change) = self.grant.call(name, args).await?;
+            Ok((
+                value,
+                change.map(HostEffect::Schedule).into_iter().collect(),
+            ))
         } else {
-            self.host.call(name, args).await
+            self.host.call_with_effects(name, args).await
         }
     }
 }
@@ -141,7 +156,13 @@ impl Grant {
         Ok(Some(stem.into()))
     }
 
-    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+    /// The operation's value, and for one that changed a schedule, what
+    /// holds afterwards.
+    async fn call(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<(Value, Option<ScheduleChange>), String> {
         let op = operations_for_schedules()
             .into_iter()
             .find(|op| op.name == name)
@@ -173,9 +194,9 @@ impl Grant {
                             journal: target()?.flatten(),
                         };
                         admit()?;
-                        Ok(db
-                            .create(project.clone(), definition, now())?
-                            .view(directory))
+                        let job = db.create(project.clone(), definition, now())?;
+                        let change = job.change(ScheduleAction::Created, Vec::new(), &source);
+                        Ok((job.view(directory), Some(change)))
                     }
                     "schedule.update" => {
                         let patch = Patch {
@@ -186,25 +207,39 @@ impl Grant {
                             enabled: field(&args, "enabled")?,
                         };
                         admit()?;
-                        Ok(db.update(project, id, patch, now())?.view(directory))
+                        let before = db.get(project, id)?;
+                        let after = db.update(project, id, patch, now())?;
+                        let change = after.updated_from(&before, &source);
+                        Ok((after.view(directory), Some(change)))
                     }
                     "schedule.delete" => {
                         admit()?;
+                        let before = db.get(project, id)?;
                         db.delete(project, id)?;
-                        Ok(json!({"deleted":true}))
+                        let mut change =
+                            before.change(ScheduleAction::Deleted, Vec::new(), &source);
+                        change.next_at = None;
+                        change.upcoming.clear();
+                        Ok((json!({"deleted":true}), Some(change)))
                     }
-                    "schedule.get" => Ok(db.get(project, id)?.detail(directory)),
-                    "schedule.list" => db.list(
-                        project,
-                        directory,
-                        serde_json::from_value::<Page>(args)?.validate()?,
-                    ),
-                    "schedule.runs" => db.history(
-                        Some(project),
-                        args["id"].as_str(),
-                        args["errorsOnly"].as_bool().unwrap_or(false),
-                        serde_json::from_value::<Page>(args.clone())?.validate()?,
-                    ),
+                    "schedule.get" => Ok((db.get(project, id)?.detail(directory), None)),
+                    "schedule.list" => Ok((
+                        db.list(
+                            project,
+                            directory,
+                            serde_json::from_value::<Page>(args)?.validate()?,
+                        )?,
+                        None,
+                    )),
+                    "schedule.runs" => Ok((
+                        db.history(
+                            Some(project),
+                            args["id"].as_str(),
+                            args["errorsOnly"].as_bool().unwrap_or(false),
+                            serde_json::from_value::<Page>(args.clone())?.validate()?,
+                        )?,
+                        None,
+                    )),
                     _ => unreachable!("operation was validated"),
                 }
             })

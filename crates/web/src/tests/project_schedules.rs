@@ -102,6 +102,49 @@ async fn project_schedules_run_script_reminders_and_report_turn_errors() {
     assert_eq!(reminder["conversationId"], source.id);
     let (snapshot, _) = source.watch();
     assert_eq!(snapshot.human_turns, Some(1));
+    // The script's result says what it did to the schedules, typed, in call order.
+    let changes: Vec<pb::Schedule> = snapshot.agents[0]
+        .transcript
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            Some(pb::__buffa::oneof::entry::Kind::ToolResult(r)) if r.id == "make-schedules" => {
+                Some(r.effects.clone())
+            }
+            _ => None,
+        })
+        .expect("the script's result")
+        .iter()
+        .map(|any| any.unpack_if(pb::Schedule::TYPE_URL).unwrap().unwrap())
+        .collect();
+    use pb::schedule::{Action, Field, target::Kind};
+    let summary: Vec<_> = changes
+        .iter()
+        .map(|c| {
+            let target = c.target.as_option().unwrap();
+            (
+                c.action.as_known().unwrap(),
+                c.name.as_str(),
+                target.kind.as_known().unwrap(),
+                target.session_id.is_empty(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (Action::Created, "Existing conversation", Kind::This, true),
+            (Action::Updated, "Reminder", Kind::This, true),
+            (Action::Created, "Standalone", Kind::Session, false),
+            (Action::Created, "New conversation", Kind::New, true),
+        ]
+    );
+    assert_eq!(changes[1].changed, [buffa::EnumValue::from(Field::Name)]);
+    assert_eq!(changes[0].message, ":quit");
+    assert!(changes[0].next_at.as_option().is_some());
+    assert!(matches!(
+        changes[3].timing,
+        Some(pb::__buffa::oneof::schedule::Timing::At(_))
+    ));
     assert!(snapshot.agents[0].transcript.iter().any(|entry| {
         matches!(&entry.kind, Some(pb::__buffa::oneof::entry::Kind::Message(m)) if m.text.contains(" schedule@scheduler]\n:quit"))
     }));

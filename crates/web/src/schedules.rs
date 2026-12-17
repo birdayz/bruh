@@ -14,6 +14,11 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
 };
+use bruh_core::switching::session_handle;
+use bruh_core::tool::{
+    SCHEDULE_UPCOMING, ScheduleAction, ScheduleChange, ScheduleField, ScheduleState,
+    ScheduleTarget, ScheduleTiming as ScheduleCalendar,
+};
 use chrono::{DateTime, Utc};
 use croner::parser::{CronParser, Seconds, Year};
 use serde::{Deserialize, Serialize};
@@ -130,6 +135,86 @@ impl Job {
         let mut detail = self.view(directory);
         detail["message"] = json!(self.definition.message);
         detail
+    }
+}
+
+impl Job {
+    /// What holds for this schedule, as a call from the conversation at
+    /// `source` changed it.
+    fn change(
+        &self,
+        action: ScheduleAction,
+        changed: Vec<ScheduleField>,
+        source: &Path,
+    ) -> ScheduleChange {
+        let definition = &self.definition;
+        let target = match &definition.journal {
+            None => ScheduleTarget::New,
+            Some(stem) if source.file_stem().and_then(|s| s.to_str()) == Some(stem) => {
+                ScheduleTarget::This
+            }
+            Some(stem) => {
+                let parent = source.parent().unwrap_or(Path::new(""));
+                ScheduleTarget::Session(session_handle(&journal_path(parent, stem)))
+            }
+        };
+        let timing = match &definition.timing {
+            Timing::Once { at } => ScheduleCalendar::At(at.clone()),
+            Timing::Cron { cron, timezone } => ScheduleCalendar::Cron {
+                cron: cron.clone(),
+                timezone: timezone.clone(),
+            },
+        };
+        let mut upcoming = Vec::new();
+        if let (Timing::Cron { .. }, Some(mut at)) = (&definition.timing, self.next_at) {
+            while upcoming.len() < SCHEDULE_UPCOMING {
+                let Ok(next) = definition.timing.next(at) else {
+                    break;
+                };
+                upcoming.push(next);
+                at = next;
+            }
+        }
+        ScheduleChange {
+            action,
+            id: self.id.clone(),
+            name: definition.name.clone(),
+            timing,
+            target,
+            message: definition.message.clone(),
+            state: match self.state.as_str() {
+                "paused" => ScheduleState::Paused,
+                "finished" => ScheduleState::Finished,
+                _ => ScheduleState::Active,
+            },
+            next_at: self.next_at,
+            upcoming,
+            changed,
+        }
+    }
+
+    /// This schedule after an update of `before`: paused, resumed or
+    /// otherwise updated, and which of its fields differ.
+    fn updated_from(&self, before: &Job, source: &Path) -> ScheduleChange {
+        let (old, new) = (&before.definition, &self.definition);
+        let changed = [
+            (old.name != new.name, ScheduleField::Name),
+            (old.message != new.message, ScheduleField::Message),
+            (
+                serde_json::to_value(&old.timing).ok() != serde_json::to_value(&new.timing).ok(),
+                ScheduleField::Timing,
+            ),
+            (old.journal != new.journal, ScheduleField::Target),
+        ]
+        .into_iter()
+        .filter_map(|(differs, field)| differs.then_some(field))
+        .collect();
+        let action = match (before.state.as_str(), self.state.as_str()) {
+            (from, "paused") if from != "paused" => ScheduleAction::Paused,
+            ("paused" | "finished", "active") => ScheduleAction::Resumed,
+            _ => ScheduleAction::Updated,
+        };
+        self.change(action, changed, source)
     }
 }
 

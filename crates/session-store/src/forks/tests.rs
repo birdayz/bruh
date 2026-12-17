@@ -63,6 +63,7 @@ fn presentation() -> ToolPresentation {
         commits: Vec::new(),
         pushes: Vec::new(),
         tests: Vec::new(),
+        schedules: Vec::new(),
     }))
 }
 

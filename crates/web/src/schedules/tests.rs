@@ -153,3 +153,72 @@ async fn jobs_are_project_scoped_and_claims_survive_worker_replacement() {
         .await
         .unwrap();
 }
+
+/// What a call did to a schedule, as the card shows it: the action names the
+/// state change, `changed` the fields, and a recurring one lists what follows.
+#[tokio::test]
+async fn a_change_says_what_holds_after_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let database = Database::new(tmp.path());
+    let now = millis("2027-03-28T00:00:00Z");
+    let source = tmp.path().join("conversation.jsonl");
+    database
+        .access(move |db| {
+            let mut hourly = definition("Hourly", cron("0 * * * *", "UTC"));
+            hourly.journal = Some("conversation".into());
+            let job = db.create("/a".into(), hourly, now)?;
+            let created = job.change(ScheduleAction::Created, Vec::new(), &source);
+            assert_eq!(created.target, ScheduleTarget::This);
+            assert_eq!(created.next_at, Some(millis("2027-03-28T01:00:00Z")));
+            assert_eq!(
+                created.upcoming,
+                ["02:00", "03:00", "04:00"].map(|t| millis(&format!("2027-03-28T{t}:00Z")))
+            );
+            let update = |db: &mut db::Db, patch| -> anyhow::Result<ScheduleChange> {
+                let before = db.get("/a", &job.id)?;
+                let after = db.update("/a", &job.id, patch, now)?;
+                Ok(after.updated_from(&before, &source))
+            };
+            let paused = update(
+                db,
+                Patch {
+                    enabled: Some(false),
+                    message: Some("Check the deploy".into()),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(paused.action, ScheduleAction::Paused);
+            assert_eq!(paused.changed, [ScheduleField::Message]);
+            assert_eq!(
+                (paused.state, paused.next_at),
+                (ScheduleState::Paused, None)
+            );
+            assert!(paused.upcoming.is_empty());
+            let resumed = update(
+                db,
+                Patch {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(resumed.action, ScheduleAction::Resumed);
+            assert!(resumed.changed.is_empty());
+            let renamed = update(
+                db,
+                Patch {
+                    name: Some("Every hour".into()),
+                    journal: Some(None),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(renamed.action, ScheduleAction::Updated);
+            assert_eq!(
+                renamed.changed,
+                [ScheduleField::Name, ScheduleField::Target]
+            );
+            assert_eq!(renamed.target, ScheduleTarget::New);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}

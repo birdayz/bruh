@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges` and `/c/agents`. Layout checks use
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules` and `/c/agents`. Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
  * see each vendor's logo (the models stay invented). Flags are read once at load. Sending
@@ -22,7 +22,10 @@ import {
 import {
   CommitFile_Status as FileStatus, CommitSchema, MergeConflict_Resolution as Resolution, MergeSchema, Merge_Outcome as Outcome,
   Merge_Via as Via, PushSchema, TestReportSchema, TestReport_Runner as Runner,
+  ScheduleSchema, Schedule_Action as ScheduleAction, Schedule_Field as ScheduleField, Schedule_State as ScheduleState,
+  Schedule_Target_Kind as TargetKind,
 } from "@/gen/bruh/web/v1/effects_pb";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
 
@@ -81,7 +84,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", agents: "Polish the settings panel" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", agents: "Polish the settings panel" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -401,6 +404,88 @@ const mergeTurn: Entry[] = [
   bot("Merged. All three conflicts are resolved and the merge commit is on `main`."),
 ];
 
+// The schedules page: a script that schedules, then changes, pauses and deletes.
+const scheduleFx = (init: MessageInitShape<typeof ScheduleSchema>) => packEffect(create(ScheduleSchema, init));
+const stamp = (ms: number) => timestampFromMs(ms);
+/** The next whole hour from now, and the ones after it. */
+const hourly = (n: number) => {
+  const first = Math.ceil(Date.now() / 3_600_000) * 3_600_000;
+  return Array.from({ length: n }, (_, i) => stamp(first + i * 3_600_000));
+};
+/** The next weekday mornings at 08:30 local time. */
+const mornings = (n: number) => {
+  const out: ReturnType<typeof stamp>[] = [];
+  const day = new Date();
+  day.setHours(8, 30, 0, 0);
+  if (day.getTime() <= Date.now()) day.setDate(day.getDate() + 1);
+  while (out.length < n) {
+    if (day.getDay() % 6 !== 0) out.push(stamp(day.getTime()));
+    day.setDate(day.getDate() + 1);
+  }
+  return out;
+};
+const reminderAt = new Date(at(95));
+const reminderIso = reminderAt.toISOString().replace(/\.\d+Z$/, "+00:00");
+const scheduleSource = (body: string) => `import { schedule } from "bruh";
+${body}`;
+const scheduleCall = (id: string, body: string, effects: ReturnType<typeof packEffect>[], value: unknown): Entry[] => {
+  const source = scheduleSource(body);
+  return [
+    call(id, "script", { source }),
+    { kind: { case: "toolResult", value: {
+      id, elapsedMs: 140n, output: JSON.stringify(value),
+      presentationJson: JSON.stringify({ kind: "code_execution", language: "typescript", source, logs: [], value, calls: [] }),
+      effects,
+    } } },
+  ];
+};
+const [checkHours, standupDays] = [hourly(4), mornings(4)];
+const scheduleTurn: Entry[] = [
+  user("Remind me in an hour and a half to look at the deploy, check the build every hour, and post a standup summary on weekday mornings."),
+  ...scheduleCall("s1", `await schedule.create({
+  name: "Look at the deploy",
+  timing: { at: "${reminderIso}" },
+  target: { sessionId: "self" },
+  message: "Remind me to look at the deploy and check the error rate.",
+});
+await schedule.create({
+  name: "Hourly build check",
+  timing: { cron: "0 * * * *", timezone: "Europe/Berlin" },
+  message: "Check the project's build status and report any failures.",
+});
+await schedule.create({
+  name: "Standup summary",
+  timing: { cron: "30 8 * * 1-5", timezone: "Europe/Berlin" },
+  target: { sessionId: "s4f2a9c01be37" },
+  message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
+});`, [
+    scheduleFx({ action: ScheduleAction.CREATED, id: "a1", name: "Look at the deploy", timing: { case: "at", value: reminderIso },
+      target: { kind: TargetKind.THIS }, message: "Remind me to look at the deploy and check the error rate.", state: ScheduleState.ACTIVE, nextAt: stamp(reminderAt.getTime()) }),
+    scheduleFx({ action: ScheduleAction.CREATED, id: "b2", name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
+      target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures.", state: ScheduleState.ACTIVE,
+      nextAt: checkHours[0], upcoming: checkHours.slice(1) }),
+    scheduleFx({ action: ScheduleAction.CREATED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: "Europe/Berlin" } },
+      target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" },
+      message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
+      state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
+  ], { created: 3 }),
+  bot("Three schedules are set: a one-off reminder here, an hourly build check that starts a new conversation each time, and a weekday standup summary posted to the standup conversation."),
+  user("Make the build check every 15 minutes, send it here, and pause the standup while I'm on holiday. Drop the deploy reminder."),
+  ...scheduleCall("s2", `await schedule.update({ id: "b2", timing: { cron: "*/15 * * * *", timezone: "Europe/Berlin" }, target: { sessionId: "self" } });
+await schedule.update({ id: "c3", enabled: false });
+await schedule.delete({ id: "a1" });`, [
+    scheduleFx({ action: ScheduleAction.UPDATED, id: "b2", name: "Hourly build check", timing: { case: "cron", value: { expression: "*/15 * * * *", timezone: "Europe/Berlin" } },
+      target: { kind: TargetKind.THIS }, message: "Check the project's build status and report any failures.", state: ScheduleState.ACTIVE,
+      nextAt: stamp(Math.ceil(Date.now() / 900_000) * 900_000), upcoming: [1, 2, 3].map((i) => stamp(Math.ceil(Date.now() / 900_000) * 900_000 + i * 900_000)),
+      changed: [ScheduleField.TIMING, ScheduleField.TARGET] }),
+    scheduleFx({ action: ScheduleAction.PAUSED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: "Europe/Berlin" } },
+      target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" }, message: "Summarise yesterday's merged pull requests and open review threads for the standup.", state: ScheduleState.PAUSED }),
+    scheduleFx({ action: ScheduleAction.DELETED, id: "a1", name: "Look at the deploy", timing: { case: "at", value: reminderIso },
+      target: { kind: TargetKind.THIS }, message: "Remind me to look at the deploy and check the error rate.", state: ScheduleState.ACTIVE }),
+  ], { updated: 2, deleted: 1 }),
+  bot("The build check now runs every 15 minutes in this conversation, the standup summary is paused, and the deploy reminder is gone."),
+];
+
 // The agents page: a busy root with three sub-agents and background tasks.
 const crew = [
   { name: "visuals", model: "aurora-2-lite", request: "Tidy spacing in the sidebar and check both themes.", said: "Spacing and contrast are updated in both themes." },
@@ -429,7 +514,7 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : turn;
   const team = !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
     status: statusOf(id, {
       name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,

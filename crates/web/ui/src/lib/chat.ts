@@ -1,11 +1,11 @@
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, PushSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type Push, type TestReport,
+  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type Push, type Schedule, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, Push, TestReport };
+export type { Commit, Merge, Push, Schedule, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -120,15 +120,16 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
     case "bruh.web.v1.Commit": return anyPack(CommitSchema, message);
     case "bruh.web.v1.Push": return anyPack(PushSchema, message);
     case "bruh.web.v1.Merge": return anyPack(MergeSchema, message);
     case "bruh.web.v1.TestReport": return anyPack(TestReportSchema, message);
   }
 }
-export type Effects = { commits?: Commit[]; pushes?: Push[]; merges?: Merge[]; tests?: TestReport[] };
+export type Effects = { commits?: Commit[]; pushes?: Push[]; merges?: Merge[]; tests?: TestReport[]; schedules?: Schedule[] };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
  * message of effects.proto in a `google.protobuf.Any`. A kind this client
@@ -141,6 +142,7 @@ export function effectsOf(effects: readonly Any[]): Effects {
       if (anyIs(any, CommitSchema)) (out.commits ??= []).push(anyUnpack(any, CommitSchema)!);
       else if (anyIs(any, PushSchema)) (out.pushes ??= []).push(anyUnpack(any, PushSchema)!);
       else if (anyIs(any, MergeSchema)) (out.merges ??= []).push(anyUnpack(any, MergeSchema)!);
+      else if (anyIs(any, ScheduleSchema)) (out.schedules ??= []).push(anyUnpack(any, ScheduleSchema)!);
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
     } catch { /* One that does not decode is not shown. */ }
   }
@@ -278,6 +280,8 @@ export type Block = {
   pushes?: Push[];
   /** Merges it made, fast-forwarded or stopped in. */
   merges?: Merge[];
+  /** Project schedules it created, changed or deleted. */
+  schedules?: Schedule[];
   /** Test runs it reported. */
   tests?: TestReport[];
 };
@@ -474,7 +478,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             metadata: parseResultMetadata(e.value.metadataJson),
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
-            ...(e.value.effects.length ? effectsOf(e.value.effects) : { commits: old.commits, pushes: old.pushes, merges: old.merges, tests: old.tests }),
+            ...(e.value.effects.length ? effectsOf(e.value.effects) : { commits: old.commits, pushes: old.pushes, merges: old.merges, tests: old.tests, schedules: old.schedules }),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:
