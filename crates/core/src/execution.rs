@@ -277,17 +277,28 @@ struct Collected {
     omitted: OmittedCalls,
     /// The outer call ID and where its itemized calls are reported live.
     progress: Option<(String, crate::event::EventTx)>,
-    /// Calls admitted so far, itemized or counted: each call's place in the
-    /// order they were made, whatever order they settle in.
+    /// Calls begun so far, itemized or counted: each call's place in the
+    /// audit's order (the order calls reached the host), whatever order they
+    /// settle in.
     admitted: u64,
-    /// The first [`crate::tool::MAX_SCHEDULE_CHANGES`] schedule changes by
-    /// the order of their calls; a change displaced or never kept is counted,
-    /// not held, so memory stays bounded however many a script makes.
+    /// At most [`crate::tool::MAX_SCHEDULE_CHANGES`] schedule changes, the
+    /// earliest by that order among those settled so far; a change displaced
+    /// or never kept is counted, not held.
     schedules: Vec<((u64, usize), crate::tool::ScheduleChange)>,
     schedules_omitted: usize,
 }
 
 impl Collected {
+    /// The kept schedule changes in call order, and how many were not kept.
+    fn take_schedules(&mut self) -> (Vec<crate::tool::ScheduleChange>, usize) {
+        let mut schedules = std::mem::take(&mut self.schedules);
+        schedules.sort_by_key(|(key, _)| *key);
+        (
+            schedules.into_iter().map(|(_, change)| change).collect(),
+            std::mem::take(&mut self.schedules_omitted),
+        )
+    }
+
     fn keep_schedules(
         &mut self,
         admitted: u64,
@@ -426,12 +437,20 @@ impl InvocationHost {
 
     /// Record an admitted call as uncertain until it settles.
     fn begin(&self, name: &str, arguments: &str) -> Traced {
+        self.begin_ordered(name, arguments).0
+    }
+
+    /// [`Self::begin`], and the call's place among all this execution's calls
+    /// as the audit orders them, itemized or counted.
+    fn begin_ordered(&self, name: &str, arguments: &str) -> (Traced, u64) {
         let mut collected = self.collected.lock().unwrap();
+        collected.admitted += 1;
+        let ordinal = collected.admitted;
         if collected.trace.len() >= TRACE_CALLS {
             collected.omitted.calls += 1;
             collected.omitted.failed += 1;
             self.publish_omitted(collected.omitted);
-            return Traced::Counted;
+            return (Traced::Counted, ordinal);
         }
         let index = collected.trace.len();
         let arguments = excerpt(
@@ -450,7 +469,7 @@ impl InvocationHost {
         });
         self.publish_audit(&collected.trace, collected.omitted, None);
         collected.report(index, crate::event::NestedState::Started);
-        Traced::Itemized(index, std::time::Instant::now())
+        (Traced::Itemized(index, std::time::Instant::now()), ordinal)
     }
 
     fn settle(&self, traced: Traced, result: &str, is_error: bool, computer: Option<String>) {
@@ -648,16 +667,12 @@ impl Invocation {
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
                 }
-                let mut schedules = std::mem::take(&mut collected.schedules);
-                schedules.sort_by_key(|(key, _)| *key);
+                let (schedules, schedules_omitted) = collected.take_schedules();
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
                     .with_tests(tests)
-                    .with_schedules(
-                        schedules.into_iter().map(|(_, change)| change).collect(),
-                        collected.schedules_omitted,
-                    );
+                    .with_schedules(schedules, schedules_omitted);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -1231,13 +1246,8 @@ impl Host for InvocationHost {
     }
 
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
-        let admitted = {
-            let mut collected = self.collected.lock().unwrap();
-            collected.admitted += 1;
-            collected.admitted
-        };
         let args = args.to_string();
-        let traced = self.begin(name, &args);
+        let (traced, admitted) = self.begin_ordered(name, &args);
         let trace = self.native_trace(traced);
         // A call the script makes is not a call of the agent: without the call
         // id, a tool cannot mistake it for the script's own and reattach.

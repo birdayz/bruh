@@ -121,6 +121,7 @@ impl Definition {
     }
 }
 
+#[derive(Clone)]
 struct Job {
     id: String,
     project: String,
@@ -179,11 +180,14 @@ impl Job {
         action: ScheduleAction,
         changed: Vec<ScheduleField>,
         source: &Path,
+        now: i64,
     ) -> ScheduleChange {
         let definition = &self.definition;
         let next_at = self.next_at.filter(|_| action != ScheduleAction::Deleted);
         let mut upcoming = Vec::new();
-        if let (Timing::Cron { .. }, Some(mut at)) = (&definition.timing, next_at) {
+        // An overdue run is still owed, once; the ones after it count from now.
+        if let (Timing::Cron { .. }, Some(next)) = (&definition.timing, next_at) {
+            let mut at = next.max(now);
             while upcoming.len() < SCHEDULE_UPCOMING {
                 let Ok(next) = definition.timing.next(at) else {
                     break;
@@ -213,7 +217,7 @@ impl Job {
 
     /// This schedule after an update of `before`: paused, resumed or
     /// otherwise updated, which of its fields differ and what they were.
-    fn updated_from(&self, before: &Job, source: &Path) -> ScheduleChange {
+    fn updated_from(&self, before: &Job, source: &Path, now: i64) -> ScheduleChange {
         let (old, new) = (&before.definition, &self.definition);
         let changed: Vec<_> = [
             (old.name != new.name, ScheduleField::Name),
@@ -239,7 +243,7 @@ impl Job {
         });
         ScheduleChange {
             previous,
-            ..self.change(action, changed, source)
+            ..self.change(action, changed, source, now)
         }
     }
 }

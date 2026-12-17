@@ -86,6 +86,10 @@ impl ToolPresentation {
                 for change in &mut execution.schedules {
                     clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
                     clip_to(&mut change.message, 8 * 1024);
+                    if let Some(was) = change.previous.as_deref_mut() {
+                        clip_to(&mut was.name, PRESENTATION_LINE_BYTES);
+                        clip_to(&mut was.message, 8 * 1024);
+                    }
                 }
             }
             ToolPresentation::Command(command) => {
@@ -195,7 +199,8 @@ pub struct CodeExecution {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<TestReport>,
     /// Project schedules its nested calls created, changed or deleted, in the
-    /// order the calls were made, at most [`MAX_SCHEDULE_CHANGES`].
+    /// order their calls reached the host (the audit's order), at most
+    /// [`MAX_SCHEDULE_CHANGES`]: the earliest by that order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<ScheduleChange>,
     /// Successful schedule changes after the listed ones: made, not shown.
@@ -588,7 +593,8 @@ pub enum ScheduleTarget {
 pub enum ScheduleState {
     Active,
     Paused,
-    /// A one-off that has run.
+    /// No further occurrence: a one-off whose run was claimed (not proof it
+    /// succeeded; see its runs), or a schedule with no time left.
     Finished,
 }
 

@@ -21,15 +21,26 @@ const ACTIONS: Partial<Record<Action, [label: string, tone: string]>> = {
  * long the transcript is open or replayed. A zone this browser does not know
  * (older timezone data) is shown in UTC, said so.
  */
-function when(ms: number, timeZone?: string) {
-  const format = (zone?: string) => new Intl.DateTimeFormat("en-GB", {
-    timeZone: zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
-  }).format(new Date(ms));
+function when(ms: number, timeZone: string, offset = false) {
+  const year = (zone: string) => new Intl.DateTimeFormat("en", { timeZone: zone, year: "numeric" });
+  const format = (zone: string) => {
+    const sameYear = year(zone).format(new Date(ms)) === year(zone).format(new Date());
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+      ...(!sameYear && { year: "numeric" }), ...(offset && { timeZoneName: "shortOffset" }),
+    }).format(new Date(ms));
+  };
   try {
     return format(timeZone);
   } catch {
-    return `${format("UTC")} UTC`;
+    return `${format("UTC")}${offset ? "" : " UTC"}`;
   }
+}
+
+/** Run times in a zone; two that read alike (a repeated hour) get their offsets. */
+function runTimes(times: number[], timeZone: string) {
+  const plain = times.map((ms) => when(ms, timeZone));
+  return plain.map((label, i) => (plain.indexOf(label) !== plain.lastIndexOf(label) ? when(times[i], timeZone, true) : label));
 }
 
 /** A one-off time as it was given, offset and all: `2027-01-19 14:30 +01:00`. */
@@ -72,13 +83,21 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
   const unchanged = action === Action.UPDATED && changed.size === 0;
   const [label, tone] = unchanged ? ["Schedule unchanged", "updated"] : ACTIONS[action] ?? ["Schedule", "updated"];
   const deleted = action === Action.DELETED;
-  const zone = timing.case === "cron" ? timing.value.timezone : undefined;
-  const nextAt = schedule.nextAt && !deleted ? timestampMs(schedule.nextAt) : undefined;
+  const cron = timing.case === "cron" ? timing.value : undefined;
+  // A one-off's next run is its time as given, already shown; a cron's is listed.
+  const nextAt = cron && schedule.nextAt && !deleted ? timestampMs(schedule.nextAt) : undefined;
+  const runs = nextAt !== undefined ? runTimes([nextAt, ...schedule.upcoming.map(timestampMs)], cron!.timezone) : [];
   // A field is said as from → to only when what it was is known; else as it is.
-  const diff = (field: Field) => !!previous && changed.has(field);
+  const known = {
+    [Field.TIMING]: !!previous?.timing.case,
+    [Field.TARGET]: !!previous?.target,
+    [Field.NAME]: !!previous,
+    [Field.MESSAGE]: !!previous,
+  } as Partial<Record<Field, boolean>>;
+  const diff = (field: Field) => changed.has(field) && !!known[field];
   const sameZone = timing.case === "cron" && previous?.timing.case === "cron" && previous.timing.value.timezone === timing.value.timezone;
   const rows = previous ? [
-    diff(Field.TIMING) && previous.timing.case && (
+    diff(Field.TIMING) && (
       <li key="timing"><span>{timing.case === "cron" && previous.timing.case === "cron" ? "cron" : "timing"}</span>
         <TimingText timing={previous.timing} zone={!sameZone} /><span aria-label="to">→</span><TimingText timing={timing} /></li>
     ),
@@ -90,7 +109,6 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
     ),
     diff(Field.MESSAGE) && <li key="message"><span>message</span><span>changed, see below</span></li>,
   ].filter(Boolean) : [];
-  const upcoming = schedule.upcoming.map(timestampMs);
   return (
     <Collapsible className="schedule-card" data-action={tone}>
       <CollapsibleTrigger className="schedule-card-header" aria-label={`${label}: ${name}`}>
@@ -100,7 +118,7 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
           <span className="schedule-card-name">{name}</span>
           {!diff(Field.TIMING) && <TimingText timing={timing} />}
           {nextAt !== undefined && (
-            <time className="schedule-card-next" dateTime={new Date(nextAt).toISOString()}>next {when(nextAt, zone)}</time>
+            <time className="schedule-card-next" dateTime={new Date(nextAt).toISOString()}>next {runs[0]}</time>
           )}
           {!diff(Field.TARGET) && <span className="schedule-card-target">→ {targetText(target)}</span>}
           {schedule.state === State.PAUSED && !deleted && action !== Action.PAUSED && <span className="schedule-card-state">paused</span>}
@@ -111,8 +129,10 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
       <CollapsibleContent className="schedule-card-content">
         {diff(Field.MESSAGE) && <p className="schedule-card-message" data-was="">{previous!.message}</p>}
         <p className="schedule-card-message">{message}</p>
-        {upcoming.length > 0 && (
-          <p className="schedule-card-runs">then {upcoming.map((ms) => when(ms, zone)).join(" · ")}</p>
+        {runs.length > 1 && (
+          <p className="schedule-card-runs">then {schedule.upcoming.map((at, i) => (
+            <span key={i}>{i > 0 && " · "}<time dateTime={new Date(timestampMs(at)).toISOString()}>{runs[i + 1]}</time></span>
+          ))}</p>
         )}
         <p className="schedule-card-id">id <code>{schedule.id}</code></p>
       </CollapsibleContent>

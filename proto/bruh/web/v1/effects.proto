@@ -174,8 +174,9 @@ message TestReport {
   uint32 failed = 4;
   // Skipped, ignored, or expected to fail.
   uint32 skipped = 5;
-  // The run's own wall time, when it said. Counts and times on this file's
-  // messages are 32 bits, so a browser reads them as numbers.
+  // The run's own wall time, when it said. Counts and durations in this file
+  // are 32 bits, so a browser reads them as numbers; points in time are
+  // google.protobuf.Timestamp.
   optional uint32 duration_ms = 6;
   repeated TestSuite suites = 7;
   uint32 suites_omitted = 8;
@@ -230,7 +231,8 @@ message Schedule {
     STATE_UNSPECIFIED = 0;
     STATE_ACTIVE = 1;
     STATE_PAUSED = 2;
-    // A one-off that has run.
+    // No further occurrence: a one-off whose run was claimed (not proof it
+    // succeeded; see its runs), or a schedule with no time left.
     STATE_FINISHED = 3;
   }
   enum Field {

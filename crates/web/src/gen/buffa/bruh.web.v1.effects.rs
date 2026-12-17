@@ -2561,8 +2561,9 @@ pub struct TestReport {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
     )]
     pub skipped: u32,
-    /// The run's own wall time, when it said. Counts and times on this file's
-    /// messages are 32 bits, so a browser reads them as numbers.
+    /// The run's own wall time, when it said. Counts and durations in this file
+    /// are 32 bits, so a browser reads them as numbers; points in time are
+    /// google.protobuf.Timestamp.
     ///
     /// Field 6: `duration_ms`
     #[serde(
@@ -4890,7 +4891,8 @@ pub mod schedule {
         STATE_UNSPECIFIED = 0i32,
         STATE_ACTIVE = 1i32,
         STATE_PAUSED = 2i32,
-        /// A one-off that has run.
+        /// No further occurrence: a one-off whose run was claimed (not proof it
+        /// succeeded; see its runs), or a schedule with no time left.
         STATE_FINISHED = 3i32,
     }
     impl State {

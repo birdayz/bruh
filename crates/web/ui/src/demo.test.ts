@@ -123,6 +123,19 @@ it("shows tool calls, a long page and a busy agent tree", async () => {
   expect(busy.taskList?.tasks).toHaveLength(3);
 });
 
+it("shows every schedule action under the scripts that made them", async () => {
+  const client = await open();
+  const { effectsOf } = await import("@/lib/chat");
+  const { Schedule_Action: Action } = await import("@/gen/bruh/web/v1/effects_pb");
+  const scripts = (await snapshot(client, "schedules")).agents[0].transcript.flatMap((entry) =>
+    entry.kind.case === "toolResult" ? [effectsOf(entry.kind.value.effects).schedules?.map((s) => [s.action, s.name]) ?? []] : []);
+  expect(scripts).toEqual([
+    [[Action.CREATED, "Look at the deploy"], [Action.CREATED, "Hourly build check"], [Action.CREATED, "Standup summary"]],
+    [[Action.UPDATED, "Hourly build check"], [Action.PAUSED, "Standup summary"], [Action.DELETED, "Look at the deploy"]],
+    [[Action.RESUMED, "Standup summary"]],
+  ]);
+});
+
 it("remembers where a conversation started and which model was picked", async () => {
   const client = await open();
   const { id } = await client.createConversation({ cwd: "/home/demo/projects/japan-trip" });

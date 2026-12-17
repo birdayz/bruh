@@ -441,6 +441,11 @@ const scheduleCall = (id: string, body: string, effects: ReturnType<typeof packE
     } } },
   ];
 };
+const standup = {
+  id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
+  target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" },
+  message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
+} as const;
 const [checkHours, standupDays] = [hourly(4), mornings(4)];
 const scheduleTurn: Entry[] = [
   user("Remind me in an hour and a half to look at the deploy, check the build every hour, and post a standup summary on weekday mornings."),
@@ -466,10 +471,7 @@ await schedule.create({
     scheduleFx({ action: ScheduleAction.CREATED, id: "b2", name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
       target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures.", state: ScheduleState.ACTIVE,
       nextAt: checkHours[0], upcoming: checkHours.slice(1) }),
-    scheduleFx({ action: ScheduleAction.CREATED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
-      target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" },
-      message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
-      state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
+    scheduleFx({ ...standup, action: ScheduleAction.CREATED, state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
   ], { created: 3 }),
   bot("Three schedules are set: a one-off reminder here, an hourly build check that starts a new conversation each time, and a weekday standup summary posted to the standup conversation."),
   user("Make the build check every 15 minutes, send it here, and pause the standup while I'm on holiday. Drop the deploy reminder."),
@@ -482,17 +484,14 @@ await schedule.delete({ id: "a1" });`, [
       changed: [ScheduleField.TIMING, ScheduleField.TARGET],
       previous: { name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
         target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures." } }),
-    scheduleFx({ action: ScheduleAction.PAUSED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
-      target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" }, message: "Summarise yesterday's merged pull requests and open review threads for the standup.", state: ScheduleState.PAUSED }),
+    scheduleFx({ ...standup, action: ScheduleAction.PAUSED, state: ScheduleState.PAUSED }),
     scheduleFx({ action: ScheduleAction.DELETED, id: "a1", name: "Look at the deploy", timing: { case: "at", value: reminderIso },
       target: { kind: TargetKind.THIS }, message: "Remind me to look at the deploy and check the error rate.", state: ScheduleState.ACTIVE }),
   ], { updated: 2, deleted: 1 }),
   bot("The build check now runs every 15 minutes in this conversation, the standup summary is paused, and the deploy reminder is gone."),
   user("I'm back. Resume the standup."),
   ...scheduleCall("s3", `await schedule.update({ id: "c3", enabled: true });`, [
-    scheduleFx({ action: ScheduleAction.RESUMED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
-      target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" }, message: "Summarise yesterday's merged pull requests and open review threads for the standup.",
-      state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
+    scheduleFx({ ...standup, action: ScheduleAction.RESUMED, state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
   ], { updated: 1 }),
   bot("The standup summary runs again on weekday mornings."),
 ];

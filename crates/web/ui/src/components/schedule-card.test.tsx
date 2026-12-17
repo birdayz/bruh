@@ -9,6 +9,7 @@ import {
   ScheduleSchema, Schedule_Action as Action, Schedule_Field as Field, Schedule_State as State, Schedule_Target_Kind as Kind,
 } from "@/gen/bruh/web/v1/effects_pb";
 import { blocksOf, effectsRegistry, packEffect } from "@/lib/chat";
+import { CommitSchema } from "@/gen/bruh/web/v1/effects_pb";
 import { TranscriptBlock } from "./transcript";
 import { ScheduleCard } from "./schedule-card";
 // A ToolResult in proto3 JSON, as the host writes it (crates/web's effects tests).
@@ -18,6 +19,8 @@ let root: Root;
 let el: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2027-01-19T11:00:00Z"));
   el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
@@ -25,6 +28,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -78,7 +82,10 @@ it("says it is a schedule, what happened, the cron, the next run in its zone and
   expect(el.querySelector(".schedule-card-id")?.textContent).toBe("id j1");
 });
 
-it("says a one-off's time as it was given, and its target", async () => {
+it("says a one-off's time as it was given, once, and its target", async () => {
+  // Its next run is that time; across midnight in another zone it is not said again.
+  await show({ action: Action.CREATED, timing: { case: "at", value: "2027-01-19T00:30:00+02:00" }, nextAt: timestampFromMs(Date.parse("2027-01-19T00:30:00+02:00")) });
+  expect(summary()).toEqual(["Schedule created", "Hourly build check", "at 2027-01-19 00:30 +02:00", "→ new chat"]);
   await show({ action: Action.CREATED, timing: { case: "at", value: "2027-01-19T14:30:00+01:00" }, target: { kind: Kind.THIS } });
   expect(summary()).toEqual(["Schedule created", "Hourly build check", "at 2027-01-19 14:30 +01:00", "→ this chat"]);
   await show({ action: Action.CREATED, timing: { case: "at", value: "2027-01-19T14:30:15Z" }, target: { kind: Kind.SESSION, sessionId: "s0123456789ab" } });
@@ -100,6 +107,31 @@ it("a resumed change across zones names both zones, and a rename while paused sa
   });
   expect(rows()).toEqual([["name", "Hourly build check", "→", "Nightly"]]);
   expect(summary()).toEqual(["Schedule changed", "Nightly", "0 * * * * America/New_York", "→ new chat", "paused"]);
+});
+
+it("runs that read alike carry their offsets, and a run in another year its year", async () => {
+  // Berlin's clocks go back at 03:00 on 31 October 2027: 02:00 happens twice.
+  const twice = [Date.parse("2027-10-31T00:00:00Z"), Date.parse("2027-10-31T01:00:00Z")];
+  await show({
+    action: Action.CREATED, timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
+    nextAt: timestampFromMs(twice[0]), upcoming: [timestampFromMs(twice[1])],
+  });
+  expect(el.querySelector(".schedule-card-next")?.textContent).toBe("next Sun 31 Oct, 02:00 GMT+2");
+  await open();
+  const run = el.querySelector(".schedule-card-runs time")!;
+  expect(run.textContent).toBe("Sun 31 Oct, 02:00 GMT+1");
+  expect(run.getAttribute("dateTime")).toBe("2027-10-31T01:00:00.000Z");
+  await show({ action: Action.CREATED, nextAt: timestampFromMs(Date.parse("2028-01-03T14:00:00Z")) });
+  expect(el.querySelector(".schedule-card-next")?.textContent).toBe("next Mon, 3 Jan 2028, 09:00");
+});
+
+it("a field whose old value is unknown is shown as it is, not invented", async () => {
+  await show({
+    action: Action.UPDATED, changed: [Field.TIMING, Field.TARGET, Field.NAME], name: "New", target: { kind: Kind.THIS },
+    previous: { name: "Old", message: "Check the build." },
+  });
+  expect(rows()).toEqual([["name", "Old", "→", "New"]]);
+  expect(summary()).toEqual(["Schedule changed", "New", "0 * * * * America/New_York", "→ this chat"]);
 });
 
 it("an update without what it was says the fields as they are", async () => {
@@ -148,4 +180,19 @@ it("names an action this build does not know plainly, and shows a script's cards
     }), effects: [packEffect(scheduleOf({ action: Action.CREATED }))] } } }),
   ]);
   expect(el.querySelectorAll(".tool-schedules .schedule-card")).toHaveLength(1);
+});
+
+it("a result repeated with only images keeps its schedules; one with other effects replaces them", async () => {
+  const result = (effects: ReturnType<typeof packEffect>[], images: { mediaType: string; data: string }[] = []) =>
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "{}", effects, images } } });
+  const call = create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "script", args: "{}" } } });
+  const first = result([packEffect(scheduleOf({ action: Action.CREATED }))]);
+  const image = result([], [{ mediaType: "image/png", data: "aGVsbG8=" }]);
+  const [kept] = blocksOf([call, first, image], 0).blocks;
+  expect(kept.schedules?.map((s) => s.name)).toEqual(["Hourly build check"]);
+  expect(kept.images).toHaveLength(1);
+  const commit = result([packEffect(create(CommitSchema, { hash: "abc", subject: "x", author: "a" }))]);
+  const [replaced] = blocksOf([call, first, commit], 0).blocks;
+  expect(replaced.schedules).toBeUndefined();
+  expect(replaced.commits?.map((c) => c.hash)).toEqual(["abc"]);
 });

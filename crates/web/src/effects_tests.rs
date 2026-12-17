@@ -281,12 +281,25 @@ fn a_time_past_year_9999_is_left_out_not_fatal() {
         "next_at": 253_402_304_399_000_i64, "upcoming": [1_000],
     }))
     .unwrap();
-    let wire = schedule_to_proto(&change);
-    assert!(wire.next_at.as_option().is_none());
-    assert_eq!(wire.upcoming.len(), 1);
-    serde_json::to_value(pack(&wire)).expect("still JSON");
+    let execution: bruh_core::tool::CodeExecution = serde_json::from_value(serde_json::json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    execution.schedules = vec![change.clone()];
+    let (_, effects) = presentation_to_proto(Some(&ToolPresentation::CodeExecution(execution)));
+    let json = serde_json::to_value(&effects[0]).expect("still JSON");
+    assert_eq!(json["@type"], pb::Schedule::TYPE_URL);
+    assert!(json.get("nextAt").is_none(), "{json}");
+    assert_eq!(
+        json["upcoming"],
+        serde_json::json!(["1970-01-01T00:00:01Z"])
+    );
     change.next_at = None;
-    assert_eq!(schedule_from_proto(&wire), Some(change));
+    assert_eq!(
+        schedule_from_proto(&unpack(&effects[0]).unwrap()),
+        Some(change)
+    );
 }
 
 /// The wire form the browser's schedule-card tests decode.

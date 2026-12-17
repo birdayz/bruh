@@ -2696,8 +2696,9 @@ pub struct TestReportView<'a> {
     ///
     /// Field 5: `skipped`
     pub skipped: u32,
-    /// The run's own wall time, when it said. Counts and times on this file's
-    /// messages are 32 bits, so a browser reads them as numbers.
+    /// The run's own wall time, when it said. Counts and durations in this file
+    /// are 32 bits, so a browser reads them as numbers; points in time are
+    /// google.protobuf.Timestamp.
     ///
     /// Field 6: `duration_ms`
     pub duration_ms: ::core::option::Option<u32>,
@@ -3218,8 +3219,9 @@ impl TestReportOwnedView {
     pub fn skipped(&self) -> u32 {
         self.0.reborrow().skipped
     }
-    /// The run's own wall time, when it said. Counts and times on this file's
-    /// messages are 32 bits, so a browser reads them as numbers.
+    /// The run's own wall time, when it said. Counts and durations in this file
+    /// are 32 bits, so a browser reads them as numbers; points in time are
+    /// google.protobuf.Timestamp.
     ///
     /// Field 6: `duration_ms`
     #[must_use]

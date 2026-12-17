@@ -182,7 +182,9 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
         const once = await schedule.create({name:'Once', timing:{at:far}, message:'Remind me.'});
         await schedule.delete({id:once.id});
         for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, message:'x'});
-        return {cron: cron.id, once: once.id};
+        const listed = (await schedule.list({limit:50})).schedules.map((s) => s.id);
+        // What succeeded before a failure is still what the script did.
+        throw new Error('ids ' + JSON.stringify({cron: cron.id, once: once.id, listed}));
     "#;
     let script = json!({"steps":[
         {"calls":[{"id":"fx","name":"script","args":json!({"source": source}).to_string()}]},
@@ -224,8 +226,23 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
     })
     .await
     .expect("the script's result");
-    assert!(!result.is_error, "{}", result.output);
-    let ids: Value = serde_json::from_str(&result.output).unwrap();
+    assert!(result.is_error, "{}", result.output);
+    let start = result.output.find("ids {").expect("the ids") + 4;
+    let end = result.output[start..].find("}").unwrap() + start;
+    let end = result.output[end + 1..]
+        .find("]}")
+        .map_or(end, |at| end + 1 + at + 1);
+    let ids: Value = serde_json::from_str(&result.output[start..=end]).unwrap();
+    // The deleted one-off is gone from storage; the cron is still there.
+    let listed: Vec<&str> = ids["listed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    assert!(listed.contains(&ids["cron"].as_str().unwrap()));
+    assert!(!listed.contains(&ids["once"].as_str().unwrap()));
+    assert_eq!(listed.len(), 11);
     let changes: Vec<pb::Schedule> = result
         .effects
         .iter()

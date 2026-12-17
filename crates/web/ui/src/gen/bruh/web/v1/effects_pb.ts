@@ -566,8 +566,9 @@ export type TestReport = Message<"bruh.web.v1.TestReport"> & {
   skipped: number;
 
   /**
-   * The run's own wall time, when it said. Counts and times on this file's
-   * messages are 32 bits, so a browser reads them as numbers.
+   * The run's own wall time, when it said. Counts and durations in this file
+   * are 32 bits, so a browser reads them as numbers; points in time are
+   * google.protobuf.Timestamp.
    *
    * @generated from field: optional uint32 duration_ms = 6;
    */
@@ -1088,7 +1089,8 @@ export enum Schedule_State {
   PAUSED = 2,
 
   /**
-   * A one-off that has run.
+   * No further occurrence: a one-off whose run was claimed (not proof it
+   * succeeded; see its runs), or a schedule with no time left.
    *
    * @generated from enum value: STATE_FINISHED = 3;
    */

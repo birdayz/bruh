@@ -107,7 +107,9 @@ async fn jobs_are_project_scoped_and_claims_survive_worker_replacement() {
         .access(move |db| {
             db.interrupt(late)?;
             assert!(db.claim(late, 20)?.is_empty(), "do not replay claimed work");
-            db.delete("/a", &once_id)?;
+            // A deleted one-off reports the state it had: finished.
+            assert_eq!(db.delete("/a", &once_id)?.state, "finished");
+            assert!(db.get("/a", &once_id).is_err());
             let errors = db.history(
                 Some("/a"),
                 None,
@@ -127,7 +129,7 @@ async fn jobs_are_project_scoped_and_claims_survive_worker_replacement() {
                 db.history(Some("/a"), Some(&once_id), true, Page::default())?["runs"][0]["scheduleId"],
                 once_id
             );
-            let pause = db.update(
+            let (_, pause) = db.update(
                 "/a",
                 &cron_id,
                 Patch {
@@ -138,7 +140,7 @@ async fn jobs_are_project_scoped_and_claims_survive_worker_replacement() {
             )?;
             assert_eq!(pause.state, "paused");
             assert!(db.claim(late + 2 * 3_600_000, 20)?.is_empty());
-            let next = db.update(
+            let (_, next) = db.update(
                 "/a",
                 &cron_id,
                 Patch {
@@ -168,7 +170,7 @@ async fn a_change_says_what_holds_after_it() {
             let mut hourly = definition("Hourly", cron("0 * * * *", "UTC"));
             hourly.journal = Some("conversation".into());
             let job = db.create("/a".into(), hourly, now)?;
-            let created = job.change(ScheduleAction::Created, Vec::new(), &source);
+            let created = job.change(ScheduleAction::Created, Vec::new(), &source, now);
             assert_eq!(created.target, ScheduleTarget::This);
             assert_eq!(created.next_at, Some(millis("2027-03-28T01:00:00Z")));
             assert_eq!(
@@ -176,8 +178,8 @@ async fn a_change_says_what_holds_after_it() {
                 ["02:00", "03:00", "04:00"].map(|t| millis(&format!("2027-03-28T{t}:00Z")))
             );
             let update = |db: &mut db::Db, patch| -> anyhow::Result<ScheduleChange> {
-                let (before, after) = db.update_from("/a", &job.id, patch, now)?;
-                Ok(after.updated_from(&before, &source))
+                let (before, after) = db.update("/a", &job.id, patch, now)?;
+                Ok(after.updated_from(&before, &source, now))
             };
             let paused = update(
                 db,
@@ -229,7 +231,7 @@ async fn a_change_says_what_holds_after_it() {
             let other = db.create("/a".into(), other, now)?;
             assert_eq!(
                 other
-                    .change(ScheduleAction::Created, Vec::new(), &source)
+                    .change(ScheduleAction::Created, Vec::new(), &source, now)
                     .target,
                 ScheduleTarget::Session(session_handle(&tmp_dir.join("other.jsonl")))
             );
@@ -241,7 +243,7 @@ async fn a_change_says_what_holds_after_it() {
             )?;
             db.claim(millis("2027-03-28T01:00:00Z"), 20)?;
             assert_eq!(db.get("/a", &one.id)?.state, "finished");
-            let (before, after) = db.update_from(
+            let (before, after) = db.update(
                 "/a",
                 &one.id,
                 Patch {
@@ -250,7 +252,7 @@ async fn a_change_says_what_holds_after_it() {
                 },
                 millis("2027-03-28T02:00:00Z"),
             )?;
-            let rearmed = after.updated_from(&before, &source);
+            let rearmed = after.updated_from(&before, &source, millis("2027-03-28T02:00:00Z"));
             assert_eq!(rearmed.action, ScheduleAction::Resumed);
             assert_eq!(rearmed.changed, [ScheduleField::Timing]);
             assert_eq!(
@@ -272,4 +274,106 @@ async fn a_change_says_what_holds_after_it() {
 fn a_time_no_timestamp_holds_is_refused() {
     assert!(once("9999-12-31T23:59:59-01:00").next(0).is_err());
     assert!(once("9999-12-31T22:59:59-01:00").next(0).is_ok());
+}
+
+/// The same timing again owes the run it owed: an overdue cron keeps its due
+/// run, and the card's following runs count from now, not from that run.
+#[tokio::test]
+async fn resubmitting_the_same_timing_keeps_an_overdue_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("conversation.jsonl");
+    let start = millis("2027-03-28T12:00:00Z");
+    Database::new(tmp.path())
+        .access(move |db| {
+            let job = db.create(
+                "/a".into(),
+                definition("Minutely", cron("* * * * *", "UTC")),
+                start,
+            )?;
+            assert_eq!(job.next_at, Some(start + 60_000));
+            let late = start + 5 * 60_000 + 30_000;
+            let (before, after) = db.update(
+                "/a",
+                &job.id,
+                Patch {
+                    timing: Some(cron("* * * * *", "UTC")),
+                    ..Default::default()
+                },
+                late,
+            )?;
+            assert_eq!(after.next_at, Some(start + 60_000), "the owed run stays");
+            let change = after.updated_from(&before, &source, late);
+            assert_eq!(change.action, ScheduleAction::Updated);
+            assert!(change.changed.is_empty());
+            assert_eq!(change.next_at, Some(start + 60_000));
+            // The ones after it count from now: 12:01 is owed, 12:02 to 12:05 are not.
+            assert_eq!(change.upcoming, [6, 7, 8].map(|m| start + m * 60_000));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Another writer's change lands before or after an update, never between
+/// its before and after: the update reports the definition it replaced.
+#[tokio::test]
+async fn an_update_reports_what_it_replaced_even_with_another_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let database = Database::new(tmp.path());
+    let now = millis("2027-03-28T00:00:00Z");
+    let id = database
+        .access(move |db| {
+            Ok(db
+                .create(
+                    "/a".into(),
+                    definition("First", cron("0 * * * *", "UTC")),
+                    now,
+                )?
+                .id)
+        })
+        .await
+        .unwrap();
+    // A second connection holds a write that renames it, uncommitted.
+    let other = rusqlite::Connection::open(tmp.path().join(".schedules/jobs.sqlite3")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let renamed = serde_json::to_string(&definition("Second", cron("0 * * * *", "UTC"))).unwrap();
+    other
+        .execute(
+            "UPDATE jobs SET definition=? WHERE id=?",
+            rusqlite::params![renamed, id],
+        )
+        .unwrap();
+    let update = tokio::spawn({
+        let id = id.clone();
+        let database = database.clone();
+        async move {
+            database
+                .access(move |db| {
+                    db.update(
+                        "/a",
+                        &id,
+                        Patch {
+                            name: Some("Third".into()),
+                            ..Default::default()
+                        },
+                        now,
+                    )
+                })
+                .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        !update.is_finished(),
+        "the update waits for the other writer"
+    );
+    other.execute_batch("COMMIT").unwrap();
+    let (before, after) = update.await.unwrap().unwrap();
+    assert_eq!(before.definition.name, "Second");
+    assert_eq!(after.definition.name, "Third");
+    let deleted = database
+        .access(move |db| db.delete("/a", &id))
+        .await
+        .unwrap();
+    assert_eq!(deleted.definition.name, "Third");
 }

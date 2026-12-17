@@ -76,9 +76,16 @@ own transaction, so another writer's change cannot fall between them; a
 deletion likewise reports the schedule as it was when deleted, with no runs.
 Reads (`get`, `list`, `runs`) and failed calls add nothing.
 
-Changes keep the order their calls were made, whatever order they settle in.
-A result lists at most 16; later ones are counted (`schedules_omitted`) and
-shown as a count, and nothing past the 16th is held while the script runs.
+Changes keep the order their calls reached the host (the audit's order),
+whatever order they settle in. A result lists the earliest 16 by that order;
+the rest are counted (`schedules_omitted`) and shown as a count. While the
+script runs at most 16 are held: a later change displaces none, an earlier one
+displaces the latest held, and either way the one not kept is only counted. An
+update that resubmits the timing a schedule already has is no timing change:
+a run it owes stays owed. A change's following runs count from the time of the
+call, so an overdue run is listed once as next and the missed ones not at all.
+`finished` means no further occurrence (a one-off whose run was claimed), not
+that the run succeeded; its runs say that.
 Times are within what a protobuf Timestamp holds: the scheduler refuses one
 past the year 9999 UTC, and a change carrying such a time anyway omits it
 rather than failing the response.
@@ -88,7 +95,9 @@ carries it as a `Schedule` effect). Closed, it is one row, wrapping only when
 narrow: "Schedule created" (changed, unchanged, paused, resumed, deleted), the
 name, the cron fields and timezone as written (in words on hover, only for
 shapes whose words are exact) or the one-off time as given, the next run as an
-absolute time in the schedule's own timezone, and the target. An update adds a
+absolute time in the schedule's own timezone (a one-off's next run is its time
+as given, shown once), and the target. Run times that read alike (both passes
+of a repeated hour) carry their UTC offset, and a run in another year its year. An update adds a
 line per changed field, from → to; a field whose previous value is unknown is
 shown as it is. Open: the message (the old one too when it changed), the
 following runs and the id. A timezone the browser does not know is shown in UTC,

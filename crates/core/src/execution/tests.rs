@@ -2278,33 +2278,121 @@ fn schedule_change(name: &str) -> crate::tool::ScheduleChange {
     }
 }
 
-/// Schedule changes keep the order their calls were made, whatever order
-/// they settle in, and past the limit only the earliest stay; the rest are
-/// counted, never held.
-#[test]
-fn schedule_changes_keep_call_order_and_count_past_the_limit() {
-    let max = crate::tool::MAX_SCHEDULE_CHANGES as u64;
-    let mut collected = Collected::default();
-    // Calls 1..=max+3, settling newest first.
-    for admitted in (1..=max + 3).rev() {
-        collected.keep_schedules(admitted, vec![schedule_change(&admitted.to_string())], 0);
-        assert!(collected.schedules.len() <= crate::tool::MAX_SCHEDULE_CHANGES);
+/// A host whose `sched.make` reports the change it was asked for: one per
+/// call, or `count` of them; the call named `hold` waits for `release`.
+struct Scheduling {
+    entered: tokio::sync::mpsc::UnboundedSender<String>,
+    release: Arc<tokio::sync::Notify>,
+}
+#[async_trait]
+impl Host for Scheduling {
+    fn operations(&self) -> Vec<Operation> {
+        vec![Operation {
+            name: "sched.make".into(),
+            description: "test".into(),
+            input_schema: json!({"type":"object"}),
+            output_schema: None,
+            mcp: None,
+        }]
     }
-    collected.keep_schedules(max + 4, Vec::new(), 2);
-    let mut kept = std::mem::take(&mut collected.schedules);
-    kept.sort_by_key(|(key, _)| *key);
-    let names: Vec<_> = kept.iter().map(|(_, c)| c.name.clone()).collect();
-    assert_eq!(names, (1..=max).map(|n| n.to_string()).collect::<Vec<_>>());
-    assert_eq!(collected.schedules_omitted, 3 + 2);
-    let done = Done::ok("").with_schedules(kept.into_iter().map(|(_, c)| c).collect(), 5);
-    assert_eq!((done.schedules().len(), done.schedules_omitted()), (16, 5));
+    async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.call_with_effects(name, args)
+            .await
+            .map(|(value, _)| value)
+    }
+    async fn call_with_effects(
+        &self,
+        _: &str,
+        args: Value,
+    ) -> Result<(Value, Vec<HostEffect>), String> {
+        let name = args["name"].as_str().unwrap().to_owned();
+        self.entered.send(name.clone()).unwrap();
+        if name == "hold" {
+            self.release.notified().await;
+        }
+        let count = args["count"].as_u64().unwrap_or(1) as usize;
+        let changes = (0..count)
+            .map(|i| {
+                HostEffect::Schedule(schedule_change(&if count == 1 {
+                    name.clone()
+                } else {
+                    format!("{name}{i}")
+                }))
+            })
+            .collect();
+        Ok((json!(null), changes))
+    }
+}
+
+/// Schedule changes keep the order their calls reached the host, past the
+/// itemized trace and whatever order they settle in; past the limit the
+/// earliest stay and the rest are counted.
+#[tokio::test]
+async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Echo(Arc::default())), definition("echo"))
+        .unwrap();
+    let mut invocation = invocation(&registry);
+    let (entered, mut entering) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let extension: Arc<dyn Host> = Arc::new(Scheduling {
+        entered,
+        release: release.clone(),
+    });
+    invocation.extension_operations = extension.operations();
+    invocation.extension = Some(extension);
+    let host = Arc::new(host(invocation));
+    // Fill the itemized trace: every schedule call after this is only counted.
+    for i in 0..128 {
+        host.call("echo", json!({"value": i})).await.unwrap();
+    }
+    // The first change waits; seventeen later ones settle before it.
+    let mut calls = Vec::new();
+    for name in std::iter::once("hold".to_owned()).chain((1..18).map(|i| format!("c{i:02}"))) {
+        let host = host.clone();
+        let args = json!({"name": name});
+        calls.push(tokio::spawn(
+            async move { host.call("sched.make", args).await },
+        ));
+        assert_eq!(entering.recv().await.unwrap(), name);
+    }
+    for call in calls.drain(1..) {
+        call.await.unwrap().unwrap();
+    }
+    release.notify_one();
+    calls.pop().unwrap().await.unwrap().unwrap();
+    // One host call reporting more than the limit keeps its first ones.
+    host.call("sched.make", json!({"name": "batch", "count": 18}))
+        .await
+        .unwrap();
+    let (kept, omitted) = host.collected.lock().unwrap().take_schedules();
+    let names: Vec<_> = kept.iter().map(|change| change.name.as_str()).collect();
+    let mut expected = vec!["hold".to_owned()];
+    expected.extend((1..16).map(|i| format!("c{i:02}")));
+    assert_eq!(names, expected);
+    assert_eq!(omitted, 2 + 18);
+    let done = Done::ok("").with_schedules(kept, omitted);
+    assert_eq!((done.schedules().len(), done.schedules_omitted()), (16, 20));
+    // A single result over the limit keeps its first and counts the rest.
+    let many = (0..18).map(|i| schedule_change(&i.to_string())).collect();
+    let done = Done::ok("").with_schedules(many, 1);
+    assert_eq!(done.schedules().last().unwrap().name, "15");
+    assert_eq!(done.schedules_omitted(), 3);
 }
 
 /// A change's text is clipped on a character boundary in a presentation.
 #[test]
 fn a_presentation_clips_schedule_text_on_character_boundaries() {
-    let mut change = schedule_change(&"ü".repeat(1000));
-    change.message = "ä".repeat(8000);
+    // One ASCII byte first: each limit falls inside a two-byte character.
+    let mut change = schedule_change(&format!("x{}", "ü".repeat(1000)));
+    change.message = format!("x{}", "ä".repeat(8000));
+    change.previous = Some(Box::new(crate::tool::SchedulePrevious {
+        name: format!("x{}", "ö".repeat(1000)),
+        timing: change.timing.clone(),
+        target: change.target.clone(),
+        message: format!("x{}", "ß".repeat(8000)),
+    }));
     let execution: crate::tool::CodeExecution = serde_json::from_value(json!({
         "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
     }))
@@ -2317,6 +2405,9 @@ fn a_presentation_clips_schedule_text_on_character_boundaries() {
         unreachable!()
     };
     let change = &bounded.schedules[0];
-    assert_eq!(change.name, "ü".repeat(512));
-    assert_eq!(change.message, "ä".repeat(4096));
+    assert_eq!(change.name, format!("x{}", "ü".repeat(511)));
+    assert_eq!(change.message, format!("x{}", "ä".repeat(4095)));
+    let was = change.previous.as_deref().unwrap();
+    assert_eq!(was.name, format!("x{}", "ö".repeat(511)));
+    assert_eq!(was.message, format!("x{}", "ß".repeat(4095)));
 }

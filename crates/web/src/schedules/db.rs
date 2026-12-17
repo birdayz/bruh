@@ -148,14 +148,9 @@ impl Db {
         .ok_or_else(|| Invalid("Schedule not found in this project").into())
     }
 
-    #[cfg(test)]
-    pub fn update(&mut self, project: &str, id: &str, patch: Patch, now: i64) -> Result<Job> {
-        Ok(self.update_from(project, id, patch, now)?.1)
-    }
-
-    /// The job as it was and as it is, both read in the update's own
+    /// The job as it was and as written, both in the update's own
     /// transaction: no other writer's change can fall between them.
-    pub fn update_from(
+    pub fn update(
         &mut self,
         project: &str,
         id: &str,
@@ -166,8 +161,12 @@ impl Db {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = Self::find(&tx, project, id)?;
-        let mut job = Self::find(&tx, project, id)?;
-        let timing_changed = patch.timing.is_some();
+        let mut job = before.clone();
+        // The same timing again is no change: the run it owes stays owed.
+        let timing_changed = patch
+            .timing
+            .as_ref()
+            .is_some_and(|timing| *timing != job.definition.timing);
         if let Some(timing) = patch.timing {
             job.definition.timing = timing;
         }

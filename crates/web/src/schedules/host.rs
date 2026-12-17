@@ -194,8 +194,9 @@ impl Grant {
                             journal: target()?.flatten(),
                         };
                         admit()?;
-                        let job = db.create(project.clone(), definition, now())?;
-                        let change = job.change(ScheduleAction::Created, Vec::new(), &source);
+                        let at = now();
+                        let job = db.create(project.clone(), definition, at)?;
+                        let change = job.change(ScheduleAction::Created, Vec::new(), &source, at);
                         Ok((job.view(directory), Some(change)))
                     }
                     "schedule.update" => {
@@ -207,14 +208,16 @@ impl Grant {
                             enabled: field(&args, "enabled")?,
                         };
                         admit()?;
-                        let (before, after) = db.update_from(project, id, patch, now())?;
-                        let change = after.updated_from(&before, &source);
+                        let at = now();
+                        let (before, after) = db.update(project, id, patch, at)?;
+                        let change = after.updated_from(&before, &source, at);
                         Ok((after.view(directory), Some(change)))
                     }
                     "schedule.delete" => {
                         admit()?;
                         let before = db.delete(project, id)?;
-                        let change = before.change(ScheduleAction::Deleted, Vec::new(), &source);
+                        let change =
+                            before.change(ScheduleAction::Deleted, Vec::new(), &source, now());
                         Ok((json!({"deleted":true}), Some(change)))
                     }
                     "schedule.get" => Ok((db.get(project, id)?.detail(directory), None)),
