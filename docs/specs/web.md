@@ -170,7 +170,17 @@ Core types stay ordinary Rust values in process; conversions at the web boundary
 supply typed usage/timing, numbered turns, action outcomes, inbox/delivery state,
 tasks and plugin catalogs alongside the transcript. The browser need not draw
 every field the terminal uses. Existing JSON tool argument, presentation and
-result-metadata payloads do not turn this into a core serde transport. Provider
+result-metadata payloads do not turn this into a core serde transport. What a
+call did beyond its text (its commits, pushes, merges and test runs) is typed:
+each is a message of `proto/bruh/web/v1/effects.proto` in
+`ToolResult.effects`, a `google.protobuf.Any`, and the presentation JSON beside
+them does not repeat them. The set of kinds is open: a client shows the ones it
+knows and skips the rest, so a new kind needs no change to `ToolResult`. Proto3
+JSON names an `Any`'s message by type, so the server installs the type registry
+before serving and the browser's JSON transport is given the same messages; the
+terminal's binary gRPC needs neither. Core keeps them inside its presentation and
+journals them there; the web boundary moves them out and, reading a result back,
+in again. Provider
 opaque state stays on the server. Schema compatibility, not executable identity,
 governs whether a client can use a daemon; this is not a promise of arbitrary
 cross-version feature parity.

@@ -1,4 +1,11 @@
-import { create } from "@bufbuild/protobuf";
+import { create, createRegistry } from "@bufbuild/protobuf";
+import { anyIs, anyPack, anyUnpack, type Any } from "@bufbuild/protobuf/wkt";
+import {
+  CommitSchema, MergeSchema, PushSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type Push, type TestReport,
+} from "@/gen/bruh/web/v1/effects_pb";
+
+export type { Commit, Merge, Push, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -48,14 +55,6 @@ export type CodeExecution = {
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
-  /** Commits its commands made, in call order (read by `parseCommits`). */
-  commits?: Commit[];
-  /** Pushes its commands sent, in call order (read by `parsePushes`). */
-  pushes?: Push[];
-  /** Merges its commands made or stopped in, in call order (read by `parseMerges`). */
-  merges?: Merge[];
-  /** Test runs its commands reported, in call order (read by `parseTests`). */
-  tests?: TestReport[];
 };
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
@@ -109,124 +108,34 @@ export function agentSpawns(block: Pick<Block, "name" | "args" | "isError" | "ou
     return spawn ? [spawn] : [];
   });
 }
-/** A commit a command made, as core's `git show` described it (named by git's summary line or its reflog). */
-export type Commit = {
-  hash: string;
-  branch?: string;
-  subject: string;
-  body?: string;
-  author: string;
-  email?: string;
-  /** ISO 8601; empty when `git show` could not describe it, and only its summary line or reflog entry named it. */
-  date: string;
-  files?: { path: string; status: "added" | "modified" | "deleted" | "renamed" | "copied"; from?: string; added?: number; removed?: number }[];
-  files_omitted?: number;
-  /** Lines added and removed over all its files, listed or not. */
-  added?: number;
-  removed?: number;
-};
-/** Commits a shell command or a script's commands made, from the presentation. */
-export function parseCommits(text?: string): Commit[] | undefined {
-  try {
-    const p = JSON.parse(text ?? "");
-    if ((p?.kind !== "command" && p?.kind !== "code_execution") || !Array.isArray(p.commits)) return undefined;
-    const commits = (p.commits as unknown[]).filter((c): c is Commit => {
-      const x = c as Commit;
-      return !!x && typeof x.hash === "string" && typeof x.subject === "string" && typeof x.author === "string" && typeof x.date === "string"
-        && (x.files == null || (Array.isArray(x.files) && x.files.every((f) => f && typeof f.path === "string" && typeof f.status === "string")));
-    });
-    return commits.length ? commits : undefined;
-  } catch { /* Unknown presentation: no commits. */ }
-  return undefined;
-}
-/** A remote branch a push moved, and the commits it brought there. */
-export type Push = {
-  remote: string;
-  branch: string;
-  /** Where this command's pushes started the ref (after any fetch in the same command); absent when the push created the branch. */
-  from?: string;
-  to: string;
-  /** Full hashes, oldest first. */
-  commits?: string[];
-  /** Older commits past the listed ones. */
-  commits_omitted?: number;
-};
-/** Pushes a shell command or a script's commands sent, from the presentation. */
-export function parsePushes(text?: string): Push[] | undefined {
-  try {
-    const p = JSON.parse(text ?? "");
-    if ((p?.kind !== "command" && p?.kind !== "code_execution") || !Array.isArray(p.pushes)) return undefined;
-    const pushes = (p.pushes as unknown[]).filter((x): x is Push => {
-      const push = x as Push;
-      return !!push && typeof push.remote === "string" && typeof push.branch === "string" && typeof push.to === "string"
-        && (push.commits == null || (Array.isArray(push.commits) && push.commits.every((c) => typeof c === "string")));
-    });
-    return pushes.length ? pushes : undefined;
-  } catch { /* Unknown presentation: no pushes. */ }
-  return undefined;
-}
-/** A commit a merge names: one it brought in, or one its target gained since they forked. */
-export type MergeCommit = { hash: string; subject: string; author?: string; date?: string };
-/** A file both sides changed so that git could not combine them, and what became of it. */
-export type MergeConflict = {
-  path: string;
-  /** git's name for the conflict: content, add/add, modify/delete, rename/delete, … */
-  kind?: string;
-  /** Conflicted regions in the file, where git counted them. */
-  hunks?: number;
-  /** How the merge commit resolved it; absent while it is still unresolved. */
-  resolution?: "ours" | "theirs" | "edited" | "deleted";
-};
 /**
- * One merge a command ran (`git merge`, or `git pull` that merged): what went
- * into which branch, where the two lines forked, what each side brought, and
- * the conflicts on the way.
+ * What a call did beyond its text, from its result's `effects`: each a
+ * message of effects.proto in a `google.protobuf.Any`. A kind this client
+ * does not know is skipped.
  */
-export type Merge = {
-  /** `merged`: a merge commit; `fast_forward`: the branch moved, no commit; `conflicted`: stopped, nothing committed. */
-  outcome: "merged" | "fast_forward" | "conflicted";
-  /** What was merged, as the command named it: `feat/x`, `origin/main`, a hash. */
-  from: string;
-  /** The branch merged into; `detached HEAD` when none. */
-  into: string;
-  /** `into`'s tip before. */
-  ours: string;
-  /** The tip merged in. */
-  theirs: string;
-  /** Where the two forked (`git merge-base`). */
-  base?: string;
-  /** The merge commit, or for a fast-forward the new tip. */
-  result?: string;
-  /** Commits brought in: reachable from `theirs`, not from `ours`; newest first. */
-  incoming?: MergeCommit[];
-  incoming_omitted?: number;
-  /** Commits `into` gained since the fork; newest first. A fast-forward has none. */
-  diverged?: MergeCommit[];
-  diverged_omitted?: number;
-  conflicts?: MergeConflict[];
-  /** git's merge strategy, as its summary line named it (`ort`). */
-  strategy?: string;
-  /** `pull` when a pull merged. */
-  via?: "merge" | "pull";
-};
-const MERGE_OUTCOMES = new Set(["merged", "fast_forward", "conflicted"]);
-/** Merges a shell command or a script's commands ran, from the presentation. */
-export function parseMerges(text?: string): Merge[] | undefined {
-  try {
-    const p = JSON.parse(text ?? "");
-    if ((p?.kind !== "command" && p?.kind !== "code_execution") || !Array.isArray(p.merges)) return undefined;
-    const isCommit = (c: unknown) => !!c && typeof (c as MergeCommit).hash === "string" && typeof (c as MergeCommit).subject === "string";
-    const merges = (p.merges as unknown[]).filter((x): x is Merge => {
-      const m = x as Merge;
-      return !!m && MERGE_OUTCOMES.has(m.outcome) && typeof m.from === "string" && typeof m.into === "string"
-        && typeof m.ours === "string" && typeof m.theirs === "string"
-        && (m.incoming == null || (Array.isArray(m.incoming) && m.incoming.every(isCommit)))
-        && (m.diverged == null || (Array.isArray(m.diverged) && m.diverged.every(isCommit)))
-        && (m.conflicts == null || (Array.isArray(m.conflicts) && m.conflicts.every((c) => c && typeof c.path === "string")));
-    });
-    return merges.length ? merges : undefined;
-  } catch { /* Unknown presentation: no merges. */ }
-  return undefined;
+/** The messages `effects` hold: proto3 JSON names an `Any`'s by type, so a JSON transport needs them. */
+export const effectsRegistry = createRegistry(file_bruh_web_v1_effects);
+/** One effect for a result's `effects`, as a host sends it (the demo and tests). */
+export function packEffect(message: Commit | Push | Merge | TestReport): Any {
+  switch (message.$typeName) {
+    case "bruh.web.v1.Commit": return anyPack(CommitSchema, message);
+    case "bruh.web.v1.Push": return anyPack(PushSchema, message);
+    case "bruh.web.v1.Merge": return anyPack(MergeSchema, message);
+    case "bruh.web.v1.TestReport": return anyPack(TestReportSchema, message);
+  }
+}
+export type Effects = { commits?: Commit[]; pushes?: Push[]; merges?: Merge[]; tests?: TestReport[] };
+export function effectsOf(effects: readonly Any[]): Effects {
+  const out: Effects = {};
+  for (const any of effects) {
+    try {
+      if (anyIs(any, CommitSchema)) (out.commits ??= []).push(anyUnpack(any, CommitSchema)!);
+      else if (anyIs(any, PushSchema)) (out.pushes ??= []).push(anyUnpack(any, PushSchema)!);
+      else if (anyIs(any, MergeSchema)) (out.merges ??= []).push(anyUnpack(any, MergeSchema)!);
+      else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
+    } catch { /* One that does not decode is not shown. */ }
+  }
+  return out;
 }
 /**
  * Where each commit of the conversation went: hash → `remote/branch`, from every
@@ -255,39 +164,6 @@ export function pushedLines(block: Block, pushed: Map<string, string>): string |
     return "";
   });
   return lines.some(Boolean) ? lines.join("\n") : undefined;
-}
-/** A test run a command reported, as core read it from the output. */
-export type TestReport = {
-  runner: "cargo" | "nextest" | "go" | "pytest" | "jest" | "vitest" | "bazel";
-  /** What the counts count; tests unless said. */
-  unit?: "tests" | "packages" | "targets";
-  passed: number;
-  failed: number;
-  skipped: number;
-  /** Excluded by the runner's filter; not part of the total. */
-  filtered?: number;
-  duration_ms?: number;
-  suites?: { name: string; failed: boolean; counts?: { passed: number; failed: number; skipped: number }; duration_ms?: number }[];
-  suites_omitted?: number;
-  failures?: { name: string; suite?: string; message?: string }[];
-  failures_omitted?: number;
-};
-const isReport = (r: unknown): r is TestReport => {
-  const x = r as TestReport;
-  return !!x && typeof x.runner === "string" && typeof x.passed === "number" && typeof x.failed === "number" && typeof x.skipped === "number"
-    && (x.filtered == null || (Number.isSafeInteger(x.filtered) && x.filtered >= 0))
-    && (x.suites == null || (Array.isArray(x.suites) && x.suites.every((s) => s && typeof s.name === "string")))
-    && (x.failures == null || (Array.isArray(x.failures) && x.failures.every((f) => f && typeof f.name === "string")));
-};
-/** Test runs a shell command (one) or a script's commands reported, from the presentation. */
-export function parseTests(text?: string): TestReport[] | undefined {
-  try {
-    const p = JSON.parse(text ?? "");
-    const runs: unknown[] = p?.kind === "command" ? (p.tests ? [p.tests] : []) : p?.kind === "code_execution" && Array.isArray(p.tests) ? p.tests : [];
-    const reports = runs.filter(isReport);
-    return reports.length ? reports : undefined;
-  } catch { /* Unknown presentation: no tests. */ }
-  return undefined;
 }
 export type FileDiff = {
   path?: string;
@@ -589,10 +465,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             metadata: parseResultMetadata(e.value.metadataJson),
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
-            commits: parseCommits(e.value.presentationJson) ?? old.commits,
-            pushes: parsePushes(e.value.presentationJson) ?? old.pushes,
-            merges: parseMerges(e.value.presentationJson) ?? old.merges,
-            tests: parseTests(e.value.presentationJson) ?? old.tests,
+            ...(e.value.effects.length ? effectsOf(e.value.effects) : { commits: old.commits, pushes: old.pushes, merges: old.merges, tests: old.tests }),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:

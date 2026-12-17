@@ -71,10 +71,10 @@ fn tool_result_from_proto(result: &pb::ToolResult) -> Done {
         .as_deref()
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
-    done.presentation = result
-        .presentation_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str(json).ok());
+    done.presentation = crate::effects::presentation_from_proto(
+        result.presentation_json.as_deref(),
+        &result.effects,
+    );
     done.images = result
         .images
         .iter()

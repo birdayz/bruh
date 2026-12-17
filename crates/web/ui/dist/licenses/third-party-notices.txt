@@ -22,7 +22,7 @@ alternatives apply simultaneously. No dependency license changes bruh's own
 license or grants rights in a separately operated service. Manifest metadata is
 not a substitute for per-file terms.
 
-<!-- cargo-lock-sha256: 4bd7515a3eb13493f0e401d94ecfab48f1b88cdd834b90ff478c0dfd3bbb8292 -->
+<!-- cargo-lock-sha256: 68d92d4d44c647c4cc4568da2f6dd90cc9da84f291ffafd20804366400da87e5 -->
 <!-- ui-lock-sha256: 62ce7d16824e0f275af4038e1d05ff26eef22084f6f9e808f6df0fe43178bb5c -->
 <!-- notice-source-sha256: crates/compute-substrate/fixtures/LICENSE-APACHE-2.0 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 -->
 <!-- notice-source-sha256: crates/script/node/LICENSE 8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c -->
@@ -577,6 +577,7 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Rust: brotli@9.1.0 | BSD-3-Clause AND MIT | [13](#notice-13), [42](#notice-42) |
 | Rust: brotli-decompressor@6.2.0 | BSD-3-Clause/MIT | [13](#notice-13) |
 | Rust: buffa@0.9.2 | Apache-2.0 | [43](#notice-43) |
+| Rust: buffa-types@0.9.2 | Apache-2.0 | [43](#notice-43) |
 | Rust: bumpalo@3.20.3 | MIT OR Apache-2.0 | [8](#notice-8), [44](#notice-44) |
 | Rust: by_address@1.2.1 | MIT OR Apache-2.0 | [8](#notice-8), [45](#notice-45) |
 | Rust: bytecount@0.6.9 | Apache-2.0/MIT | [17](#notice-17), [46](#notice-46) |
@@ -753,8 +754,11 @@ The referenced notice numbers identify full legal text, not just SPDX labels.
 | Rust: itertools@0.14.0 | MIT OR Apache-2.0 | [8](#notice-8), [105](#notice-105) |
 | Rust: itertools@0.15.0 | MIT OR Apache-2.0 | [8](#notice-8), [105](#notice-105) |
 | Rust: itoa@1.0.18 | MIT OR Apache-2.0 | [3](#notice-3), [14](#notice-14) |
+| Rust: jiff@0.2.46 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
 | Rust: jiff@1.1.0 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
+| Rust: jiff-core@0.1.8 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
 | Rust: jiff-core@1.1.0 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
+| Rust: jiff-static@0.2.46 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
 | Rust: jiff-static@1.1.0 | Unlicense OR MIT | [10](#notice-10), [11](#notice-11), [12](#notice-12) |
 | Rust: jni@0.22.4 | MIT OR Apache-2.0 | [8](#notice-8), [178](#notice-178) |
 | Rust: jni-macros@0.22.4 | MIT OR Apache-2.0 | [8](#notice-8), [178](#notice-178) |
@@ -2631,8 +2635,11 @@ DEALINGS IN THE SOFTWARE.
 Sources:
 - Rust crate aho-corasick@1.1.5: COPYING
 - Rust crate byteorder@1.5.0: COPYING
+- Rust crate jiff@0.2.46: COPYING
 - Rust crate jiff@1.1.0: COPYING
+- Rust crate jiff-core@0.1.8: COPYING
 - Rust crate jiff-core@1.1.0: COPYING
+- Rust crate jiff-static@0.2.46: COPYING
 - Rust crate jiff-static@1.1.0: COPYING
 - Rust crate memchr@2.8.3: COPYING
 - Rust crate same-file@1.0.6: COPYING
@@ -2651,8 +2658,11 @@ Sources:
 - Rust crate aho-corasick@1.1.5: LICENSE-MIT
 - Rust crate byteorder@1.5.0: LICENSE-MIT
 - Rust crate byteorder-lite@0.1.0: LICENSE-MIT
+- Rust crate jiff@0.2.46: LICENSE-MIT
 - Rust crate jiff@1.1.0: LICENSE-MIT
+- Rust crate jiff-core@0.1.8: LICENSE-MIT
 - Rust crate jiff-core@1.1.0: LICENSE-MIT
+- Rust crate jiff-static@0.2.46: LICENSE-MIT
 - Rust crate jiff-static@1.1.0: LICENSE-MIT
 - Rust crate memchr@2.8.3: LICENSE-MIT
 - Rust crate ucd-trie@0.1.7: LICENSE-MIT
@@ -2688,8 +2698,11 @@ Sources:
 - Rust crate aho-corasick@1.1.5: UNLICENSE
 - Rust crate byteorder@1.5.0: UNLICENSE
 - Rust crate byteorder-lite@0.1.0: UNLICENSE
+- Rust crate jiff@0.2.46: UNLICENSE
 - Rust crate jiff@1.1.0: UNLICENSE
+- Rust crate jiff-core@0.1.8: UNLICENSE
 - Rust crate jiff-core@1.1.0: UNLICENSE
+- Rust crate jiff-static@0.2.46: UNLICENSE
 - Rust crate jiff-static@1.1.0: UNLICENSE
 - Rust crate memchr@2.8.3: UNLICENSE
 - Rust crate same-file@1.0.6: UNLICENSE
@@ -4500,6 +4513,7 @@ THE SOFTWARE.
 
 Sources:
 - Rust crate buffa@0.9.2: LICENSE
+- Rust crate buffa-types@0.9.2: LICENSE
 
 `````text
 Apache License

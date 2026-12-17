@@ -28887,6 +28887,16 @@ pub struct ToolResultView<'a> {
     pub synthetic: ::core::option::Option<
         ::buffa::EnumValue<super::super::SyntheticResultKind>,
     >,
+    /// What the call did beyond its text, each a message of effects.proto
+    /// (Commit, Merge, Push, TestReport), in the order the call did them within
+    /// each kind. A client shows the kinds it knows and skips the others. They
+    /// are not repeated in `presentation_json`.
+    ///
+    /// Field 10: `effects`
+    pub effects: ::buffa::RepeatedView<
+        'a,
+        ::buffa_types::google::protobuf::__buffa::view::AnyView<'a>,
+    >,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ToolResultView<'a> {
@@ -28997,6 +29007,26 @@ impl<'a> ::buffa::MessageView<'a> for ToolResultView<'a> {
                         )?,
                     );
             }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __sub_ctx = ctx.descend()?;
+                let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                ctx.register_element_memory(
+                    ::core::mem::size_of::<
+                        ::buffa_types::google::protobuf::__buffa::view::AnyView,
+                    >(),
+                )?;
+                view.effects
+                    .push(
+                        <::buffa_types::google::protobuf::__buffa::view::AnyView as ::buffa::MessageView>::decode_view_ctx(
+                            sub,
+                            __sub_ctx,
+                        )?,
+                    );
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -29032,6 +29062,11 @@ impl<'a> ::buffa::MessageView<'a> for ToolResultView<'a> {
             output_kind: self.output_kind,
             metadata_json: self.metadata_json.map(|s| s.to_string()),
             synthetic: self.synthetic,
+            effects: self
+                .effects
+                .iter()
+                .map(|v| v.to_owned_from_source(__buffa_src))
+                .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -29078,6 +29113,14 @@ impl<'a> ::buffa::ViewEncode<'a> for ToolResultView<'a> {
         if let Some(ref v) = self.synthetic {
             size += 1u64 + ::buffa::types::int32_encoded_len(v.to_i32()) as u64;
         }
+        for v in &self.effects {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -29123,6 +29166,14 @@ impl<'a> ::buffa::ViewEncode<'a> for ToolResultView<'a> {
         }
         if let Some(ref v) = self.synthetic {
             ::buffa::types::put_int32_field(9u32, v.to_i32(), buf);
+        }
+        for v in &self.effects {
+            ::buffa::types::put_len_delimited_header(
+                10u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -29171,6 +29222,9 @@ impl<'__a> ::serde::Serialize for ToolResultView<'__a> {
         }
         if let ::core::option::Option::Some(ref __v) = self.synthetic {
             __map.serialize_entry("synthetic", __v)?;
+        }
+        if !self.effects.is_empty() {
+            __map.serialize_entry("effects", &*self.effects)?;
         }
         __map.end()
     }
@@ -29321,6 +29375,21 @@ impl ToolResultOwnedView {
         &self,
     ) -> ::core::option::Option<::buffa::EnumValue<super::super::SyntheticResultKind>> {
         self.0.reborrow().synthetic
+    }
+    /// What the call did beyond its text, each a message of effects.proto
+    /// (Commit, Merge, Push, TestReport), in the order the call did them within
+    /// each kind. A client shows the kinds it knows and skips the others. They
+    /// are not repeated in `presentation_json`.
+    ///
+    /// Field 10: `effects`
+    #[must_use]
+    pub fn effects(
+        &self,
+    ) -> &::buffa::RepeatedView<
+        '_,
+        ::buffa_types::google::protobuf::__buffa::view::AnyView<'_>,
+    > {
+        &self.0.reborrow().effects
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ToolResultView<'static>>>

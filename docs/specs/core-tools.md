@@ -338,7 +338,8 @@ itself is still one of the call's commits; a frontend shows it as its merge.
 
 The commits and pushes ride on the tool result and its presentation
 (`Command::commits`, `Command::pushes`), so a command that is not exploration is
-still presented when it committed or pushed.
+still presented when it committed or pushed. On the web protocol they, merges
+and test runs travel as typed effects ([web § Protocol](web.md#protocol)).
 That presentation cannot be rebuilt from the call and its result, so it is
 journaled with them (an execution record with no nested calls) and restored on
 resume, as a script's is. A presentation carries at most 128 KiB of commit text:

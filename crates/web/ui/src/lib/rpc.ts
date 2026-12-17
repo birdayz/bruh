@@ -9,6 +9,7 @@ import {
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { BruhService } from "@/gen/bruh/web/v1/web_pb";
 import { authenticationExpired } from "./auth";
+import { effectsRegistry } from "./chat";
 
 /**
  * Called when a call's response arrives and then for every chunk of its body.
@@ -97,6 +98,7 @@ const retryReads: Interceptor = (next) => async (req) => {
 
 const options = {
   baseUrl: "/rpc",
+  jsonOptions: { registry: effectsRegistry },
   interceptors: [reportProgress, retryReads],
   fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
     // The session cookie from `POST /api/login` authenticates every call.

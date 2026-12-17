@@ -1,0 +1,56 @@
+{
+  "id": "call",
+  "output": "…",
+  "presentationJson": "{\"kind\":\"command\",\"shell\":{\"command\":\"git commit -am 'Add the parser'\"},\"output_lines\":2}",
+  "effects": [
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.Commit",
+      "hash": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      "branch": "main",
+      "subject": "Add the parser",
+      "body": "It reads tokens.",
+      "author": "Ada Lovelace",
+      "email": "ada@example.com",
+      "date": "2026-12-13T02:30:00+01:00",
+      "files": [
+        {
+          "path": "src/lib.rs",
+          "status": "STATUS_MODIFIED",
+          "added": 7,
+          "removed": 2
+        },
+        {
+          "path": "moved.rs",
+          "status": "STATUS_RENAMED",
+          "from": "old.rs",
+          "added": 1,
+          "removed": 1
+        },
+        {
+          "path": "logo.png",
+          "status": "STATUS_ADDED"
+        }
+      ],
+      "filesOmitted": 2,
+      "added": 30,
+      "removed": 5
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.Commit",
+      "hash": "5e6f7a8",
+      "branch": "main",
+      "subject": "Summary only"
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.Push",
+      "remote": "origin",
+      "branch": "main",
+      "from": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+      "to": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      "commits": [
+        "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+      ],
+      "commitsOmitted": 3
+    }
+  ]
+}

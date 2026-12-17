@@ -383,13 +383,15 @@ impl AgentView {
                     && result.output_kind == old.output_kind
                     && result.metadata_json == old.metadata_json
                     && (result.presentation_json.is_none()
-                        || result.presentation_json == old.presentation_json)
+                        || (result.presentation_json == old.presentation_json
+                            && result.effects == old.effects))
                 {
                     return None;
                 }
                 if let Some(Kind::ToolResult(result)) = &mut entry.kind {
                     if result.presentation_json.is_none() {
                         result.presentation_json = old.presentation_json.clone();
+                        result.effects = old.effects.clone();
                     }
                     if result.images.is_empty() {
                         result.images = old.images.clone();
@@ -546,6 +548,8 @@ impl AgentView {
                 output_kind,
                 metadata,
             } => {
+                let (presentation_json, effects) =
+                    crate::effects::presentation_to_proto(presentation.as_ref());
                 let result = pb::Entry {
                     kind: Some(Kind::ToolResult(Box::new(pb::ToolResult {
                         id: id.clone(),
@@ -554,9 +558,8 @@ impl AgentView {
                         metadata_json: metadata_json(metadata),
                         is_error: *is_error,
                         elapsed_ms: elapsed.map(|d| d.as_millis() as u64),
-                        presentation_json: presentation
-                            .as_ref()
-                            .and_then(|p| serde_json::to_string(p).ok()),
+                        presentation_json,
+                        effects,
                         ..Default::default()
                     }))),
                     ..Default::default()
@@ -1107,33 +1110,38 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
             output_kind,
             metadata,
             synthetic,
-        } => Kind::ToolResult(Box::new(pb::ToolResult {
-            id: id.clone(),
-            output: output.clone(),
-            output_kind: output_kind_proto(*output_kind).into(),
-            metadata_json: metadata_json(metadata),
-            is_error: *is_error,
-            elapsed_ms: elapsed.map(|d| d.as_millis() as u64),
-            presentation_json: presentation
-                .as_ref()
-                .and_then(|p| serde_json::to_string(p).ok()),
-            synthetic: synthetic.map(|s| {
-                match s {
-                    bruh_core::item::Synthetic::NeverRan => pb::SyntheticResultKind::NeverRan,
-                    bruh_core::item::Synthetic::MayHaveRun => pb::SyntheticResultKind::MayHaveRun,
-                }
-                .into()
-            }),
-            images: images
-                .iter()
-                .map(|image| pb::ToolImage {
-                    media_type: image.media_type.clone(),
-                    data: image.data.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        })),
+        } => {
+            let (presentation_json, effects) =
+                crate::effects::presentation_to_proto(presentation.as_ref());
+            Kind::ToolResult(Box::new(pb::ToolResult {
+                id: id.clone(),
+                output: output.clone(),
+                output_kind: output_kind_proto(*output_kind).into(),
+                metadata_json: metadata_json(metadata),
+                is_error: *is_error,
+                elapsed_ms: elapsed.map(|d| d.as_millis() as u64),
+                presentation_json,
+                effects,
+                synthetic: synthetic.map(|s| {
+                    match s {
+                        bruh_core::item::Synthetic::NeverRan => pb::SyntheticResultKind::NeverRan,
+                        bruh_core::item::Synthetic::MayHaveRun => {
+                            pb::SyntheticResultKind::MayHaveRun
+                        }
+                    }
+                    .into()
+                }),
+                images: images
+                    .iter()
+                    .map(|image| pb::ToolImage {
+                        media_type: image.media_type.clone(),
+                        data: image.data.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }))
+        }
     };
     pb::Entry {
         kind: Some(kind),

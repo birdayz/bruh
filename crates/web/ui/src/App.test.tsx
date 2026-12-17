@@ -3,6 +3,9 @@ import { act, type HTMLAttributes, type PropsWithChildren, type ReactElement } f
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { create, toJsonString } from "@bufbuild/protobuf";
+import type { Any } from "@bufbuild/protobuf/wkt";
+import { CommitSchema, PushSchema } from "@/gen/bruh/web/v1/effects_pb";
+import { packEffect } from "@/lib/chat";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
   AgentState,
@@ -451,15 +454,15 @@ it("puts the transcript scrolling policy on the scroll wrapper, not its content"
 
 it("marks a commit card pushed when a later call's push sent it", async () => {
   const hash = "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b";
-  const commit = { hash, branch: "main", subject: "Quiet commit", author: "Ada", date: "" };
-  const call = (id: string, command: string, presentation: object) => [
+  const commit = create(CommitSchema, { hash, branch: "main", subject: "Quiet commit", author: "Ada" });
+  const call = (id: string, command: string, effects: Any[]) => [
     create(EntrySchema, { kind: { case: "toolCall", value: { id, name: "bash", args: JSON.stringify({ command }) } } }),
-    create(EntrySchema, { kind: { case: "toolResult", value: { id, output: "", presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: 0, ...presentation }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id, output: "", presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: 0 }), effects } } }),
   ];
   await renderNew();
   await snapshot([{ status: status("root"), transcript: [
-    ...call("c", "git commit -qm x", { commits: [commit] }),
-    ...call("p", "git push -q", { pushes: [{ remote: "origin", branch: "main", from: "0".repeat(40), to: hash, commits: [hash] }] }),
+    ...call("c", "git commit -qm x", [packEffect(commit)]),
+    ...call("p", "git push -q", [packEffect(create(PushSchema, { remote: "origin", branch: "main", from: "0".repeat(40), to: hash, commits: [hash] }))]),
   ] }] as never);
   // The blocks come from the entries, the pushed map from every block: the
   // commit's block is told where its commit went, the push's has no cards.

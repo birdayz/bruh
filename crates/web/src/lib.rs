@@ -4,6 +4,7 @@ mod auth;
 mod catalog;
 mod compress;
 mod conversation;
+pub mod effects;
 mod forks;
 mod host;
 mod phone;
@@ -258,6 +259,8 @@ impl Server {
         store: Arc<dyn SessionStore>,
         options: Options,
     ) -> Arc<Self> {
+        // A JSON client's results carry effects as `Any`.
+        effects::install_type_registry();
         let uploads = Uploads::new(
             options
                 .directory
