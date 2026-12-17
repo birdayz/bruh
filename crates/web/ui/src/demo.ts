@@ -511,19 +511,28 @@ const job = (id: bigint, command: string, elapsedMs: bigint, state = TaskStateKi
 const tasks = [job(1n, "npm run dev", 94_000n), job(2n, "npm test -- --watch", 41_000n), job(3n, "npm run lint", 12_000n, TaskStateKind.FINISHED)];
 
 // PROTOTYPE, the panel page: a release run by a tree of agents, and what they publish.
-const squad: (Status & { request: string; said: string })[] = [
+type Member = Status & { name: string; request?: string; said?: string };
+const panelRoot: Member = {
+  name: "root", state: AgentState.RUNNING, turnElapsedMs: 194_000n, turnCalls: 31, contextTokens: 128_000n,
+  cost: { steps: 41, freshInput: 120_000n, cachedInput: 1_400_000n, output: 31_000n },
+};
+const squad: Member[] = [
   { name: "research", parent: "root", depth: 1, provider: { type: kind("meridian"), name: "default" }, model: "meridian-1.5-sol", effort: "medium",
-    state: AgentState.RUNNING, phase: Phase.AWAITING_PROVIDER, liveStep: { kind: AgentLiveStep_Kind.REASONING, streamBytes: 2_400n },
-    turnElapsedMs: 48_000n, turnCalls: 9, answering: ["root"], contextTokens: 61_000n, contextWindow: 400_000n,
+    state: AgentState.RUNNING, turnElapsedMs: 48_000n, turnCalls: 9, answering: ["root"], contextTokens: 61_000n, contextWindow: 400_000n,
     cost: { steps: 14, freshInput: 52_000n, cachedInput: 180_000n, output: 9_100n },
     request: "Read the upstream changelogs for the bumped crates and flag anything that affects us.", said: "Reading tokio's release notes." },
   { name: "changelog", parent: "research", depth: 2, model: "aurora-2-lite", effort: "low", lastReply: "Drafted 14 entries from 37 commits.",
     contextTokens: 22_000n, cost: { steps: 6, freshInput: 18_000n, cachedInput: 40_000n, output: 6_200n },
     request: "Draft CHANGELOG entries from the commits since 0.13.", said: "Drafted 14 entries from 37 commits." },
-  { name: "tests", parent: "root", depth: 1, model: "aurora-2-lite", effort: "low", state: AgentState.RUNNING, phase: Phase.RUNNING_TOOLS,
-    activity: { tool: "bash", args: JSON.stringify({ command: "cargo test --workspace -j 4" }) }, turnElapsedMs: 131_000n, turnCalls: 4, bgTasks: 1,
-    answering: ["root"], contextTokens: 158_000n, cost: { steps: 8, freshInput: 40_000n, cachedInput: 410_000n, output: 3_900n },
+  { name: "tests", parent: "root", depth: 1, model: "aurora-2-lite", effort: "low", state: AgentState.RUNNING, turnElapsedMs: 131_000n, turnCalls: 4, bgTasks: 1,
+    answering: ["root"], contextTokens: 138_000n, cost: { steps: 8, freshInput: 40_000n, cachedInput: 410_000n, output: 3_900n },
     request: "Run the whole test suite and triage failures.", said: "Running the suite." },
+  { name: "flaky-hunt", parent: "tests", depth: 2, model: "aurora-2-lite", effort: "medium", state: AgentState.RUNNING, turnElapsedMs: 52_000n, turnCalls: 6,
+    answering: ["tests"], contextTokens: 31_000n, cost: { steps: 5, freshInput: 12_000n, cachedInput: 60_000n, output: 2_100n },
+    request: "Find out whether web::rpc::watch_resumes is flaky.", said: "Looping it." },
+  { name: "snapshots", parent: "tests", depth: 2, model: "aurora-2-lite", effort: "low", lastReply: "The table snapshot changed on purpose; updated it.",
+    contextTokens: 18_000n, cost: { steps: 4, freshInput: 9_000n, cachedInput: 21_000n, output: 1_800n },
+    request: "Check whether tui::markdown::table_wraps changed on purpose.", said: "It did; snapshot updated." },
   { name: "review", parent: "root", depth: 1, model: "aurora-2-max", effort: "xhigh", state: AgentState.PAUSED,
     pausedReason: "needs your OK to force-push release/0.14", contextTokens: 88_000n,
     cost: { steps: 11, freshInput: 70_000n, cachedInput: 260_000n, output: 14_800n },
@@ -533,11 +542,73 @@ const squad: (Status & { request: string; said: string })[] = [
     cost: { steps: 3, freshInput: 9_000n, cachedInput: 8_000n, output: 1_100n },
     request: "Run the benchmarks against 0.13.", said: "Three of five benchmarks are in." },
 ];
+const memberStatus = (m: Member): Status => {
+  const { request: _r, said: _s, ...status } = m;
+  return m.name === "root" ? statusOf("panel", status)
+    : statusOf("panel", { state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined, execution: undefined, ...status });
+};
+
+/** What each running agent does, over and over: streamed text, or a tool call, for so long. */
+type Step = { stream: AgentLiveStep_Kind.REASONING | AgentLiveStep_Kind.RESPONDING; ms: number } | { tool: string; args: object; ms: number };
+const think = (ms: number): Step => ({ stream: AgentLiveStep_Kind.REASONING, ms });
+const say_ = (ms: number): Step => ({ stream: AgentLiveStep_Kind.RESPONDING, ms });
+const loops: Record<string, Step[]> = {
+  root: [{ tool: "script", args: { source: "await panel.set({ id: \"plan\", … })" }, ms: 2_500 }, think(4_000),
+    { tool: "agents", args: { action: "ask", to: "tests", message: "How many failures so far?" }, ms: 5_000 }, say_(2_500)],
+  research: [think(5_000), { tool: "browser", args: { url: "https://tokio.rs/blog/2025-tokio-1-44" }, ms: 3_000 }, think(4_000),
+    { tool: "read", args: { path: "notes/upstream.md" }, ms: 1_500 }, { tool: "browser", args: { url: "https://github.com/rustls/rustls/releases" }, ms: 2_500 }],
+  tests: [{ tool: "bash", args: { command: "cargo test --workspace -j 4" }, ms: 9_000 }, think(2_500),
+    { tool: "agents", args: { action: "create", name: "flaky-hunt", task: "Loop watch_resumes" }, ms: 1_200 }, { tool: "bash", args: { command: "cargo test -p web -- --nocapture" }, ms: 6_000 }],
+  "flaky-hunt": [{ tool: "bash", args: { command: "for i in $(seq 50); do cargo test -q -p web watch_resumes || break; done" }, ms: 7_000 },
+    think(3_000), { tool: "grep", args: { pattern: "bind\\(\"127.0.0.1:0\"\\)" }, ms: 1_200 }, say_(2_000)],
+};
+const sim = new Map<string, { step: number; left: number; start: number }>();
+const rand = (lo: number, hi: number) => lo + Math.floor(Math.random() * (hi - lo));
+function advance(m: Member, dt: number): boolean {
+  const steps = loops[m.name];
+  if (!steps || m.state !== AgentState.RUNNING) return false;
+  let s = sim.get(m.name);
+  const begin = (i: number) => {
+    const step = steps[i % steps.length];
+    s!.step = i % steps.length;
+    s!.left = step.ms;
+    m.contextTokens = (m.contextTokens ?? 0n) + BigInt(rand(400, 2_400));
+    const c = (m.cost ??= { steps: 0 });
+    c.steps = (c.steps ?? 0) + 1;
+    c.freshInput = (c.freshInput ?? 0n) + BigInt(rand(800, 3_000));
+    c.cachedInput = (c.cachedInput ?? 0n) + BigInt(rand(1_000, 5_000));
+    if ("tool" in step) {
+      m.turnCalls = (m.turnCalls ?? 0) + 1;
+      m.phase = Phase.RUNNING_TOOLS;
+      m.activity = { tool: step.tool, args: JSON.stringify(step.args) };
+      m.liveStep = { kind: AgentLiveStep_Kind.RUNNING_TOOLS, runningTools: 1 };
+    } else {
+      m.phase = Phase.AWAITING_PROVIDER;
+      m.activity = undefined;
+      m.liveStep = { kind: step.stream, streamBytes: 0n };
+    }
+  };
+  if (!s) {
+    s = { step: 0, left: 0, start: Date.now() - Number(m.turnElapsedMs ?? 0n) };
+    sim.set(m.name, s);
+    begin(0);
+  }
+  s.left -= dt;
+  if (s.left <= 0) begin(s.step + 1);
+  const step = steps[s.step];
+  if ("stream" in step && m.liveStep) {
+    const bytes = rand(60, 420);
+    m.liveStep = { ...m.liveStep, streamBytes: (m.liveStep.streamBytes ?? 0n) + BigInt(bytes) };
+    m.cost!.output = (m.cost!.output ?? 0n) + BigInt(Math.round(bytes / 4));
+  }
+  m.turnElapsedMs = BigInt(Date.now() - s.start);
+  return true;
+}
 
 /** The panel page's agents' published sections, and a clock that moves them on. */
 const panelNow = Date.now();
 const testNames = ["core::journal::replay", "core::input::queue", "script::admission", "web::rpc::watch", "tui::markdown::stream", "agents::tree"];
-let testsDone = 142, testsFailed = 3, tick = 0;
+let testsDone = 142, testsFailed = 3, tick = 0, idleTicks = 0;
 function panelDoc(): PanelDoc {
   const testsOver = testsDone >= 180;
   const step = (text: string, state: StepState, note?: string) => ({ text, state, note });
@@ -572,7 +643,7 @@ function panelDoc(): PanelDoc {
         ] },
         { type: "list", items: [
           { text: "`core::journal::replay_after_crash`", tone: "bad", note: "timed out after 30s" },
-          { text: "`web::rpc::watch_resumes`", tone: "bad", note: "port in use: flaky?" },
+          { text: "`web::rpc::watch_resumes`", tone: "bad", note: "flaky? flaky-hunt is looping it" },
           { text: "`tui::markdown::table_wraps`", tone: "bad", note: "snapshot changed" },
           ...(testsFailed > 3 ? [{ text: "`agents::tree::delete_cascades`", tone: "bad" as const, note: "new" }] : []),
         ] },
@@ -598,27 +669,51 @@ function panelDoc(): PanelDoc {
   ] };
 }
 const panelWatchers = new Set<(doc: PanelDoc) => void>();
-let panelTimer: ReturnType<typeof setInterval> | undefined;
+const publish = () => {
+  const doc = panelDoc();
+  for (const watch of panelWatchers) watch(doc);
+};
 setPanelSource((conversation, onChange) => {
   if (conversation !== "panel") return () => {};
   onChange(panelDoc());
   panelWatchers.add(onChange);
-  panelTimer ??= setInterval(() => {
-    if (testsDone >= 180) return;
-    testsDone = Math.min(180, testsDone + 1);
-    if (testsDone === 166) testsFailed = 4;
-    const doc = panelDoc();
-    for (const watch of panelWatchers) watch(doc);
-    const name = testNames[tick++ % testNames.length];
-    const tests = squad.find((a) => a.name === "tests")!;
-    Object.assign(tests, testsDone >= 180
-      ? { state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined, turnElapsedMs: undefined, answering: [], lastReply: `${testsFailed} failures, details in the panel.` }
-      : { activity: { tool: "bash", args: JSON.stringify({ command: `cargo test --workspace -j 4  # ${name}` }) }, turnCalls: (tests.turnCalls ?? 0) + (tick % 6 === 0 ? 1 : 0) });
-    const { request: _r, said: _s, ...status } = tests;
-    live.get("panel")?.push(update("tests", { case: "status", value: statusOf("panel", { execution: undefined, ...status }) }));
-  }, 2_000);
   return () => panelWatchers.delete(onChange);
 });
+
+/** The panel page's heartbeat: agents stream and call tools; the suite counts up, ends, and starts over. */
+let panelTimer: ReturnType<typeof setInterval> | undefined;
+const TICK = 350;
+function startPanelSim() {
+  panelTimer ??= setInterval(() => {
+    const stream = live.get("panel");
+    if (!stream) return;
+    const tests = squad.find((m) => m.name === "tests")!;
+    if (++tick % 6 === 0) {
+      if (testsDone < 180) {
+        testsDone += 1;
+        if (testsDone === 166) testsFailed = 4;
+        if (testsDone === 180) Object.assign(tests, { state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined, liveStep: undefined,
+          answering: [], lastReply: `${testsFailed} failures, details in the panel.` });
+        publish();
+      } else if (++idleTicks > 12) {
+        // Start over, so there is always something to watch.
+        testsDone = 142; testsFailed = 3; idleTicks = 0;
+        Object.assign(tests, { state: AgentState.RUNNING, answering: ["root"], lastReply: undefined, turnElapsedMs: 0n });
+        sim.delete("tests");
+        publish();
+      }
+    }
+    for (const m of [panelRoot, ...squad]) {
+      if (!advance(m, TICK)) {
+        if (m === tests && tests.state === AgentState.IDLE && tick % 6 === 0) stream.push(update(m.name, { case: "status", value: memberStatus(m) }));
+        continue;
+      }
+      if (m.name === "tests" && m.activity?.tool === "bash")
+        m.activity = { tool: "bash", args: JSON.stringify({ command: `cargo test --workspace -j 4  # ${testNames[Math.floor(tick / 6) % testNames.length]}` }) };
+      stream.push(update(m.name, { case: "status", value: memberStatus(m) }));
+    }
+  }, TICK);
+}
 
 function statusOf(id: string, over: Status = {}): Status {
   const busy = id === "agents" || id === "panel";
@@ -637,9 +732,10 @@ function statusOf(id: string, over: Status = {}): Status {
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents" || id === "panel";
   const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : turn;
-  const team = id === "panel" ? squad.map(({ request, said, ...rest }) => ({
-    status: statusOf(id, { state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined, execution: undefined, ...rest }),
-    transcript: [say(Message_Role.USER, `[request #1 from ${rest.parent}]\n${request}`, Message_Origin.AGENT), bot(said)],
+  if (id === "panel") startPanelSim();
+  const team = id === "panel" ? squad.map((m) => ({
+    status: memberStatus(m),
+    transcript: [say(Message_Role.USER, `[request #1 from ${m.parent}]\n${m.request}`, Message_Origin.AGENT), bot(m.said ?? "")],
   })) : !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
     status: statusOf(id, {
       name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,
@@ -650,10 +746,7 @@ function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   }));
   return {
     conversationId: id, titleRevision: 1n, secretsEnabled: true,
-    agents: [{ status: statusOf(id, id === "panel" ? {
-      activity: { tool: "script", args: JSON.stringify({ source: "await panel.set({ id: \"plan\", … })" }) }, turnElapsedMs: 194_000n, turnCalls: 31,
-      contextTokens: 128_000n, cost: { steps: 41, freshInput: 120_000n, cachedInput: 1_400_000n, output: 31_000n },
-    } : {}), transcript }, ...team],
+    agents: [{ status: id === "panel" ? memberStatus(panelRoot) : statusOf(id), transcript }, ...team],
     title: fresh ? "" : chats.find((c) => c.id === id)?.title ?? scenes[id] ?? "Settings",
     browsers: { browsers: [{ agent: "root", running: false }] },
     taskList: busy ? { tasks } : undefined,

@@ -86,7 +86,8 @@
   transition: transform 0.14s;
 }
 .sp-section-title {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 60%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -95,6 +96,9 @@
   font-weight: 600;
 }
 .sp-counts {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -116,8 +120,38 @@
   white-space: nowrap;
 }
 
-/* The agent tree. */
+/* The agent tree: one line per agent, or two. */
+.sp-section-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sp-section-row .sp-section-head {
+  flex: 1;
+  min-width: 0;
+}
+.sp-density {
+  display: flex;
+  flex: none;
+  padding: 1px;
+  border-radius: 7px;
+  background: var(--muted);
+}
+.sp-density button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+}
+.sp-density button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--border);
+}
 .sp-tree {
+  container-type: inline-size;
   list-style: none;
   margin: 4px 0 0;
   padding: 3px;
@@ -126,31 +160,37 @@
   background: var(--card);
 }
 .sp-agent {
-  --indent: 14px;
+  --indent: 16px;
+  --line: 26px;
   position: relative;
   display: flex;
   align-items: flex-start;
-  border-radius: 9px;
+  padding-left: calc(2px + var(--depth) * var(--indent));
+  border-radius: 8px;
+}
+.d2 .sp-agent {
+  padding-bottom: 3px;
 }
 .sp-agent:hover {
   background: var(--accent);
 }
 .sp-agent.selected {
-  background: color-mix(in oklab, var(--agent-color) 10%, var(--card));
+  background: color-mix(in oklab, var(--agent-color) 9%, var(--card));
 }
 .sp-agent.selected::before {
   content: "";
   position: absolute;
   left: 0;
-  top: 7px;
-  bottom: 7px;
+  top: 6px;
+  bottom: 6px;
   width: 2px;
   border-radius: 2px;
   background: var(--agent-color);
 }
+/* Guides through the chevrons' column: level k at the k-th chevron's middle. */
 .sp-guides i {
   position: absolute;
-  left: calc(14px + var(--level) * var(--indent));
+  left: calc(10px + var(--level) * var(--indent));
   top: 0;
   bottom: 0;
   width: 0;
@@ -162,38 +202,55 @@
 }
 .sp-guides i.elbow {
   bottom: auto;
-  height: 15px;
+  height: calc(var(--line) / 2);
   border-left: 1px solid var(--border-strong);
 }
 .sp-guides i.tee::after,
 .sp-guides i.elbow::after {
   content: "";
   position: absolute;
-  top: 15px;
+  top: calc(var(--line) / 2);
   left: 0;
-  width: 7px;
+  width: 8px;
   border-top: 1px solid var(--border-strong);
 }
-.sp-guides i.elbow::after {
-  top: 14px;
+.sp-guides i.leaf::after {
+  width: 20px;
 }
 .sp-guides i.stem {
-  top: 22px;
+  top: calc(var(--line) / 2 + 6px);
   border-left: 1px solid var(--border-strong);
+}
+.sp-fold,
+.sp-fold-space {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: var(--line);
+  color: var(--muted-foreground);
+  border-radius: 4px;
+}
+.sp-fold:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+.sp-fold svg {
+  transition: transform 0.14s;
 }
 .sp-agent-main {
   display: grid;
-  gap: 2px;
   flex: 1;
   min-width: 0;
-  padding: 6px 6px 6px calc(8px + var(--depth) * var(--indent));
+  padding: 0 6px 0 2px;
   text-align: left;
 }
 .sp-agent-top {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
+  height: var(--line);
 }
 .sp-state {
   flex: none;
@@ -216,14 +273,30 @@ i.sp-state.idle {
   color: var(--destructive);
 }
 .sp-agent-name {
-  flex: 0 0 auto;
-  max-width: 55%;
-  min-width: 0;
+  flex: none;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
   color: color-mix(in oklab, var(--agent-color) 60%, var(--foreground));
+}
+.sp-hidden {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.sp-hidden.warn {
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 .sp-model {
   display: inline-flex;
@@ -241,58 +314,106 @@ i.sp-state.idle {
   font-size: 10.5px;
   line-height: 17px;
 }
+/* One line: the model gives way to what it is doing, down to a point. */
+.d1 .sp-model {
+  flex: 0 1 auto;
+  max-width: 36%;
+}
+.sp-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sp-effort {
+  flex: none;
+}
+.d1 .sp-activity {
+  min-width: 26%;
+}
+/* Too narrow for the model on the same line: it is in the tooltip and on the second line. */
+@container (width < 380px) {
+  .d1 .sp-model {
+    display: none;
+  }
+}
 .sp-effort {
   padding-left: 4px;
   border-left: 1px solid var(--border-strong);
   color: var(--foreground);
   opacity: 0.75;
 }
-.sp-elapsed {
-  margin-left: auto;
-  flex: none;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted-foreground);
-}
 .sp-activity {
+  flex: 1 1 0;
   min-width: 0;
-  padding-left: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
+  color: var(--muted-foreground);
+  animation: sp-fade-in 0.35s ease;
+}
+.sp-activity.live {
   color: var(--foreground);
-  opacity: 0.85;
+}
+/* Text streaming in: a light that runs along it. */
+.sp-activity.streaming {
+  background: linear-gradient(
+      90deg,
+      var(--muted-foreground) 0%,
+      var(--muted-foreground) 35%,
+      var(--foreground) 50%,
+      var(--muted-foreground) 65%,
+      var(--muted-foreground) 100%
+    )
+    0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sp-fade-in 0.35s ease, sp-shimmer 1.6s linear infinite;
 }
 .sp-activity.quiet {
   font-family: inherit;
   font-size: 11.5px;
-  color: var(--muted-foreground);
-  opacity: 1;
 }
 .sp-activity.warn {
   font-family: inherit;
   color: var(--warning);
-  opacity: 1;
 }
 .sp-activity.bad {
   font-family: inherit;
   color: var(--destructive);
-  opacity: 1;
 }
-.sp-agent-meta {
+.sp-right {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.sp-right:empty {
+  display: none;
+}
+.sp-agent-second {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 2px 10px;
-  padding-left: 20px;
+  gap: 10px;
+  min-width: 0;
+  padding-left: 19px;
   font-size: 10.5px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+  line-height: 16px;
 }
-.sp-agent-meta:empty {
-  display: none;
+.sp-agent-second > .sp-tween,
+.sp-agent-second > .sp-ctx {
+  flex: none;
+}
+.sp-tween {
+  border-radius: 3px;
+}
+.sp-tween.bump {
+  animation: sp-bump 0.9s ease-out;
 }
 .sp-ctx {
   display: inline-flex;
@@ -301,7 +422,7 @@ i.sp-state.idle {
 }
 .sp-ctx-bar {
   display: inline-block;
-  width: 34px;
+  width: 30px;
   height: 4px;
   border-radius: 2px;
   background: var(--muted);
@@ -312,6 +433,7 @@ i.sp-state.idle {
   height: 100%;
   background: var(--agent-color);
   opacity: 0.8;
+  transition: width 0.45s ease;
 }
 .sp-ctx-bar.warn i {
   background: var(--warning);
@@ -320,10 +442,12 @@ i.sp-state.idle {
   background: var(--destructive);
 }
 .sp-agent-delete {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  margin: 4px 3px 0 0;
+  position: absolute;
+  right: 3px;
+  top: 2px;
+  width: 22px;
+  height: 22px;
+  background: var(--accent);
   opacity: 0;
 }
 .sp-agent:hover .sp-agent-delete,
@@ -332,6 +456,23 @@ i.sp-state.idle {
 }
 .sp-agent-delete:hover {
   color: var(--destructive);
+}
+@keyframes sp-fade-in {
+  from { opacity: 0; transform: translateY(2px); }
+}
+@keyframes sp-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+@keyframes sp-bump {
+  from { color: var(--foreground); background: color-mix(in oklab, var(--brand) 9%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sp-activity,
+  .sp-activity.streaming,
+  .sp-tween.bump {
+    animation: none;
+  }
 }
 
 /* A published section: a card, its owner's colour along its edge. */

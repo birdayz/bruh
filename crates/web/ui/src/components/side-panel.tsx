@@ -13,10 +13,12 @@ import {
   LoaderCircle,
   Minus,
   PanelRightClose,
+  Rows2,
+  Rows3,
   Trash2,
   X,
 } from "lucide-react";
-import { AgentState, type AgentStatus } from "@/gen/bruh/web/v1/web_pb";
+import { AgentLiveStep_Kind, AgentState, type AgentStatus } from "@/gen/bruh/web/v1/web_pb";
 import type { AgentView } from "@/lib/chat";
 import { agentColor, formatSpend, summarizeAgentActivity } from "@/lib/agents";
 import {
@@ -204,6 +206,46 @@ function StateIcon({ status }: { status: AgentStatus }) {
   return <i className="sp-state idle" aria-label="Idle" />;
 }
 
+/** A number that runs up to its new value rather than jumping, and glows as it does. */
+function Tween({ value, format }: { value: number; format: (n: number) => string }) {
+  const [shown, setShown] = useState(value);
+  const from = useRef(value);
+  const [bumped, setBumped] = useState(0);
+  useEffect(() => {
+    const start = from.current;
+    if (start === value) return;
+    setBumped((b) => b + 1);
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (t: number) => {
+      const k = Math.min(1, (t - t0) / 450);
+      const v = start + (value - start) * (1 - (1 - k) ** 3);
+      from.current = v;
+      setShown(v);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [value]);
+  return (
+    <span key={bumped} className={bumped ? "sp-tween bump" : "sp-tween"}>
+      {format(shown)}
+    </span>
+  );
+}
+
+const tok = (n: number) => `${compact.format(Math.round(n))} tok`;
+const totalTokens = (s: AgentStatus) => {
+  const c = s.cost;
+  return c ? Number(c.freshInput + c.cachedInput + c.cacheWrite + c.output) : 0;
+};
+const streaming = (s: AgentStatus) =>
+  s.state === AgentState.RUNNING &&
+  !s.activity &&
+  (s.liveStep?.kind === AgentLiveStep_Kind.REASONING || s.liveStep?.kind === AgentLiveStep_Kind.RESPONDING);
+
+type Density = "1" | "2";
+
 function AgentTree({
   agents,
   viewing,
@@ -220,44 +262,82 @@ function AgentTree({
   now: number;
 }) {
   const [open, setOpen] = useState(true);
-  const lines = useMemo(() => treeLines(agents), [agents]);
+  const [density, setDensityState] = useState<Density>(() => (localStorage.getItem("bruh-agent-density") === "2" ? "2" : "1"));
+  const setDensity = (d: Density) => {
+    setDensityState(d);
+    localStorage.setItem("bruh-agent-density", d);
+  };
+  /** Agents whose subtree is folded away. */
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const fold = (name: string) =>
+    setFolded((f) => {
+      const next = new Set(f);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
+  // What shows: everything not below a folded agent; a folded one carries what it hides.
+  const visible = useMemo(() => {
+    const out: { agent: AgentView; parent: boolean; hidden: AgentView[] }[] = [];
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      const d = a.status.depth;
+      let end = i + 1;
+      while (end < agents.length && agents[end].status.depth > d) end++;
+      const below = agents.slice(i + 1, end);
+      const isFolded = folded.has(a.name) && below.length > 0;
+      out.push({ agent: a, parent: below.length > 0, hidden: isFolded ? below : [] });
+      if (isFolded) i = end - 1;
+    }
+    return out;
+  }, [agents, folded]);
+  const lines = useMemo(() => treeLines(visible.map((v) => v.agent)), [visible]);
   if (!agents.length) return null;
   const root = agents[0].name;
   const count = (f: (s: AgentStatus) => boolean) => agents.filter((a) => f(a.status)).length;
   const running = count((s) => s.state === AgentState.RUNNING);
   const paused = count((s) => s.state === AgentState.PAUSED);
   const failed = count((s) => !!s.lastError && s.state === AgentState.IDLE);
-  const tokens = agents.reduce((n, a) => {
-    const c = a.status.cost;
-    return c ? n + Number(c.freshInput + c.cachedInput + c.cacheWrite + c.output) : n;
-  }, 0);
+  const tokens = agents.reduce((n, a) => n + totalTokens(a.status), 0);
   return (
-    <section className="sp-section sp-agents">
-      <button className="sp-section-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <ChevronDown size={13} className={open ? "" : "-rotate-90"} />
-        <span className="sp-section-title">Agents</span>
-        <span className="sp-counts">
-          {agents.length}
-          {running > 0 && <span className="run"> · {running} running</span>}
-          {paused > 0 && <span className="warn"> · {paused} paused</span>}
-          {failed > 0 && <span className="bad"> · {failed} failed</span>}
-        </span>
-        {tokens > 0 && <span className="sp-section-meta" title="Tokens, all agents">{compact.format(tokens)} tok</span>}
-      </button>
+    <section className={`sp-section sp-agents d${density}`}>
+      <div className="sp-section-row">
+        <button className="sp-section-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ChevronDown size={13} className={open ? "" : "-rotate-90"} />
+          <span className="sp-section-title">Agents</span>
+          <span className="sp-counts">
+            {agents.length}
+            {running > 0 && <span className="run"> · {running} running</span>}
+            {paused > 0 && <span className="warn"> · {paused} paused</span>}
+            {failed > 0 && <span className="bad"> · {failed} failed</span>}
+          </span>
+          {tokens > 0 && (
+            <span className="sp-section-meta" title="Tokens, all agents">
+              <Tween value={tokens} format={tok} />
+            </span>
+          )}
+        </button>
+        <div className="sp-density" role="group" aria-label="Lines per agent">
+          {(["1", "2"] as const).map((d) => (
+            <button key={d} aria-pressed={density === d} onClick={() => setDensity(d)} title={`${d} line${d === "1" ? "" : "s"} per agent`}>
+              {d === "1" ? <Rows2 size={12} /> : <Rows3 size={12} />}
+            </button>
+          ))}
+        </div>
+      </div>
       {open && (
-        <ul className="sp-tree">
-          {agents.map((agent, i) => {
+        <ul className="sp-tree" role="tree">
+          {visible.map(({ agent, parent, hidden }, i) => {
             const s = agent.status;
             const isRoot = agent.name === root;
+            const isFolded = hidden.length > 0;
+            const expanded = parent && !isFolded;
             const activity = summarizeAgentActivity(s);
             const spend = formatSpend(s.cost);
             const ctx = s.contextTokens !== undefined && s.contextWindow ? Number(s.contextTokens) / Number(s.contextWindow) : null;
-            const elapsed =
-              s.state === AgentState.RUNNING && s.turnElapsedMs !== undefined
-                ? clock(Number(s.turnElapsedMs) + now - arrival(s))
-                : null;
+            const run = s.state === AgentState.RUNNING;
+            const elapsed = run && s.turnElapsedMs !== undefined ? clock(Number(s.turnElapsedMs) + now - arrival(s)) : null;
             const line = activity
-              ? { text: activity, cls: "" }
+              ? { text: activity, cls: streaming(s) ? "live streaming" : run ? "live" : "" }
               : s.state === AgentState.PAUSED
                 ? { text: s.pausedReason || "waiting for you", cls: "warn" }
                 : s.lastError
@@ -265,55 +345,91 @@ function AgentTree({
                   : s.lastReply
                     ? { text: s.lastReply, cls: "quiet" }
                     : { text: "idle", cls: "quiet" };
+            const hiddenRunning = hidden.filter((h) => h.status.state === AgentState.RUNNING).length;
+            const hiddenAttention = hidden.some((h) => h.status.state === AgentState.PAUSED || !!h.status.lastError);
             const { through, last } = lines[i];
-            const parent = (agents[i + 1]?.status.depth ?? 0) > s.depth;
+            const details = [
+              `${agent.name}: ${s.model}${s.effort ? `, ${s.effort} effort` : ""}`,
+              ctx !== null ? `context ${compact.format(Number(s.contextTokens))} of ${compact.format(Number(s.contextWindow))} (${Math.round(ctx * 100)}%)` : "",
+              spend.long,
+              s.turnCalls ? `${s.turnCalls} calls this turn` : "",
+              s.answering.length ? `${s.answering.join(", ")} waiting for its answer` : "",
+            ].filter(Boolean).join("\n");
+            const ctxBar = ctx !== null && (
+              <span className="sp-ctx">
+                <span className={`sp-ctx-bar ${ctx >= 0.9 ? "bad" : ctx >= 0.7 ? "warn" : ""}`}>
+                  <i style={{ width: `${Math.min(100, ctx * 100)}%` }} />
+                </span>
+                {Math.round(ctx * 100)}%
+              </span>
+            );
             return (
               <li
                 key={agent.name}
-                className={`sp-agent ${agent.name === viewing ? "selected" : ""}`}
+                role="treeitem"
+                aria-expanded={parent ? expanded : undefined}
+                aria-level={s.depth + 1}
+                className={`sp-agent ${agent.name === viewing ? "selected" : ""} ${run ? "running" : ""}`}
                 style={{ "--agent-color": agentColor(agent.name, isRoot), "--depth": s.depth } as React.CSSProperties}
               >
                 <span className="sp-guides" aria-hidden="true">
                   {through.map((t, k) => (
                     <i key={k} className={t ? "through" : ""} style={{ "--level": k } as React.CSSProperties} />
                   ))}
-                  {s.depth > 0 && <i className={last ? "elbow" : "tee"} style={{ "--level": s.depth - 1 } as React.CSSProperties} />}
-                  {parent && <i className="stem" style={{ "--level": s.depth } as React.CSSProperties} />}
+                  {s.depth > 0 && (
+                    <i className={`${last ? "elbow" : "tee"} ${parent ? "" : "leaf"}`} style={{ "--level": s.depth - 1 } as React.CSSProperties} />
+                  )}
+                  {expanded && <i className="stem" style={{ "--level": s.depth } as React.CSSProperties} />}
                 </span>
+                {parent ? (
+                  <button
+                    className="sp-fold"
+                    onClick={() => fold(agent.name)}
+                    aria-label={`${isFolded ? "Expand" : "Collapse"} ${agent.name}’s agents`}
+                  >
+                    <ChevronDown size={12} className={isFolded ? "-rotate-90" : ""} />
+                  </button>
+                ) : (
+                  <span className="sp-fold-space" />
+                )}
                 <button
                   className="sp-agent-main"
                   onClick={() => onView(agent.name)}
                   aria-current={agent.name === viewing}
-                  title={`Show ${agent.name}’s conversation`}
+                  title={details}
                 >
                   <span className="sp-agent-top">
                     <StateIcon status={s} />
                     <span className="sp-agent-name">{agent.name}</span>
+                    {isFolded && (
+                      <span className={`sp-hidden ${hiddenAttention ? "warn" : ""}`} title={hidden.map((h) => h.name).join(", ")}>
+                        {hiddenRunning > 0 && <LoaderCircle size={10} className="animate-spin" />}+{hidden.length}
+                      </span>
+                    )}
                     {s.model && (
-                      <span className="sp-model" title={`${s.model}${s.effort ? `, ${s.effort} effort` : ""}`}>
-                        {s.model}
+                      <span className="sp-model">
+                        <span className="sp-model-name">{s.model}</span>
                         {s.effort && <span className="sp-effort">{s.effort}</span>}
                       </span>
                     )}
-                    {elapsed && <span className="sp-elapsed">{elapsed}</span>}
-                  </span>
-                  <span className={`sp-activity ${line.cls}`} title={line.text}>
-                    {line.text}
-                  </span>
-                  <span className="sp-agent-meta">
-                    {ctx !== null && (
-                      <span className="sp-ctx" title={`Context ${compact.format(Number(s.contextTokens))} of ${compact.format(Number(s.contextWindow))}`}>
-                        <span className={`sp-ctx-bar ${ctx >= 0.9 ? "bad" : ctx >= 0.7 ? "warn" : ""}`}>
-                          <i style={{ width: `${Math.min(100, ctx * 100)}%` }} />
-                        </span>
-                        {Math.round(ctx * 100)}%
+                    {density === "1" && (
+                      <span key={line.text.split(" (")[0]} className={`sp-activity ${line.cls}`}>
+                        {line.text}
                       </span>
                     )}
-                    {spend.short && <span title={spend.long}>{spend.short}</span>}
-                    {!!s.turnCalls && s.state === AgentState.RUNNING && <span>{s.turnCalls} calls</span>}
-                    {!!s.bgTasks && <span>{s.bgTasks} bg</span>}
-                    {s.answering.length > 0 && <span title={`Waiting for its answer: ${s.answering.join(", ")}`}>for {s.answering.join(", ")}</span>}
+                    <span className="sp-right">
+                      {elapsed ?? (density === "1" && totalTokens(s) > 0 ? <Tween value={totalTokens(s)} format={tok} /> : null)}
+                    </span>
                   </span>
+                  {density === "2" && (
+                    <span className="sp-agent-second">
+                      <span key={line.text.split(" (")[0]} className={`sp-activity ${line.cls}`}>
+                        {line.text}
+                      </span>
+                      {ctxBar}
+                      {totalTokens(s) > 0 && <Tween value={totalTokens(s)} format={tok} />}
+                    </span>
+                  )}
                 </button>
                 {!isRoot && (
                   <button
@@ -325,7 +441,7 @@ function AgentTree({
                       if (window.confirm(`Delete ${agent.name}? Its conversation is gone for good.`)) onDelete(agent.name);
                     }}
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={12} />
                   </button>
                 )}
               </li>
