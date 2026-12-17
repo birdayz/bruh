@@ -1154,6 +1154,47 @@ async fn heap_limits_fail_cleanly() {
     assert!(result.is_err());
 }
 #[tokio::test]
+async fn heap_exhaustion_names_the_limit() {
+    let error = execute(
+        "const parts = []; for (;;) parts.push('€'.repeat(1 << 20));",
+        host(),
+        Limits {
+            heap_bytes: 16 * 1024 * 1024,
+            ..Limits::default()
+        },
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(error.starts_with("InternalError: out of memory"), "{error}");
+    assert!(
+        error.contains("script heap limit of 16 MiB (script.heap_bytes)"),
+        "{error}"
+    );
+}
+#[tokio::test]
+async fn string_byte_length_does_not_copy_the_string() {
+    // 32 MiB strings under a 64 MiB heap (Node's realm takes about 4.5 MiB):
+    // a UTF-8 or UTF-16 copy of either would not fit beside it.
+    let result = execute(
+        "import {Buffer} from 'node:buffer'; \
+         let s = '€'.repeat(16 << 20); const wide = Buffer.byteLength(s); s = null; \
+         let t = 'é'.repeat(32 << 20); const latin1 = Buffer.byteLength(t); t = null; \
+         return [wide, latin1, Buffer.byteLength('a€😀\\udc00\\ud800x')]",
+        host(),
+        Limits {
+            heap_bytes: 64 * 1024 * 1024,
+            ..Limits::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.value,
+        json!([3 * (16 << 20), 2 * (32 << 20), 1 + 3 + 4 + 3 + 3 + 1])
+    );
+}
+#[tokio::test]
 async fn constructor_does_not_grant_ambient_authority() {
     assert_eq!(
         eval(

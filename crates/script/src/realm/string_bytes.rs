@@ -272,6 +272,42 @@ pub(crate) enum Text {
     Utf16(Vec<u16>),
 }
 
+/// A string's units as the engine stores them, borrowed.
+enum Units<'a> {
+    Latin1(&'a [u8]),
+    Utf16(&'a [u16]),
+}
+
+/// Calls `f` with the units of `value` (converted with `ToString` when it is
+/// not a string) without copying them onto the guest heap.
+fn with_units<'js, T>(ctx: &Ctx<'js>, value: &Value<'js>, f: impl FnOnce(Units<'_>) -> T) -> Result<T> {
+    let context = ctx.as_raw().as_ptr();
+    let mut data: *const std::ffi::c_void = std::ptr::null();
+    let mut len: qjs::size_t = 0;
+    let mut wide = false;
+    unsafe {
+        let string = qjs::JS_bruh_StringView(context, value.as_raw(), &mut data, &mut len, &mut wide);
+        if qjs::JS_IsException(string) {
+            return Err(Error::Exception);
+        }
+        let len = len as usize;
+        let units = if len == 0 {
+            Units::Latin1(&[])
+        } else if wide {
+            Units::Utf16(std::slice::from_raw_parts(data as *const u16, len))
+        } else {
+            Units::Latin1(std::slice::from_raw_parts(data as *const u8, len))
+        };
+        let result = f(units);
+        qjs::JS_FreeValue(context, string);
+        Ok(result)
+    }
+}
+
+fn latin1_utf8_len(bytes: &[u8]) -> usize {
+    bytes.len() + bytes.iter().filter(|&&b| b >= 0x80).count()
+}
+
 const fn is_high(unit: u16) -> bool {
     unit & 0xFC00 == 0xD800
 }
@@ -291,34 +327,23 @@ impl Text {
                 .0
                 .into_value()
         };
-        let context = ctx.as_raw().as_ptr();
-        unsafe {
-            let mut len: qjs::size_t = 0;
-            let ptr = qjs::JS_ToCStringLen2(context, &mut len, string.as_raw(), false);
-            if ptr.is_null() {
-                return Err(Error::Exception);
-            }
-            let utf8 = std::slice::from_raw_parts(ptr as *const u8, len as usize);
-            if utf8.is_ascii() {
-                let bytes = utf8.to_vec();
-                qjs::JS_FreeCString(context, ptr);
-                return Ok(Self::Latin1(bytes));
-            }
-            qjs::JS_FreeCString(context, ptr);
-            let mut len: qjs::size_t = 0;
-            let ptr = qjs::JS_ToCStringLenUTF16(context, &mut len, string.as_raw());
-            if ptr.is_null() {
-                return Err(Error::Exception);
-            }
-            let units = std::slice::from_raw_parts(ptr, len as usize);
-            let text = if units.iter().all(|&unit| unit <= 0xFF) {
+        with_units(ctx, &string, |units| match units {
+            Units::Latin1(bytes) => Self::Latin1(bytes.to_vec()),
+            Units::Utf16(units) if units.iter().all(|&unit| unit <= 0xFF) => {
                 Self::Latin1(units.iter().map(|&unit| unit as u8).collect())
-            } else {
-                Self::Utf16(units.to_vec())
-            };
-            qjs::JS_FreeCStringUTF16(context, ptr);
-            Ok(text)
-        }
+            }
+            Units::Utf16(units) => Self::Utf16(units.to_vec()),
+        })
+    }
+
+    /// UTF-8 length of `value` (a string) with each lone surrogate as
+    /// U+FFFD, read in place: `Buffer.byteLength` of a string near the heap
+    /// limit must not need a copy of it.
+    pub(crate) fn utf8_len_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Result<usize> {
+        with_units(ctx, value, |units| match units {
+            Units::Latin1(bytes) => latin1_utf8_len(bytes),
+            Units::Utf16(units) => utf16_utf8_len(units),
+        })
     }
 
     /// Length in UTF-16 units.
@@ -349,7 +374,7 @@ impl Text {
     /// UTF-8 length with each lone surrogate as U+FFFD (`Utf8LengthV2`).
     pub(crate) fn utf8_len(&self) -> usize {
         match self {
-            Self::Latin1(bytes) => bytes.len() + bytes.iter().filter(|&&b| b >= 0x80).count(),
+            Self::Latin1(bytes) => latin1_utf8_len(bytes),
             Self::Utf16(units) => utf16_utf8_len(units),
         }
     }

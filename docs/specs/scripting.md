@@ -91,7 +91,11 @@ waits — a child process, a nested tool or an agent's answer — so its default
 allows a cold workspace build or test run. There is no CPU budget: like any
 tool, a script runs until it is done, its wall deadline passes or it is
 cancelled. A retired `cpu_time_ms` is accepted and ignored. Both are pinned per
-execution exactly like the source limits below.
+execution exactly like the source limits below. An exhausted heap fails the
+execution with the engine's `InternalError: out of memory` and its stack,
+followed by the limit that was reached and its setting. Measuring or encoding a
+string (`Buffer.byteLength`, `Buffer.from`, `TextEncoder`) reads its units in
+place rather than copying it onto the heap first.
 
 `script` may run as background tool work (`background: true`): the call returns
 a `future_id` at once, the agent's turn is free, and a task notification says when

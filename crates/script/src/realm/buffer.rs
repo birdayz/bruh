@@ -136,7 +136,7 @@ fn write<'js>(ctx: Ctx<'js>, args: Args<'js>, encoding: Encoding) -> Result<usiz
 
 /// `byteLengthUtf8(string)`.
 fn byte_length_utf8<'js>(ctx: Ctx<'js>, string: Value<'js>) -> Result<usize> {
-    Ok(Text::read(&ctx, &string)?.utf8_len())
+    Text::utf8_len_of(&ctx, &string)
 }
 
 /// `copy(source, target, targetStart, sourceStart, nb)`: bytes copied,

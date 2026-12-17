@@ -8,7 +8,7 @@ the workspace `Cargo.toml`. Only what the build reads is kept: `build.rs`,
 published on crates.io; `git apply bruh.patch` inside an unpacked
 `rquickjs-sys-0.14.0` reproduces this directory's sources. Every engine change
 is in `quickjs/quickjs.c` and marked `/* bruh: ... */`; `build.rs` gains one
-`rerun-if-changed` line.
+`rerun-if-changed` line, and `src/lib.rs` declares the one added function.
 
 Why: Node's own JavaScript library (RFC 0024) and the scripts written for
 Node compare against what V8 reports — error messages, stack frames. Where
@@ -85,3 +85,8 @@ distributions.
     zero-terminated module resolver/loader API, rather than silently importing
     the truncated path. Other string conversions and import metadata are
     unchanged.
+11. **Borrowed string units (`JS_bruh_StringView`).** Returns a string's
+    Latin-1 or UTF-16 storage in place, with the reference that keeps it alive
+    (V8's `String::ValueView`). `JS_ToCStringLen2` allocates three bytes per
+    unit of a two-byte string on the guest heap, so `Buffer.byteLength` of a
+    string near the heap limit ran out of memory where Node's does not.

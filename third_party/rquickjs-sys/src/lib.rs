@@ -25,3 +25,15 @@ include!("inlines/ptr_64.rs");
 include!("inlines/ptr_32_nan_boxing.rs");
 
 include!("inlines/common.rs");
+
+extern "C" {
+    /// bruh: a string's own units without a copy; see `JS_bruh_StringView`
+    /// in `quickjs.c`. Free the returned value to release the data.
+    pub fn JS_bruh_StringView(
+        ctx: *mut JSContext,
+        val: JSValue,
+        pdata: *mut *const ::core::ffi::c_void,
+        plen: *mut size_t,
+        pwide: *mut bool,
+    ) -> JSValue;
+}

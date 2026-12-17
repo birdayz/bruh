@@ -137,6 +137,20 @@ fn wall_time_exceeded(limit: Duration) -> String {
         bruh_core::fmt::duration(limit)
     )
 }
+/// QuickJS reports an exhausted heap as a bare `InternalError: out of memory`;
+/// say which limit that was and where it is set.
+fn heap_exhausted(error: ScriptError, heap_bytes: usize) -> ScriptError {
+    if !error.0.starts_with("InternalError: out of memory") {
+        return error;
+    }
+    ScriptError(format!(
+        "{}\nThe script heap limit of {} MiB (script.heap_bytes) was reached. Strings count \
+         two bytes per character once they hold any non-Latin-1 character, and a readline \
+         line is one string: process large files as Buffers or with bash instead.",
+        error.0,
+        heap_bytes / (1024 * 1024)
+    ))
+}
 #[derive(Debug)]
 pub struct ScriptError(pub String);
 impl std::fmt::Display for ScriptError {
@@ -559,6 +573,7 @@ pub async fn execute_logged_with_guard(
         .collect();
     let wakes = responses.clone();
     let semaphore = ADMISSION.get().expect("initialized").clone();
+    let heap_bytes = limits.heap_bytes;
     spawn_admitted(admission, move |admission| {
         let value = run(
             source,
@@ -579,7 +594,8 @@ pub async fn execute_logged_with_guard(
                     permit: Some(admission),
                 },
             },
-        );
+        )
+        .map_err(|error| heap_exhausted(error, heap_bytes));
         let _ = done.send(value);
     })
     .map_err(|e| ScriptError(e.to_string()))?;

@@ -4959,6 +4959,27 @@ fail:
     return NULL;
 }
 
+/* bruh: a string's own units, borrowed without a copy (V8's
+   String::ValueView). The UTF-8 and UTF-16 conversions above allocate up to
+   three bytes per unit on the guest heap, so measuring or encoding a string
+   near the heap limit ran out of memory. The data stays valid until the
+   returned value is freed with JS_FreeValue. */
+JSValue JS_bruh_StringView(JSContext *ctx, JSValueConst val1,
+                           const void **pdata, size_t *plen, bool *pwide)
+{
+    JSValue v;
+    JSString *p;
+
+    v = js_force_tostring(ctx, val1);
+    if (JS_IsException(v))
+        return v;
+    p = JS_VALUE_GET_STRING(v);
+    *pdata = strv(p);
+    *plen = p->len;
+    *pwide = p->is_wide_char;
+    return v;
+}
+
 static void copy_str16(uint16_t *dst, JSString *p, int offset, int len)
 {
     if (p->is_wide_char) {
