@@ -271,7 +271,8 @@ command's words (`echo git commit`), is watched. Git invoked inside a script fil
 the command runs (`./release.sh`) is not visible to the parse and is not watched.
 
 Before a watched command runs, `bash` takes a read-only snapshot of the
-repository it runs in (at most 5 s): its git directory, how many entries
+repository its first committing git (else its first pushing one) runs in (at
+most 5 s): its git directory, how many entries
 `HEAD`'s reflog has, the branch `HEAD` is on and every remote-tracking ref. No
 repository there is an empty one, so a command that creates one shows all it
 made. After the command, a second snapshot also reads `HEAD`'s newest 64 reflog
@@ -288,8 +289,8 @@ command runs is indistinguishable from it.
 
 Git's summary line, `[branch abc1234] subject` (with `(root-commit)` before a
 first commit's hash, `detached HEAD` as the branch), still counts for a
-committing command: it adds a commit the snapshots did not see (one made after
-a later or non-leading `cd`, one in another repository, or every one when a
+committing command: it adds a commit the snapshots did not see (one made in
+another repository than the first committing git's, or every one when a
 snapshot failed or the call was reattached after a restart and has no before).
 The line alone is not proof — `git log` with a custom format or a printed file
 can contain one — so the command must also run a committing git.
@@ -300,14 +301,19 @@ that name; a merge's files and counts both against its first parent; no pager,
 colour or external diff; git's stderr discarded; at most 4 MiB on every computer,
 and 10 s for the second snapshot, every commit and every push of a call together), on the
 same computer and from where the command ran, first changing into the directory
-a leading `cd` of the command changed into and then the one its watched
-`git -C` named:
+the command's own `cd`s had moved it to when that git ran, and then the one its
+`git -C` named. A `cd` counts wherever it stands among the commands joined by
+`;`, `&&`, `||` and newlines (`set -e; cd wt; …; git commit` too), and
+several join (`cd a; cd b` is `a/b`). One in a pipeline, a subshell, `if` or a
+loop moves nothing, and one whose operand is not literal (`cd "$dir"`, `cd -`,
+a bare `cd`) leaves the directory unknown, so the snapshots run where the
+command started. Separate worktrees have separate `HEAD` reflogs, so a snapshot
+of the wrong one sees nothing of a quiet commit:
 local shells run the snapshots and scripts themselves, remote ones through their transport, with the
 same scripts and parsers (`bruh_core::tools::commit`), so each computer's own
-shell expands `~`. A commit made after a later or non-leading `cd` in the
-same command is looked for in the leading one's directory (or where the command
-ran) and, not found there, keeps its summary line. Text a login shell prints first is
-skipped. It yields the full hash, author, email, author date, the whole message
+shell expands `~`. A commit in another repository than the first committing
+git's is looked for in that one's directory and, not found there, keeps its
+summary line. Text a login shell prints first is skipped. It yields the full hash, author, email, author date, the whole message
 (8 KiB), each file's status (added, modified, deleted, renamed or copied, with
 the old path) and line counts (none for a binary), up to 300 files and the rest
 counted, and the lines added and removed over all of them; at most 16 commits

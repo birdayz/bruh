@@ -132,6 +132,14 @@ pub struct Invocation {
     /// Its arguments, unquoted; `None` for one that is not literal (an
     /// expansion or substitution).
     pub args: Vec<Option<String>>,
+    /// Where the command line's own `cd`s have moved it by the time this
+    /// runs, as written and joined (`cd a; cd b` is `a/b`): `None` while it
+    /// is still where the command line started, or where that cannot be told.
+    /// Only a `cd` the command line itself runs counts, one with one literal
+    /// operand among the commands joined by `;`, `&&`, `||` and newlines.
+    /// One in a pipeline, a subshell, `if` or a loop does not, and one with
+    /// another operand (`cd "$dir"`, `cd -`, `cd`) leaves the rest unknown.
+    pub dir: Option<String>,
 }
 
 /// Every simple command in `command`, wherever it runs (lists, pipelines,
@@ -146,18 +154,25 @@ pub fn invocations(command: &str) -> Vec<Invocation> {
         return Vec::new();
     }
     let src = command.as_bytes();
+    let moves = cd_moves(root, src);
     let mut found = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node.kind() == "command" && node.child_by_field_name("name").is_some() {
+            let at = node.start_byte();
             found.push((
-                node.start_byte(),
+                at,
                 Invocation {
                     name: command_name(node, src),
                     args: arguments(node)
                         .into_iter()
                         .map(|arg| literal(arg, src))
                         .collect(),
+                    dir: moves
+                        .iter()
+                        .rev()
+                        .find(|(from, _)| *from <= at)
+                        .and_then(|(_, dir)| dir.clone()),
                 },
             ));
         }
@@ -169,6 +184,46 @@ pub fn invocations(command: &str) -> Vec<Invocation> {
         .into_iter()
         .map(|(_, invocation)| invocation)
         .collect()
+}
+
+/// Where the command line's own `cd`s (see [`Invocation::dir`]) have moved
+/// it from each byte offset on, in order. Empty when it has none, or when its
+/// commands cannot be told apart.
+fn cd_moves(root: Node, src: &[u8]) -> Vec<(usize, Option<String>)> {
+    let mut elems = Vec::new();
+    if flatten(root, &mut elems).is_none() {
+        return Vec::new();
+    }
+    let mut moves = Vec::new();
+    // `Some(None)` once a `cd` went somewhere this cannot name.
+    let mut dir: Option<Option<String>> = None;
+    for (i, elem) in elems.iter().enumerate() {
+        let Elem::Run { node, redirects } = elem else {
+            continue;
+        };
+        let piped =
+            |at: Option<&Elem>| matches!(at, Some(Elem::Op(Op::Pipe | Op::Background)));
+        let alone =
+            !piped(i.checked_sub(1).and_then(|j| elems.get(j))) && !piped(elems.get(i + 1));
+        if !alone
+            || node.kind() != "command"
+            || command_name(*node, src).as_deref() != Some("cd")
+        {
+            continue;
+        }
+        let target = redirects
+            .is_empty()
+            .then(|| cd_target(*node, src))
+            .flatten();
+        dir = Some(match (dir, target) {
+            (Some(None), _) | (_, None) => None,
+            (Some(Some(at)), Some(target)) => Some(join(Some(&at), &target)),
+            (None, Some(target)) => Some(target),
+        });
+        // In effect from the end of the `cd` on.
+        moves.push((node.end_byte(), dir.clone().flatten()));
+    }
+    moves
 }
 
 thread_local! {

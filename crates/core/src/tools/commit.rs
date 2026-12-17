@@ -80,6 +80,10 @@ pub(crate) struct GitRun {
     /// together, else those of the first pushing one. A push in another
     /// repository than the commits' is not seen.
     pub(crate) dir: Option<String>,
+    /// Where the command line's own `cd`s had moved it when that git runs
+    /// ([`bruh_shell::Invocation::dir`]): `dir` is relative to it. `None`
+    /// where the command started.
+    pub(crate) cd: Option<String>,
     /// It runs one of [`COMMITTING`].
     pub(crate) commits: bool,
     /// It runs `git push`.
@@ -94,7 +98,7 @@ pub(crate) struct GitRun {
 pub(crate) fn git_run(command: &str) -> Option<GitRun> {
     // Where the first committing git runs, else the first pushing one: the
     // snapshots are of one repository, and commits are what a card shows.
-    let (mut commit_dir, mut push_dir) = (None, None);
+    let (mut commit_at, mut push_at) = (None, None);
     for invocation in bruh_shell::invocations(command) {
         let Some(name) = invocation.name.as_deref() else {
             continue;
@@ -103,19 +107,23 @@ pub(crate) fn git_run(command: &str) -> Option<GitRun> {
             continue;
         };
         let first = if subcommand == "push" {
-            &mut push_dir
+            &mut push_at
         } else {
-            &mut commit_dir
+            &mut commit_at
         };
-        first.get_or_insert(dir);
+        first.get_or_insert((invocation.dir, dir));
     }
-    if commit_dir.is_none() && push_dir.is_none() {
+    if commit_at.is_none() && push_at.is_none() {
         return None;
     }
+    let commits = commit_at.is_some();
+    let pushes = push_at.is_some();
+    let (cd, dir) = commit_at.or(push_at).unwrap_or_default();
     Some(GitRun {
-        commits: commit_dir.is_some(),
-        pushes: push_dir.is_some(),
-        dir: commit_dir.or(push_dir).flatten(),
+        commits,
+        pushes,
+        dir,
+        cd,
     })
 }
 
@@ -258,7 +266,7 @@ where
     Fut: std::future::Future<Output = Option<String>>,
 {
     let git = git_run(command)?;
-    let cd = bruh_shell::describe(command).cd;
+    let cd = git.cd.clone();
     let script = in_dirs(cd.as_deref(), git.dir.as_deref(), &snapshot_command(false));
     let before = tokio::time::timeout(WATCH_TIMEOUT, run(script, WATCH_TIMEOUT))
         .await
@@ -302,10 +310,13 @@ where
     let Some(watch) = watch.or_else(|| {
         // No snapshot was asked for (a call reattached after a restart):
         // summary lines alone, where the command ran.
-        (!lines.is_empty()).then(|| Watch {
-            run: git_run(command).unwrap_or_default(),
-            cd: bruh_shell::describe(command).cd,
-            before: None,
+        (!lines.is_empty()).then(|| {
+            let run = git_run(command).unwrap_or_default();
+            Watch {
+                cd: run.cd.clone(),
+                run,
+                before: None,
+            }
         })
     }) else {
         return effects;
@@ -912,7 +923,8 @@ mod tests {
             Some(GitRun {
                 dir: None,
                 commits: true,
-                pushes: false
+                pushes: false,
+                cd: None,
             })
         );
         // A push is watched too, alone or after a commit.
@@ -921,7 +933,8 @@ mod tests {
             Some(GitRun {
                 dir: None,
                 commits: false,
-                pushes: true
+                pushes: true,
+                cd: None,
             })
         );
         // The snapshots go where the commits are, whichever git came first.
@@ -931,7 +944,8 @@ mod tests {
                 Some(GitRun {
                     dir: Some("b".into()),
                     commits: true,
-                    pushes: true
+                    pushes: true,
+                    cd: None,
                 }),
                 "{command}"
             );
@@ -942,7 +956,34 @@ mod tests {
             Some(GitRun {
                 dir: None,
                 commits: true,
-                pushes: true
+                pushes: true,
+                cd: None,
+            })
+        );
+        // Where the command line's own `cd`s took it by then, not only a
+        // leading one: `-C` is relative to that.
+        assert_eq!(
+            git_run(
+                "set -e; cd /r/wt; cargo fmt\ngit -C sub commit -qm x && cd /elsewhere && git push"
+            ),
+            Some(GitRun {
+                dir: Some("sub".into()),
+                commits: true,
+                pushes: true,
+                cd: Some("/r/wt".into())
+            })
+        );
+        assert_eq!(
+            git_run("cd a; git push; cd b; git commit -m x").and_then(|run| run.cd),
+            Some("a/b".into())
+        );
+        assert_eq!(
+            git_run("git commit -qm x && git push"),
+            Some(GitRun {
+                dir: None,
+                commits: true,
+                pushes: true,
+                cd: None
             })
         );
         // A push alone makes no commit, whatever it prints.
@@ -1350,6 +1391,56 @@ when input is empty\" -m 'Body.'"
                     .then(|| String::from_utf8_lossy(&out.stdout).into_owned()),
             )
         }
+    }
+
+    /// The session started in one worktree and the command commits in
+    /// another, after a `cd` that is not its first command. Each worktree has
+    /// its own `HEAD` reflog and `-q` prints no summary line, so only a
+    /// snapshot taken where the commit is can see it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_quiet_commit_after_a_later_cd_into_another_worktree_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let sh = |command: &str, cwd: &std::path::Path| {
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(command)
+                .current_dir(cwd)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr)
+        };
+        let ada = "git -c user.name=Ada -c user.email=ada@example.com";
+        sh("git init -q -b main main", dir.path());
+        sh(
+            &format!(
+                "printf 'a\\n' > a.txt && git add a.txt && {ada} commit -qm Base && git worktree add -q ../wt -b side"
+            ),
+            &main,
+        );
+        let command = format!(
+            "set -e; cd ../wt; printf 'b\\n' > b.txt\ngit add b.txt && {ada} commit -qm Side"
+        );
+        let watch = watch(&command, runner(main.clone())).await;
+        let printed = sh(&command, &main);
+        let effects = describe(watch, &command, &printed, runner(main)).await;
+        let [commit] = &effects.commits[..] else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(
+            (commit.subject.as_str(), commit.branch.as_deref()),
+            ("Side", Some("side"))
+        );
+        assert_eq!(commit.files.len(), 1);
     }
 
     #[cfg(unix)]

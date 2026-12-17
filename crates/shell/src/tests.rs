@@ -511,3 +511,55 @@ fn invocations_are_every_simple_command_wherever_it_runs() {
     );
     assert!(invocations("echo (").is_empty());
 }
+
+#[test]
+fn invocations_know_where_the_command_lines_own_cds_have_moved_it() {
+    let dirs = |command: &str| -> Vec<(String, Option<String>)> {
+        invocations(command)
+            .into_iter()
+            .map(|i| (i.name.unwrap_or_default(), i.dir))
+            .collect()
+    };
+    let at = |name: &str, dir: Option<&str>| (name.to_string(), dir.map(str::to_string));
+    // Not only a leading `cd`: after `set -e`, on later lines, and joined.
+    assert_eq!(
+        dirs("set -e; cd /r/wt; cargo fmt\ngit add . && git commit -qm x"),
+        [
+            at("set", None),
+            at("cd", None),
+            at("cargo", Some("/r/wt")),
+            at("git", Some("/r/wt")),
+            at("git", Some("/r/wt"))
+        ]
+    );
+    assert_eq!(
+        dirs("cd a && make; cd b || exit 1\ngit commit -m x"),
+        [
+            at("cd", None),
+            at("make", Some("a")),
+            at("cd", Some("a")),
+            at("exit", Some("a/b")),
+            at("git", Some("a/b"))
+        ]
+    );
+    assert_eq!(dirs("cd a; cd /abs; git push")[2], at("git", Some("/abs")));
+    // A `cd` that is not the command line's own moves nothing ...
+    assert_eq!(
+        dirs("(cd a && git commit -m x); git push")[2],
+        at("git", None)
+    );
+    assert_eq!(dirs("cd a | cat; git commit -m x")[2], at("git", None));
+    assert_eq!(
+        dirs("if true; then cd a; fi; git commit -m x")[2],
+        at("git", None)
+    );
+    // ... and one this cannot name leaves the rest unknown.
+    assert_eq!(
+        dirs("cd a; cd \"$dir\"; git commit -m x")[2],
+        at("git", None)
+    );
+    assert_eq!(
+        dirs("cd a; cd -; cd b; git commit -m x")[3],
+        at("git", None)
+    );
+}
