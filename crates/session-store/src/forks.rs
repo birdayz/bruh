@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile};
 
 use crate::file_writer::Leased;
-use crate::journal::{Journal, Record};
+use crate::journal::Journal;
 use crate::{absolute, fingerprint, load, path_text, private_dir, sync_dir};
 
 const VERSION: u32 = 1;
@@ -188,11 +188,7 @@ pub fn fork_with_prepublication(
     // adopting it fails.
     let staging_lease = Leased::take(temporary.as_file().try_clone()?)?;
     let mut journal = Journal::create(temporary.as_file().try_clone()?, meta)?;
-    if !records.is_empty() {
-        journal.append(&Record::Batch(
-            records.iter().cloned().map(Record::from).collect(),
-        ))?;
-    }
+    journal.append_each(records)?;
     journal.sync()?;
     temporary.as_file().sync_all()?;
     // Use the shared decoder, not a clone of live Items: validation and skipped

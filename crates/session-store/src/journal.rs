@@ -252,10 +252,33 @@ impl Journal {
             !self.failed,
             "journal write previously failed; close and reopen before appending"
         );
+        // One write for the whole line, not one for every token the
+        // serializer emits.
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
         self.failed = true;
         self.file.seek(SeekFrom::End(0))?;
-        serde_json::to_writer(&mut self.file, record)?;
-        self.file.write_all(b"\n")?;
+        self.file.write_all(&line)?;
+        self.failed = false;
+        Ok(())
+    }
+
+    /// Each record on its own line. Only for a journal nothing else reads
+    /// until it is complete (a fork's staged copy): it needs no grouped
+    /// commit, and separate lines keep its replay parallel where one batch
+    /// line would be decoded by a single thread. Encoding is shared out
+    /// between threads; the lines are written in record order.
+    pub(crate) fn append_each(&mut self, records: &[SessionRecord]) -> Result<()> {
+        ensure!(
+            !self.failed,
+            "journal write previously failed; close and reopen before appending"
+        );
+        let encoded = encode_lines(records, Decoding::host().threads)?;
+        self.failed = true;
+        self.file.seek(SeekFrom::End(0))?;
+        for lines in &encoded {
+            self.file.write_all(lines)?;
+        }
         self.failed = false;
         Ok(())
     }
@@ -314,6 +337,51 @@ impl Decoding {
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
         }
     }
+}
+
+/// `records` as journal lines, in order, in chunks encoded by up to
+/// `threads` threads.
+fn encode_lines(records: &[SessionRecord], threads: usize) -> Result<Vec<Vec<u8>>> {
+    let encode = |chunk: &[SessionRecord]| -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        for record in chunk {
+            serde_json::to_writer(&mut out, &Record::from(record.clone()))?;
+            out.push(b'\n');
+        }
+        Ok(out)
+    };
+    let threads = threads.clamp(1, records.len().max(1));
+    if threads < 2 {
+        return Ok(vec![encode(records)?]);
+    }
+    // More chunks than threads, so that one chunk of large records does not
+    // hold up the rest.
+    let chunks: Vec<&[SessionRecord]> = records
+        .chunks(records.len().div_ceil(threads * 4))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let mut encoded: Vec<(usize, Result<Vec<u8>>)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(chunk) = chunks.get(at) else {
+                            return done;
+                        };
+                        done.push((at, encode(chunk)));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("journal encoder panicked"))
+            .collect()
+    });
+    encoded.sort_unstable_by_key(|(at, _)| *at);
+    encoded.into_iter().map(|(_, lines)| lines).collect()
 }
 
 /// Visit every complete record in order; stop at the first failure in file order.

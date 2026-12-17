@@ -39,7 +39,11 @@ exact cross-process live capture requires an explicit owner/snapshot protocol.
 shared journal codec, outside catalog discovery, with private permissions. It
 publishes a new destination without overwriting an existing journal and records
 source/cutoff/settings provenance in a local fork metadata sidecar. The source
-journal, metadata, writer lease, and live state are never changed.
+journal, metadata, writer lease, and live state are never changed. The staged
+copy holds one line per record, not one grouped batch: no reader but the fork's
+own validation, which reads it complete, sees it before publication, and
+separate lines keep its replay parallel, where a single line of a long history
+could be decoded by only one thread.
 
 A published destination contains a complete, independently resumable prefix,
 never a discovered header-only partial copy. Catalog failure after publication

@@ -196,6 +196,16 @@ fn published_prefix_is_complete_normalized_independent_and_durable_on_both_backe
             "effective-model"
         );
         assert_eq!(store.load(&destination).unwrap().records, normalized);
+        // A line for every record, after the header, rather than one batch
+        // line that only a single thread could decode.
+        assert_eq!(
+            std::fs::read(&destination)
+                .unwrap()
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count(),
+            prefix.len() + 1
+        );
         assert_eq!(
             store.saved_effort(&destination).unwrap().as_deref(),
             Some("high")

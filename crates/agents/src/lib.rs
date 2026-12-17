@@ -148,6 +148,122 @@ pub trait Factory: Send + Sync {
 /// Models shown per provider when no provider is named; naming it shows all.
 const MODELS_SHOWN: usize = 40;
 
+/// A journal being opened, on a blocking thread.
+type Opening = tokio::task::JoinHandle<Result<(Box<dyn SessionWriter>, Vec<SessionRecord>)>>;
+
+fn open_journal(factory: &Arc<dyn Factory>, path: &Path) -> Opening {
+    let (factory, path) = (factory.clone(), path.to_path_buf());
+    tokio::task::spawn_blocking(move || factory.open_journal(&path))
+}
+
+/// Journals opened a few agents ahead of a restore, which reopens agents
+/// one at a time, parents first: reading and decoding the next ones overlaps
+/// rebuilding this one. Each opening waits in the table under its agent's
+/// name, and a reopen of that agent, restore's or a revive's, takes it when
+/// it comes to open the journal. None is begun for an agent already open or
+/// being reopened, so the reopen that is under way opens it itself.
+///
+/// [`Agents::reopen`] waits for an opening a failed reopen leaves and drops
+/// it, closing the journal before it returns; one a cancelled reopen leaves
+/// goes with it. Openings this restore never reached (it was cancelled)
+/// leave the table with it unless a revive is about to take one. A dropped
+/// opening's journal closes once its blocking open finishes.
+struct Prefetch {
+    shared: Arc<Shared>,
+    generation: u64,
+    journals: std::vec::IntoIter<(String, PathBuf)>,
+    /// Names opened ahead that this restore has not reached yet.
+    ahead: Vec<String>,
+}
+
+impl Prefetch {
+    const AHEAD: usize = 4;
+
+    fn new(shared: &Arc<Shared>, generation: u64, specs: &[Spec]) -> Self {
+        // A deleted agent, which most of a long session's are, has none to
+        // open and does not count.
+        let journals: Vec<_> = specs
+            .iter()
+            .filter(|spec| !spec.deleted)
+            .filter_map(|spec| Some((spec.name.clone(), spec.journal.clone()?)))
+            .collect();
+        let mut prefetch = Self {
+            shared: shared.clone(),
+            generation,
+            journals: journals.into_iter(),
+            ahead: Vec::new(),
+        };
+        prefetch.start();
+        prefetch
+    }
+
+    fn start(&mut self) {
+        while self.ahead.len() < Self::AHEAD
+            && let Some((name, path)) = self.journals.next()
+        {
+            let mut table = self.shared.table.lock().unwrap();
+            if table.generation != self.generation {
+                return;
+            }
+            if open_or_reopening(&table, &name) {
+                continue;
+            }
+            let opening = open_journal(&self.shared.factory, &path);
+            table.prefetched.insert(name.clone(), opening);
+            self.ahead.push(name);
+        }
+    }
+
+    /// The restore has reached `name`: open more ahead.
+    fn reached(&mut self, name: &str) {
+        self.ahead.retain(|ahead| ahead != name);
+        self.start();
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        let mut table = self.shared.table.lock().unwrap();
+        if table.generation == self.generation {
+            for name in &self.ahead {
+                if !open_or_reopening(&table, name) {
+                    table.prefetched.remove(name);
+                }
+            }
+        }
+    }
+}
+
+/// The journal a restore opened ahead for `name`, while a reopen of
+/// `name` that has not taken it yet is under way: dropped with that reopen,
+/// however it ends.
+struct Unclaimed<'a> {
+    shared: &'a Shared,
+    generation: u64,
+    name: &'a str,
+}
+
+impl Unclaimed<'_> {
+    fn take(&self) -> Option<Opening> {
+        let mut table = self.shared.table.lock().unwrap_or_else(|p| p.into_inner());
+        (table.generation == self.generation)
+            .then(|| table.prefetched.remove(self.name))
+            .flatten()
+    }
+}
+
+impl Drop for Unclaimed<'_> {
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
+/// Whether `name` is open, or a reopen of it holds its name.
+fn open_or_reopening(table: &Table, name: &str) -> bool {
+    table.slots.iter().any(|slot| slot.spec.name == name)
+        || table.building.iter().any(|(building, _)| building == name)
+}
+
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Live agents besides the root.
@@ -385,6 +501,8 @@ struct Table {
     unopened: Vec<Spec>,
     /// Why each of `unopened` failed to reopen, last attempt.
     unopened_errors: std::collections::BTreeMap<String, String>,
+    /// Journals of `unopened` agents a restore has begun opening, by name.
+    prefetched: std::collections::HashMap<String, Opening>,
     /// Names reserved by a creation or reopen still building its agent, with
     /// the reserving token: no other creation may take one meanwhile.
     building: Vec<(String, u64)>,
@@ -499,6 +617,8 @@ struct Slot {
     suspension: Arc<Suspension>,
     /// The process groups its operations own, for a graceful retirement.
     scope: bruh_core::process::Scope,
+    /// Its accepted history, read without its journal.
+    snapshots: bruh_core::snapshot::SnapshotHandle,
     colour: usize,
 }
 
@@ -814,6 +934,7 @@ impl Agents {
         table.manifest_unreadable = false;
         table.unopened.clear();
         table.unopened_errors.clear();
+        table.prefetched.clear();
         table.building.clear();
         table.gone.clear();
         table.root_generation = inbox.snapshot().generation;
@@ -864,10 +985,27 @@ impl Agents {
         }
         let mut restored = Vec::new();
         let mut failed = Vec::new();
+        let mut journals = Prefetch::new(&self.shared, generation, &specs);
         // Parents first: the manifest is in creation order.
         for spec in specs {
             if spec.deleted {
                 self.shared.table.lock().unwrap().gone.push(spec);
+                continue;
+            }
+            // A message may have revived it meanwhile, or be reviving it,
+            // with the journal opened for it here.
+            let (open, reviving) = {
+                let table = self.shared.table.lock().unwrap();
+                (
+                    table.slots.iter().any(|slot| slot.spec.name == spec.name),
+                    table.building.iter().any(|(name, _)| *name == spec.name),
+                )
+            };
+            journals.reached(&spec.name);
+            if open {
+                restored.push(spec.name.clone());
+            }
+            if open || reviving {
                 continue;
             }
             match self.reopen(&spec, generation).await {
@@ -941,7 +1079,27 @@ impl Agents {
         }
     }
 
+    /// A journal a restore opened ahead for `spec` and a failed reopen did
+    /// not use is closed again before this returns, so a later attempt finds
+    /// no writer left behind.
+    /// One left by a reopen that is cancelled leaves the table with it, and
+    /// closes once its blocking open finishes.
     async fn reopen(&self, spec: &Spec, generation: u64) -> Result<()> {
+        let unclaimed = Unclaimed {
+            shared: &self.shared,
+            generation,
+            name: &spec.name,
+        };
+        let reopened = self.reopen_from(spec, generation).await;
+        if reopened.is_err()
+            && let Some(unused) = unclaimed.take()
+        {
+            drop(unused.await);
+        }
+        reopened
+    }
+
+    async fn reopen_from(&self, spec: &Spec, generation: u64) -> Result<()> {
         let limits = self.shared.limits.pin()?;
         let (depth, creator) = {
             let table = self.shared.table.lock().unwrap();
@@ -979,10 +1137,16 @@ impl Agents {
         );
         let mut owed = Owed::default();
         if let Some(path) = &spec.journal {
-            let path = path.clone();
-            let factory = self.shared.factory.clone();
-            let (writer, records) =
-                tokio::task::spawn_blocking(move || factory.open_journal(&path)).await??;
+            // Taken now, not earlier: a restore may have begun opening it
+            // while this agent was being built.
+            let prefetched = {
+                let mut table = self.shared.table.lock().unwrap();
+                (table.generation == generation)
+                    .then(|| table.prefetched.remove(&spec.name))
+                    .flatten()
+            };
+            let opening = prefetched.unwrap_or_else(|| open_journal(&self.shared.factory, path));
+            let (writer, records) = opening.await??;
             agent = agent.with_session(writer);
             let fold = bruh_core::durable::Durable::fold(&records);
             // Not `resume`: a turn this agent was in the middle of continues
@@ -1371,6 +1535,7 @@ impl Agents {
         let operations = agent.tasks().activity();
         let scope = agent.tasks().scope().clone();
         let cost = agent.cost();
+        let snapshots = agent.snapshots();
         let name = spec.name.clone();
         let suspension = Suspension::new();
         let driver = tokio::spawn(drive(
@@ -1412,6 +1577,7 @@ impl Agents {
             driver: Some(Driver(driver)),
             suspension,
             scope,
+            snapshots,
             colour,
         });
         drop(table);
@@ -1980,6 +2146,21 @@ impl Agents {
     pub fn delivery(&self, name: &str) -> Option<bruh_core::delivery::Snapshot> {
         let table = self.shared.table.lock().unwrap();
         Some(inbox_of(&table, name)?.delivery())
+    }
+
+    /// An open agent's accepted history, as its journal holds it, without
+    /// reading the journal.
+    pub fn records(&self, name: &str) -> Option<Arc<Vec<SessionRecord>>> {
+        let snapshots = {
+            let table = self.shared.table.lock().unwrap();
+            table
+                .slots
+                .iter()
+                .find(|slot| slot.spec.name == name)?
+                .snapshots
+                .clone()
+        };
+        snapshots.capture().ok().map(|snapshot| snapshot.records)
     }
 
     /// Live agents, in tree order: each followed by its descendants.
