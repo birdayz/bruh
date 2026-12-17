@@ -299,7 +299,7 @@ function AgentTree({
   const failed = count((s) => !!s.lastError && s.state === AgentState.IDLE);
   const tokens = agents.reduce((n, a) => n + totalTokens(a.status), 0);
   return (
-    <section className={`sp-section sp-agents d${density}`}>
+    <section className={`sp-section sp-card sp-agents d${density}`}>
       <div className="sp-section-row">
         <button className="sp-section-head" aria-expanded={open} onClick={() => setOpen(!open)}>
           <ChevronDown size={13} className={open ? "" : "-rotate-90"} />

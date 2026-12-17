@@ -153,11 +153,15 @@
 .sp-tree {
   container-type: inline-size;
   list-style: none;
-  margin: 4px 0 0;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--card);
+  margin: 0;
+  padding: 2px 0 4px;
+}
+/* The agents' card is everyone's: no one agent's colour along its edge. */
+.sp-card.sp-agents {
+  box-shadow: none;
+}
+.sp-agents .sp-section-row {
+  padding-right: 2px;
 }
 .sp-agent {
   --indent: 16px;
