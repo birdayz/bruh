@@ -5,7 +5,6 @@ use serde_json::Value;
 /// Core's presentation fixture as a ToolResult in proto3 JSON, as a browser
 /// receives it. `BRUH_WRITE_FIXTURES=1` rewrites the web's copy.
 fn wire(core: &str, web: &str) -> (ToolPresentation, Value, Value) {
-    install_type_registry();
     let presentation: ToolPresentation = serde_json::from_str(core).unwrap();
     let (presentation_json, effects) = presentation_to_proto(Some(&presentation));
     let result = pb::ToolResult {

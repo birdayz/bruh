@@ -1078,13 +1078,17 @@ mod execution_tests {
         }];
         assert_eq!(view.fold(&Event::Item(item(None, image.clone()))).len(), 1);
         assert_eq!(effects(&view), (json.clone(), ended.clone()));
-        // The same presentation with one commit fewer is a change.
+        // The same presentation with one commit fewer is a change, though its
+        // JSON is the same and it brings no images: only the effects differ.
         let mut fewer = commits;
         let ToolPresentation::Command(command) = &mut fewer else {
             panic!("command")
         };
         command.commits.pop();
-        assert_eq!(view.fold(&Event::Item(item(Some(fewer), image))).len(), 1);
+        assert_eq!(
+            view.fold(&Event::Item(item(Some(fewer), Vec::new()))).len(),
+            1
+        );
         let (_, settled) = effects(&view);
         assert_eq!(settled.len(), 2);
         assert_eq!(

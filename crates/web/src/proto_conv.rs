@@ -728,15 +728,9 @@ pub fn task_update_to_proto(
         .and_then(|done| done.elapsed)
         .or_else(|| activity.elapsed(*id))
         .map(|d| d.as_millis() as u64);
-    let (has_result, is_error, presentation_json) = match result {
-        Some(done) => (
-            true,
-            done.is_error,
-            // As its `result` carries it: the effects are typed there.
-            crate::effects::presentation_to_proto(done.presentation.as_ref()).0,
-        ),
-        None => (false, false, None),
-    };
+    let (has_result, is_error) = result
+        .as_ref()
+        .map_or((false, false), |done| (true, done.is_error));
     let result = result.as_ref().map(|done| {
         let item = Item::ToolResult {
             id: id.to_string(),
@@ -754,6 +748,8 @@ pub fn task_update_to_proto(
         };
         *result
     });
+    // As its `result` carries it: the effects are typed there, not repeated.
+    let presentation_json = result.as_ref().and_then(|r| r.presentation_json.clone());
     Some(pb::TaskUpdate {
         id: *id,
         tool: tool.clone(),

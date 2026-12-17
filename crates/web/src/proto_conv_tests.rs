@@ -1014,3 +1014,37 @@ fn a_results_effects_cross_the_wire_typed_and_come_back_where_core_keeps_them() 
         assert_eq!(entry_to_item(&entry), Some(item));
     }
 }
+
+/// A task's legacy presentation is its result's: the effects ride typed in
+/// `result`, not again in the JSON beside it.
+#[test]
+fn a_task_update_says_its_effects_once() {
+    let tasks = bruh_core::task::Tasks::new();
+    let mut done = Done::ok("");
+    done.presentation = Some(
+        serde_json::from_str(include_str!(
+            "../../core/src/fixtures/commit-presentation.json"
+        ))
+        .unwrap(),
+    );
+    let event = Event::Task {
+        id: 3,
+        tool: "bash".into(),
+        state: TaskState::Finished,
+        result: Some(Box::new(done.clone())),
+    };
+    let update = wire(&task_update_to_proto(&event, &tasks.activity()).unwrap());
+    let result = update.result.as_option().unwrap();
+    assert_eq!(result.effects.len(), 3);
+    assert_eq!(update.presentation_json, result.presentation_json);
+    let legacy: serde_json::Value =
+        serde_json::from_str(update.presentation_json.as_deref().unwrap()).unwrap();
+    assert!(
+        legacy.get("commits").is_none() && legacy.get("pushes").is_none(),
+        "{legacy}"
+    );
+    let (event, _, _) = task_update_from_proto(&update);
+    assert!(
+        matches!(event, Event::Task { result: Some(back), .. } if back.presentation == done.presentation)
+    );
+}
