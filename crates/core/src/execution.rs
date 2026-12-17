@@ -36,14 +36,14 @@ pub struct Operation {
     pub mcp: Option<McpTool>,
 }
 
-/// A nested tool failure with the original text and, for shell exits, its
-/// reliable numeric status. Admission and protocol errors carry only text.
 /// What a host operation did, for its call's presentation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEffect {
     Schedule(crate::tool::ScheduleChange),
 }
 
+/// A nested tool failure with the original text and, for shell exits, its
+/// reliable numeric status. Admission and protocol errors carry only text.
 #[derive(Debug)]
 pub struct CallError {
     pub message: String,
@@ -277,6 +277,39 @@ struct Collected {
     omitted: OmittedCalls,
     /// The outer call ID and where its itemized calls are reported live.
     progress: Option<(String, crate::event::EventTx)>,
+    /// Calls admitted so far, itemized or counted: each call's place in the
+    /// order they were made, whatever order they settle in.
+    admitted: u64,
+    /// The first [`crate::tool::MAX_SCHEDULE_CHANGES`] schedule changes by
+    /// the order of their calls; a change displaced or never kept is counted,
+    /// not held, so memory stays bounded however many a script makes.
+    schedules: Vec<((u64, usize), crate::tool::ScheduleChange)>,
+    schedules_omitted: usize,
+}
+
+impl Collected {
+    fn keep_schedules(
+        &mut self,
+        admitted: u64,
+        changes: Vec<crate::tool::ScheduleChange>,
+        omitted: usize,
+    ) {
+        self.schedules_omitted += omitted;
+        for (i, change) in changes.into_iter().enumerate() {
+            let key = (admitted, i);
+            if self.schedules.len() < crate::tool::MAX_SCHEDULE_CHANGES {
+                self.schedules.push((key, change));
+                continue;
+            }
+            self.schedules_omitted += 1;
+            let latest = (0..self.schedules.len())
+                .max_by_key(|&j| self.schedules[j].0)
+                .expect("full");
+            if key < self.schedules[latest].0 {
+                self.schedules[latest] = (key, change);
+            }
+        }
+    }
 }
 
 /// Where one admitted call is recorded.
@@ -608,20 +641,23 @@ impl Invocation {
                 let mut commits = Vec::new();
                 let mut pushes = Vec::new();
                 let mut tests = Vec::new();
-                let mut schedules = Vec::new();
                 for (_, child) in &mut collected.done {
                     done.images.append(&mut child.images);
                     done.metadata.notes.append(&mut child.metadata.notes);
                     commits.extend(child.take_commits());
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
-                    schedules.extend(child.take_schedules());
                 }
+                let mut schedules = std::mem::take(&mut collected.schedules);
+                schedules.sort_by_key(|(key, _)| *key);
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
                     .with_tests(tests)
-                    .with_schedules(schedules);
+                    .with_schedules(
+                        schedules.into_iter().map(|(_, change)| change).collect(),
+                        collected.schedules_omitted,
+                    );
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -751,7 +787,7 @@ impl Invocation {
                             {
                                 ToolOut::err(format!("invalid host output: {error}"))
                             } else {
-                                ToolOut::Done(Done::json(value).with_schedules(schedules))
+                                ToolOut::Done(Done::json(value).with_schedules(schedules, 0))
                             }
                         }
                         Err(error) => ToolOut::err(error),
@@ -1195,6 +1231,11 @@ impl Host for InvocationHost {
     }
 
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
+        let admitted = {
+            let mut collected = self.collected.lock().unwrap();
+            collected.admitted += 1;
+            collected.admitted
+        };
         let args = args.to_string();
         let traced = self.begin(name, &args);
         let trace = self.native_trace(traced);
@@ -1327,6 +1368,13 @@ impl Host for InvocationHost {
                 collected.remote_diffs.push(diff);
             }
         }
+        let (schedules, schedules_omitted) = done.take_schedules();
+        if !schedules.is_empty() || schedules_omitted > 0 {
+            self.collected
+                .lock()
+                .unwrap()
+                .keep_schedules(admitted, schedules, schedules_omitted);
+        }
         // Text is in the trace; attachments remain Rust-owned. Native facts
         // have already been settled and never enter guest data.
         if !done.images.is_empty()
@@ -1334,7 +1382,6 @@ impl Host for InvocationHost {
             || !done.commits().is_empty()
             || !done.pushes().is_empty()
             || !done.tests().is_empty()
-            || !done.schedules().is_empty()
         {
             done.text.clear();
             done.output_kind = crate::tool::OutputKind::Text;

@@ -162,6 +162,7 @@ async fn a_change_says_what_holds_after_it() {
     let database = Database::new(tmp.path());
     let now = millis("2027-03-28T00:00:00Z");
     let source = tmp.path().join("conversation.jsonl");
+    let tmp_dir = tmp.path().to_owned();
     database
         .access(move |db| {
             let mut hourly = definition("Hourly", cron("0 * * * *", "UTC"));
@@ -175,8 +176,7 @@ async fn a_change_says_what_holds_after_it() {
                 ["02:00", "03:00", "04:00"].map(|t| millis(&format!("2027-03-28T{t}:00Z")))
             );
             let update = |db: &mut db::Db, patch| -> anyhow::Result<ScheduleChange> {
-                let before = db.get("/a", &job.id)?;
-                let after = db.update("/a", &job.id, patch, now)?;
+                let (before, after) = db.update_from("/a", &job.id, patch, now)?;
                 Ok(after.updated_from(&before, &source))
             };
             let paused = update(
@@ -223,8 +223,53 @@ async fn a_change_says_what_holds_after_it() {
                 ("Hourly", ScheduleTarget::This)
             );
             assert!(resumed.previous.is_none());
+            // Another saved conversation is named by its sessions handle.
+            let mut other = definition("Elsewhere", cron("0 9 * * *", "UTC"));
+            other.journal = Some("other".into());
+            let other = db.create("/a".into(), other, now)?;
+            assert_eq!(
+                other
+                    .change(ScheduleAction::Created, Vec::new(), &source)
+                    .target,
+                ScheduleTarget::Session(session_handle(&tmp_dir.join("other.jsonl")))
+            );
+            // A one-off that ran, given a new time, is resumed: from → to.
+            let one = db.create(
+                "/a".into(),
+                definition("Once", once("2027-03-28T01:00:00Z")),
+                now,
+            )?;
+            db.claim(millis("2027-03-28T01:00:00Z"), 20)?;
+            assert_eq!(db.get("/a", &one.id)?.state, "finished");
+            let (before, after) = db.update_from(
+                "/a",
+                &one.id,
+                Patch {
+                    timing: Some(once("2027-03-29T01:00:00+02:00")),
+                    ..Default::default()
+                },
+                millis("2027-03-28T02:00:00Z"),
+            )?;
+            let rearmed = after.updated_from(&before, &source);
+            assert_eq!(rearmed.action, ScheduleAction::Resumed);
+            assert_eq!(rearmed.changed, [ScheduleField::Timing]);
+            assert_eq!(
+                rearmed.previous.unwrap().timing,
+                ScheduleCalendar::At("2027-03-28T01:00:00Z".into())
+            );
+            assert_eq!(
+                rearmed.timing,
+                ScheduleCalendar::At("2027-03-29T01:00:00+02:00".into())
+            );
+            assert_eq!(rearmed.next_at, Some(millis("2027-03-28T23:00:00Z")));
             Ok(())
         })
         .await
         .unwrap();
+}
+
+#[test]
+fn a_time_no_timestamp_holds_is_refused() {
+    assert!(once("9999-12-31T23:59:59-01:00").next(0).is_err());
+    assert!(once("9999-12-31T22:59:59-01:00").next(0).is_ok());
 }

@@ -412,6 +412,8 @@ const hourly = (n: number) => {
   const first = Math.ceil(Date.now() / 3_600_000) * 3_600_000;
   return Array.from({ length: n }, (_, i) => stamp(first + i * 3_600_000));
 };
+/** The viewer's zone: the demo's standup runs at 08:30 there, so its times agree. */
+const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
 /** The next weekday mornings at 08:30 local time. */
 const mornings = (n: number) => {
   const out: ReturnType<typeof stamp>[] = [];
@@ -424,7 +426,7 @@ const mornings = (n: number) => {
   }
   return out;
 };
-const reminderAt = new Date(at(95));
+const reminderAt = new Date(Math.ceil(at(95) / 60_000) * 60_000);
 const reminderIso = reminderAt.toISOString().replace(/\.\d+Z$/, "+00:00");
 const scheduleSource = (body: string) => `import { schedule } from "bruh";
 ${body}`;
@@ -455,16 +457,16 @@ await schedule.create({
 });
 await schedule.create({
   name: "Standup summary",
-  timing: { cron: "30 8 * * 1-5", timezone: "Europe/Berlin" },
+  timing: { cron: "30 8 * * 1-5", timezone: "${here}" },
   target: { sessionId: "s4f2a9c01be37" },
-  message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
+  message: "Summarise yesterday's merged pull requests and open review threads for the standup.\\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
 });`, [
     scheduleFx({ action: ScheduleAction.CREATED, id: "a1", name: "Look at the deploy", timing: { case: "at", value: reminderIso },
       target: { kind: TargetKind.THIS }, message: "Remind me to look at the deploy and check the error rate.", state: ScheduleState.ACTIVE, nextAt: stamp(reminderAt.getTime()) }),
     scheduleFx({ action: ScheduleAction.CREATED, id: "b2", name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
       target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures.", state: ScheduleState.ACTIVE,
       nextAt: checkHours[0], upcoming: checkHours.slice(1) }),
-    scheduleFx({ action: ScheduleAction.CREATED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: "Europe/Berlin" } },
+    scheduleFx({ action: ScheduleAction.CREATED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
       target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" },
       message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
       state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
@@ -480,12 +482,19 @@ await schedule.delete({ id: "a1" });`, [
       changed: [ScheduleField.TIMING, ScheduleField.TARGET],
       previous: { name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
         target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures." } }),
-    scheduleFx({ action: ScheduleAction.PAUSED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: "Europe/Berlin" } },
+    scheduleFx({ action: ScheduleAction.PAUSED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
       target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" }, message: "Summarise yesterday's merged pull requests and open review threads for the standup.", state: ScheduleState.PAUSED }),
     scheduleFx({ action: ScheduleAction.DELETED, id: "a1", name: "Look at the deploy", timing: { case: "at", value: reminderIso },
       target: { kind: TargetKind.THIS }, message: "Remind me to look at the deploy and check the error rate.", state: ScheduleState.ACTIVE }),
   ], { updated: 2, deleted: 1 }),
   bot("The build check now runs every 15 minutes in this conversation, the standup summary is paused, and the deploy reminder is gone."),
+  user("I'm back. Resume the standup."),
+  ...scheduleCall("s3", `await schedule.update({ id: "c3", enabled: true });`, [
+    scheduleFx({ action: ScheduleAction.RESUMED, id: "c3", name: "Standup summary", timing: { case: "cron", value: { expression: "30 8 * * 1-5", timezone: here } },
+      target: { kind: TargetKind.SESSION, sessionId: "s4f2a9c01be37" }, message: "Summarise yesterday's merged pull requests and open review threads for the standup.",
+      state: ScheduleState.ACTIVE, nextAt: standupDays[0], upcoming: standupDays.slice(1) }),
+  ], { updated: 1 }),
+  bot("The standup summary runs again on weekday mornings."),
 ];
 
 // The agents page: a busy root with three sub-agents and background tasks.

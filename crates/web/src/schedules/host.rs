@@ -207,19 +207,14 @@ impl Grant {
                             enabled: field(&args, "enabled")?,
                         };
                         admit()?;
-                        let before = db.get(project, id)?;
-                        let after = db.update(project, id, patch, now())?;
+                        let (before, after) = db.update_from(project, id, patch, now())?;
                         let change = after.updated_from(&before, &source);
                         Ok((after.view(directory), Some(change)))
                     }
                     "schedule.delete" => {
                         admit()?;
-                        let before = db.get(project, id)?;
-                        db.delete(project, id)?;
-                        let mut change =
-                            before.change(ScheduleAction::Deleted, Vec::new(), &source);
-                        change.next_at = None;
-                        change.upcoming.clear();
+                        let before = db.delete(project, id)?;
+                        let change = before.change(ScheduleAction::Deleted, Vec::new(), &source);
                         Ok((json!({"deleted":true}), Some(change)))
                     }
                     "schedule.get" => Ok((db.get(project, id)?.detail(directory), None)),

@@ -995,6 +995,7 @@ mod execution_tests {
             pushes: Vec::new(),
             tests: Vec::new(),
             schedules: Vec::new(),
+            schedules_omitted: 0,
         }));
         let mut view = AgentView::new("root");
         view.fold(&Event::ToolEnd {

@@ -2261,3 +2261,62 @@ async fn symlink_exposes_resolved_target_to_gates_and_audit_trace() {
         proj.join("inside.txt").to_string_lossy().as_ref()
     );
 }
+
+fn schedule_change(name: &str) -> crate::tool::ScheduleChange {
+    crate::tool::ScheduleChange {
+        action: crate::tool::ScheduleAction::Created,
+        id: name.into(),
+        name: name.into(),
+        timing: crate::tool::ScheduleTiming::At("2027-01-19T14:30:00+01:00".into()),
+        target: crate::tool::ScheduleTarget::New,
+        message: "Check the build.".into(),
+        state: crate::tool::ScheduleState::Active,
+        next_at: None,
+        upcoming: Vec::new(),
+        changed: Vec::new(),
+        previous: None,
+    }
+}
+
+/// Schedule changes keep the order their calls were made, whatever order
+/// they settle in, and past the limit only the earliest stay; the rest are
+/// counted, never held.
+#[test]
+fn schedule_changes_keep_call_order_and_count_past_the_limit() {
+    let max = crate::tool::MAX_SCHEDULE_CHANGES as u64;
+    let mut collected = Collected::default();
+    // Calls 1..=max+3, settling newest first.
+    for admitted in (1..=max + 3).rev() {
+        collected.keep_schedules(admitted, vec![schedule_change(&admitted.to_string())], 0);
+        assert!(collected.schedules.len() <= crate::tool::MAX_SCHEDULE_CHANGES);
+    }
+    collected.keep_schedules(max + 4, Vec::new(), 2);
+    let mut kept = std::mem::take(&mut collected.schedules);
+    kept.sort_by_key(|(key, _)| *key);
+    let names: Vec<_> = kept.iter().map(|(_, c)| c.name.clone()).collect();
+    assert_eq!(names, (1..=max).map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(collected.schedules_omitted, 3 + 2);
+    let done = Done::ok("").with_schedules(kept.into_iter().map(|(_, c)| c).collect(), 5);
+    assert_eq!((done.schedules().len(), done.schedules_omitted()), (16, 5));
+}
+
+/// A change's text is clipped on a character boundary in a presentation.
+#[test]
+fn a_presentation_clips_schedule_text_on_character_boundaries() {
+    let mut change = schedule_change(&"ü".repeat(1000));
+    change.message = "ä".repeat(8000);
+    let execution: crate::tool::CodeExecution = serde_json::from_value(json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    execution.schedules = vec![change];
+    let crate::tool::ToolPresentation::CodeExecution(bounded) =
+        crate::tool::ToolPresentation::CodeExecution(execution).bounded()
+    else {
+        unreachable!()
+    };
+    let change = &bounded.schedules[0];
+    assert_eq!(change.name, "ü".repeat(512));
+    assert_eq!(change.message, "ä".repeat(4096));
+}

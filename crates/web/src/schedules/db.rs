@@ -148,10 +148,24 @@ impl Db {
         .ok_or_else(|| Invalid("Schedule not found in this project").into())
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, project: &str, id: &str, patch: Patch, now: i64) -> Result<Job> {
+        Ok(self.update_from(project, id, patch, now)?.1)
+    }
+
+    /// The job as it was and as it is, both read in the update's own
+    /// transaction: no other writer's change can fall between them.
+    pub fn update_from(
+        &mut self,
+        project: &str,
+        id: &str,
+        patch: Patch,
+        now: i64,
+    ) -> Result<(Job, Job)> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = Self::find(&tx, project, id)?;
         let mut job = Self::find(&tx, project, id)?;
         let timing_changed = patch.timing.is_some();
         if let Some(timing) = patch.timing {
@@ -197,16 +211,21 @@ impl Db {
             ],
         )?;
         tx.commit()?;
-        Ok(job)
+        Ok((before, job))
     }
 
-    pub fn delete(&self, project: &str, id: &str) -> Result<()> {
-        let changed = self.0.execute(
+    /// Deletes the job and returns it as it was when deleted.
+    pub fn delete(&mut self, project: &str, id: &str) -> Result<Job> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let job = Self::find(&tx, project, id)?;
+        tx.execute(
             "DELETE FROM jobs WHERE project=? AND id=?",
             params![project, id],
         )?;
-        ensure!(changed == 1, Invalid("Schedule not found in this project"));
-        Ok(())
+        tx.commit()?;
+        Ok(job)
     }
 
     pub fn list(&self, project: &str, directory: &Path, page: Page) -> Result<Value> {

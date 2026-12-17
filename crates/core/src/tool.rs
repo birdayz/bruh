@@ -195,9 +195,12 @@ pub struct CodeExecution {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<TestReport>,
     /// Project schedules its nested calls created, changed or deleted, in the
-    /// order of their calls.
+    /// order the calls were made, at most [`MAX_SCHEDULE_CHANGES`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<ScheduleChange>,
+    /// Successful schedule changes after the listed ones: made, not shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub schedules_omitted: usize,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -549,7 +552,9 @@ pub struct SchedulePrevious {
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleAction {
     Created,
-    /// Its name, message, timing or target changed, and nothing else.
+    /// An update that neither paused nor resumed it. `changed` says which
+    /// fields differ; empty (and no `previous`) when the update changed
+    /// nothing, as an id-only update or enabling an active schedule does.
     Updated,
     /// Stopped from running, with or without other changes.
     Paused,
@@ -597,7 +602,7 @@ pub enum ScheduleField {
 }
 
 /// What a call did beyond its text; see [`Done::file_changes`],
-/// [`Done::commits`], [`Done::tests`].
+/// [`Done::commits`], [`Done::pushes`], [`Done::tests`], [`Done::schedules`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Effects {
     pub(crate) files: Vec<Diff>,
@@ -605,6 +610,7 @@ pub(crate) struct Effects {
     pub(crate) pushes: Vec<Push>,
     pub(crate) tests: Vec<TestReport>,
     pub(crate) schedules: Vec<ScheduleChange>,
+    pub(crate) schedules_omitted: usize,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1111,21 +1117,32 @@ impl Done {
         self.effects.as_deref().map_or(&[], |e| &e.schedules)
     }
 
-    /// The same result, carrying the schedule changes it made (at most
-    /// [`MAX_SCHEDULE_CHANGES`]).
-    pub fn with_schedules(mut self, mut schedules: Vec<ScheduleChange>) -> Self {
+    /// Schedule changes made after the listed ones, counted.
+    pub fn schedules_omitted(&self) -> usize {
+        self.effects.as_deref().map_or(0, |e| e.schedules_omitted)
+    }
+
+    /// The same result, carrying the schedule changes it made, the first
+    /// [`MAX_SCHEDULE_CHANGES`] listed and the rest (with `omitted` more)
+    /// counted.
+    pub fn with_schedules(mut self, mut schedules: Vec<ScheduleChange>, omitted: usize) -> Self {
+        let over = schedules.len().saturating_sub(MAX_SCHEDULE_CHANGES);
         schedules.truncate(MAX_SCHEDULE_CHANGES);
-        self.effects_mut().schedules = schedules;
+        let effects = self.effects_mut();
+        effects.schedules = schedules;
+        effects.schedules_omitted = omitted + over;
         self.tidy_effects();
         self
     }
 
     /// Takes the schedule changes out, leaving the result without them.
-    pub(crate) fn take_schedules(&mut self) -> Vec<ScheduleChange> {
-        let schedules = self
-            .effects
-            .as_deref_mut()
-            .map(|e| std::mem::take(&mut e.schedules));
+    pub(crate) fn take_schedules(&mut self) -> (Vec<ScheduleChange>, usize) {
+        let schedules = self.effects.as_deref_mut().map(|e| {
+            (
+                std::mem::take(&mut e.schedules),
+                std::mem::take(&mut e.schedules_omitted),
+            )
+        });
         self.tidy_effects();
         schedules.unwrap_or_default()
     }
@@ -1141,6 +1158,7 @@ impl Done {
                 && e.pushes.is_empty()
                 && e.tests.is_empty()
                 && e.schedules.is_empty()
+                && e.schedules_omitted == 0
         }) {
             self.effects = None;
         }
@@ -2423,6 +2441,7 @@ mod tests {
             commits: done.commits().to_vec(),
             tests: Vec::new(),
             schedules: Vec::new(),
+            schedules_omitted: 0,
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -2506,6 +2525,7 @@ mod tests {
             pushes: Vec::new(),
             tests: Vec::new(),
             schedules: Vec::new(),
+            schedules_omitted: 0,
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

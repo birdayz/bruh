@@ -29,6 +29,8 @@ const MAX_SCHEDULES: usize = 100;
 const RUN_RETENTION: usize = 500;
 const MAX_OFFSET: usize = 10_000;
 const MAX_MESSAGE_BYTES: usize = 8192;
+/// 9999-12-31T23:59:59.999Z, the latest time a protobuf Timestamp holds.
+const LATEST: i64 = 253_402_300_799_999;
 
 #[derive(Debug)]
 struct Invalid(&'static str);
@@ -43,7 +45,7 @@ fn now() -> i64 {
     DateTime::<Utc>::from(SystemTime::now()).timestamp_millis()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Timing {
     Once { at: String },
@@ -79,6 +81,11 @@ impl Timing {
         ensure!(
             next > after,
             Invalid("The scheduled time must be in the future")
+        );
+        // What google.protobuf.Timestamp can carry (years 1 to 9999, UTC).
+        ensure!(
+            next <= LATEST,
+            Invalid("The scheduled time must be before the year 10000 UTC")
         );
         Ok(next)
     }
@@ -138,17 +145,10 @@ impl Job {
     }
 }
 
-impl Job {
-    /// What holds for this schedule, as a call from the conversation at
-    /// `source` changed it.
-    fn change(
-        &self,
-        action: ScheduleAction,
-        changed: Vec<ScheduleField>,
-        source: &Path,
-    ) -> ScheduleChange {
-        let definition = &self.definition;
-        let target = match &definition.journal {
+impl Definition {
+    /// Where its runs go, as a call from the conversation at `source` sees it.
+    fn target(&self, source: &Path) -> ScheduleTarget {
+        match &self.journal {
             None => ScheduleTarget::New,
             Some(stem) if source.file_stem().and_then(|s| s.to_str()) == Some(stem) => {
                 ScheduleTarget::This
@@ -157,16 +157,33 @@ impl Job {
                 let parent = source.parent().unwrap_or(Path::new(""));
                 ScheduleTarget::Session(session_handle(&journal_path(parent, stem)))
             }
-        };
-        let timing = match &definition.timing {
+        }
+    }
+
+    fn calendar(&self) -> ScheduleCalendar {
+        match &self.timing {
             Timing::Once { at } => ScheduleCalendar::At(at.clone()),
             Timing::Cron { cron, timezone } => ScheduleCalendar::Cron {
                 cron: cron.clone(),
                 timezone: timezone.clone(),
             },
-        };
+        }
+    }
+}
+
+impl Job {
+    /// What holds for this schedule after `action`, as a call from the
+    /// conversation at `source` made it. A deleted one has no runs.
+    fn change(
+        &self,
+        action: ScheduleAction,
+        changed: Vec<ScheduleField>,
+        source: &Path,
+    ) -> ScheduleChange {
+        let definition = &self.definition;
+        let next_at = self.next_at.filter(|_| action != ScheduleAction::Deleted);
         let mut upcoming = Vec::new();
-        if let (Timing::Cron { .. }, Some(mut at)) = (&definition.timing, self.next_at) {
+        if let (Timing::Cron { .. }, Some(mut at)) = (&definition.timing, next_at) {
             while upcoming.len() < SCHEDULE_UPCOMING {
                 let Ok(next) = definition.timing.next(at) else {
                     break;
@@ -179,15 +196,15 @@ impl Job {
             action,
             id: self.id.clone(),
             name: definition.name.clone(),
-            timing,
-            target,
+            timing: definition.calendar(),
+            target: definition.target(source),
             message: definition.message.clone(),
             state: match self.state.as_str() {
                 "paused" => ScheduleState::Paused,
                 "finished" => ScheduleState::Finished,
                 _ => ScheduleState::Active,
             },
-            next_at: self.next_at,
+            next_at,
             upcoming,
             changed,
             previous: None,
@@ -195,16 +212,13 @@ impl Job {
     }
 
     /// This schedule after an update of `before`: paused, resumed or
-    /// otherwise updated, and which of its fields differ.
+    /// otherwise updated, which of its fields differ and what they were.
     fn updated_from(&self, before: &Job, source: &Path) -> ScheduleChange {
         let (old, new) = (&before.definition, &self.definition);
-        let changed = [
+        let changed: Vec<_> = [
             (old.name != new.name, ScheduleField::Name),
             (old.message != new.message, ScheduleField::Message),
-            (
-                serde_json::to_value(&old.timing).ok() != serde_json::to_value(&new.timing).ok(),
-                ScheduleField::Timing,
-            ),
+            (old.timing != new.timing, ScheduleField::Timing),
             (old.journal != new.journal, ScheduleField::Target),
         ]
         .into_iter()
@@ -215,17 +229,18 @@ impl Job {
             ("paused" | "finished", "active") => ScheduleAction::Resumed,
             _ => ScheduleAction::Updated,
         };
-        let mut change = self.change(action, changed, source);
-        if !change.changed.is_empty() {
-            let was = before.change(action, Vec::new(), source);
-            change.previous = Some(Box::new(SchedulePrevious {
-                name: was.name,
-                timing: was.timing,
-                target: was.target,
-                message: was.message,
-            }));
+        let previous = (!changed.is_empty()).then(|| {
+            Box::new(SchedulePrevious {
+                name: old.name.clone(),
+                timing: old.calendar(),
+                target: old.target(source),
+                message: old.message.clone(),
+            })
+        });
+        ScheduleChange {
+            previous,
+            ..self.change(action, changed, source)
         }
-        change
     }
 }
 

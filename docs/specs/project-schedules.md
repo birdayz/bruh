@@ -62,21 +62,37 @@ in a gap.
 A `create`, `update` or `delete` that succeeded adds a schedule change to its
 script's result (`CodeExecution::schedules`, `ScheduleChange`), as a commit adds
 a commit: what the scheduler stored afterwards, not what the call asked for.
-It names the action (created; paused or resumed when an update stopped or
-re-armed it; deleted; otherwise updated), the schedule's id and name, its
-timing (the one-off time as given, or the cron fields and timezone), its target
-(a new conversation per run, the calling conversation, or another one by its
-`sessions` id), its message, its state and next run, and for a recurring one
-the three runs after that. An update also lists which of name, message, timing
-and target differ, and what the definition was before, so a frontend can say
-each one's "from … to …". A deleted schedule keeps the definition it had and has no
-next run. Reads (`get`, `list`, `runs`) and failed calls add nothing. The
-web shows each change as a card under the script
-([web § Protocol](web.md#protocol) carries it as a `Schedule` effect), one
-line closed: "Schedule created" (changed, paused, resumed, deleted) and its
-name, then the cron fields and timezone as written (in words on hover, for the
-common shapes only), the next run and the target; for an update, each changed
-field from → to instead. Open: the message and the following runs.
+It names the action, the schedule's id and name, its timing (the one-off time
+as given, or the cron fields and timezone), its target (a new conversation per
+run, the calling conversation, or another one by its `sessions` id), its
+message, its state and next run, and for a recurring one the three runs after
+that. An update that stopped the schedule is `paused`, one that armed it again
+(a paused schedule enabled, or a finished one-off given a new time) is
+`resumed`, and any other is `updated`; each lists which of name, message,
+timing and target differ, with the definition before, so a frontend can say
+each one's "from … to …". An update that changed nothing is `updated` with no
+fields and no previous definition. The before and after come from the update's
+own transaction, so another writer's change cannot fall between them; a
+deletion likewise reports the schedule as it was when deleted, with no runs.
+Reads (`get`, `list`, `runs`) and failed calls add nothing.
+
+Changes keep the order their calls were made, whatever order they settle in.
+A result lists at most 16; later ones are counted (`schedules_omitted`) and
+shown as a count, and nothing past the 16th is held while the script runs.
+Times are within what a protobuf Timestamp holds: the scheduler refuses one
+past the year 9999 UTC, and a change carrying such a time anyway omits it
+rather than failing the response.
+
+The web shows each change as a card under the script ([web § Protocol](web.md#protocol)
+carries it as a `Schedule` effect). Closed, it is one row, wrapping only when
+narrow: "Schedule created" (changed, unchanged, paused, resumed, deleted), the
+name, the cron fields and timezone as written (in words on hover, only for
+shapes whose words are exact) or the one-off time as given, the next run as an
+absolute time in the schedule's own timezone, and the target. An update adds a
+line per changed field, from → to; a field whose previous value is unknown is
+shown as it is. Open: the message (the old one too when it changed), the
+following runs and the id. A timezone the browser does not know is shown in UTC,
+said so.
 
 ## Execution and history
 

@@ -1,0 +1,56 @@
+{
+  "id": "call",
+  "output": "…",
+  "presentationJson": "{\"kind\":\"code_execution\",\"language\":\"typescript\",\"source\":\"await schedule.update(…)\",\"logs\":[],\"error\":null,\"calls\":[],\"schedules_omitted\":1}",
+  "effects": [
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.Schedule",
+      "action": "ACTION_UPDATED",
+      "id": "b2",
+      "name": "Quarterly",
+      "target": {
+        "kind": "KIND_THIS"
+      },
+      "message": "New text.",
+      "state": "STATE_ACTIVE",
+      "nextAt": "2027-01-15T08:00:00Z",
+      "upcoming": [
+        "2027-01-15T08:15:00Z"
+      ],
+      "changed": [
+        "FIELD_NAME",
+        "FIELD_MESSAGE",
+        "FIELD_TIMING",
+        "FIELD_TARGET"
+      ],
+      "previous": {
+        "name": "Hourly",
+        "target": {
+          "kind": "KIND_NEW"
+        },
+        "message": "Old text.",
+        "cron": {
+          "expression": "0 * * * *",
+          "timezone": "Europe/Berlin"
+        }
+      },
+      "cron": {
+        "expression": "*/15 * * * *",
+        "timezone": "UTC"
+      }
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.Schedule",
+      "action": "ACTION_DELETED",
+      "id": "a1",
+      "name": "Once",
+      "target": {
+        "kind": "KIND_SESSION",
+        "sessionId": "s0123456789ab"
+      },
+      "message": "Remind me.",
+      "state": "STATE_ACTIVE",
+      "at": "2099-06-01T12:00:00+02:00"
+    }
+  ]
+}

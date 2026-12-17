@@ -17,10 +17,11 @@ const list = (field: string, min: number, max: number) => {
   const parts = field.split(",").map((part) => number(part, min, max));
   return parts.every((n) => n !== undefined) ? (parts as number[]) : undefined;
 };
-const step = (field: string, max: number) => {
+/** A step that repeats evenly: one dividing the field's period (60 minutes, 24 hours). */
+const step = (field: string, period: number) => {
   const match = /^\*\/(\d{1,2})$/.exec(field);
   const n = match ? Number(match[1]) : NaN;
-  return n >= 1 && n <= max ? n : undefined;
+  return n >= 1 && n < period && period % n === 0 ? n : undefined;
 };
 const and = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`);
 const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
@@ -43,7 +44,7 @@ export function describeCron(expression: string): string | undefined {
   const everyDay = dom === "*" && month === "*" && dow === "*";
   if (everyDay && hour === "*") {
     if (minute === "*") return "Every minute";
-    const n = step(minute, 59);
+    const n = step(minute, 60);
     if (n) return n === 1 ? "Every minute" : `Every ${n} minutes`;
     const m = number(minute, 0, 59);
     if (m !== undefined) return m === 0 ? "Every hour" : `Every hour at :${String(m).padStart(2, "0")}`;
@@ -51,18 +52,19 @@ export function describeCron(expression: string): string | undefined {
   }
   const m = number(minute, 0, 59);
   if (m === undefined) return undefined;
-  const everyHours = step(hour, 23);
+  const everyHours = step(hour, 24);
   if (everyDay && everyHours) return `Every ${everyHours} hours at :${String(m).padStart(2, "0")}`;
   const hours = list(hour, 0, 23);
   if (!hours) return undefined;
-  const at = `at ${and([...hours].sort((a, b) => a - b).map((h) => clock(h, m)))}`;
+  const at = `at ${and([...new Set(hours)].sort((a, b) => a - b).map((h) => clock(h, m)))}`;
   if (everyDay) return `Every day ${at}`;
   if (dom === "*" && month === "*") {
     const days = weekdays(dow);
     if (!days) return undefined;
     return days === "weekdays" ? `Weekdays ${at}` : days === "weekends" ? `Weekends ${at}` : `Every ${days} ${at}`;
   }
-  const day = number(dom, 1, 31);
+  // Days some months lack (29th to 31st) do not run every month or year.
+  const day = number(dom, 1, 28);
   if (day === undefined || dow !== "*") return undefined;
   if (month === "*") return `Monthly on the ${ordinal(day)} ${at}`;
   const mo = number(month, 1, 12);

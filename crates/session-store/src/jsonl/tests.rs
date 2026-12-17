@@ -274,7 +274,34 @@ fn execution_audit_round_trips_both_backends_without_entering_conversation() {
                 commits: Vec::new(),
                 pushes: Vec::new(),
                 tests: Vec::new(),
-                schedules: Vec::new(),
+                // A change with everything set survives the journal whole.
+                schedules: vec![bruh_core::tool::ScheduleChange {
+                    action: bruh_core::tool::ScheduleAction::Updated,
+                    id: "7c1e".into(),
+                    name: "Every quarter hour".into(),
+                    timing: bruh_core::tool::ScheduleTiming::Cron {
+                        cron: "*/15 * * * *".into(),
+                        timezone: "Europe/Berlin".into(),
+                    },
+                    target: bruh_core::tool::ScheduleTarget::Session("s0123456789ab".into()),
+                    message: "Check the build.".into(),
+                    state: bruh_core::tool::ScheduleState::Active,
+                    next_at: Some(1_800_000_000_000),
+                    upcoming: vec![1_800_000_900_000, 1_800_001_800_000],
+                    changed: vec![
+                        bruh_core::tool::ScheduleField::Name,
+                        bruh_core::tool::ScheduleField::Timing,
+                    ],
+                    previous: Some(Box::new(bruh_core::tool::SchedulePrevious {
+                        name: "Hourly".into(),
+                        timing: bruh_core::tool::ScheduleTiming::At(
+                            "2027-01-19T14:30:00+01:00".into(),
+                        ),
+                        target: bruh_core::tool::ScheduleTarget::New,
+                        message: "Old text.".into(),
+                    })),
+                }],
+                schedules_omitted: 2,
             }))),
             omitted: bruh_core::tool::OmittedCalls {
                 calls: 3,

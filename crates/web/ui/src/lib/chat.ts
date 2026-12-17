@@ -55,6 +55,8 @@ export type CodeExecution = {
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
+  /** Schedule changes made after the ones in its effects: counted, not shown. */
+  schedules_omitted?: number;
 };
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
@@ -129,7 +131,19 @@ export function packEffect(message: Commit | Push | Merge | TestReport | Schedul
     case "bruh.web.v1.TestReport": return anyPack(TestReportSchema, message);
   }
 }
-export type Effects = { commits?: Commit[]; pushes?: Push[]; merges?: Merge[]; tests?: TestReport[]; schedules?: Schedule[] };
+/** What a call did beyond its text, by kind (a script's nested calls' too). */
+export type Effects = {
+  /** Commits it made. */
+  commits?: Commit[];
+  /** Pushes it sent. */
+  pushes?: Push[];
+  /** Merges it made, fast-forwarded or stopped in. */
+  merges?: Merge[];
+  /** Test runs it reported. */
+  tests?: TestReport[];
+  /** Project schedules it created, changed or deleted. */
+  schedules?: Schedule[];
+};
 /**
  * What a call did beyond its text, from its result's `effects`: each a
  * message of effects.proto in a `google.protobuf.Any`. A kind this client
@@ -274,17 +288,7 @@ export type Block = {
   presentation?: CodeExecution;
   /** Single-file diff presentation from direct `edit` / `write` tools. */
   diff?: FileDiff;
-  /** Commits the call (or a script's nested calls) made. */
-  commits?: Commit[];
-  /** Pushes it sent. */
-  pushes?: Push[];
-  /** Merges it made, fast-forwarded or stopped in. */
-  merges?: Merge[];
-  /** Project schedules it created, changed or deleted. */
-  schedules?: Schedule[];
-  /** Test runs it reported. */
-  tests?: TestReport[];
-};
+} & Effects;
 export type Info = {
   default_model?: string;
   models: string[];
@@ -478,7 +482,8 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             metadata: parseResultMetadata(e.value.metadataJson),
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
-            ...(e.value.effects.length ? effectsOf(e.value.effects) : { commits: old.commits, pushes: old.pushes, merges: old.merges, tests: old.tests, schedules: old.schedules }),
+            // A result without effects keeps the ones an earlier copy had.
+            ...(e.value.effects.length ? { commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, ...effectsOf(e.value.effects) } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:

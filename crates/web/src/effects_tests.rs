@@ -224,10 +224,10 @@ fn schedule_changes_travel_typed_and_come_back() {
         upcoming: vec![1_800_003_600_123, 1_800_007_200_123],
         changed: vec![ScheduleField::Timing, ScheduleField::Target],
         previous: Some(Box::new(bruh_core::tool::SchedulePrevious {
-            name: "Hourly status check".into(),
+            name: "Old name".into(),
             timing: ScheduleTiming::At("2027-01-19T14:30:00+01:00".into()),
             target: ScheduleTarget::New,
-            message: "Check the build.".into(),
+            message: "Old message.".into(),
         })),
     };
     let cron = ScheduleTiming::Cron {
@@ -259,6 +259,10 @@ fn schedule_changes_travel_typed_and_come_back() {
     assert_eq!(wire["cron"]["expression"], "0 * * * *");
     assert_eq!(wire["nextAt"], "2027-01-15T08:00:00.123Z");
     assert_eq!(wire["target"]["kind"], "KIND_SESSION");
+    assert_eq!(wire["previous"]["name"], "Old name");
+    assert_eq!(wire["previous"]["message"], "Old message.");
+    assert_eq!(wire["previous"]["at"], "2027-01-19T14:30:00+01:00");
+    assert_eq!(wire["previous"]["target"]["kind"], "KIND_NEW");
     let mut future = unpack::<pb::Schedule>(&effects[0]).unwrap();
     future.action = buffa::EnumValue::Unknown(99);
     effects.push(pack(&future));
@@ -266,4 +270,47 @@ fn schedule_changes_travel_typed_and_come_back() {
         presentation_from_proto(json.as_deref(), &effects),
         Some(presentation)
     );
+}
+
+/// A time no protobuf Timestamp holds costs its field, not the response.
+#[test]
+fn a_time_past_year_9999_is_left_out_not_fatal() {
+    let mut change: bruh_core::tool::ScheduleChange = serde_json::from_value(serde_json::json!({
+        "action": "created", "id": "x", "name": "Far", "timing": {"at": "9999-12-31T23:59:59-01:00"},
+        "target": "new", "message": "m", "state": "active",
+        "next_at": 253_402_304_399_000_i64, "upcoming": [1_000],
+    }))
+    .unwrap();
+    let wire = schedule_to_proto(&change);
+    assert!(wire.next_at.as_option().is_none());
+    assert_eq!(wire.upcoming.len(), 1);
+    serde_json::to_value(pack(&wire)).expect("still JSON");
+    change.next_at = None;
+    assert_eq!(schedule_from_proto(&wire), Some(change));
+}
+
+/// The wire form the browser's schedule-card tests decode.
+#[test]
+fn schedule_changes_as_a_browser_receives_them() {
+    let presentation = serde_json::json!({
+        "kind": "code_execution", "language": "typescript", "source": "await schedule.update(…)",
+        "logs": [], "error": null, "calls": [], "schedules_omitted": 1,
+        "schedules": [
+            {"action": "updated", "id": "b2", "name": "Quarterly",
+             "timing": {"cron": {"cron": "*/15 * * * *", "timezone": "UTC"}},
+             "target": "this", "message": "New text.", "state": "active",
+             "next_at": 1_800_000_000_000_i64, "upcoming": [1_800_000_900_000_i64],
+             "changed": ["name", "message", "timing", "target"],
+             "previous": {"name": "Hourly", "timing": {"cron": {"cron": "0 * * * *", "timezone": "Europe/Berlin"}},
+                          "target": "new", "message": "Old text."}},
+            {"action": "deleted", "id": "a1", "name": "Once", "timing": {"at": "2099-06-01T12:00:00+02:00"},
+             "target": {"session": "s0123456789ab"}, "message": "Remind me.", "state": "active"},
+        ],
+    });
+    let (presentation, json, fixture) = wire(
+        &presentation.to_string(),
+        "ui/src/components/schedule-result.json",
+    );
+    assert_eq!(json, fixture, "the web's fixture is stale");
+    assert_eq!(back(json), Some(presentation));
 }

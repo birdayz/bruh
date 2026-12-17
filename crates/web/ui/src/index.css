@@ -2708,6 +2708,7 @@ button.history-heading:hover {
 .schedule-card {
   --tone: #3d63dd;
   --tone-soft: #edf1fd;
+  container-type: inline-size;
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -2751,27 +2752,28 @@ button.history-heading:hover {
   background: var(--tone-soft);
   color: var(--tone);
 }
-.schedule-card-title {
+/* Closed: one row that wraps only when it must. */
+.schedule-card-summary {
   display: flex;
   flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-.schedule-card-line {
-  display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0 8px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .schedule-card-label {
   color: var(--tone);
-  font-size: 12px;
   font-weight: 600;
 }
 .schedule-card[data-action="updated"] .schedule-card-label {
   color: var(--foreground);
 }
 .schedule-card-name {
+  color: var(--foreground);
+  font-size: 13px;
   font-weight: 500;
   overflow-wrap: anywhere;
 }
@@ -2779,20 +2781,12 @@ button.history-heading:hover {
   color: var(--muted-foreground);
   text-decoration: line-through;
 }
-.schedule-card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 6px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+.schedule-card-name ~ * {
+  overflow-wrap: anywhere;
 }
-.schedule-card-meta:empty {
-  display: none;
-}
-.schedule-card-meta > * + *::before {
+.schedule-card-name ~ *::before {
   content: "·";
-  margin-right: 6px;
+  margin-right: 8px;
 }
 .schedule-card code {
   font-family: var(--font-mono);
@@ -2809,7 +2803,7 @@ button.history-heading:hover {
 /* An update: each changed field, from → to. */
 .schedule-card-diff {
   display: grid;
-  grid-template-columns: auto auto auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, max-content) auto minmax(0, 1fr);
   gap: 1px 8px;
   margin: -4px 0 0;
   padding: 0 12px 8px 46px;
@@ -2818,6 +2812,10 @@ button.history-heading:hover {
 }
 .schedule-card-diff li {
   display: contents;
+}
+.schedule-card-diff li > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .schedule-card-diff li > span:first-child {
   color: var(--muted-foreground);
@@ -2833,6 +2831,28 @@ button.history-heading:hover {
 .schedule-card-diff li:has(> :nth-child(2):last-child) > :nth-child(2) {
   grid-column: span 3;
   text-decoration: none;
+}
+@container (max-width: 420px) {
+  /* Each change on its own lines: field, was, is. */
+  .schedule-card-diff {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding-left: 12px;
+  }
+  .schedule-card-diff li > span[aria-label="to"] {
+    display: none;
+  }
+  .schedule-card-diff li > :nth-child(4) {
+    grid-column: 2;
+  }
+  .schedule-card-content {
+    padding-left: 12px;
+  }
+}
+.schedule-card-more {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
 }
 .schedule-card-content {
   padding: 8px 12px 10px 46px;

@@ -217,7 +217,8 @@ message Schedule {
   enum Action {
     ACTION_UNSPECIFIED = 0;
     ACTION_CREATED = 1;
-    // Its name, message, timing or target changed, and nothing else.
+    // An update that neither paused nor resumed it. `changed` says which
+    // fields differ; empty (and no `previous`) when it changed nothing.
     ACTION_UPDATED = 2;
     // Stopped from running, with or without other changes.
     ACTION_PAUSED = 3;

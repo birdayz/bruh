@@ -1,5 +1,6 @@
 //! A tool result's effects on the wire: what the call did beyond its text
-//! (commits, pushes, test runs), each a message of `proto/bruh/web/v1/effects.proto`
+//! (commits, pushes, test runs, schedule changes), each a message of
+//! `proto/bruh/web/v1/effects.proto`
 //! packed in a `google.protobuf.Any`.
 //!
 //! Core keeps them inside its `ToolPresentation` (and journals them there);
@@ -331,12 +332,16 @@ pub fn test_report_from_proto(report: &pb::TestReport) -> Option<TestReport> {
     })
 }
 
-fn timestamp(ms: i64) -> Timestamp {
-    Timestamp {
+/// A time a protobuf Timestamp can hold (years 1 to 9999); none otherwise,
+/// so a time out of that range costs its own card a field, not the response.
+fn timestamp(ms: i64) -> Option<Timestamp> {
+    const EARLIEST: i64 = -62_135_596_800_000;
+    const LATEST: i64 = 253_402_300_799_999;
+    (EARLIEST..=LATEST).contains(&ms).then(|| Timestamp {
         seconds: ms.div_euclid(1000),
         nanos: (ms.rem_euclid(1000) * 1_000_000) as i32,
         ..Default::default()
-    }
+    })
 }
 
 fn millis_of(at: &Timestamp) -> i64 {
@@ -402,8 +407,13 @@ pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
             ScheduleState::Finished => State::Finished,
         }
         .into(),
-        next_at: change.next_at.map(timestamp).into(),
-        upcoming: change.upcoming.iter().copied().map(timestamp).collect(),
+        next_at: change.next_at.and_then(timestamp).into(),
+        upcoming: change
+            .upcoming
+            .iter()
+            .copied()
+            .filter_map(timestamp)
+            .collect(),
         changed: change
             .changed
             .iter()

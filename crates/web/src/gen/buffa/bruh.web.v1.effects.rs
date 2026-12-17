@@ -4714,7 +4714,8 @@ pub mod schedule {
     pub enum Action {
         ACTION_UNSPECIFIED = 0i32,
         ACTION_CREATED = 1i32,
-        /// Its name, message, timing or target changed, and nothing else.
+        /// An update that neither paused nor resumed it. `changed` says which
+        /// fields differ; empty (and no `previous`) when it changed nothing.
         ACTION_UPDATED = 2i32,
         /// Stopped from running, with or without other changes.
         ACTION_PAUSED = 3i32,

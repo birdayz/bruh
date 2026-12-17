@@ -1035,7 +1035,8 @@ export enum Schedule_Action {
   CREATED = 1,
 
   /**
-   * Its name, message, timing or target changed, and nothing else.
+   * An update that neither paused nor resumed it. `changed` says which
+   * fields differ; empty (and no `previous`) when it changed nothing.
    *
    * @generated from enum value: ACTION_UPDATED = 2;
    */
