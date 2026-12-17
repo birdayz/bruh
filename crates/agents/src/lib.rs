@@ -159,13 +159,14 @@ fn open_journal(factory: &Arc<dyn Factory>, path: &Path) -> Opening {
 /// Journals opened a few agents ahead of a restore, which reopens agents
 /// one at a time, parents first: reading and decoding the next ones overlaps
 /// rebuilding this one. Each opening waits in the table under its agent's
-/// name for whichever reopen of that agent comes first, restore's or a
-/// revive's, so the journal is never opened twice.
+/// name, and a reopen of that agent, restore's or a revive's, takes it when
+/// it comes to open the journal. None is begun for an agent already open or
+/// being reopened, so the reopen that is under way opens it itself.
 ///
-/// [`Agents::reopen`] waits for an opening it does not use and drops it,
-/// closing the journal before it returns. Openings this restore never
-/// reached (it was cancelled) are dropped from the table with it; their
-/// journals close once their blocking open finishes.
+/// [`Agents::reopen`] waits for an opening a failed reopen leaves and drops
+/// it, closing the journal before it returns. Openings this restore never
+/// reached (it was cancelled) leave the table with it unless a revive is
+/// about to take one; their journals close once their blocking open finishes.
 struct Prefetch {
     shared: Arc<Shared>,
     generation: u64,
@@ -199,11 +200,14 @@ impl Prefetch {
         while self.ahead.len() < Self::AHEAD
             && let Some((name, path)) = self.journals.next()
         {
-            let opening = open_journal(&self.shared.factory, &path);
             let mut table = self.shared.table.lock().unwrap();
             if table.generation != self.generation {
                 return;
             }
+            if open_or_reopening(&table, &name) {
+                continue;
+            }
+            let opening = open_journal(&self.shared.factory, &path);
             table.prefetched.insert(name.clone(), opening);
             self.ahead.push(name);
         }
@@ -221,10 +225,18 @@ impl Drop for Prefetch {
         let mut table = self.shared.table.lock().unwrap();
         if table.generation == self.generation {
             for name in &self.ahead {
-                table.prefetched.remove(name);
+                if !open_or_reopening(&table, name) {
+                    table.prefetched.remove(name);
+                }
             }
         }
     }
+}
+
+/// Whether `name` is open, or a reopen of it holds its name.
+fn open_or_reopening(table: &Table, name: &str) -> bool {
+    table.slots.iter().any(|slot| slot.spec.name == name)
+        || table.building.iter().any(|(building, _)| building == name)
 }
 
 #[derive(Debug, Clone)]
@@ -955,32 +967,23 @@ impl Agents {
                 self.shared.table.lock().unwrap().gone.push(spec);
                 continue;
             }
-            // A message may have revived it meanwhile, or be reviving it with
-            // the journal opened for it here. Decided under the lock that
-            // revive reserves the name and takes that journal under.
-            let journal = {
-                let mut table = self.shared.table.lock().unwrap();
-                if table.slots.iter().any(|slot| slot.spec.name == spec.name) {
-                    Err(true)
-                } else if table.building.iter().any(|(name, _)| *name == spec.name) {
-                    Err(false)
-                } else if table.generation == generation {
-                    Ok(table.prefetched.remove(&spec.name))
-                } else {
-                    Ok(None)
-                }
+            // A message may have revived it meanwhile, or be reviving it,
+            // with the journal opened for it here.
+            let (open, reviving) = {
+                let table = self.shared.table.lock().unwrap();
+                (
+                    table.slots.iter().any(|slot| slot.spec.name == spec.name),
+                    open_or_reopening(&table, &spec.name),
+                )
             };
             journals.reached(&spec.name);
-            let journal = match journal {
-                Ok(journal) => journal,
-                Err(open) => {
-                    if open {
-                        restored.push(spec.name.clone());
-                    }
-                    continue;
-                }
-            };
-            match self.reopen(&spec, generation, journal).await {
+            if open {
+                restored.push(spec.name.clone());
+            }
+            if reviving {
+                continue;
+            }
+            match self.reopen(&spec, generation).await {
                 Ok(()) => restored.push(spec.name.clone()),
                 Err(error) => {
                     let reason = diagnostic_error(&error);
@@ -1004,7 +1007,7 @@ impl Agents {
     /// rather than failing. Nothing for any other name; a failure keeps it
     /// saved and returns why.
     pub async fn revive(&self, name: &str) -> Result<()> {
-        let (spec, generation, life, journal) = {
+        let (spec, generation, life) = {
             let mut table = self.shared.table.lock().unwrap();
             if table.building.iter().any(|(building, _)| building == name) {
                 return Ok(());
@@ -1018,16 +1021,14 @@ impl Agents {
                 return Ok(());
             };
             let life = reserve(&mut table, name);
-            // A restore may be opening its journal already.
-            let journal = table.prefetched.remove(name);
-            (spec, table.generation, life, journal)
+            (spec, table.generation, life)
         };
         let _reserved = Reservation {
             agents: self.handle(),
             name: name.to_string(),
             life,
         };
-        match self.reopen(&spec, generation, journal).await {
+        match self.reopen(&spec, generation).await {
             Ok(()) => {
                 self.save();
                 self.touch();
@@ -1053,24 +1054,26 @@ impl Agents {
         }
     }
 
-    /// `journal` is `spec`'s journal already being opened, if it is. One a
-    /// failed reopen did not use is closed again before this returns, so a
-    /// later attempt finds no writer left behind.
-    async fn reopen(&self, spec: &Spec, generation: u64, journal: Option<Opening>) -> Result<()> {
-        let mut journal = journal;
-        let reopened = self.reopen_from(spec, generation, &mut journal).await;
-        if let Some(unused) = journal {
-            drop(unused.await);
+    /// A journal a restore opened ahead for `spec` and a failed reopen did
+    /// not use is closed again before this returns, so a later attempt finds
+    /// no writer left behind.
+    async fn reopen(&self, spec: &Spec, generation: u64) -> Result<()> {
+        let reopened = self.reopen_from(spec, generation).await;
+        if reopened.is_err() {
+            let unused = {
+                let mut table = self.shared.table.lock().unwrap();
+                (table.generation == generation)
+                    .then(|| table.prefetched.remove(&spec.name))
+                    .flatten()
+            };
+            if let Some(unused) = unused {
+                drop(unused.await);
+            }
         }
         reopened
     }
 
-    async fn reopen_from(
-        &self,
-        spec: &Spec,
-        generation: u64,
-        journal: &mut Option<Opening>,
-    ) -> Result<()> {
+    async fn reopen_from(&self, spec: &Spec, generation: u64) -> Result<()> {
         let limits = self.shared.limits.pin()?;
         let (depth, creator) = {
             let table = self.shared.table.lock().unwrap();
@@ -1108,9 +1111,15 @@ impl Agents {
         );
         let mut owed = Owed::default();
         if let Some(path) = &spec.journal {
-            let opening = journal
-                .take()
-                .unwrap_or_else(|| open_journal(&self.shared.factory, path));
+            // Taken now, not earlier: a restore may have begun opening it
+            // while this agent was being built.
+            let prefetched = {
+                let mut table = self.shared.table.lock().unwrap();
+                (table.generation == generation)
+                    .then(|| table.prefetched.remove(&spec.name))
+                    .flatten()
+            };
+            let opening = prefetched.unwrap_or_else(|| open_journal(&self.shared.factory, path));
             let (writer, records) = opening.await??;
             agent = agent.with_session(writer);
             let fold = bruh_core::durable::Durable::fold(&records);
