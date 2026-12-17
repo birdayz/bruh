@@ -3,7 +3,7 @@ import { CalendarClockIcon, ChevronDownIcon } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Schedule_Action as Action, Schedule_Field as Field, Schedule_State as State, Schedule_Target_Kind as Kind,
-  type Schedule_Cron as Cron, type Schedule_Target as Target,
+  type Schedule_Target as Target,
 } from "@/gen/bruh/web/v1/effects_pb";
 import type { Schedule } from "@/lib/chat";
 import { describeCron } from "@/lib/cron";
@@ -55,7 +55,7 @@ function asGiven(at: string) {
 type Timing = Schedule["timing"];
 
 /** The timing as written: the cron fields and zone (in words on hover), or the one-off time. */
-function TimingText({ timing, zone = true }: { timing: Timing | { case: "cron"; value: Cron }; zone?: boolean }) {
+function TimingText({ timing, zone = true }: { timing: Timing; zone?: boolean }) {
   if (timing.case === "cron") {
     const { expression, timezone } = timing.value;
     return (

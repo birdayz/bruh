@@ -156,9 +156,26 @@ it("a field whose old value is unknown is shown as it is, not invented", async (
     previous: { target: { kind: Kind.SESSION, sessionId: "s0123456789ab" } },
   });
   expect(rows()).toEqual([["target", "s0123456789ab", "→", "this chat"]]);
+  // A cron with only its zone blank, a blank old message, a blank session id.
+  await show({
+    action: Action.UPDATED, changed: [Field.TIMING, Field.MESSAGE, Field.TARGET], message: "New text.", target: { kind: Kind.THIS },
+    previous: { timing: { case: "cron", value: { expression: "0 * * * *", timezone: " " } }, message: "  ", target: { kind: Kind.SESSION, sessionId: " " } },
+  });
+  expect(el.querySelector(".schedule-card-diff")).toBeNull();
+  expect(summary()).toEqual(["Schedule changed", "Hourly build check", "0 * * * * America/New_York", "→ this chat"]);
+  // Still open from above: the same card, re-rendered.
+  expect(el.querySelector(".schedule-card-header")?.getAttribute("data-state")).toBe("open");
+  expect([...el.querySelectorAll(".schedule-card-message")].map((p) => p.textContent)).toEqual(["New text."]);
+  // A known one-off time is a known old value.
+  await show({
+    action: Action.UPDATED, changed: [Field.TIMING], timing: { case: "at", value: "2027-01-20T09:00:00+01:00" },
+    previous: { timing: { case: "at", value: "2027-01-19T09:00:00+01:00" } },
+  });
+  expect(rows()).toEqual([["timing", "at 2027-01-19 09:00 +01:00", "→", "at 2027-01-20 09:00 +01:00"]]);
+  expect(summary()).toEqual(["Schedule changed", "Hourly build check", "→ new chat"]);
 });
 
-it("a one-off that ran says it has no further runs, before and after a rename", async () => {
+it("a renamed one-off says no further runs only when finished", async () => {
   const once = { case: "at", value: "2027-01-19T12:00:00+01:00" } as const;
   const previous = { name: "Remind", timing: once, target: { kind: Kind.NEW }, message: "Check the build." };
   await show({ action: Action.UPDATED, name: "Renamed", timing: once, changed: [Field.NAME], previous, nextAt: timestampFromMs(Date.parse(once.value)) });

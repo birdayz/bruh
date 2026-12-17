@@ -1245,7 +1245,8 @@ impl Host for InvocationHost {
         let args = args.to_string();
         #[cfg(test)]
         if let Ok(gate) = tests::BEFORE_BEGIN.try_with(Arc::clone) {
-            gate.notified().await;
+            gate.0.notify_one();
+            gate.1.notified().await;
         }
         let (traced, admitted) = self.begin_ordered(name, &args);
         let trace = self.native_trace(traced);

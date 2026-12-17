@@ -10,8 +10,9 @@ use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 tokio::task_local! {
-    /// A call made in this scope waits for this before the audit records it.
-    pub(super) static BEFORE_BEGIN: Arc<tokio::sync::Notify>;
+    /// A call made in this scope says it arrived (`.0`), then waits for
+    /// `.1` before the audit records it.
+    pub(super) static BEFORE_BEGIN: Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 }
 
 struct Echo(Arc<AtomicUsize>);
@@ -2352,16 +2353,22 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Schedule changes keep the order their calls reached the host, past the
 /// itemized trace and whatever order they settle in; at most the limit is
-/// held while calls settle, the earliest kept and the rest counted.
+/// held while calls settle, the earliest kept and the rest counted. Run with
+/// the held change itemized (later ones counted) and with all of them counted.
 #[tokio::test]
 async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
+    for prefill in [TRACE_CALLS - 1, TRACE_CALLS] {
+        keeps_call_order_after(prefill).await;
+    }
+}
+
+async fn keeps_call_order_after(prefill: usize) {
     let registry = Registry::new();
     registry
         .register(Arc::new(Echo(Arc::default())), definition("echo"))
         .unwrap();
     let (host, mut entering, release) = scheduling_host(&registry);
-    // All but one itemized slot: the held change is itemized, later ones counted.
-    for i in 0..TRACE_CALLS - 1 {
+    for i in 0..prefill {
         host.call("echo", json!({"value": i})).await.unwrap();
     }
     tokio::time::timeout(SETTLE, async {
@@ -2398,7 +2405,8 @@ async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
     {
         let collected = host.collected.lock().unwrap();
         assert_eq!(collected.trace.len(), TRACE_CALLS);
-        assert!(collected.trace.last().unwrap().arguments.contains("hold"));
+        let held_itemized = collected.trace.last().unwrap().arguments.contains("hold");
+        assert_eq!(held_itemized, prefill < TRACE_CALLS, "{prefill}");
     }
     let (kept, omitted) = host.collected.lock().unwrap().take_schedules();
     let names: Vec<_> = kept.iter().map(|change| change.name.as_str()).collect();
@@ -2414,19 +2422,21 @@ async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
 async fn schedule_changes_follow_the_audit_not_the_start() {
     let registry = Registry::new();
     let (host, mut entering, _release) = scheduling_host(&registry);
-    let gate = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
     tokio::time::timeout(SETTLE, async {
-        // "first" starts first but waits before the audit records it.
+        // "first" starts first and waits just before the audit records it;
+        // only then does "second" start.
         let first = tokio::spawn(BEFORE_BEGIN.scope(gate.clone(), {
             let host = host.clone();
             async move { host.call("sched.make", json!({"name": "first"})).await }
         }));
+        gate.0.notified().await;
         let second = tokio::spawn({
             let host = host.clone();
             async move { host.call("sched.make", json!({"name": "second"})).await }
         });
         assert_eq!(entering.recv().await.as_deref(), Some("second"));
-        gate.notify_one();
+        gate.1.notify_one();
         assert_eq!(entering.recv().await.as_deref(), Some("first"));
         first.await.unwrap().unwrap();
         second.await.unwrap().unwrap();

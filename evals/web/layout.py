@@ -171,36 +171,40 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     # separator where it does not, never wider than the transcript.
     visit("/c/schedules", ".schedule-card")
     column(".tool-schedules", ".composer")
+    # Each summary: its rows (the facts that start a line) and, for each fact
+    # after the name that starts a row, whether its separator is drawn.
     rows = page.locator(".schedule-card-summary").evaluate_all("""els => els.map(el => {
-        const tops = [...el.children].map(c => Math.round(c.getBoundingClientRect().top));
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+        const pad = parseFloat(style.paddingLeft);
+        const clip = style.clipPath.match(/inset\\(([^)]*)\\)/);
+        const insets = clip ? clip[1].trim().split(/\\s+/).map(parseFloat) : [];
+        const clipLeft = [0, 1, 1, 3][insets.length - 1] === undefined ? NaN : insets[[0, 1, 1, 3][insets.length - 1]];
         const card = el.closest('.schedule-card');
-        return {rows: new Set(tops.map(t => Math.round(t / 6))).size, overflow: card.scrollWidth > card.clientWidth + 1,
-                clipped: getComputedStyle(el).clipPath !== 'none', text: el.textContent};
+        const kids = [...el.children];
+        const starts = kids.filter((c, i) => i === 0 || c.getBoundingClientRect().top > kids[i - 1].getBoundingClientRect().bottom - 2);
+        const name = el.querySelector('.schedule-card-name');
+        const separators = starts.filter(c => name && name.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING).map(c => {
+            const dot = getComputedStyle(c, '::before');
+            const left = parseFloat(dot.left), width = parseFloat(dot.width) || 4;
+            // The dot's right edge, relative to the summary's border box.
+            return c.getBoundingClientRect().left - box.left + left + width;
+        });
+        return {
+            starts: starts.map(c => c.getBoundingClientRect().left - box.left - pad),
+            separators, clipLeft, overflow: card.scrollWidth > card.clientWidth + 1, text: el.textContent,
+        };
     })""")
     for row in rows:
-        assert not row["overflow"] and row["clipped"], row
-    # A wrapped row's first fact starts at the clip's edge, so the separator
-    # before it (10px to its left) is outside what is drawn.
-    lines = page.locator(".schedule-card-summary").evaluate_all("""els => els.map(el => {
-        const box = el.getBoundingClientRect(), pad = parseFloat(getComputedStyle(el).paddingLeft);
-        const starts = [...el.children].filter((c, i, all) => i === 0 ||
-            c.getBoundingClientRect().top > all[i - 1].getBoundingClientRect().bottom - 2);
-        // inset(top right bottom left): the left inset hides what lies left of it.
-        const clip = getComputedStyle(el).clipPath.match(/inset\(([^)]*)\)/)?.[1].split(/\s+/).map(parseFloat) ?? [];
-        const left = clip.length === 4 ? clip[3] : clip.length === 3 ? clip[1] : clip.length === 2 ? clip[1] : clip[0] ?? 0;
-        const separator = parseFloat(getComputedStyle(el.children[2] ?? el, '::before').left) || -10;
-        return {starts: starts.map(c => c.getBoundingClientRect().left - box.left - pad), hidden: left >= pad + separator};
-    })""")
-    for line in lines:
-        assert line["hidden"] and all(abs(x) < 1 for x in line["starts"]), line
-    lines = [line["starts"] for line in lines]
-    for starts in lines:
-        assert all(abs(x) < 1 for x in starts), starts
+        assert not row["overflow"], row
+        # Every row starts at the content edge, and any separator before a
+        # row's first fact ends at or left of the clip edge: none is drawn.
+        assert all(abs(x) < 1 for x in row["starts"]), row
+        assert all(x == x and x <= row["clipLeft"] for x in row["separators"]), row
     if width <= 390:
-        assert any(len(starts) > 1 for starts in lines), lines
+        assert any(len(row["starts"]) > 1 for row in rows), rows
     if width >= 1000:
         short = [row for row in rows if "Schedule created" in row["text"] and len(row["text"]) < 90]
-        assert short and all(row["rows"] == 1 for row in short), rows
+        assert short and all(len(row["starts"]) == 1 for row in short), rows
     diff = page.locator(".schedule-card-diff").first
     assert diff.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
 
