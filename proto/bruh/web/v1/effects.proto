@@ -1,0 +1,209 @@
+// What a tool call did beyond its text, read from the world after it ran:
+// the commits a command made, the remote branches it pushed, the merges it
+// ran, the tests it reported.
+//
+// Each travels in `ToolResult.effects` as a `google.protobuf.Any`, so the set
+// of kinds is open: a client shows the kinds it knows and skips the rest, and
+// a new kind needs no change to ToolResult. Core describes them
+// (docs/specs/core-tools.md § Commits, § Merges, § Test results); this file
+// is their wire form.
+syntax = "proto3";
+
+package bruh.web.v1;
+
+// A commit a command made, as `git show` describes it.
+message Commit {
+  // The full object name; when `git show` could not describe it, what named
+  // it: a summary line's abbreviation or a reflog entry's full name.
+  string hash = 1;
+  // The branch git named in its summary line, else the one HEAD was on after
+  // the command, else `detached HEAD`.
+  optional string branch = 2;
+  string subject = 3;
+  // The message after the subject, trimmed; empty when there is none.
+  string body = 4;
+  string author = 5;
+  string email = 6;
+  // The author date, ISO 8601 with its offset; empty when `git show` could
+  // not describe the commit and only its summary line or reflog entry named it.
+  string date = 7;
+  repeated CommitFile files = 8;
+  // Files past the listed ones; their counts are not in `files`.
+  uint32 files_omitted = 9;
+  // Lines added and removed over all its files, listed or not.
+  uint32 added = 10;
+  uint32 removed = 11;
+}
+
+// One file a commit changed.
+message CommitFile {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    STATUS_ADDED = 1;
+    STATUS_MODIFIED = 2;
+    STATUS_DELETED = 3;
+    STATUS_RENAMED = 4;
+    STATUS_COPIED = 5;
+  }
+  string path = 1;
+  Status status = 2;
+  // The old path of a renamed or copied file.
+  optional string from = 3;
+  // Lines added and removed; both absent for a binary file.
+  optional uint32 added = 4;
+  optional uint32 removed = 5;
+}
+
+// A remote branch a push moved, as its remote-tracking ref shows it. A client
+// marks the commits it lists, wherever they were shown, as pushed.
+message Push {
+  // The remote's name (`origin`).
+  string remote = 1;
+  // The branch on it (`main`).
+  string branch = 2;
+  // Where the command's pushes started the ref; absent when the push created
+  // the branch.
+  optional string from = 3;
+  // Where it is now: the full object name.
+  string to = 4;
+  // The full object names of the commits it brought there, oldest first.
+  repeated string commits = 5;
+  // Older commits past the listed ones.
+  uint32 commits_omitted = 6;
+}
+
+// One merge a command ran (`git merge`, or `git pull` that merged): what went
+// into which branch, where the two lines forked, what each side brought, and
+// the conflicts on the way.
+message Merge {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // A merge commit.
+    OUTCOME_MERGED = 1;
+    // The branch moved; nothing was committed.
+    OUTCOME_FAST_FORWARD = 2;
+    // git stopped with conflicts; nothing was committed.
+    OUTCOME_CONFLICTED = 3;
+  }
+  enum Via {
+    VIA_UNSPECIFIED = 0;
+    VIA_MERGE = 1;
+    VIA_PULL = 2;
+  }
+  Outcome outcome = 1;
+  // What was merged, as the command named it: `feat/x`, `origin/main`, a hash.
+  string from = 2;
+  // The branch merged into; `detached HEAD` when none.
+  string target = 3;
+  // The tip of `target` before.
+  string ours = 4;
+  // The tip merged in.
+  string theirs = 5;
+  // Where the two forked.
+  optional string base = 6;
+  // The merge commit, or for a fast-forward the new tip; absent while stopped.
+  optional string result = 7;
+  // Commits brought in: reachable from `theirs`, not from `ours`; newest first.
+  repeated MergeCommit incoming = 8;
+  uint32 incoming_omitted = 9;
+  // Commits `target` gained since the fork; newest first. A fast-forward has none.
+  repeated MergeCommit diverged = 10;
+  uint32 diverged_omitted = 11;
+  repeated MergeConflict conflicts = 12;
+  // git's merge strategy, as its summary line named it (`ort`).
+  optional string strategy = 13;
+  Via via = 14;
+}
+
+// A commit a merge names: one it brought in, or one its target gained since
+// the two forked.
+message MergeCommit {
+  string hash = 1;
+  string subject = 2;
+  string author = 3;
+  // ISO 8601 with its offset; empty when unknown.
+  string date = 4;
+}
+
+// A file both sides changed so that git could not combine them, and what
+// became of it.
+message MergeConflict {
+  enum Resolution {
+    // Still unresolved.
+    RESOLUTION_UNSPECIFIED = 0;
+    RESOLUTION_OURS = 1;
+    RESOLUTION_THEIRS = 2;
+    RESOLUTION_EDITED = 3;
+    RESOLUTION_DELETED = 4;
+  }
+  string path = 1;
+  // git's name for the conflict: content, add/add, modify/delete, …
+  string kind = 2;
+  // Conflicted regions in the file, where git counted them.
+  optional uint32 hunks = 3;
+  Resolution resolution = 4;
+}
+
+// Tests a command ran, read from its output: totals, the suites, and why each
+// failure failed, bounded.
+message TestReport {
+  enum Runner {
+    RUNNER_UNSPECIFIED = 0;
+    // libtest, as `cargo test` prints it.
+    RUNNER_CARGO = 1;
+    RUNNER_NEXTEST = 2;
+    RUNNER_GO = 3;
+    RUNNER_PYTEST = 4;
+    RUNNER_JEST = 5;
+    RUNNER_VITEST = 6;
+    RUNNER_BAZEL = 7;
+  }
+  // What the counts count.
+  enum Unit {
+    UNIT_UNSPECIFIED = 0;
+    UNIT_TESTS = 1;
+    // When the runner reported only those (`go test` without -v, `bazel test`).
+    UNIT_PACKAGES = 2;
+    UNIT_TARGETS = 3;
+  }
+  Runner runner = 1;
+  Unit unit = 2;
+  uint32 passed = 3;
+  uint32 failed = 4;
+  // Skipped, ignored, or expected to fail.
+  uint32 skipped = 5;
+  // The run's own wall time, when it said. Counts and times on this file's
+  // messages are 32 bits, so a browser reads them as numbers.
+  optional uint32 duration_ms = 6;
+  repeated TestSuite suites = 7;
+  uint32 suites_omitted = 8;
+  repeated TestFailure failures = 9;
+  uint32 failures_omitted = 10;
+  // Tests the runner's filter left out, where it said. With no counts, a
+  // filter that matched nothing.
+  uint32 filtered = 11;
+}
+
+// A file, package, binary or target of tests, with its own counts when the
+// runner gave them.
+message TestSuite {
+  string name = 1;
+  // Whether any of it failed.
+  bool failed = 2;
+  optional TestCounts counts = 3;
+  optional uint32 duration_ms = 4;
+}
+
+message TestCounts {
+  uint32 passed = 1;
+  uint32 failed = 2;
+  uint32 skipped = 3;
+}
+
+// One test that failed, and what it printed about why, cut short.
+message TestFailure {
+  string name = 1;
+  // The suite it belongs to, when the output said.
+  optional string suite = 2;
+  string message = 3;
+}

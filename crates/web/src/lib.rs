@@ -4,6 +4,7 @@ mod auth;
 mod catalog;
 mod compress;
 mod conversation;
+pub mod effects;
 mod forks;
 mod host;
 mod phone;

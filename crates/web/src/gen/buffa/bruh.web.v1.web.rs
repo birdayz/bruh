@@ -23821,6 +23821,18 @@ pub struct ToolResult {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub synthetic: ::core::option::Option<::buffa::EnumValue<SyntheticResultKind>>,
+    /// What the call did beyond its text, each a message of effects.proto
+    /// (Commit, Merge, Push, TestReport), in the order the call did them within
+    /// each kind. A client shows the kinds it knows and skips the others. They
+    /// are not repeated in `presentation_json`.
+    ///
+    /// Field 10: `effects`
+    #[serde(
+        rename = "effects",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub effects: ::buffa::alloc::vec::Vec<::buffa_types::google::protobuf::Any>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -23837,6 +23849,7 @@ impl ::core::fmt::Debug for ToolResult {
             .field("output_kind", &self.output_kind)
             .field("metadata_json", &self.metadata_json)
             .field("synthetic", &self.synthetic)
+            .field("effects", &self.effects)
             .finish()
     }
 }
@@ -23941,6 +23954,14 @@ impl ::buffa::Message for ToolResult {
         if let Some(ref v) = self.synthetic {
             size += 1u64 + ::buffa::types::int32_encoded_len(v.to_i32()) as u64;
         }
+        for v in &self.effects {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -23985,6 +24006,14 @@ impl ::buffa::Message for ToolResult {
         }
         if let Some(ref v) = self.synthetic {
             ::buffa::types::put_int32_field(9u32, v.to_i32(), buf);
+        }
+        for v in &self.effects {
+            ::buffa::types::put_len_delimited_header(
+                10u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -24083,6 +24112,18 @@ impl ::buffa::Message for ToolResult {
                     ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
                 );
             }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.effects.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -24100,6 +24141,7 @@ impl ::buffa::Message for ToolResult {
         self.output_kind = ::buffa::EnumValue::from(0);
         self.metadata_json = ::core::option::Option::None;
         self.synthetic = ::core::option::Option::None;
+        self.effects.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

@@ -19,6 +19,8 @@ syntax = "proto3";
 
 package bruh.web.v1;
 
+import "google/protobuf/any.proto";
+
 service BruhService {
   // The workspace this server runs in, and the upload limit.
   rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
@@ -964,6 +966,11 @@ message ToolResult {
   optional string metadata_json = 8;
   // A repair for a call that never returned, not an ordinary live completion.
   optional SyntheticResultKind synthetic = 9;
+  // What the call did beyond its text, each a message of effects.proto
+  // (Commit, Merge, Push, TestReport), in the order the call did them within
+  // each kind. A client shows the kinds it knows and skips the others. They
+  // are not repeated in `presentation_json`.
+  repeated google.protobuf.Any effects = 10;
 }
 
 enum SyntheticResultKind {

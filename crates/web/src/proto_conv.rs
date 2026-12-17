@@ -71,10 +71,10 @@ fn tool_result_from_proto(result: &pb::ToolResult) -> Done {
         .as_deref()
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
-    done.presentation = result
-        .presentation_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str(json).ok());
+    done.presentation = crate::effects::presentation_from_proto(
+        result.presentation_json.as_deref(),
+        &result.effects,
+    );
     done.images = result
         .images
         .iter()
@@ -728,16 +728,9 @@ pub fn task_update_to_proto(
         .and_then(|done| done.elapsed)
         .or_else(|| activity.elapsed(*id))
         .map(|d| d.as_millis() as u64);
-    let (has_result, is_error, presentation_json) = match result {
-        Some(done) => (
-            true,
-            done.is_error,
-            done.presentation
-                .as_ref()
-                .and_then(|p| serde_json::to_string(p).ok()),
-        ),
-        None => (false, false, None),
-    };
+    let (has_result, is_error) = result
+        .as_ref()
+        .map_or((false, false), |done| (true, done.is_error));
     let result = result.as_ref().map(|done| {
         let item = Item::ToolResult {
             id: id.to_string(),
@@ -755,6 +748,8 @@ pub fn task_update_to_proto(
         };
         *result
     });
+    // As its `result` carries it: the effects are typed there, not repeated.
+    let presentation_json = result.as_ref().and_then(|r| r.presentation_json.clone());
     Some(pb::TaskUpdate {
         id: *id,
         tool: tool.clone(),

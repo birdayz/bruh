@@ -24,7 +24,19 @@ import {
   CommitSeparator,
   CommitTimestamp,
 } from "./ai-elements/commit";
+import { CommitFile_Status, type CommitFile as CommitFileMessage } from "@/gen/bruh/web/v1/effects_pb";
 import type { Commit, Push } from "@/lib/chat";
+
+/** A file's status as the card names it; an unknown one reads as modified. */
+export const fileStatus = (status: CommitFile_Status) => ({
+  [CommitFile_Status.ADDED]: "added",
+  [CommitFile_Status.DELETED]: "deleted",
+  [CommitFile_Status.RENAMED]: "renamed",
+  [CommitFile_Status.COPIED]: "copied",
+} as const)[status as number] ?? "modified";
+
+/** No line counts: git called it binary. */
+export const isBinary = (file: CommitFileMessage) => file.added === undefined && file.removed === undefined;
 
 const initials = (name: string) =>
   name
@@ -40,12 +52,10 @@ const initials = (name: string) =>
  */
 export function CommitCard({ commit, pushedTo }: { commit: Commit; pushedTo?: string }) {
   const [open, setOpen] = useState(false);
-  const files = commit.files ?? [];
+  const files = commit.files;
   const date = commit.date ? new Date(commit.date) : null;
-  // Over every file, listed or not; absent means none.
-  const added = commit.added ?? 0;
-  const removed = commit.removed ?? 0;
-  const omitted = commit.files_omitted ?? 0;
+  // Over every file, listed or not.
+  const { added, removed, filesOmitted: omitted } = commit;
   const fileCount = files.length + omitted;
   return (
     <CommitRoot className="commit-card" data-pushed={pushedTo ? "" : undefined} open={open} onOpenChange={setOpen}>
@@ -110,14 +120,14 @@ export function CommitCard({ commit, pushedTo }: { commit: Commit; pushedTo?: st
             {files.map((file) => (
               <CommitFile key={`${file.from ?? ""}>${file.path}`}>
                 <CommitFileInfo>
-                  <CommitFileStatus status={file.status} />
+                  <CommitFileStatus status={fileStatus(file.status)} />
                   <CommitFileIcon />
                   <CommitFilePath title={file.from ? `${file.from} → ${file.path}` : file.path}>
                     {file.from ? `${file.from} → ${file.path}` : file.path}
                   </CommitFilePath>
                 </CommitFileInfo>
                 <CommitFileChanges>
-                  {file.added === undefined && file.removed === undefined ? (
+                  {isBinary(file) ? (
                     <span className="text-muted-foreground">binary</span>
                   ) : (
                     <>
@@ -140,7 +150,7 @@ export function CommitCard({ commit, pushedTo }: { commit: Commit; pushedTo?: st
 
 /** One push a command sent: how many commits went to which branch, and the range. */
 export function PushLine({ push }: { push: Push }) {
-  const count = (push.commits?.length ?? 0) + (push.commits_omitted ?? 0);
+  const count = push.commits.length + push.commitsOmitted;
   const where = `${push.remote}/${push.branch}`;
   const range = push.from ? `${push.from.slice(0, 7)}..${push.to.slice(0, 7)}` : `new branch at ${push.to.slice(0, 7)}`;
   return (

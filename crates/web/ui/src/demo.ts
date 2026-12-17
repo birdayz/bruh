@@ -11,7 +11,7 @@
  * message that says "push" gets a quiet commit and push instead, which marks the
  * earlier commit card as pushed.
  */
-import type { MessageInitShape } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
 import {
   AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
@@ -19,10 +19,19 @@ import {
   type AgentStatusSchema, type AgentUpdateSchema, type EntrySchema, type QuotaReportSchema, type SnapshotSchema,
   type WatchResponseSchema,
 } from "@/gen/bruh/web/v1/web_pb";
-import type { TestReport } from "@/lib/chat";
+import {
+  CommitFile_Status as FileStatus, CommitSchema, MergeConflict_Resolution as Resolution, MergeSchema, Merge_Outcome as Outcome,
+  Merge_Via as Via, PushSchema, TestReportSchema, TestReport_Runner as Runner,
+} from "@/gen/bruh/web/v1/effects_pb";
+import { packEffect } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
 
 type Entry = MessageInitShape<typeof EntrySchema>;
+// A result's effects, as the host packs them.
+const commitFx = (init: MessageInitShape<typeof CommitSchema>) => packEffect(create(CommitSchema, init));
+const pushFx = (init: MessageInitShape<typeof PushSchema>) => packEffect(create(PushSchema, init));
+const mergeFx = (init: MessageInitShape<typeof MergeSchema>) => packEffect(create(MergeSchema, init));
+const testFx = (init: MessageInitShape<typeof TestReportSchema>) => packEffect(create(TestReportSchema, init));
 // Without the whole-message variant, which spreading would drag in.
 type Status = Exclude<MessageInitShape<typeof AgentStatusSchema>, { $typeName: string }>;
 type Report = MessageInitShape<typeof QuotaReportSchema>;
@@ -192,20 +201,18 @@ ${fence}`),
   { kind: { case: "toolResult", value: {
     id: "4", elapsedMs: 240n,
     output: "[main 4f1c2ab] Keep the settings panel open while focus moves inside it\n 2 files changed, 18 insertions(+), 1 deletion(-)",
-    presentationJson: JSON.stringify({
-      kind: "command", shell: { command: "git add -A && git commit -m '…'" }, output_lines: 2,
-      commits: [{
-        hash: "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b", branch: "main",
-        subject: "Keep the settings panel open while focus moves inside it",
-        body: "The form's blur handler closed the panel whenever focus moved to the\ndropdown trigger. Close only when focus leaves the form.",
-        author: "Demo Person", email: "demo@example.com", date: new Date(at(-3)).toISOString(),
-        files: [
-          { path, status: "modified", added: 6, removed: 1 },
-          { path: "src/components/settings.test.tsx", status: "added", added: 12, removed: 0 },
-        ],
-        added: 18, removed: 1,
-      }],
-    }),
+    presentationJson: JSON.stringify({ kind: "command", shell: { command: "git add -A && git commit -m '…'" }, output_lines: 2 }),
+    effects: [commitFx({
+      hash: "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b", branch: "main",
+      subject: "Keep the settings panel open while focus moves inside it",
+      body: "The form's blur handler closed the panel whenever focus moved to the\ndropdown trigger. Close only when focus leaves the form.",
+      author: "Demo Person", email: "demo@example.com", date: new Date(at(-3)).toISOString(),
+      files: [
+        { path, status: FileStatus.MODIFIED, added: 6, removed: 1 },
+        { path: "src/components/settings.test.tsx", status: FileStatus.ADDED, added: 12, removed: 0 },
+      ],
+      added: 18, removed: 1,
+    })],
   } } },
   user("Have someone review it."),
   call("6", "agents", {
@@ -218,20 +225,18 @@ ${fence}`),
   { kind: { case: "toolResult", value: {
     id: "5", elapsedMs: 4100n, isError: true,
     output: " ✓ src/lib/chat.test.ts (42 tests) 24ms\n ❯ src/components/settings.test.tsx (6 tests | 1 failed) 31ms\n\n FAIL  src/components/settings.test.tsx > Settings > closes when focus leaves the form\nAssertionError: expected true to be false\n\n      Tests  1 failed | 47 passed (48)\n   Duration  1.32s\n(exit 1)",
-    presentationJson: JSON.stringify({
-      kind: "command", shell: { command: "npx vitest run" }, output_lines: 7, exit: 1,
-      tests: {
-        runner: "vitest", passed: 47, failed: 1, skipped: 0, duration_ms: 1320,
-        suites: [
-          { name: "src/lib/chat.test.ts", failed: false, counts: { passed: 42, failed: 0, skipped: 0 }, duration_ms: 24 },
-          { name: "src/components/settings.test.tsx", failed: true, counts: { passed: 5, failed: 1, skipped: 0 }, duration_ms: 31 },
-        ],
-        failures: [{
-          name: "Settings > closes when focus leaves the form", suite: "src/components/settings.test.tsx",
-          message: "AssertionError: expected true to be false\n ❯ src/components/settings.test.tsx:41:22",
-        }],
-      },
-    }),
+    presentationJson: JSON.stringify({ kind: "command", shell: { command: "npx vitest run" }, output_lines: 7, exit: 1 }),
+    effects: [testFx({
+      runner: Runner.VITEST, passed: 47, failed: 1, skipped: 0, durationMs: 1320,
+      suites: [
+        { name: "src/lib/chat.test.ts", failed: false, counts: { passed: 42, failed: 0, skipped: 0 }, durationMs: 24 },
+        { name: "src/components/settings.test.tsx", failed: true, counts: { passed: 5, failed: 1, skipped: 0 }, durationMs: 31 },
+      ],
+      failures: [{
+        name: "Settings > closes when focus leaves the form", suite: "src/components/settings.test.tsx",
+        message: "AssertionError: expected true to be false\n ❯ src/components/settings.test.tsx:41:22",
+      }],
+    })],
   } } },
 ];
 
@@ -244,11 +249,12 @@ const reviewers = [
 ];
 const reviewSource = `const team = ${JSON.stringify(reviewers, null, 2)};
 return Promise.allSettled(team.map(agent => agents.spawn(agent)));`;
-const run = (command: string, tests: TestReport, output: string): Entry[] => [
+const run = (command: string, tests: MessageInitShape<typeof TestReportSchema>, output: string): Entry[] => [
   call(command, "bash", { command }),
   { kind: { case: "toolResult", value: {
-    id: command, output, isError: tests.failed > 0, elapsedMs: BigInt((tests.duration_ms ?? 0) + 360),
-    presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: output.split("\n").length, tests }),
+    id: command, output, isError: (tests.failed ?? 0) > 0, elapsedMs: BigInt((tests.durationMs ?? 0) + 360),
+    presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: output.split("\n").length }),
+    effects: [testFx(tests)],
   } } },
 ];
 const cardTurn: Entry[] = [
@@ -277,16 +283,16 @@ const cardTurn: Entry[] = [
     }),
   } } },
   user("Run the tests."),
-  ...run("cargo test dropdown", { runner: "cargo", passed: 0, failed: 0, skipped: 0, filtered: 150, duration_ms: 0 },
+  ...run("cargo test dropdown", { runner: Runner.CARGO, passed: 0, failed: 0, skipped: 0, filtered: 150, durationMs: 0 },
     "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 150 filtered out; finished in 0.00s"),
-  ...run("cargo test closes_on_blur", { runner: "cargo", passed: 1, failed: 0, skipped: 0, filtered: 149, duration_ms: 20 },
+  ...run("cargo test closes_on_blur", { runner: Runner.CARGO, passed: 1, failed: 0, skipped: 0, filtered: 149, durationMs: 20 },
     "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 149 filtered out; finished in 0.02s"),
   ...run("cargo test -q", {
-    runner: "cargo", passed: 150, failed: 0, skipped: 0, duration_ms: 1280,
+    runner: Runner.CARGO, passed: 150, failed: 0, skipped: 0, durationMs: 1280,
     suites: Array.from({ length: 15 }, () => ({ name: "", failed: false, counts: { passed: 10, failed: 0, skipped: 0 } })),
   }, "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s\n".repeat(15)),
   ...run("npx vitest run", {
-    runner: "vitest", passed: 47, failed: 2, skipped: 3, duration_ms: 1340,
+    runner: Runner.VITEST, passed: 47, failed: 2, skipped: 3, durationMs: 1340,
     suites: [
       { name: "src/lib/chat.test.ts", failed: false, counts: { passed: 42, failed: 0, skipped: 0 } },
       { name: "src/components/settings/keyboard-navigation.test.tsx", failed: true, counts: { passed: 5, failed: 2, skipped: 3 } },
@@ -313,10 +319,10 @@ const authors = ["Demo Person", "Rosa Kim", "Malik Osei", "Jun Takeda"];
 const logOf = (subjects: string[], minutes: number, step = 40) => subjects.map((subject, i) => ({
   hash: hex(subject), subject, author: authors[(i * 3 + subject.length) % authors.length], date: new Date(at(-(minutes + i * step))).toISOString(),
 }));
-const mergeResult = (id: string, command: string, output: string, elapsedMs: bigint, extra: object, isError = false): Entry =>
+const mergeResult = (id: string, command: string, output: string, elapsedMs: bigint, effects: ReturnType<typeof packEffect>[], isError = false): Entry =>
   ({ kind: { case: "toolResult", value: {
-    id, output, elapsedMs, isError,
-    presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: output.split("\n").length, ...(isError && { exit: 1 }), ...extra }),
+    id, output, elapsedMs, isError, effects,
+    presentationJson: JSON.stringify({ kind: "command", shell: { command }, output_lines: output.split("\n").length, ...(isError && { exit: 1 }) }),
   } } });
 const searchLog = logOf([
   "Search: rank exact title matches first", "Search: debounce the query while typing", "Search: highlight matches in results",
@@ -325,14 +331,14 @@ const searchLog = logOf([
 const mainLog = logOf(["Bump the date library", "Fix the footer link colour in dark mode"], 70, 90);
 const searchMerge = hex("merge search");
 const searchFiles = [
-  { path: "src/search/index.ts", status: "modified", added: 142, removed: 38 },
-  { path: "src/search/rank.ts", status: "added", added: 96, removed: 0 },
-  { path: "src/search/results.tsx", status: "modified", added: 88, removed: 21 },
-  { path: "src/search/highlight.ts", status: "added", added: 41, removed: 0 },
-  { path: "src/search/search.test.ts", status: "modified", added: 124, removed: 6 },
-  { path: "src/components/empty-state.tsx", status: "renamed", from: "src/components/blank.tsx", added: 12, removed: 9 },
-  { path: "public/icons/search.svg", status: "added" },
-] as const;
+  { path: "src/search/index.ts", status: FileStatus.MODIFIED, added: 142, removed: 38 },
+  { path: "src/search/rank.ts", status: FileStatus.ADDED, added: 96, removed: 0 },
+  { path: "src/search/results.tsx", status: FileStatus.MODIFIED, added: 88, removed: 21 },
+  { path: "src/search/highlight.ts", status: FileStatus.ADDED, added: 41, removed: 0 },
+  { path: "src/search/search.test.ts", status: FileStatus.MODIFIED, added: 124, removed: 6 },
+  { path: "src/components/empty-state.tsx", status: FileStatus.RENAMED, from: "src/components/blank.tsx", added: 12, removed: 9 },
+  { path: "public/icons/search.svg", status: FileStatus.ADDED },
+];
 const pullLog = logOf(["Translate the settings panel into Polish", "Drop the unused analytics hook", "CI: cache the browser download"], 180, 60);
 const a11yLog = logOf([
   "Settings: label every control", "Settings: trap focus inside the open panel", "Settings: announce saved changes",
@@ -347,50 +353,51 @@ const a11yConflicts = [
   { path: "src/components/dropdown.tsx", kind: "content", hunks: 1 },
   { path: "src/styles/focus.css", kind: "modify/delete", hunks: 1 },
 ];
-const a11yBase = { from: "feat/settings-a11y", into: "main", ours: a11yMain[0].hash, theirs: a11yLog[0].hash, base: hex("a11y base"),
-  incoming: a11yLog, incoming_omitted: 4, diverged: a11yMain, diverged_omitted: 8, strategy: "ort" };
+const a11yBase = { from: "feat/settings-a11y", target: "main", ours: a11yMain[0].hash, theirs: a11yLog[0].hash, base: hex("a11y base"),
+  incoming: a11yLog, incomingOmitted: 4, diverged: a11yMain, divergedOmitted: 8, strategy: "ort" };
 const mergeTurn: Entry[] = [
   user("Merge the search branch and push."),
   call("m1", "bash", { command: "git merge --no-ff feat/search && git push" }),
-  mergeResult("m1", "git merge --no-ff feat/search && git push", "Merge made by the 'ort' strategy.\n src/search/index.ts | 142 ++++---\n 7 files changed, 503 insertions(+), 74 deletions(-)", 1840n, {
-    commits: [{
+  mergeResult("m1", "git merge --no-ff feat/search && git push", "Merge made by the 'ort' strategy.\n src/search/index.ts | 142 ++++---\n 7 files changed, 503 insertions(+), 74 deletions(-)", 1840n, [
+    commitFx({
       hash: searchMerge, branch: "main", subject: "Merge branch 'feat/search'", author: "Demo Person", email: "demo@example.com",
       date: new Date(at(-12)).toISOString(), files: searchFiles, added: 503, removed: 74,
-    }],
-    merges: [{ outcome: "merged", from: "feat/search", into: "main", ours: mainLog[0].hash, theirs: searchLog[0].hash, base: hex("search base"),
-      result: searchMerge, incoming: searchLog, diverged: mainLog, strategy: "ort" }],
-    pushes: [{ remote: "origin", branch: "main", from: mainLog[0].hash, to: searchMerge, commits: [...searchLog.map((c) => c.hash).reverse(), searchMerge] }],
-  }),
+    }),
+    mergeFx({ outcome: Outcome.MERGED, from: "feat/search", target: "main", ours: mainLog[0].hash, theirs: searchLog[0].hash, base: hex("search base"),
+      result: searchMerge, incoming: searchLog, diverged: mainLog, strategy: "ort" }),
+    pushFx({ remote: "origin", branch: "main", from: mainLog[0].hash, to: searchMerge, commits: [...searchLog.map((c) => c.hash).reverse(), searchMerge] }),
+  ]),
   user("Pull what the others pushed."),
   call("m2", "bash", { command: "git pull --ff-only" }),
-  mergeResult("m2", "git pull --ff-only", "Updating 3f2a1c0..9e8d7c6\nFast-forward\n 5 files changed, 61 insertions(+), 112 deletions(-)", 920n, {
-    merges: [{ outcome: "fast_forward", via: "pull", from: "origin/main", into: "main", ours: searchMerge, theirs: pullLog[0].hash, base: searchMerge,
-      result: pullLog[0].hash, incoming: pullLog }],
-  }),
+  mergeResult("m2", "git pull --ff-only", "Updating 3f2a1c0..9e8d7c6\nFast-forward\n 5 files changed, 61 insertions(+), 112 deletions(-)", 920n, [
+    mergeFx({ outcome: Outcome.FAST_FORWARD, via: Via.PULL, from: "origin/main", target: "main", ours: searchMerge, theirs: pullLog[0].hash, base: searchMerge,
+      result: pullLog[0].hash, incoming: pullLog }),
+  ]),
   user("Now bring in the accessibility branch."),
   call("m3", "bash", { command: "git merge feat/settings-a11y" }),
   mergeResult("m3", "git merge feat/settings-a11y",
     "Auto-merging src/components/settings.tsx\nCONFLICT (content): Merge conflict in src/components/settings.tsx\nAuto-merging src/components/dropdown.tsx\nCONFLICT (content): Merge conflict in src/components/dropdown.tsx\nCONFLICT (modify/delete): src/styles/focus.css deleted in HEAD and modified in feat/settings-a11y.\nAutomatic merge failed; fix conflicts and then commit the result.\n(exit 1)",
-    2210n, { merges: [{ outcome: "conflicted", ...a11yBase, conflicts: a11yConflicts }] }, true),
+    2210n, [mergeFx({ outcome: Outcome.CONFLICTED, ...a11yBase, conflicts: a11yConflicts })], true),
   bot("Three files conflict. `settings.tsx` needs both sides: our focus fix and their focus trap. I’ll combine them by hand, keep our dropdown, and take their `focus.css`."),
   call("m4", "bash", { command: "git add -A && git commit --no-edit" }),
-  mergeResult("m4", "git add -A && git commit --no-edit", "[main 7d41e09] Merge branch 'feat/settings-a11y'", 410n, {
-    commits: [{
+  mergeResult("m4", "git add -A && git commit --no-edit", "[main 7d41e09] Merge branch 'feat/settings-a11y'", 410n, [
+    commitFx({
       hash: a11yMerge, branch: "main", subject: "Merge branch 'feat/settings-a11y'", author: "Demo Person", email: "demo@example.com",
       date: new Date(at(-1)).toISOString(),
       files: [
-        { path: "src/components/settings.tsx", status: "modified", added: 64, removed: 18 },
-        { path: "src/components/dropdown.tsx", status: "modified", added: 31, removed: 7 },
-        { path: "src/styles/focus.css", status: "added", added: 22, removed: 0 },
-        { path: "src/components/theme-picker.tsx", status: "modified", added: 19, removed: 11 },
-        { path: "src/components/settings.test.tsx", status: "modified", added: 88, removed: 2 },
+        { path: "src/components/settings.tsx", status: FileStatus.MODIFIED, added: 64, removed: 18 },
+        { path: "src/components/dropdown.tsx", status: FileStatus.MODIFIED, added: 31, removed: 7 },
+        { path: "src/styles/focus.css", status: FileStatus.ADDED, added: 22, removed: 0 },
+        { path: "src/components/theme-picker.tsx", status: FileStatus.MODIFIED, added: 19, removed: 11 },
+        { path: "src/components/settings.test.tsx", status: FileStatus.MODIFIED, added: 88, removed: 2 },
       ],
       added: 224, removed: 38,
-    }],
-    merges: [{ outcome: "merged", ...a11yBase, result: a11yMerge, conflicts: [
-      { ...a11yConflicts[0], resolution: "edited" }, { ...a11yConflicts[1], resolution: "ours" }, { ...a11yConflicts[2], resolution: "theirs" },
-    ] }],
-  }),
+    }),
+    mergeFx({ outcome: Outcome.MERGED, ...a11yBase, result: a11yMerge, conflicts: [
+      { ...a11yConflicts[0], resolution: Resolution.EDITED }, { ...a11yConflicts[1], resolution: Resolution.OURS },
+      { ...a11yConflicts[2], resolution: Resolution.THEIRS },
+    ] }),
+  ]),
   bot("Merged. All three conflicts are resolved and the merge commit is on `main`."),
 ];
 
@@ -492,16 +499,16 @@ async function* pushScene(): AsyncGenerator<Change> {
   await pause(1400);
   yield { case: "entry", value: { kind: { case: "toolResult", value: {
     id: "push", elapsedMs: 1310n, output: "",
-    presentationJson: JSON.stringify({
-      kind: "command", shell: { command: pushCommand }, output_lines: 0,
-      commits: [{
+    presentationJson: JSON.stringify({ kind: "command", shell: { command: pushCommand }, output_lines: 0 }),
+    effects: [
+      commitFx({
         hash: made, branch: "main", subject: "Test that a dropdown keeps the panel open",
         author: "Demo Person", email: "demo@example.com", date: new Date().toISOString(),
-        files: [{ path: "src/components/settings.test.tsx", status: "modified", added: 9, removed: 0 }],
+        files: [{ path: "src/components/settings.test.tsx", status: FileStatus.MODIFIED, added: 9, removed: 0 }],
         added: 9, removed: 0,
-      }],
-      pushes: [{ remote: "origin", branch: "main", from: "1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e", to: made, commits: [shown, made] }],
-    }),
+      }),
+      pushFx({ remote: "origin", branch: "main", from: "1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e", to: made, commits: [shown, made] }),
+    ],
   } } } };
   const text = "Committed the test and pushed both commits to `origin/main`.";
   for (const word of text.match(/\S+\s*/g) ?? []) {

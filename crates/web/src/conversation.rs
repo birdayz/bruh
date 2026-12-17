@@ -383,13 +383,15 @@ impl AgentView {
                     && result.output_kind == old.output_kind
                     && result.metadata_json == old.metadata_json
                     && (result.presentation_json.is_none()
-                        || result.presentation_json == old.presentation_json)
+                        || (result.presentation_json == old.presentation_json
+                            && result.effects == old.effects))
                 {
                     return None;
                 }
                 if let Some(Kind::ToolResult(result)) = &mut entry.kind {
                     if result.presentation_json.is_none() {
                         result.presentation_json = old.presentation_json.clone();
+                        result.effects = old.effects.clone();
                     }
                     if result.images.is_empty() {
                         result.images = old.images.clone();
@@ -546,6 +548,8 @@ impl AgentView {
                 output_kind,
                 metadata,
             } => {
+                let (presentation_json, effects) =
+                    crate::effects::presentation_to_proto(presentation.as_ref());
                 let result = pb::Entry {
                     kind: Some(Kind::ToolResult(Box::new(pb::ToolResult {
                         id: id.clone(),
@@ -554,9 +558,8 @@ impl AgentView {
                         metadata_json: metadata_json(metadata),
                         is_error: *is_error,
                         elapsed_ms: elapsed.map(|d| d.as_millis() as u64),
-                        presentation_json: presentation
-                            .as_ref()
-                            .and_then(|p| serde_json::to_string(p).ok()),
+                        presentation_json,
+                        effects,
                         ..Default::default()
                     }))),
                     ..Default::default()
@@ -1031,6 +1034,68 @@ mod execution_tests {
         assert_eq!(presentation["value"], 42);
         assert_eq!(result.output, "literal result");
     }
+
+    /// Effects reach the settled entry typed; an authoritative item without a
+    /// presentation keeps them, and one whose effects changed replaces them.
+    #[test]
+    fn a_settled_result_keeps_its_effects_until_they_change() {
+        let commits: ToolPresentation = serde_json::from_str(include_str!(
+            "../../core/src/fixtures/commit-presentation.json"
+        ))
+        .unwrap();
+        let mut view = AgentView::new("root");
+        view.fold(&Event::ToolEnd {
+            id: "git".into(),
+            output: "".into(),
+            is_error: false,
+            elapsed: None,
+            presentation: Some(commits.clone()),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+        });
+        let effects = |view: &AgentView| {
+            let Some(Kind::ToolResult(result)) = &view.transcript[0].kind else {
+                panic!("tool result")
+            };
+            (result.presentation_json.clone(), result.effects.clone())
+        };
+        let (json, ended) = effects(&view);
+        assert_eq!(ended.len(), 3);
+        let item = |presentation, images| Item::ToolResult {
+            id: "git".into(),
+            output: "".into(),
+            is_error: false,
+            elapsed: None,
+            presentation,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images,
+        };
+        let image = vec![bruh_core::item::Image {
+            media_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }];
+        assert_eq!(view.fold(&Event::Item(item(None, image.clone()))).len(), 1);
+        assert_eq!(effects(&view), (json.clone(), ended.clone()));
+        // The same presentation with one commit fewer is a change, though its
+        // JSON is the same and it brings no images: only the effects differ.
+        let mut fewer = commits;
+        let ToolPresentation::Command(command) = &mut fewer else {
+            panic!("command")
+        };
+        command.commits.pop();
+        assert_eq!(
+            view.fold(&Event::Item(item(Some(fewer), Vec::new()))).len(),
+            1
+        );
+        let (_, settled) = effects(&view);
+        assert_eq!(settled.len(), 2);
+        assert_eq!(
+            settled[1].type_url,
+            crate::proto::bruh::web::v1::Push::TYPE_URL
+        );
+    }
 }
 
 /// An item as the browser shows it: attachment manifests and browser activity
@@ -1107,33 +1172,38 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
             output_kind,
             metadata,
             synthetic,
-        } => Kind::ToolResult(Box::new(pb::ToolResult {
-            id: id.clone(),
-            output: output.clone(),
-            output_kind: output_kind_proto(*output_kind).into(),
-            metadata_json: metadata_json(metadata),
-            is_error: *is_error,
-            elapsed_ms: elapsed.map(|d| d.as_millis() as u64),
-            presentation_json: presentation
-                .as_ref()
-                .and_then(|p| serde_json::to_string(p).ok()),
-            synthetic: synthetic.map(|s| {
-                match s {
-                    bruh_core::item::Synthetic::NeverRan => pb::SyntheticResultKind::NeverRan,
-                    bruh_core::item::Synthetic::MayHaveRun => pb::SyntheticResultKind::MayHaveRun,
-                }
-                .into()
-            }),
-            images: images
-                .iter()
-                .map(|image| pb::ToolImage {
-                    media_type: image.media_type.clone(),
-                    data: image.data.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        })),
+        } => {
+            let (presentation_json, effects) =
+                crate::effects::presentation_to_proto(presentation.as_ref());
+            Kind::ToolResult(Box::new(pb::ToolResult {
+                id: id.clone(),
+                output: output.clone(),
+                output_kind: output_kind_proto(*output_kind).into(),
+                metadata_json: metadata_json(metadata),
+                is_error: *is_error,
+                elapsed_ms: elapsed.map(|d| d.as_millis() as u64),
+                presentation_json,
+                effects,
+                synthetic: synthetic.map(|s| {
+                    match s {
+                        bruh_core::item::Synthetic::NeverRan => pb::SyntheticResultKind::NeverRan,
+                        bruh_core::item::Synthetic::MayHaveRun => {
+                            pb::SyntheticResultKind::MayHaveRun
+                        }
+                    }
+                    .into()
+                }),
+                images: images
+                    .iter()
+                    .map(|image| pb::ToolImage {
+                        media_type: image.media_type.clone(),
+                        data: image.data.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }))
+        }
     };
     pb::Entry {
         kind: Some(kind),

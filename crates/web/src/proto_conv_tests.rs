@@ -968,3 +968,83 @@ fn every_browser_input_survives_the_wire_as_the_server_reads_it() {
         Some(Input::NewTab(Some(String::new())))
     );
 }
+
+/// A result with effects, as the server makes its entry and the attached
+/// terminal reads it back over binary gRPC: the effects travel typed, beside a
+/// presentation that no longer repeats them, and come back where core keeps them.
+#[test]
+fn a_results_effects_cross_the_wire_typed_and_come_back_where_core_keeps_them() {
+    for (fixture, kinds) in [
+        (
+            include_str!("../../core/src/fixtures/commit-presentation.json"),
+            vec![
+                pb::Commit::TYPE_URL,
+                pb::Commit::TYPE_URL,
+                pb::Push::TYPE_URL,
+            ],
+        ),
+        (
+            include_str!("../../core/src/fixtures/test-report-presentation.json"),
+            vec![pb::TestReport::TYPE_URL],
+        ),
+    ] {
+        let presentation: ToolPresentation = serde_json::from_str(fixture).unwrap();
+        let item = Item::ToolResult {
+            id: "c1".into(),
+            output: "done".into(),
+            output_kind: OutputKind::Text,
+            metadata: ResultMetadata::default(),
+            elapsed: None,
+            is_error: false,
+            presentation: Some(presentation),
+            synthetic: None,
+            images: Vec::new(),
+        };
+        let entry = wire(&item_to_entry(&item));
+        let Some(EntryKind::ToolResult(result)) = &entry.kind else {
+            panic!("{entry:?}")
+        };
+        let types: Vec<&str> = result.effects.iter().map(|e| e.type_url.as_str()).collect();
+        assert_eq!(types, kinds);
+        let rest: serde_json::Value =
+            serde_json::from_str(result.presentation_json.as_deref().unwrap()).unwrap();
+        for key in ["commits", "pushes", "tests"] {
+            assert!(rest.get(key).is_none(), "{key} repeated in {rest}");
+        }
+        assert_eq!(entry_to_item(&entry), Some(item));
+    }
+}
+
+/// A task's legacy presentation is its result's: the effects ride typed in
+/// `result`, not again in the JSON beside it.
+#[test]
+fn a_task_update_says_its_effects_once() {
+    let tasks = bruh_core::task::Tasks::new();
+    let mut done = Done::ok("");
+    done.presentation = Some(
+        serde_json::from_str(include_str!(
+            "../../core/src/fixtures/commit-presentation.json"
+        ))
+        .unwrap(),
+    );
+    let event = Event::Task {
+        id: 3,
+        tool: "bash".into(),
+        state: TaskState::Finished,
+        result: Some(Box::new(done.clone())),
+    };
+    let update = wire(&task_update_to_proto(&event, &tasks.activity()).unwrap());
+    let result = update.result.as_option().unwrap();
+    assert_eq!(result.effects.len(), 3);
+    assert_eq!(update.presentation_json, result.presentation_json);
+    let legacy: serde_json::Value =
+        serde_json::from_str(update.presentation_json.as_deref().unwrap()).unwrap();
+    assert!(
+        legacy.get("commits").is_none() && legacy.get("pushes").is_none(),
+        "{legacy}"
+    );
+    let (event, _, _) = task_update_from_proto(&update);
+    assert!(
+        matches!(event, Event::Task { result: Some(back), .. } if back.presentation == done.presentation)
+    );
+}

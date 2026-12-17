@@ -1,0 +1,43 @@
+{
+  "id": "call",
+  "output": "…",
+  "presentationJson": "{\"kind\":\"command\",\"shell\":{\"command\":\"cargo test\"},\"output_lines\":40,\"exit\":101}",
+  "effects": [
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.TestReport",
+      "runner": "RUNNER_CARGO",
+      "unit": "UNIT_TESTS",
+      "passed": 12,
+      "failed": 1,
+      "skipped": 2,
+      "durationMs": 1750,
+      "suites": [
+        {
+          "name": "bruh_core src/lib.rs",
+          "failed": true,
+          "counts": {
+            "passed": 10,
+            "failed": 1,
+            "skipped": 2
+          },
+          "durationMs": 250
+        },
+        {
+          "name": "attach tests/attach.rs",
+          "counts": {
+            "passed": 2
+          }
+        }
+      ],
+      "suitesOmitted": 1,
+      "failures": [
+        {
+          "name": "agent::tests::stamps",
+          "suite": "bruh_core src/lib.rs",
+          "message": "thread 'agent::tests::stamps' panicked\n  left: 1\n right: 2"
+        }
+      ],
+      "failuresOmitted": 3
+    }
+  ]
+}

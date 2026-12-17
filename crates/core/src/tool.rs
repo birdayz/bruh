@@ -2078,14 +2078,12 @@ mod tests {
         }
     }
 
-    /// The JSON the web reads a test run from (`parseTests`, the card),
-    /// pinned by one fixture both sides test against.
+    /// A test run's JSON, as the journal keeps it; the web crate carries the
+    /// same fixture onto the wire (`bruh_web::effects`).
     #[test]
-    fn test_reports_serialize_as_the_web_reads_them() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../web/ui/src/components/test-report-presentation.json"
-        ))
-        .unwrap();
+    fn test_reports_serialize_as_the_journal_keeps_them() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/test-report-presentation.json")).unwrap();
         let counts = |passed, failed, skipped| {
             Some(TestCounts {
                 passed,
@@ -2136,15 +2134,12 @@ mod tests {
         assert_eq!(back, presentation);
     }
 
-    /// The JSON the web reads commits and pushes from (`parseCommits`,
-    /// `parsePushes`, the commit card),
-    /// pinned by one fixture both sides test against.
+    /// Commits' and pushes' JSON, as the journal keeps it; the web crate
+    /// carries the same fixture onto the wire (`bruh_web::effects`).
     #[test]
-    fn commits_serialize_as_the_web_reads_them() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../web/ui/src/components/commit-presentation.json"
-        ))
-        .unwrap();
+    fn commits_serialize_as_the_journal_keeps_them() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/commit-presentation.json")).unwrap();
         let file =
             |path: &str, status, from: Option<&str>, counts: Option<(usize, usize)>| CommitFile {
                 path: path.into(),

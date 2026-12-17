@@ -1,0 +1,204 @@
+use super::*;
+use bruh_core::tool::{Command, Diff};
+use serde_json::Value;
+
+/// Core's presentation fixture as a ToolResult in proto3 JSON, as a browser
+/// receives it. `BRUH_WRITE_FIXTURES=1` rewrites the web's copy.
+fn wire(core: &str, web: &str) -> (ToolPresentation, Value, Value) {
+    let presentation: ToolPresentation = serde_json::from_str(core).unwrap();
+    let (presentation_json, effects) = presentation_to_proto(Some(&presentation));
+    let result = pb::ToolResult {
+        id: "call".into(),
+        output: "…".into(),
+        presentation_json,
+        effects,
+        ..Default::default()
+    };
+    let json = serde_json::to_value(&result).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(web);
+    if std::env::var_os("BRUH_WRITE_FIXTURES").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&json).unwrap() + "\n").unwrap();
+    }
+    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    (presentation, json, fixture)
+}
+
+/// Read back as a terminal attached to the daemon reads it.
+fn back(json: Value) -> Option<ToolPresentation> {
+    let result: pb::ToolResult = serde_json::from_value(json).unwrap();
+    presentation_from_proto(result.presentation_json.as_deref(), &result.effects)
+}
+
+#[test]
+fn commits_and_pushes_travel_as_effects_and_come_back_where_core_keeps_them() {
+    let (presentation, json, fixture) = wire(
+        include_str!("../../core/src/fixtures/commit-presentation.json"),
+        "ui/src/components/commit-result.json",
+    );
+    assert_eq!(json, fixture, "the web's fixture is stale");
+    let types: Vec<&str> = json["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["@type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            pb::Commit::TYPE_URL,
+            pb::Commit::TYPE_URL,
+            pb::Push::TYPE_URL
+        ]
+    );
+    // Said once: the presentation JSON beside them no longer repeats them.
+    let rest: Value = serde_json::from_str(json["presentationJson"].as_str().unwrap()).unwrap();
+    assert!(
+        rest.get("commits").is_none() && rest.get("pushes").is_none(),
+        "{rest}"
+    );
+    assert_eq!(back(json), Some(presentation));
+}
+
+#[test]
+fn a_test_run_travels_as_an_effect_and_comes_back_where_core_keeps_it() {
+    let (presentation, json, fixture) = wire(
+        include_str!("../../core/src/fixtures/test-report-presentation.json"),
+        "ui/src/components/test-report-result.json",
+    );
+    assert_eq!(json, fixture, "the web's fixture is stale");
+    assert_eq!(json["effects"][0]["@type"], pb::TestReport::TYPE_URL);
+    let rest: Value = serde_json::from_str(json["presentationJson"].as_str().unwrap()).unwrap();
+    assert!(rest.get("tests").is_none(), "{rest}");
+    assert_eq!(back(json), Some(presentation));
+}
+
+#[test]
+fn a_script_keeps_every_test_run_and_a_kind_this_side_does_not_know_is_skipped() {
+    let report = |passed| TestReport {
+        runner: TestRunner::Vitest,
+        unit: TestUnit::Tests,
+        passed,
+        failed: 0,
+        skipped: 0,
+        duration_ms: None,
+        suites: Vec::new(),
+        suites_omitted: 0,
+        failures: Vec::new(),
+        failures_omitted: 0,
+        filtered: 0,
+    };
+    let execution: bruh_core::tool::CodeExecution = serde_json::from_value(serde_json::json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    execution.tests = vec![report(1), report(2)];
+    let presentation = ToolPresentation::CodeExecution(execution);
+    let (json, mut effects) = presentation_to_proto(Some(&presentation));
+    assert_eq!(effects.len(), 2);
+    // A newer sender's kind, and a known one that does not decode.
+    effects.insert(
+        0,
+        Any::pack(
+            &pb::MergeCommit::default(),
+            "type.googleapis.com/bruh.web.v1.Future",
+        ),
+    );
+    effects.push(Any {
+        type_url: pb::Commit::TYPE_URL.into(),
+        value: vec![0xff].into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        presentation_from_proto(json.as_deref(), &effects),
+        Some(presentation)
+    );
+}
+
+#[test]
+fn a_diff_has_no_effects_and_no_presentation_has_none_either() {
+    let diff = ToolPresentation::Diff(Diff {
+        added: 1,
+        removed: 0,
+        lines: Vec::new(),
+        path: Some("a.rs".into()),
+    });
+    let (json, effects) = presentation_to_proto(Some(&diff));
+    assert!(effects.is_empty());
+    assert_eq!(presentation_from_proto(json.as_deref(), &[]), Some(diff));
+    assert_eq!(presentation_to_proto(None), (None, Vec::new()));
+    // Effects need a presentation to hold them.
+    let commit = pack(&pb::Commit::default());
+    assert_eq!(presentation_from_proto(None, &[commit]), None);
+}
+
+#[test]
+fn a_sender_that_still_puts_effects_in_the_json_keeps_them_there() {
+    let old: ToolPresentation = serde_json::from_str(include_str!(
+        "../../core/src/fixtures/commit-presentation.json"
+    ))
+    .unwrap();
+    let json = serde_json::to_string(&old).unwrap();
+    assert_eq!(presentation_from_proto(Some(&json), &[]), Some(old.clone()));
+    let ToolPresentation::Command(Command { commits, .. }) = old else {
+        panic!("{old:?}")
+    };
+    assert_eq!(commits.len(), 2);
+}
+
+/// What a newer sender may send: values this side has no name for.
+#[test]
+fn an_unknown_status_reads_as_modified_and_a_report_from_an_unknown_runner_is_dropped() {
+    let commit = pb::Commit {
+        files: vec![pb::CommitFile {
+            path: "a.rs".into(),
+            status: buffa::EnumValue::Unknown(99),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        commit_from_proto(&commit).files[0].status,
+        CommitFileStatus::Modified
+    );
+    let mut report = test_report_to_proto(&TestReport {
+        runner: TestRunner::Go,
+        unit: TestUnit::Packages,
+        passed: 1,
+        failed: 0,
+        skipped: 0,
+        duration_ms: None,
+        suites: Vec::new(),
+        suites_omitted: 0,
+        failures: Vec::new(),
+        failures_omitted: 0,
+        filtered: 0,
+    });
+    assert!(test_report_from_proto(&report).is_some());
+    report.unit = buffa::EnumValue::Unknown(99);
+    assert_eq!(
+        test_report_from_proto(&report).unwrap().unit,
+        TestUnit::Tests
+    );
+    report.runner = buffa::EnumValue::Unknown(99);
+    assert_eq!(test_report_from_proto(&report), None);
+    report.runner = Runner::Unspecified.into();
+    assert_eq!(test_report_from_proto(&report), None);
+}
+
+/// Counts and times are 32 bits on the wire; more saturates rather than wraps.
+#[test]
+fn counts_and_times_past_32_bits_saturate() {
+    let big = u32::MAX as usize + 2;
+    let wire = push_to_proto(&Push {
+        remote: "origin".into(),
+        branch: "main".into(),
+        from: None,
+        to: "c".into(),
+        commits: Vec::new(),
+        commits_omitted: big,
+    });
+    assert_eq!(wire.commits_omitted, u32::MAX);
+    assert_eq!(millis(u64::MAX), u32::MAX);
+    assert_eq!(millis(1750), 1750);
+}
