@@ -89,11 +89,14 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
   const runs = nextAt !== undefined ? runTimes([nextAt, ...schedule.upcoming.map(timestampMs)], cron!.timezone) : [];
   // A field is said as from → to only when what it was is known; else as it is.
   const was = previous?.target;
+  const oldTiming = previous?.timing;
+  const said = (text?: string) => !!text?.trim();
   const known = {
-    [Field.TIMING]: !!previous?.timing.case,
-    [Field.TARGET]: was?.kind === Kind.NEW || was?.kind === Kind.THIS || (was?.kind === Kind.SESSION && !!was.sessionId),
-    [Field.NAME]: !!previous?.name,
-    [Field.MESSAGE]: !!previous?.message,
+    [Field.TIMING]: oldTiming?.case === "at" ? said(oldTiming.value)
+      : oldTiming?.case === "cron" && said(oldTiming.value.expression) && said(oldTiming.value.timezone),
+    [Field.TARGET]: was?.kind === Kind.NEW || was?.kind === Kind.THIS || (was?.kind === Kind.SESSION && said(was.sessionId)),
+    [Field.NAME]: said(previous?.name),
+    [Field.MESSAGE]: said(previous?.message),
   } as Partial<Record<Field, boolean>>;
   const diff = (field: Field) => changed.has(field) && !!known[field];
   const sameZone = timing.case === "cron" && previous?.timing.case === "cron" && previous.timing.value.timezone === timing.value.timezone;

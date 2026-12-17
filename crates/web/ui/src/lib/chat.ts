@@ -473,6 +473,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
       index >= 0
         ? blocks[index]
         : { key: nextKey, kind: "tool", text: "", toolId: id };
+    const presentation = e.case === "toolResult" ? parsePresentation(e.value.presentationJson) : undefined;
     const block: Block =
       e.case === "toolCall"
         ? { ...old, name: e.value.name, args: e.value.args, startedAt: old.output === undefined ? old.startedAt ?? performance.now() : undefined }
@@ -482,13 +483,13 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             output: e.value.output,
             outputKind: e.value.outputKind,
             metadata: parseResultMetadata(e.value.metadataJson),
-            presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
+            presentation: presentation ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
             ...(e.value.effects.length ? {
               commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined,
               ...effectsOf(e.value.effects),
-              schedulesOmitted: parsePresentation(e.value.presentationJson)?.schedules_omitted || undefined,
+              schedulesOmitted: presentation?.schedules_omitted || undefined,
             } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,

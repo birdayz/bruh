@@ -141,6 +141,21 @@ it("a field whose old value is unknown is shown as it is, not invented", async (
   expect(summary()).toEqual(["Schedule changed", "New", "0 * * * * America/New_York", "→ this chat"]);
   await open();
   expect(el.querySelectorAll(".schedule-card-message")).toHaveLength(1);
+  // Blank old values are unknown too: an empty time, an empty cron, blank text,
+  // a session without its id.
+  for (const timing of [{ case: "at", value: "" }, { case: "cron", value: { expression: " ", timezone: "UTC" } }] as const) {
+    await show({
+      action: Action.UPDATED, changed: [Field.TIMING, Field.NAME, Field.TARGET], name: "New",
+      previous: { timing, name: "  ", target: { kind: Kind.SESSION } },
+    });
+    expect(el.querySelector(".schedule-card-diff")).toBeNull();
+    expect(summary()).toEqual(["Schedule changed", "New", "0 * * * * America/New_York", "→ new chat"]);
+  }
+  await show({
+    action: Action.UPDATED, changed: [Field.TARGET], target: { kind: Kind.THIS },
+    previous: { target: { kind: Kind.SESSION, sessionId: "s0123456789ab" } },
+  });
+  expect(rows()).toEqual([["target", "s0123456789ab", "→", "this chat"]]);
 });
 
 it("a one-off that ran says it has no further runs, before and after a rename", async () => {

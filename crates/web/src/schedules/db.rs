@@ -78,8 +78,6 @@ impl Db {
             OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::from_secs(3))?;
-        #[cfg(test)]
-        db.busy_handler(Some(tests_busy::wait))?;
         db.execute_batch(
             "PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS jobs (
@@ -350,8 +348,9 @@ impl Db {
     }
 }
 
-/// Tests see when a connection waits for another writer: a busy handler that
-/// says so, then waits as the busy timeout would.
+/// Tests see when a connection waits for another writer: on the one
+/// connection a test chooses, a busy handler that says so, then waits as the
+/// busy timeout would.
 #[cfg(test)]
 pub(super) mod tests_busy {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -362,5 +361,12 @@ pub(super) mod tests_busy {
         CONTENDED.store(true, Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(10));
         attempts < 300
+    }
+
+    impl super::Db {
+        /// This connection says when it waits for another writer.
+        pub fn signal_contention(&self) {
+            self.0.busy_handler(Some(wait)).unwrap();
+        }
     }
 }

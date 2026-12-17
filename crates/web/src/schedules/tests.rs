@@ -322,27 +322,16 @@ async fn resubmitting_the_same_timing_keeps_an_overdue_run() {
         .unwrap();
 }
 
-/// Another writer's change lands before or after an update, never between
-/// its before and after: the update reports the definition it replaced.
-#[tokio::test]
-async fn an_update_reports_what_it_replaced_even_with_another_writer() {
-    let tmp = tempfile::tempdir().unwrap();
-    let database = Database::new(tmp.path());
-    let now = millis("2027-03-28T00:00:00Z");
-    let id = database
-        .access(move |db| {
-            Ok(db
-                .create(
-                    "/a".into(),
-                    definition("First", cron("0 * * * *", "UTC")),
-                    now,
-                )?
-                .id)
-        })
-        .await
-        .unwrap();
-    db::tests_busy::CONTENDED.store(false, std::sync::atomic::Ordering::SeqCst);
-    // A second connection holds a write that renames it, uncommitted.
+/// Holds an uncommitted rename to "Second" on another connection, runs
+/// `work` on the scheduler's connection, commits only once `work` waits on
+/// that lock, and returns what `work` returned.
+async fn against_a_held_rename<T: Send + 'static>(
+    tmp: &tempfile::TempDir,
+    database: &Database,
+    id: &str,
+    work: impl FnOnce(&mut db::Db) -> anyhow::Result<T> + Send + 'static,
+) -> T {
+    use std::sync::atomic::Ordering;
     let other = rusqlite::Connection::open(tmp.path().join(".schedules/jobs.sqlite3")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let renamed = serde_json::to_string(&definition("Second", cron("0 * * * *", "UTC"))).unwrap();
@@ -352,44 +341,83 @@ async fn an_update_reports_what_it_replaced_even_with_another_writer() {
             rusqlite::params![renamed, id],
         )
         .unwrap();
-    let update = tokio::spawn({
-        let id = id.clone();
+    db::tests_busy::CONTENDED.store(false, Ordering::SeqCst);
+    let running = tokio::spawn({
         let database = database.clone();
         async move {
             database
                 .access(move |db| {
-                    db.update(
-                        "/a",
-                        &id,
-                        Patch {
-                            name: Some("Third".into()),
-                            ..Default::default()
-                        },
-                        now,
-                    )
+                    db.signal_contention();
+                    work(db)
                 })
                 .await
         }
     });
-    // Commit only once the update is waiting on that write.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !db::tests_busy::CONTENDED.load(std::sync::atomic::Ordering::SeqCst) {
+        while !db::tests_busy::CONTENDED.load(Ordering::SeqCst) {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("the update reaches the held lock");
+    .expect("the work reaches the held lock");
     assert!(
-        !update.is_finished(),
-        "the update waits for the other writer"
+        !running.is_finished(),
+        "the work waits for the other writer"
     );
     other.execute_batch("COMMIT").unwrap();
-    let (before, after) = update.await.unwrap().unwrap();
-    assert_eq!(before.definition.name, "Second");
-    assert_eq!(after.definition.name, "Third");
-    let deleted = database
-        .access(move |db| db.delete("/a", &id))
-        .await
-        .unwrap();
-    assert_eq!(deleted.definition.name, "Third");
+    running.await.unwrap().unwrap()
+}
+
+/// Another writer's change lands before or after an update or a deletion,
+/// never between its before and after: each reports what it replaced.
+#[tokio::test]
+async fn changes_report_what_they_replaced_even_with_another_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let database = Database::new(tmp.path());
+    let now = millis("2027-03-28T00:00:00Z");
+    let create = |name: &'static str| {
+        let database = database.clone();
+        async move {
+            database
+                .access(move |db| {
+                    Ok(db
+                        .create("/a".into(), definition(name, cron("0 * * * *", "UTC")), now)?
+                        .id)
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let updated = create("First").await;
+    let (before, after) = against_a_held_rename(&tmp, &database, &updated, {
+        let id = updated.clone();
+        move |db| {
+            db.update(
+                "/a",
+                &id,
+                Patch {
+                    name: Some("Third".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+        }
+    })
+    .await;
+    assert_eq!(
+        (
+            before.definition.name.as_str(),
+            after.definition.name.as_str()
+        ),
+        ("Second", "Third")
+    );
+    let deleted = create("First").await;
+    let gone = against_a_held_rename(&tmp, &database, &deleted, {
+        let id = deleted.clone();
+        move |db| db.delete("/a", &id)
+    })
+    .await;
+    assert_eq!(gone.definition.name, "Second");
+    let id = deleted.clone();
+    assert!(database.access(move |db| db.get("/a", &id)).await.is_err());
 }

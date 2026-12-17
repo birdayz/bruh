@@ -230,7 +230,8 @@ async fn a_failing_script_still_says_what_it_changed() {
 
 /// What a script's schedule calls did, typed on its result, in call order:
 /// every successful change, from → to for an update, nothing for reads or a
-/// failed call, and past the limit a count. Times are far off, so nothing runs.
+/// failed call, and past the limit a count. script_result starts no schedule
+/// worker, so nothing runs.
 #[tokio::test]
 async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
     let tmp = tempfile::tempdir().unwrap();

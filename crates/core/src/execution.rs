@@ -1243,6 +1243,10 @@ impl Host for InvocationHost {
 
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
         let args = args.to_string();
+        #[cfg(test)]
+        if let Ok(gate) = tests::BEFORE_BEGIN.try_with(Arc::clone) {
+            gate.notified().await;
+        }
         let (traced, admitted) = self.begin_ordered(name, &args);
         let trace = self.native_trace(traced);
         // A call the script makes is not a call of the agent: without the call

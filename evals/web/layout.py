@@ -179,6 +179,25 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     })""")
     for row in rows:
         assert not row["overflow"] and row["clipped"], row
+    # A wrapped row's first fact starts at the clip's edge, so the separator
+    # before it (10px to its left) is outside what is drawn.
+    lines = page.locator(".schedule-card-summary").evaluate_all("""els => els.map(el => {
+        const box = el.getBoundingClientRect(), pad = parseFloat(getComputedStyle(el).paddingLeft);
+        const starts = [...el.children].filter((c, i, all) => i === 0 ||
+            c.getBoundingClientRect().top > all[i - 1].getBoundingClientRect().bottom - 2);
+        // inset(top right bottom left): the left inset hides what lies left of it.
+        const clip = getComputedStyle(el).clipPath.match(/inset\(([^)]*)\)/)?.[1].split(/\s+/).map(parseFloat) ?? [];
+        const left = clip.length === 4 ? clip[3] : clip.length === 3 ? clip[1] : clip.length === 2 ? clip[1] : clip[0] ?? 0;
+        const separator = parseFloat(getComputedStyle(el.children[2] ?? el, '::before').left) || -10;
+        return {starts: starts.map(c => c.getBoundingClientRect().left - box.left - pad), hidden: left >= pad + separator};
+    })""")
+    for line in lines:
+        assert line["hidden"] and all(abs(x) < 1 for x in line["starts"]), line
+    lines = [line["starts"] for line in lines]
+    for starts in lines:
+        assert all(abs(x) < 1 for x in starts), starts
+    if width <= 390:
+        assert any(len(starts) > 1 for starts in lines), lines
     if width >= 1000:
         short = [row for row in rows if "Schedule created" in row["text"] and len(row["text"]) < 90]
         assert short and all(row["rows"] == 1 for row in short), rows

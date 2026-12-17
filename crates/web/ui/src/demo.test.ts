@@ -128,15 +128,14 @@ it("shows every schedule action under the scripts that made them", async () => {
   const { effectsOf } = await import("@/lib/chat");
   const { Schedule_Action: Action } = await import("@/gen/bruh/web/v1/effects_pb");
   const scripts = (await snapshot(client, "schedules")).agents[0].transcript.flatMap((entry) =>
-    entry.kind.case === "toolResult" ? [effectsOf(entry.kind.value.effects).schedules?.map((s) => [s.action, s.name]) ?? []] : []);
-  expect(scripts).toEqual([
+    entry.kind.case === "toolResult" ? [effectsOf(entry.kind.value.effects).schedules ?? []] : []);
+  expect(scripts.map((changes) => changes.map((s) => [s.action, s.name]))).toEqual([
     [[Action.CREATED, "Look at the deploy"], [Action.CREATED, "Hourly build check"], [Action.CREATED, "Standup summary"]],
     [[Action.UPDATED, "Hourly build check"], [Action.PAUSED, "Standup summary"], [Action.DELETED, "Look at the deploy"]],
     [[Action.RESUMED, "Standup summary"]],
   ]);
   // Pausing and resuming change the state, not the standup's definition.
-  const standups = (await snapshot(client, "schedules")).agents[0].transcript.flatMap((entry) =>
-    entry.kind.case === "toolResult" ? effectsOf(entry.kind.value.effects).schedules?.filter((s) => s.name === "Standup summary") ?? [] : []);
+  const standups = scripts.flat().filter((s) => s.name === "Standup summary");
   const definitions = standups.map(({ message, timing, target }) => JSON.stringify({ message, timing, target }));
   expect(new Set(definitions).size).toBe(1);
   expect(standups[0].message.split("\n")).toHaveLength(2);
