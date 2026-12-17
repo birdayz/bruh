@@ -335,3 +335,26 @@ async fn a_child_gets_its_own_panel_operations() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_script_publishes_with_panel_and_can_describe_the_namespace() {
+    let source = r#"
+        const d = tools.describe('panel');
+        if (!d || !d.declaration.includes('panel.patch')) throw new Error('no panel namespace: ' + JSON.stringify(d));
+        return await panel.set({ id: 'demo', title: 'Demo', blocks: [{ type: 'progress', label: 'Todos', value: 111, max: 282 }] });
+    "#;
+    let provider = script(json!([
+        { "calls": [{ "id": "p1", "name": "script", "args": json!({ "source": source }).to_string() }] },
+        { "text": "published" },
+    ]));
+    let mut s = session(provider);
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("publish", &tx).await.unwrap();
+    let out = results(&s.root);
+    assert!(!out[0].1, "{out:?}");
+    assert!(
+        out[0].0.contains("\"agent\": \"root\"") || out[0].0.contains("\"agent\":\"root\""),
+        "{out:?}"
+    );
+    assert_eq!(s.agents.panel()[0].title, "Demo");
+}
