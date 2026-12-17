@@ -167,6 +167,24 @@ def check(page: Page, url: str, width: int, height: int, *, wide_scrollbars=Fals
     page.locator(".script-call-panel").wait_for()
     column(".script-workbench")
 
+    # Schedule cards: one row closed where it fits, wrapping without a leading
+    # separator where it does not, never wider than the transcript.
+    visit("/c/schedules", ".schedule-card")
+    column(".tool-schedules", ".composer")
+    rows = page.locator(".schedule-card-summary").evaluate_all("""els => els.map(el => {
+        const tops = [...el.children].map(c => Math.round(c.getBoundingClientRect().top));
+        const card = el.closest('.schedule-card');
+        return {rows: new Set(tops.map(t => Math.round(t / 6))).size, overflow: card.scrollWidth > card.clientWidth + 1,
+                clipped: getComputedStyle(el).clipPath !== 'none', text: el.textContent};
+    })""")
+    for row in rows:
+        assert not row["overflow"] and row["clipped"], row
+    if width >= 1000:
+        short = [row for row in rows if "Schedule created" in row["text"] and len(row["text"]) < 90]
+        assert short and all(row["rows"] == 1 for row in short), rows
+    diff = page.locator(".schedule-card-diff").first
+    assert diff.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+
     visit("/c/agents?phones&pending&noEffort", ".agents-heading")
     expect(page.locator(".effort-button")).to_have_accessible_name(re.compile(r"^Model settings: "))
     expect(page.locator(".model-pending")).to_be_visible()

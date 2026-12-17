@@ -107,9 +107,17 @@ async fn jobs_are_project_scoped_and_claims_survive_worker_replacement() {
         .access(move |db| {
             db.interrupt(late)?;
             assert!(db.claim(late, 20)?.is_empty(), "do not replay claimed work");
-            // A deleted one-off reports the state it had: finished.
-            assert_eq!(db.delete("/a", &once_id)?.state, "finished");
+            // A deleted one-off reports the state it had, finished, and no runs.
+            let deleted = db.delete("/a", &once_id)?;
             assert!(db.get("/a", &once_id).is_err());
+            let change = deleted.change(ScheduleAction::Deleted, Vec::new(), Path::new("/c.jsonl"), late);
+            let wire = crate::effects::schedule_to_proto(&change);
+            use crate::proto::bruh::web::v1::schedule::{Action, State};
+            assert_eq!(
+                (wire.action.as_known(), wire.state.as_known()),
+                (Some(Action::Deleted), Some(State::Finished))
+            );
+            assert!(wire.next_at.as_option().is_none() && wire.upcoming.is_empty());
             let errors = db.history(
                 Some("/a"),
                 None,
@@ -333,6 +341,7 @@ async fn an_update_reports_what_it_replaced_even_with_another_writer() {
         })
         .await
         .unwrap();
+    db::tests_busy::CONTENDED.store(false, std::sync::atomic::Ordering::SeqCst);
     // A second connection holds a write that renames it, uncommitted.
     let other = rusqlite::Connection::open(tmp.path().join(".schedules/jobs.sqlite3")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -362,7 +371,14 @@ async fn an_update_reports_what_it_replaced_even_with_another_writer() {
                 .await
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // Commit only once the update is waiting on that write.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !db::tests_busy::CONTENDED.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the update reaches the held lock");
     assert!(
         !update.is_finished(),
         "the update waits for the other writer"

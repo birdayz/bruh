@@ -277,10 +277,6 @@ struct Collected {
     omitted: OmittedCalls,
     /// The outer call ID and where its itemized calls are reported live.
     progress: Option<(String, crate::event::EventTx)>,
-    /// Calls begun so far, itemized or counted: each call's place in the
-    /// audit's order (the order calls reached the host), whatever order they
-    /// settle in.
-    admitted: u64,
     /// At most [`crate::tool::MAX_SCHEDULE_CHANGES`] schedule changes, the
     /// earliest by that order among those settled so far; a change displaced
     /// or never kept is counted, not held.
@@ -444,8 +440,8 @@ impl InvocationHost {
     /// as the audit orders them, itemized or counted.
     fn begin_ordered(&self, name: &str, arguments: &str) -> (Traced, u64) {
         let mut collected = self.collected.lock().unwrap();
-        collected.admitted += 1;
-        let ordinal = collected.admitted;
+        // Calls the audit has recorded, itemized or counted: this one's place.
+        let ordinal = (collected.trace.len() + collected.omitted.calls) as u64;
         if collected.trace.len() >= TRACE_CALLS {
             collected.omitted.calls += 1;
             collected.omitted.failed += 1;

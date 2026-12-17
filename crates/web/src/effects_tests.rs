@@ -186,9 +186,10 @@ fn an_unknown_status_reads_as_modified_and_a_report_from_an_unknown_runner_is_dr
     assert_eq!(test_report_from_proto(&report), None);
 }
 
-/// Counts and times are 32 bits on the wire; more saturates rather than wraps.
+/// Counts and durations are 32 bits on the wire; more saturates rather than
+/// wraps. (Points in time are Timestamps; see the year-9999 test.)
 #[test]
-fn counts_and_times_past_32_bits_saturate() {
+fn counts_and_durations_past_32_bits_saturate() {
     let big = u32::MAX as usize + 2;
     let wire = push_to_proto(&Push {
         remote: "origin".into(),

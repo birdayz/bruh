@@ -88,11 +88,12 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
   const nextAt = cron && schedule.nextAt && !deleted ? timestampMs(schedule.nextAt) : undefined;
   const runs = nextAt !== undefined ? runTimes([nextAt, ...schedule.upcoming.map(timestampMs)], cron!.timezone) : [];
   // A field is said as from → to only when what it was is known; else as it is.
+  const was = previous?.target;
   const known = {
     [Field.TIMING]: !!previous?.timing.case,
-    [Field.TARGET]: !!previous?.target,
-    [Field.NAME]: !!previous,
-    [Field.MESSAGE]: !!previous,
+    [Field.TARGET]: was?.kind === Kind.NEW || was?.kind === Kind.THIS || (was?.kind === Kind.SESSION && !!was.sessionId),
+    [Field.NAME]: !!previous?.name,
+    [Field.MESSAGE]: !!previous?.message,
   } as Partial<Record<Field, boolean>>;
   const diff = (field: Field) => changed.has(field) && !!known[field];
   const sameZone = timing.case === "cron" && previous?.timing.case === "cron" && previous.timing.value.timezone === timing.value.timezone;
@@ -122,6 +123,7 @@ export function ScheduleCard({ schedule }: { schedule: Schedule }) {
           )}
           {!diff(Field.TARGET) && <span className="schedule-card-target">→ {targetText(target)}</span>}
           {schedule.state === State.PAUSED && !deleted && action !== Action.PAUSED && <span className="schedule-card-state">paused</span>}
+          {schedule.state === State.FINISHED && !deleted && <span className="schedule-card-state">no further runs</span>}
         </span>
         <ChevronDownIcon className="schedule-card-chevron" size={14} aria-hidden />
       </CollapsibleTrigger>

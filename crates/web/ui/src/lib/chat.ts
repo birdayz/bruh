@@ -143,6 +143,8 @@ export type Effects = {
   tests?: TestReport[];
   /** Project schedules it created, changed or deleted. */
   schedules?: Schedule[];
+  /** Schedule changes after the listed ones: counted, not shown. */
+  schedulesOmitted?: number;
 };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
@@ -483,7 +485,11 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
-            ...(e.value.effects.length ? { commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, ...effectsOf(e.value.effects) } : {}),
+            ...(e.value.effects.length ? {
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined,
+              ...effectsOf(e.value.effects),
+              schedulesOmitted: parsePresentation(e.value.presentationJson)?.schedules_omitted || undefined,
+            } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:

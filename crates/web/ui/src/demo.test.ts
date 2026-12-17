@@ -134,6 +134,12 @@ it("shows every schedule action under the scripts that made them", async () => {
     [[Action.UPDATED, "Hourly build check"], [Action.PAUSED, "Standup summary"], [Action.DELETED, "Look at the deploy"]],
     [[Action.RESUMED, "Standup summary"]],
   ]);
+  // Pausing and resuming change the state, not the standup's definition.
+  const standups = (await snapshot(client, "schedules")).agents[0].transcript.flatMap((entry) =>
+    entry.kind.case === "toolResult" ? effectsOf(entry.kind.value.effects).schedules?.filter((s) => s.name === "Standup summary") ?? [] : []);
+  const definitions = standups.map(({ message, timing, target }) => JSON.stringify({ message, timing, target }));
+  expect(new Set(definitions).size).toBe(1);
+  expect(standups[0].message.split("\n")).toHaveLength(2);
 });
 
 it("remembers where a conversation started and which model was picked", async () => {

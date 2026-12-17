@@ -159,33 +159,8 @@ fn serde_urlencoded_project(path: &std::path::Path) -> String {
     format!("project={value}")
 }
 
-/// What a script's schedule calls did, typed on its result, in call order:
-/// every successful change, from → to for an update, nothing for reads or a
-/// failed call, and past the limit a count. Times are far off, so nothing runs.
-#[tokio::test]
-async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
-    let tmp = tempfile::tempdir().unwrap();
-    let source = r#"
-        import { schedule } from 'bruh';
-        const far = '2099-06-01T12:00:00+02:00';
-        const cron = await schedule.create({name:'Hourly', timing:{cron:'0 * * * *', timezone:'Europe/Berlin'}, message:'Old text.'});
-        await schedule.update({id:cron.id, name:'Quarterly', message:'New text.', timing:{cron:'*/15 * * * *', timezone:'UTC'}, target:{sessionId:'self'}});
-        await schedule.update({id:cron.id, enabled:false});
-        await schedule.update({id:cron.id, enabled:true});
-        await schedule.update({id:cron.id});
-        await schedule.get({id:cron.id});
-        await schedule.list({});
-        await schedule.runs({});
-        let failed = false;
-        try { await schedule.update({id:'missing'}); } catch { failed = true; }
-        if (!failed) throw new Error('a missing schedule updated');
-        const once = await schedule.create({name:'Once', timing:{at:far}, message:'Remind me.'});
-        await schedule.delete({id:once.id});
-        for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, message:'x'});
-        const listed = (await schedule.list({limit:50})).schedules.map((s) => s.id);
-        // What succeeded before a failure is still what the script did.
-        throw new Error('ids ' + JSON.stringify({cron: cron.id, once: once.id, listed}));
-    "#;
+/// Runs `source` as a script in a fresh conversation and returns its result.
+async fn script_result(tmp: &tempfile::TempDir, source: &str) -> (Arc<Server>, pb::ToolResult) {
     let script = json!({"steps":[
         {"calls":[{"id":"fx","name":"script","args":json!({"source": source}).to_string()}]},
         {"text":"Done."},
@@ -226,13 +201,62 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
     })
     .await
     .expect("the script's result");
+    (server, result)
+}
+
+fn schedules_of(result: &pb::ToolResult) -> Vec<pb::Schedule> {
+    result
+        .effects
+        .iter()
+        .map(|any| any.unpack_if(pb::Schedule::TYPE_URL).unwrap().unwrap())
+        .collect()
+}
+
+/// A script that fails after changing a schedule still says what it changed.
+#[tokio::test]
+async fn a_failing_script_still_says_what_it_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (server, result) = script_result(&tmp, r#"
+        import { schedule } from 'bruh';
+        await schedule.create({name:'Kept', timing:{at:'2099-06-01T12:00:00+02:00'}, message:'Remind me.'});
+        await schedule.update({id:'missing'});
+    "#).await;
     assert!(result.is_error, "{}", result.output);
-    let start = result.output.find("ids {").expect("the ids") + 4;
-    let end = result.output[start..].find("}").unwrap() + start;
-    let end = result.output[end + 1..]
-        .find("]}")
-        .map_or(end, |at| end + 1 + at + 1);
-    let ids: Value = serde_json::from_str(&result.output[start..=end]).unwrap();
+    let changes = schedules_of(&result);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].name, "Kept");
+    server.close().await;
+}
+
+/// What a script's schedule calls did, typed on its result, in call order:
+/// every successful change, from → to for an update, nothing for reads or a
+/// failed call, and past the limit a count. Times are far off, so nothing runs.
+#[tokio::test]
+async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = r#"
+        import { schedule } from 'bruh';
+        const far = '2099-06-01T12:00:00+02:00';
+        const cron = await schedule.create({name:'Hourly', timing:{cron:'0 * * * *', timezone:'Europe/Berlin'}, message:'Old text.'});
+        await schedule.update({id:cron.id, name:'Quarterly', message:'New text.', timing:{cron:'*/15 * * * *', timezone:'UTC'}, target:{sessionId:'self'}});
+        await schedule.update({id:cron.id, enabled:false});
+        await schedule.update({id:cron.id, enabled:true});
+        await schedule.update({id:cron.id});
+        await schedule.get({id:cron.id});
+        await schedule.list({});
+        await schedule.runs({});
+        let failed = false;
+        try { await schedule.update({id:'missing'}); } catch { failed = true; }
+        if (!failed) throw new Error('a missing schedule updated');
+        const once = await schedule.create({name:'Once', timing:{at:far}, message:'Remind me.'});
+        await schedule.delete({id:once.id});
+        for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, message:'x'});
+        const listed = (await schedule.list({limit:50})).schedules.map((s) => s.id);
+        return {cron: cron.id, once: once.id, listed};
+    "#;
+    let (server, result) = script_result(&tmp, source).await;
+    assert!(!result.is_error, "{}", result.output);
+    let ids: Value = serde_json::from_str(&result.output).unwrap();
     // The deleted one-off is gone from storage; the cron is still there.
     let listed: Vec<&str> = ids["listed"]
         .as_array()
@@ -243,11 +267,7 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
     assert!(listed.contains(&ids["cron"].as_str().unwrap()));
     assert!(!listed.contains(&ids["once"].as_str().unwrap()));
     assert_eq!(listed.len(), 11);
-    let changes: Vec<pb::Schedule> = result
-        .effects
-        .iter()
-        .map(|any| any.unpack_if(pb::Schedule::TYPE_URL).unwrap().unwrap())
-        .collect();
+    let changes = schedules_of(&result);
     use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
     use pb::schedule::{Action, Field, State, target::Kind};
     let at = |c: &pb::Schedule| c.next_at.as_option().map(|t| t.seconds);

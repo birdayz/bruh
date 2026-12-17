@@ -97,9 +97,10 @@ name, the cron fields and timezone as written (in words on hover, only for
 shapes whose words are exact) or the one-off time as given, the next run as an
 absolute time in the schedule's own timezone (a one-off's next run is its time
 as given, shown once), and the target. Run times that read alike (both passes
-of a repeated hour) carry their UTC offset, and a run in another year its year. An update adds a
-line per changed field, from → to; a field whose previous value is unknown is
-shown as it is. Open: the message (the old one too when it changed), the
+of a repeated hour) carry their UTC offset, and a run in another year its year. A schedule
+with no further runs says so (without claiming its run succeeded). An update
+adds a line per changed field, from → to; a field whose previous value is
+unknown (absent, blank, or an unspecified target) is shown as it is. Open: the message (the old one too when it changed), the
 following runs and the id. A timezone the browser does not know is shown in UTC,
 said so.
 

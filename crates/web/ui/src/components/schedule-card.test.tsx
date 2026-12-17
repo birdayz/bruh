@@ -132,6 +132,24 @@ it("a field whose old value is unknown is shown as it is, not invented", async (
   });
   expect(rows()).toEqual([["name", "Old", "→", "New"]]);
   expect(summary()).toEqual(["Schedule changed", "New", "0 * * * * America/New_York", "→ this chat"]);
+  // An unspecified old target, no old name or message: nothing old is said.
+  await show({
+    action: Action.UPDATED, changed: [Field.NAME, Field.MESSAGE, Field.TARGET], name: "New", target: { kind: Kind.THIS },
+    previous: { target: {} },
+  });
+  expect(el.querySelector(".schedule-card-diff")).toBeNull();
+  expect(summary()).toEqual(["Schedule changed", "New", "0 * * * * America/New_York", "→ this chat"]);
+  await open();
+  expect(el.querySelectorAll(".schedule-card-message")).toHaveLength(1);
+});
+
+it("a one-off that ran says it has no further runs, before and after a rename", async () => {
+  const once = { case: "at", value: "2027-01-19T12:00:00+01:00" } as const;
+  const previous = { name: "Remind", timing: once, target: { kind: Kind.NEW }, message: "Check the build." };
+  await show({ action: Action.UPDATED, name: "Renamed", timing: once, changed: [Field.NAME], previous, nextAt: timestampFromMs(Date.parse(once.value)) });
+  expect(summary()).toEqual(["Schedule changed", "Renamed", "at 2027-01-19 12:00 +01:00", "→ new chat"]);
+  await show({ action: Action.UPDATED, name: "Renamed", timing: once, changed: [Field.NAME], previous, state: State.FINISHED });
+  expect(summary()).toEqual(["Schedule changed", "Renamed", "at 2027-01-19 12:00 +01:00", "→ new chat", "no further runs"]);
 });
 
 it("an update without what it was says the fields as they are", async () => {
@@ -182,17 +200,29 @@ it("names an action this build does not know plainly, and shows a script's cards
   expect(el.querySelectorAll(".tool-schedules .schedule-card")).toHaveLength(1);
 });
 
-it("a result repeated with only images keeps its schedules; one with other effects replaces them", async () => {
-  const result = (effects: ReturnType<typeof packEffect>[], images: { mediaType: string; data: string }[] = []) =>
-    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "{}", effects, images } } });
+it("a result repeated with only images keeps its schedules and count; one with other effects replaces both", async () => {
+  const counted = JSON.stringify({ kind: "code_execution", language: "typescript", source: "", logs: [], calls: [], schedules_omitted: 3 });
+  const result = (effects: ReturnType<typeof packEffect>[], images: { mediaType: string; data: string }[] = [], presentationJson?: string) =>
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "{}", effects, images, presentationJson } } });
   const call = create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "script", args: "{}" } } });
-  const first = result([packEffect(scheduleOf({ action: Action.CREATED }))]);
+  const first = result([packEffect(scheduleOf({ action: Action.CREATED }))], [], counted);
   const image = result([], [{ mediaType: "image/png", data: "aGVsbG8=" }]);
   const [kept] = blocksOf([call, first, image], 0).blocks;
   expect(kept.schedules?.map((s) => s.name)).toEqual(["Hourly build check"]);
+  expect(kept.schedulesOmitted).toBe(3);
   expect(kept.images).toHaveLength(1);
   const commit = result([packEffect(create(CommitSchema, { hash: "abc", subject: "x", author: "a" }))]);
   const [replaced] = blocksOf([call, first, commit], 0).blocks;
   expect(replaced.schedules).toBeUndefined();
+  expect(replaced.schedulesOmitted).toBeUndefined();
+  await act(async () => root.render(<TranscriptBlock block={replaced} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
+  expect(el.querySelector(".schedule-card-more")).toBeNull();
   expect(replaced.commits?.map((c) => c.hash)).toEqual(["abc"]);
+});
+
+it("reads a count of changes not shown only when it is a whole, safe, non-negative number", async () => {
+  const { parsePresentation } = await import("@/lib/chat");
+  const valid = { kind: "code_execution", language: "typescript", source: "", logs: [], calls: [] };
+  for (const count of [0, 4]) expect(parsePresentation(JSON.stringify({ ...valid, schedules_omitted: count }))?.schedules_omitted).toBe(count);
+  for (const count of [-1, 1.5, 2 ** 60, "1"]) expect(parsePresentation(JSON.stringify({ ...valid, schedules_omitted: count }))).toBeUndefined();
 });

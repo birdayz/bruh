@@ -2324,17 +2324,15 @@ impl Host for Scheduling {
     }
 }
 
-/// Schedule changes keep the order their calls reached the host, past the
-/// itemized trace and whatever order they settle in; past the limit the
-/// earliest stay and the rest are counted.
-#[tokio::test]
-async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
-    let registry = Registry::new();
-    registry
-        .register(Arc::new(Echo(Arc::default())), definition("echo"))
-        .unwrap();
-    let mut invocation = invocation(&registry);
-    let (entered, mut entering) = tokio::sync::mpsc::unbounded_channel();
+fn scheduling_host(
+    registry: &Registry,
+) -> (
+    Arc<InvocationHost>,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+    Arc<tokio::sync::Notify>,
+) {
+    let mut invocation = invocation(registry);
+    let (entered, entering) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
     let extension: Arc<dyn Host> = Arc::new(Scheduling {
         entered,
@@ -2342,39 +2340,119 @@ async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
     });
     invocation.extension_operations = extension.operations();
     invocation.extension = Some(extension);
-    let host = Arc::new(host(invocation));
+    (Arc::new(host(invocation)), entering, release)
+}
+
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Schedule changes keep the order their calls reached the host, past the
+/// itemized trace and whatever order they settle in; at most the limit is
+/// held while calls settle, the earliest kept and the rest counted.
+#[tokio::test]
+async fn schedule_changes_keep_call_order_past_the_trace_and_the_limit() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Echo(Arc::default())), definition("echo"))
+        .unwrap();
+    let (host, mut entering, release) = scheduling_host(&registry);
     // Fill the itemized trace: every schedule call after this is only counted.
     for i in 0..128 {
         host.call("echo", json!({"value": i})).await.unwrap();
     }
-    // The first change waits; seventeen later ones settle before it.
-    let mut calls = Vec::new();
-    for name in std::iter::once("hold".to_owned()).chain((1..18).map(|i| format!("c{i:02}"))) {
-        let host = host.clone();
-        let args = json!({"name": name});
-        calls.push(tokio::spawn(
-            async move { host.call("sched.make", args).await },
-        ));
-        assert_eq!(entering.recv().await.unwrap(), name);
-    }
-    for call in calls.drain(1..) {
-        call.await.unwrap().unwrap();
-    }
-    release.notify_one();
-    calls.pop().unwrap().await.unwrap().unwrap();
-    // One host call reporting more than the limit keeps its first ones.
-    host.call("sched.make", json!({"name": "batch", "count": 18}))
-        .await
-        .unwrap();
+    tokio::time::timeout(SETTLE, async {
+        // The first change waits; seventeen later ones settle before it.
+        let mut calls = Vec::new();
+        for name in std::iter::once("hold".to_owned()).chain((1..18).map(|i| format!("c{i:02}"))) {
+            let host = host.clone();
+            let args = json!({"name": name});
+            calls.push(tokio::spawn(
+                async move { host.call("sched.make", args).await },
+            ));
+            assert_eq!(
+                entering.recv().await.as_deref(),
+                Some(name.as_str()),
+                "{name} never reached the host"
+            );
+        }
+        for call in calls.drain(1..) {
+            call.await.unwrap().unwrap();
+        }
+        // Seventeen settled, sixteen held: the latest settled is only counted.
+        assert_eq!(host.collected.lock().unwrap().schedules.len(), 16);
+        release.notify_one();
+        calls.pop().unwrap().await.unwrap().unwrap();
+        assert_eq!(host.collected.lock().unwrap().schedules.len(), 16);
+    })
+    .await
+    .expect("the calls settle");
     let (kept, omitted) = host.collected.lock().unwrap().take_schedules();
     let names: Vec<_> = kept.iter().map(|change| change.name.as_str()).collect();
     let mut expected = vec!["hold".to_owned()];
     expected.extend((1..16).map(|i| format!("c{i:02}")));
     assert_eq!(names, expected);
-    assert_eq!(omitted, 2 + 18);
-    let done = Done::ok("").with_schedules(kept, omitted);
-    assert_eq!((done.schedules().len(), done.schedules_omitted()), (16, 20));
-    // A single result over the limit keeps its first and counts the rest.
+    assert_eq!(omitted, 2);
+}
+
+/// Calls started together keep the order the audit gives them, whichever
+/// reaches the host or settles first.
+#[tokio::test]
+async fn concurrent_schedule_changes_follow_the_audit() {
+    let registry = Registry::new();
+    let (host, _entering, _release) = scheduling_host(&registry);
+    let calls: Vec<_> = (0..12)
+        .map(|i| {
+            let host = host.clone();
+            tokio::spawn(async move {
+                host.call("sched.make", json!({"name": format!("n{i}")}))
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::timeout(SETTLE, async {
+        for call in calls {
+            call.await.unwrap().unwrap();
+        }
+    })
+    .await
+    .expect("the calls settle");
+    let audit: Vec<String> = host
+        .collected
+        .lock()
+        .unwrap()
+        .trace
+        .iter()
+        .map(|call| {
+            serde_json::from_str::<Value>(&call.arguments).unwrap()["name"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let (kept, _) = host.collected.lock().unwrap().take_schedules();
+    let names: Vec<_> = kept.into_iter().map(|change| change.name).collect();
+    assert_eq!(names, audit);
+}
+
+/// One host call reporting more than the limit keeps its first ones, in
+/// order, and counts the rest; a result over the limit does the same.
+#[tokio::test]
+async fn a_batch_over_the_limit_keeps_its_first_changes() {
+    let registry = Registry::new();
+    let (host, _entering, _release) = scheduling_host(&registry);
+    tokio::time::timeout(
+        SETTLE,
+        host.call("sched.make", json!({"name": "batch", "count": 18})),
+    )
+    .await
+    .expect("the call settles")
+    .unwrap();
+    let (kept, omitted) = host.collected.lock().unwrap().take_schedules();
+    let names: Vec<_> = kept.iter().map(|change| change.name.clone()).collect();
+    assert_eq!(
+        names,
+        (0..16).map(|i| format!("batch{i}")).collect::<Vec<_>>()
+    );
+    assert_eq!(omitted, 2);
     let many = (0..18).map(|i| schedule_change(&i.to_string())).collect();
     let done = Done::ok("").with_schedules(many, 1);
     assert_eq!(done.schedules().last().unwrap().name, "15");

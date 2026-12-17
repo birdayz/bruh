@@ -243,7 +243,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       </div>
     );
     // Schedules it created, changed or deleted; any past the limit, counted.
-    const moreSchedules = block.presentation?.schedules_omitted ?? 0;
+    const moreSchedules = block.schedulesOmitted ?? 0;
     const schedules = ((block.schedules && block.schedules.length > 0) || moreSchedules > 0) && (
       <div className="tool-schedules">
         {block.schedules?.map((schedule, index) => <ScheduleCard key={`${index}/${schedule.id}`} schedule={schedule} />)}
