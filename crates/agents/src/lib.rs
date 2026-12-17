@@ -164,9 +164,10 @@ fn open_journal(factory: &Arc<dyn Factory>, path: &Path) -> Opening {
 /// being reopened, so the reopen that is under way opens it itself.
 ///
 /// [`Agents::reopen`] waits for an opening a failed reopen leaves and drops
-/// it, closing the journal before it returns. Openings this restore never
-/// reached (it was cancelled) leave the table with it unless a revive is
-/// about to take one; their journals close once their blocking open finishes.
+/// it, closing the journal before it returns; one a cancelled reopen leaves
+/// goes with it. Openings this restore never reached (it was cancelled)
+/// leave the table with it unless a revive is about to take one. A dropped
+/// opening's journal closes once its blocking open finishes.
 struct Prefetch {
     shared: Arc<Shared>,
     generation: u64,
@@ -230,6 +231,30 @@ impl Drop for Prefetch {
                 }
             }
         }
+    }
+}
+
+/// The journal a restore opened ahead for `name`, while a reopen of
+/// `name` that has not taken it yet is under way: dropped with that reopen,
+/// however it ends.
+struct Unclaimed<'a> {
+    shared: &'a Shared,
+    generation: u64,
+    name: &'a str,
+}
+
+impl Unclaimed<'_> {
+    fn take(&self) -> Option<Opening> {
+        let mut table = self.shared.table.lock().unwrap_or_else(|p| p.into_inner());
+        (table.generation == self.generation)
+            .then(|| table.prefetched.remove(self.name))
+            .flatten()
+    }
+}
+
+impl Drop for Unclaimed<'_> {
+    fn drop(&mut self) {
+        drop(self.take());
     }
 }
 
@@ -973,14 +998,14 @@ impl Agents {
                 let table = self.shared.table.lock().unwrap();
                 (
                     table.slots.iter().any(|slot| slot.spec.name == spec.name),
-                    open_or_reopening(&table, &spec.name),
+                    table.building.iter().any(|(name, _)| *name == spec.name),
                 )
             };
             journals.reached(&spec.name);
             if open {
                 restored.push(spec.name.clone());
             }
-            if reviving {
+            if open || reviving {
                 continue;
             }
             match self.reopen(&spec, generation).await {
@@ -1057,18 +1082,19 @@ impl Agents {
     /// A journal a restore opened ahead for `spec` and a failed reopen did
     /// not use is closed again before this returns, so a later attempt finds
     /// no writer left behind.
+    /// One left by a reopen that is cancelled leaves the table with it, and
+    /// closes once its blocking open finishes.
     async fn reopen(&self, spec: &Spec, generation: u64) -> Result<()> {
+        let unclaimed = Unclaimed {
+            shared: &self.shared,
+            generation,
+            name: &spec.name,
+        };
         let reopened = self.reopen_from(spec, generation).await;
-        if reopened.is_err() {
-            let unused = {
-                let mut table = self.shared.table.lock().unwrap();
-                (table.generation == generation)
-                    .then(|| table.prefetched.remove(&spec.name))
-                    .flatten()
-            };
-            if let Some(unused) = unused {
-                drop(unused.await);
-            }
+        if reopened.is_err()
+            && let Some(unused) = unclaimed.take()
+        {
+            drop(unused.await);
         }
         reopened
     }

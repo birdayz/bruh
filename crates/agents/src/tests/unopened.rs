@@ -596,15 +596,46 @@ async fn a_cancelled_restore_lets_go_of_the_journals_it_opened_ahead() {
     factory.until_opened("second").await;
     restoring.abort();
     assert!(restoring.await.unwrap_err().is_cancelled());
-    // Once its open finishes, nothing holds the journal of the agent the
-    // restore never reached.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while open_unlisted(&journals["second"]).is_err() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    // Once their opens finish, nothing holds the journal of the agent the
+    // restore was rebuilding, nor of the one it never reached.
+    for name in ["first", "second"] {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while open_unlisted(&journals[name]).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name}'s journal is still held"));
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_restore_leaves_a_revive_the_journal_it_opened_for_it() {
+    let (s, providers) = setup();
+    saved(&s, &["first", "second"]).await;
+    let factory = Arc::new(Gated::new(providers, &["first", "second"]));
+    let agents = agents_with(factory.clone(), &s);
+    let restoring = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.restore().await }
+    });
+    factory.building("first").await;
+    factory.until_opened("second").await;
+    let reviving = tokio::spawn({
+        let agents = agents.clone();
+        async move { agents.revive("second").await }
+    });
+    factory.building("second").await;
+    restoring.abort();
+    assert!(restoring.await.unwrap_err().is_cancelled());
+    factory.release("second");
+    tokio::time::timeout(Duration::from_secs(5), reviving)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(agents.entry("second").is_some());
+    assert_eq!(factory.opened("second"), 1);
 }
 
 #[tokio::test]
