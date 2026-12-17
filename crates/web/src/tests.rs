@@ -1513,6 +1513,82 @@ async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_t
     server.close().await;
 }
 
+/// A browser reads Watch as proto3 JSON: an effect arrives as an `Any` named
+/// by type with its fields inline, not as bytes it could not decode.
+#[tokio::test]
+async fn a_json_watch_carries_a_results_effects_inline_and_named_by_type() {
+    use bruh_core::Item;
+    use bruh_core::session::Meta;
+
+    let (dir, server, _) = fixture(json!([]));
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut writer = server
+        .store
+        .create(
+            &server.path(&id).unwrap(),
+            &Meta {
+                provider: ProviderId::default_instance("mock"),
+                model: "mock-1".into(),
+                cwd: dir.path().display().to_string(),
+            },
+        )
+        .unwrap();
+    let presentation: bruh_core::tool::ToolPresentation = serde_json::from_str(include_str!(
+        "../../core/src/fixtures/commit-presentation.json"
+    ))
+    .unwrap();
+    // As core journals a command's commits: an execution record beside its result.
+    let trace = bruh_core::session::SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+        call_id: "git".into(),
+        calls: Vec::new(),
+        omitted: Default::default(),
+        presentation: Some(presentation),
+    });
+    for item in [
+        Item::user("commit it"),
+        Item::ToolCall {
+            id: "git".into(),
+            name: "bash".into(),
+            args: json!({"command": "git commit -am 'Add the parser'"}).to_string(),
+            opaque: None,
+        },
+        Item::ToolResult {
+            id: "git".into(),
+            output: "[main 1a2b3c4] Add the parser".into(),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            elapsed: None,
+            is_error: false,
+            presentation: None,
+            synthetic: None,
+            images: Vec::new(),
+        },
+    ] {
+        writer.append(&item).unwrap();
+    }
+    writer.append_records(&[trace]).unwrap();
+    drop(writer);
+    let mut tab = watch(&server, &id).await;
+    let snapshot = next(&mut tab).await;
+    let result = snapshot["snapshot"]["agents"][0]["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| entry.get("toolResult"))
+        .expect("the tool result");
+    let effects = result["effects"].as_array().expect("effects");
+    assert_eq!(effects.len(), 3, "{result}");
+    assert_eq!(
+        effects[0]["@type"],
+        "type.googleapis.com/bruh.web.v1.Commit"
+    );
+    assert_eq!(effects[0]["subject"], "Add the parser");
+    assert_eq!(effects[0]["files"][0]["status"], "STATUS_MODIFIED");
+    assert!(effects[0].get("value").is_none(), "{}", effects[0]);
+    assert_eq!(effects[2]["@type"], "type.googleapis.com/bruh.web.v1.Push");
+    server.close().await;
+}
+
 #[tokio::test]
 async fn model_catalogue_and_providers_are_validated() {
     let (_dir, server, _) = fixture(json!([]));

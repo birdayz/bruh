@@ -1,5 +1,5 @@
-import { create, createRegistry } from "@bufbuild/protobuf";
-import { anyIs, anyPack, anyUnpack, type Any } from "@bufbuild/protobuf/wkt";
+import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
+import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
   CommitSchema, MergeSchema, PushSchema, TestReportSchema, file_bruh_web_v1_effects,
   type Commit, type Merge, type Push, type TestReport,
@@ -108,13 +108,17 @@ export function agentSpawns(block: Pick<Block, "name" | "args" | "isError" | "ou
     return spawn ? [spawn] : [];
   });
 }
+const knownEffects = createRegistry(file_bruh_web_v1_effects);
 /**
- * What a call did beyond its text, from its result's `effects`: each a
- * message of effects.proto in a `google.protobuf.Any`. A kind this client
- * does not know is skipped.
+ * The messages `effects` hold, for a JSON transport: proto3 JSON names an
+ * `Any`'s message by type, and protobuf-es refuses a whole response with a
+ * name it cannot resolve. A kind this build does not know (a newer host's)
+ * decodes as an empty `google.protobuf.Empty` instead, which `effectsOf`
+ * skips like any other unknown kind.
  */
-/** The messages `effects` hold: proto3 JSON names an `Any`'s by type, so a JSON transport needs them. */
-export const effectsRegistry = createRegistry(file_bruh_web_v1_effects);
+export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
+  getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
+});
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
 export function packEffect(message: Commit | Push | Merge | TestReport): Any {
   switch (message.$typeName) {
@@ -125,6 +129,11 @@ export function packEffect(message: Commit | Push | Merge | TestReport): Any {
   }
 }
 export type Effects = { commits?: Commit[]; pushes?: Push[]; merges?: Merge[]; tests?: TestReport[] };
+/**
+ * What a call did beyond its text, from its result's `effects`: each a
+ * message of effects.proto in a `google.protobuf.Any`. A kind this client
+ * does not know, or one that does not decode, is skipped.
+ */
 export function effectsOf(effects: readonly Any[]): Effects {
   const out: Effects = {};
   for (const any of effects) {
@@ -146,7 +155,7 @@ export function pushedCommits(blocks: Block[]): Map<string, string> {
   const pushed = new Map<string, string>();
   for (const block of blocks)
     for (const push of block.pushes ?? [])
-      for (const hash of push.commits ?? [])
+      for (const hash of push.commits)
         if (!pushed.has(hash)) pushed.set(hash, `${push.remote}/${push.branch}`);
   return pushed;
 }

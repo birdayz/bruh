@@ -968,3 +968,49 @@ fn every_browser_input_survives_the_wire_as_the_server_reads_it() {
         Some(Input::NewTab(Some(String::new())))
     );
 }
+
+/// A result with effects, as the server makes its entry and the attached
+/// terminal reads it back over binary gRPC: the effects travel typed, beside a
+/// presentation that no longer repeats them, and come back where core keeps them.
+#[test]
+fn a_results_effects_cross_the_wire_typed_and_come_back_where_core_keeps_them() {
+    for (fixture, kinds) in [
+        (
+            include_str!("../../core/src/fixtures/commit-presentation.json"),
+            vec![
+                pb::Commit::TYPE_URL,
+                pb::Commit::TYPE_URL,
+                pb::Push::TYPE_URL,
+            ],
+        ),
+        (
+            include_str!("../../core/src/fixtures/test-report-presentation.json"),
+            vec![pb::TestReport::TYPE_URL],
+        ),
+    ] {
+        let presentation: ToolPresentation = serde_json::from_str(fixture).unwrap();
+        let item = Item::ToolResult {
+            id: "c1".into(),
+            output: "done".into(),
+            output_kind: OutputKind::Text,
+            metadata: ResultMetadata::default(),
+            elapsed: None,
+            is_error: false,
+            presentation: Some(presentation),
+            synthetic: None,
+            images: Vec::new(),
+        };
+        let entry = wire(&item_to_entry(&item));
+        let Some(EntryKind::ToolResult(result)) = &entry.kind else {
+            panic!("{entry:?}")
+        };
+        let types: Vec<&str> = result.effects.iter().map(|e| e.type_url.as_str()).collect();
+        assert_eq!(types, kinds);
+        let rest: serde_json::Value =
+            serde_json::from_str(result.presentation_json.as_deref().unwrap()).unwrap();
+        for key in ["commits", "pushes", "tests"] {
+            assert!(rest.get(key).is_none(), "{key} repeated in {rest}");
+        }
+        assert_eq!(entry_to_item(&entry), Some(item));
+    }
+}

@@ -24,7 +24,9 @@ use pb::commit_file::Status;
 use pb::test_report::{Runner, Unit};
 
 /// Install the registry proto3 JSON needs to write and read an `Any`: every
-/// message of this package and the well-known types. Idempotent.
+/// message of this package and the well-known types. Idempotent, and run by
+/// [`presentation_to_proto`] itself, so no effect exists in a process that
+/// could not write it as JSON.
 pub fn install_type_registry() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -39,6 +41,7 @@ pub fn install_type_registry() {
 pub fn presentation_to_proto(
     presentation: Option<&ToolPresentation>,
 ) -> (Option<String>, Vec<Any>) {
+    install_type_registry();
     let Some(presentation) = presentation else {
         return (None, Vec::new());
     };

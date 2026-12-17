@@ -259,8 +259,6 @@ impl Server {
         store: Arc<dyn SessionStore>,
         options: Options,
     ) -> Arc<Self> {
-        // A JSON client's results carry effects as `Any`.
-        effects::install_type_registry();
         let uploads = Uploads::new(
             options
                 .directory

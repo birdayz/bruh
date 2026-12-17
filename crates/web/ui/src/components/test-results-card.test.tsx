@@ -162,3 +162,9 @@ it("expands a long failure list independently from the output of one failed test
   await act(async () => toggle.click());
   expect(el.querySelectorAll(".test-results-failure")).toHaveLength(3);
 });
+
+it("names a runner this build does not know plainly", async () => {
+  await show({ ...empty, runner: 99 as Runner, passed: 3 });
+  expect(el.querySelector(".test-results-runner")?.textContent).toBe("Tests");
+  expect(el.textContent).toContain("3 tests passed");
+});

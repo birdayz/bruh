@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { BrowserInputRequestSchema, BrowserInputResponseSchema, BrowserPointer_Type } from "@/gen/bruh/web/v1/web_pb";
 import { binaryClient, client } from "./rpc";
+import { effectsOf } from "./chat";
+// A ToolResult in proto3 JSON, as the host writes it (crates/web's effects tests).
+import wire from "@/components/commit-result.json";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -48,4 +51,17 @@ it("reads whether a tap left focus in something to type into from the binary rep
   // Nothing clicked: not said.
   vi.stubGlobal("fetch", reply(new Uint8Array(0)));
   expect((await binaryClient.browserInput({ conversationId: "c1" })).editable).toBeUndefined();
+});
+
+it("decodes a result's effects from JSON, and skips a kind this build does not know", async () => {
+  const future = { "@type": "type.googleapis.com/bruh.web.v1.Rebase", onto: "main", steps: 3 };
+  const body = { start: "0", entries: [{ toolResult: { ...wire, effects: [future, ...wire.effects] } }] };
+  vi.stubGlobal("fetch", vi.fn<typeof globalThis.fetch>(async () => Response.json(body)));
+  const page = await client.getTranscript({ conversationId: "c1", agent: "root" });
+  const result = page.entries[0].kind;
+  if (result.case !== "toolResult") throw new Error(result.case);
+  const effects = effectsOf(result.value.effects);
+  expect(effects.commits?.map((c) => c.subject)).toEqual(["Add the parser", "Summary only"]);
+  expect(effects.pushes?.map((p) => p.commitsOmitted)).toEqual([3]);
+  expect(Object.keys(effects)).toEqual(["commits", "pushes"]);
 });

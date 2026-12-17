@@ -146,3 +146,60 @@ fn a_sender_that_still_puts_effects_in_the_json_keeps_them_there() {
     };
     assert_eq!(commits.len(), 2);
 }
+
+/// What a newer sender may send: values this side has no name for.
+#[test]
+fn an_unknown_status_reads_as_modified_and_a_report_from_an_unknown_runner_is_dropped() {
+    let commit = pb::Commit {
+        files: vec![pb::CommitFile {
+            path: "a.rs".into(),
+            status: buffa::EnumValue::Unknown(99),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        commit_from_proto(&commit).files[0].status,
+        CommitFileStatus::Modified
+    );
+    let mut report = test_report_to_proto(&TestReport {
+        runner: TestRunner::Go,
+        unit: TestUnit::Packages,
+        passed: 1,
+        failed: 0,
+        skipped: 0,
+        duration_ms: None,
+        suites: Vec::new(),
+        suites_omitted: 0,
+        failures: Vec::new(),
+        failures_omitted: 0,
+        filtered: 0,
+    });
+    assert!(test_report_from_proto(&report).is_some());
+    report.unit = buffa::EnumValue::Unknown(99);
+    assert_eq!(
+        test_report_from_proto(&report).unwrap().unit,
+        TestUnit::Tests
+    );
+    report.runner = buffa::EnumValue::Unknown(99);
+    assert_eq!(test_report_from_proto(&report), None);
+    report.runner = Runner::Unspecified.into();
+    assert_eq!(test_report_from_proto(&report), None);
+}
+
+/// Counts and times are 32 bits on the wire; more saturates rather than wraps.
+#[test]
+fn counts_and_times_past_32_bits_saturate() {
+    let big = u32::MAX as usize + 2;
+    let wire = push_to_proto(&Push {
+        remote: "origin".into(),
+        branch: "main".into(),
+        from: None,
+        to: "c".into(),
+        commits: Vec::new(),
+        commits_omitted: big,
+    });
+    assert_eq!(wire.commits_omitted, u32::MAX);
+    assert_eq!(millis(u64::MAX), u32::MAX);
+    assert_eq!(millis(1750), 1750);
+}

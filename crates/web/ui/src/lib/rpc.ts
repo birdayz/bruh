@@ -98,7 +98,8 @@ const retryReads: Interceptor = (next) => async (req) => {
 
 const options = {
   baseUrl: "/rpc",
-  jsonOptions: { registry: effectsRegistry },
+  // A result's effects are `Any`s; an unknown field (a newer host's) is skipped.
+  jsonOptions: { registry: effectsRegistry, ignoreUnknownFields: true },
   interceptors: [reportProgress, retryReads],
   fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
     // The session cookie from `POST /api/login` authenticates every call.

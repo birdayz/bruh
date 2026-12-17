@@ -1034,6 +1034,64 @@ mod execution_tests {
         assert_eq!(presentation["value"], 42);
         assert_eq!(result.output, "literal result");
     }
+
+    /// Effects reach the settled entry typed; an authoritative item without a
+    /// presentation keeps them, and one whose effects changed replaces them.
+    #[test]
+    fn a_settled_result_keeps_its_effects_until_they_change() {
+        let commits: ToolPresentation = serde_json::from_str(include_str!(
+            "../../core/src/fixtures/commit-presentation.json"
+        ))
+        .unwrap();
+        let mut view = AgentView::new("root");
+        view.fold(&Event::ToolEnd {
+            id: "git".into(),
+            output: "".into(),
+            is_error: false,
+            elapsed: None,
+            presentation: Some(commits.clone()),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+        });
+        let effects = |view: &AgentView| {
+            let Some(Kind::ToolResult(result)) = &view.transcript[0].kind else {
+                panic!("tool result")
+            };
+            (result.presentation_json.clone(), result.effects.clone())
+        };
+        let (json, ended) = effects(&view);
+        assert_eq!(ended.len(), 3);
+        let item = |presentation, images| Item::ToolResult {
+            id: "git".into(),
+            output: "".into(),
+            is_error: false,
+            elapsed: None,
+            presentation,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images,
+        };
+        let image = vec![bruh_core::item::Image {
+            media_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }];
+        assert_eq!(view.fold(&Event::Item(item(None, image.clone()))).len(), 1);
+        assert_eq!(effects(&view), (json.clone(), ended.clone()));
+        // The same presentation with one commit fewer is a change.
+        let mut fewer = commits;
+        let ToolPresentation::Command(command) = &mut fewer else {
+            panic!("command")
+        };
+        command.commits.pop();
+        assert_eq!(view.fold(&Event::Item(item(Some(fewer), image))).len(), 1);
+        let (_, settled) = effects(&view);
+        assert_eq!(settled.len(), 2);
+        assert_eq!(
+            settled[1].type_url,
+            crate::proto::bruh::web::v1::Push::TYPE_URL
+        );
+    }
 }
 
 /// An item as the browser shows it: attachment manifests and browser activity

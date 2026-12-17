@@ -732,9 +732,8 @@ pub fn task_update_to_proto(
         Some(done) => (
             true,
             done.is_error,
-            done.presentation
-                .as_ref()
-                .and_then(|p| serde_json::to_string(p).ok()),
+            // As its `result` carries it: the effects are typed there.
+            crate::effects::presentation_to_proto(done.presentation.as_ref()).0,
         ),
         None => (false, false, None),
     };

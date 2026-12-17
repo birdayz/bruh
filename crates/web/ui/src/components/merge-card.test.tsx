@@ -97,3 +97,11 @@ it("draws a fast-forward as one line that moved, and folds older commits into a 
   expect(card.querySelector(".merge-graph-more")!.textContent).toBe("+9");
   expect(card.querySelector(".merge-graph-was")).not.toBeNull();
 });
+
+it("reads an outcome or a resolution this build has no name for as a merge, resolved", async () => {
+  await render([mergeOf({ ...mergedInit, outcome: 99 as Outcome, conflicts: [{ path: "src/a.ts", resolution: 99 as Resolution }] })], [commit]);
+  const card = el.querySelector(".merge-card")!;
+  expect(card.getAttribute("data-outcome")).toBe("merged");
+  await act(async () => card.querySelector<HTMLElement>(".merge-card-toggle")!.click());
+  expect(card.querySelector(".merge-card-conflict-resolution")!.textContent).toBe("resolved");
+});

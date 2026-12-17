@@ -192,3 +192,13 @@ it("shows each of a script's pushes to one branch, and updates them in place", a
   expect(await render([a, b])).toEqual(["0000000..aaaaaaa", "aaaaaaa..bbbbbbb"]);
   expect(await render([a, c])).toEqual(["0000000..aaaaaaa", "aaaaaaa..ccccccc"]);
 });
+
+it("reads a file status this build has no name for as a modification", async () => {
+  const odd = commitOf({ hash: "abcdef1", subject: "Odd", author: "Ada", files: [{ path: "x.ts", status: 99 as CommitFile_Status, added: 1, removed: 0 }] });
+  await act(async () => root.render(
+    <TranscriptBlock block={block({ commits: [odd] })} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />,
+  ));
+  await act(async () => el.querySelector<HTMLElement>('[aria-label^="Commit abcdef1"]')!.click());
+  const status = [...el.querySelectorAll(".commit-card .font-mono.text-xs")].find((s) => s.textContent === "M");
+  expect(status?.className).toContain("text-yellow-600");
+});
