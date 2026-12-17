@@ -525,11 +525,11 @@ i.sp-state.idle {
   display: grid;
   gap: 3px;
 }
+/* The text, and its note under it: a note never takes the text's width. */
 .sp-checklist li {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 6px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 6px;
   line-height: 1.35;
 }
 .sp-step-icon {
@@ -546,11 +546,25 @@ i.sp-state.idle {
 .sp-checklist .failed .sp-step-icon,
 .sp-checklist .failed .sp-step-text { color: var(--destructive); }
 .sp-checklist .skipped .sp-step-text { color: var(--muted-foreground); text-decoration: line-through; }
+.sp-step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .sp-step-note {
+  grid-column: 2;
+  min-width: 0;
   font-size: 11px;
+  line-height: 1.35;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sp-checklist .skipped .sp-step-note {
+  text-decoration: none;
 }
 
 .sp-progress-top {
@@ -680,9 +694,16 @@ i.sp-state.idle {
   padding: 0 6px 3px 0;
   border-bottom: 1px solid var(--border);
 }
+/* Cells wrap rather than run past the card; numbers stay whole. */
 .sp-table td {
   padding: 3px 6px 3px 0;
   border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  vertical-align: top;
+  /* At spaces only: a short token such as a PR number stays whole. */
+  overflow-wrap: break-word;
+}
+.sp-table td.r,
+.sp-table th.r {
   white-space: nowrap;
 }
 .sp-table tr:last-child td {
@@ -690,6 +711,29 @@ i.sp-state.idle {
 }
 .sp-table .r {
   text-align: right;
+}
+
+/* A widget in a card: the card is its frame and its heading. */
+.sp-widget .widget-block {
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+}
+.sp-widget .widget-block figcaption:not(:has(.widget-preview-link)) {
+  display: none;
+}
+/* Transparent, in the app's scheme: a widget's prefers-color-scheme follows
+   the app's theme, not the system's. */
+.sp-widget .widget-block iframe {
+  width: 100%;
+  border-radius: 8px;
+  background: transparent;
+  color-scheme: light;
+}
+.dark .sp-widget .widget-block iframe {
+  color-scheme: dark;
 }
 
 .sp-empty {

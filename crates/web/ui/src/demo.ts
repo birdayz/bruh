@@ -648,6 +648,25 @@ function panelDoc(): PanelDoc {
           ...(testsFailed > 3 ? [{ text: "`agents::tree::delete_cascades`", tone: "bad" as const, note: "new" }] : []),
         ] },
       ] },
+    { id: "rollout", title: "Sandbox rollout", agent: "root", updatedAt: panelNow - 48_000, badge: { text: "7/13 on", tone: "warn" },
+      blocks: [
+        { type: "progress", label: "Internal clusters with sandboxes", value: 7, max: 13 },
+        { type: "text", text: "Now: agentic-workshop rolling (switched 18:21 UTC)" },
+        { type: "checklist", items: [
+          step("adp-production (canary)", "done", "AWS · prod-d6kjl4h19241bg3 · adp-production-sandbox-on · clean"),
+          step("fis-demo", "done", "AWS · scale-out-subagents-sandbox-on · repaired 12:09 after a stuck node group"),
+          step("agentic-workshop", "doing", "AWS · adp-production-sandbox-on · switched 18:21, waiting on system pods"),
+          step("adp-production-gcp", "todo", "GCP · K8s 1.36→1.37 (CP+nodes), then gcp-sandbox-on (#34832)"),
+          step("redpanda-adp-dev (LiveRamp)", "todo", "GCP · 1.35→1.36→1.37 (CP+nodes), then gcp-sandbox-on"),
+          step("orange-urban-tiger", "todo", "BYOC 39712765970 · BYOC apply, access entries, CP 1.36→1.37, sandbox"),
+          step("customer clusters (GF, Fastweb, Aximsoft, Chainlink)", "skipped", "TJ / Sales decide per customer"),
+        ] },
+        { type: "table", columns: ["PR", "What", "State"], rows: [
+          ["#34786", "ATE grant-race fix", "rebasing (conflict), automerge armed"],
+          ["#34798", "fde-adp-prod sandbox overlay", "waiting on claude[bot] review"],
+          ["#34832", "GCP prod sandbox overlay", "CI + claude[bot] review running"],
+        ] },
+      ] },
     { id: "findings", title: "Upstream changes", agent: "research", updatedAt: panelNow - 95_000, badge: { text: "2 to check", tone: "warn" },
       blocks: [
         { type: "list", items: [
@@ -866,6 +885,7 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
     if (stream) void reply(stream, id, agent || "root", text);
     return {};
   },
+  reportPanelView: () => ({}),
   stop: ({ conversationId: id }) => {
     live.get(id)?.turn?.abort();
     return {};

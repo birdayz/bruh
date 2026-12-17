@@ -3168,7 +3168,6 @@ impl Conversation {
         self.inbox.recipient()
     }
 
-    #[cfg(test)]
     pub(crate) fn agents(&self) -> Option<&bruh_agents::Agents> {
         self.agents.as_ref()
     }

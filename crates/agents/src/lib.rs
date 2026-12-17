@@ -40,7 +40,7 @@ mod script;
 mod tool;
 pub use answer::{Answer, Owned, Started, Unanswered};
 pub use caller::{AgentTools, Caller};
-pub use panel::Section as PanelSection;
+pub use panel::{Section as PanelSection, View as PanelView};
 pub use tool::{AgentsTool, without_sudo};
 
 /// The agent the session started with.
@@ -418,6 +418,8 @@ struct Shared {
     panel_save: Mutex<()>,
     /// Bumped whenever the panel changes ([`Agents::panel_changes`]).
     panel_changed: watch::Sender<u64>,
+    /// Where the panel was last shown, as a frontend reported it.
+    panel_view: Mutex<Option<PanelView>>,
 }
 
 impl Shared {
@@ -743,6 +745,7 @@ impl Agents {
             agent_tools: Mutex::new(Vec::new()),
             panel_save: Mutex::new(()),
             panel_changed: watch::channel(0).0,
+            panel_view: Mutex::new(None),
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -977,6 +980,13 @@ impl Agents {
     /// Changes whenever the panel does.
     pub fn panel_changes(&self) -> watch::Receiver<u64> {
         self.shared.panel_changed.subscribe()
+    }
+
+    /// Where a frontend shows the panel now: what `panel.set` and
+    /// `panel.patch` tell the agent about the room it has. The last report
+    /// wins; `None` when no frontend shows it.
+    pub fn set_panel_view(&self, view: Option<PanelView>) {
+        *self.shared.panel_view.lock().unwrap() = view;
     }
 
     /// Reopen every agent the root's manifest lists, idle, from its journal.

@@ -358,3 +358,71 @@ async fn a_script_publishes_with_panel_and_can_describe_the_namespace() {
     );
     assert_eq!(s.agents.panel()[0].title, "Demo");
 }
+
+#[tokio::test]
+async fn the_receipt_says_how_much_room_the_panel_has() {
+    let s = session(script(json!([])));
+    let receipt = panel(
+        &s,
+        ROOT,
+        "set",
+        json!({"id": "a", "title": "A", "blocks": []}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt["view"], Value::Null);
+    s.agents.set_panel_view(Some(crate::PanelView {
+        open: true,
+        width_px: 340,
+    }));
+    let receipt = panel(&s, ROOT, "patch", json!({"id": "a", "title": "B"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt["view"],
+        json!({"open": true, "width_px": 340, "content_px": 284, "chars_per_line": 43})
+    );
+}
+
+#[tokio::test]
+async fn a_widget_block_names_a_published_widget_and_its_input() {
+    let s = session(script(json!([])));
+    let id = "0b6c3f6e-2a4d-4c7e-9f1a-8d2e5b7c9a10";
+    panel(
+        &s,
+        ROOT,
+        "set",
+        json!({"id": "w", "title": "W", "blocks": [
+        {"type": "widget", "id": id, "data": {"clusters": [{"name": "a", "on": true}]}}]}),
+    )
+    .await
+    .unwrap();
+    panel(
+        &s,
+        ROOT,
+        "patch",
+        json!({"id": "w", "block": {"index": 0,
+        "value": {"type": "widget", "id": id, "data": {"clusters": []}}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        s.agents.panel()[0].blocks[0]["data"],
+        json!({"clusters": []})
+    );
+    for block in [
+        json!({"type": "widget", "id": "not-a-uuid", "data": {}}),
+        json!({"type": "widget", "id": id, "data": [1, 2]}),
+        json!({"type": "widget", "id": id}),
+    ] {
+        let error = panel(
+            &s,
+            ROOT,
+            "set",
+            json!({"id": "x", "title": "X", "blocks": [block]}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("validation failed"), "{error}");
+    }
+}

@@ -30,6 +30,8 @@ import {
   type PanelSection,
   type StepState,
 } from "@/lib/side-panel";
+import { WidgetView } from "./widget-block";
+import { isWidgetId } from "@/lib/widget";
 import "./side-panel.css";
 
 export const SIDE_PANEL_MIN = 280;
@@ -503,7 +505,7 @@ function Block({ block }: { block: PanelBlock }) {
             <li key={i} className={item.state}>
               <span className="sp-step-icon">{STEP_ICON[item.state]}</span>
               <span className="sp-step-text">{item.text}</span>
-              {item.note && <span className="sp-step-note">{item.note}</span>}
+              {item.note && <span className="sp-step-note" title={item.note}>{item.note}</span>}
             </li>
           ))}
         </ol>
@@ -564,6 +566,12 @@ function Block({ block }: { block: PanelBlock }) {
       );
     case "text":
       return <p className="sp-text">{inline(block.text)}</p>;
+    case "widget":
+      return isWidgetId(block.id) && block.data && typeof block.data === "object" ? (
+        <div className="sp-widget">
+          <WidgetView widget={{ kind: "widget", id: block.id, title: block.title, data: block.data }} />
+        </div>
+      ) : null;
     case "table":
       return (
         <div className="sp-table-wrap">

@@ -1210,6 +1210,16 @@ export default function App() {
   // taps, so that Tab cannot wind up on the page behind it. The sidebar is
   // out of reach while it is shut, or shown only for a swipe.
   const pageInert = sheetOpen || (mobile && (sidebar || sidePanelShown));
+  // Tell the host how much room the panel has, so its agents can fit what
+  // they publish (docs/specs/panel.md). Settled first: a drag reports once.
+  const panelViewWidth = mobile ? Math.min(360, Math.round(windowWidth * 0.88)) : sidePanelWidth;
+  useEffect(() => {
+    if (!conversation || !state.ready) return;
+    const timer = setTimeout(() => {
+      client.reportPanelView({ conversationId: conversation, open: sidePanelShown, widthPx: panelViewWidth }).catch(() => {});
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [conversation, state.ready, sidePanelShown, panelViewWidth]);
   /** Where a page puts its heading: the app bar, beside the brand. */
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {

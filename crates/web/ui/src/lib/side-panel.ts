@@ -30,7 +30,9 @@ export type PanelBlock =
   | { type: "list"; items: { text: string; tone?: Tone; note?: string }[] }
   /** A short paragraph. Only **bold** and `code` are understood. */
   | { type: "text"; text: string }
-  | { type: "table"; columns: string[]; rows: string[][]; align?: ("left" | "right")[] };
+  | { type: "table"; columns: string[]; rows: string[][]; align?: ("left" | "right")[] }
+  /** A published widget, with `data` as its input. The web client only. */
+  | { type: "widget"; id: string; data: Record<string, unknown>; title?: string };
 
 export type PanelSection = {
   id: string;
@@ -75,7 +77,7 @@ export function parsePanel(json: string | undefined): PanelDoc {
   return { sections };
 }
 
-const KNOWN = new Set<string>(["checklist", "progress", "stats", "fields", "list", "text", "table"]);
+const KNOWN = new Set<string>(["checklist", "progress", "stats", "fields", "list", "text", "table", "widget"]);
 
 const MARK: Record<StepState, string> = { todo: "○", doing: "◐", done: "✓", failed: "✗", skipped: "–" };
 
@@ -129,6 +131,9 @@ export function panelText(doc: PanelDoc, width = 44, now = Date.now()): string {
           break;
         case "text":
           for (const line of wrap(plain(block.text), width - 2)) lines.push(" " + line);
+          break;
+        case "widget":
+          lines.push(cut(` [widget${block.title ? `: ${block.title}` : ""}]`, width));
           break;
         case "table": {
           const widths = block.columns.map((c, i) => Math.max(c.length, ...block.rows.map((r) => (r[i] ?? "").length)));

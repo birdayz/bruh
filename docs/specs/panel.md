@@ -22,7 +22,14 @@ another agent (`crates/agents/src/panel.rs`):
 
 Sections belong to the agent that publishes them. Two agents may use the same
 id without clashing. The host, not the model, stamps `agent` and
-`updated_at` (Unix ms). `set` and `patch` return `{id, agent, updated_at}`.
+`updated_at` (Unix ms). `set` and `patch` return `{id, agent, updated_at, view}`. `view` is the room
+the panel has where a frontend last reported showing it:
+`{open, width_px, content_px, chars_per_line}`, where `content_px` is what a
+block gets of the panel's width, and `chars_per_line` is that at about 6.5 px
+a character. It is `null` until a frontend reports. The web client reports
+with `ReportPanelView` when it shows a conversation and whenever the panel
+opens, closes or settles at a new width. The last report wins; a report
+never opens a conversation.
 An incarnation that was deleted, or whose session was replaced, is refused, as
 its `agents.*` operations are. Its sections stay until removed.
 
@@ -37,6 +44,15 @@ Blocks (`type` first; every tone is `neutral`, `good`, `warn`, `bad` or `info`):
 | `list` | `items: [{text, tone?, note?}]` |
 | `text` | `text`: only `**bold**` and `` `code` `` are understood |
 | `table` | `columns, rows, align?: (left\|right)[]` |
+| `widget` | `id, data, title?`: a published [widget](web.md) drawn with `data` as its input (web only) |
+
+A `widget` block is the escape hatch for what the other blocks cannot show.
+The web client draws it in the card as the same sandboxed frame the transcript
+uses, with a transparent background whose `prefers-color-scheme` follows the
+app's theme, sized to its content. Patching its `data` posts the new input to
+the running frame, with no reload. The host checks only the id's form: a
+widget that does not exist shows as unavailable. The terminal does not draw
+widgets.
 
 Arguments are validated against the operation's schema (which is what
 `tools.describe('panel')` shows). A failure is a tool error the model can read

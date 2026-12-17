@@ -33,6 +33,37 @@ pub const MAX_SECTION_BYTES: usize = 16 * 1024;
 
 const FILE: &str = "panel.json";
 
+/// The web panel's default width, for the descriptions.
+const DEFAULT_WIDTH_PX: u32 = 340;
+
+/// Where a frontend shows the panel ([`crate::Agents::set_panel_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub open: bool,
+    /// The panel's width in CSS pixels.
+    pub width_px: u32,
+}
+
+impl View {
+    /// What a section's blocks get of the panel's width: its scroll padding,
+    /// the card's border and padding, and the blocks' padding taken off.
+    fn content_px(self) -> u32 {
+        self.width_px.saturating_sub(56)
+    }
+
+    /// The room as an agent plans with it: pixels, and characters of body
+    /// text per line (12.5 px proportional text, about 6.5 px a character).
+    fn describe(self) -> Value {
+        let content = self.content_px();
+        json!({
+            "open": self.open,
+            "width_px": self.width_px,
+            "content_px": content,
+            "chars_per_line": content * 2 / 13,
+        })
+    }
+}
+
 /// One published section, as stored and as frontends receive it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Section {
@@ -110,6 +141,11 @@ pub(crate) fn block() -> Value {
             "text": text(400), "tone": tone(), "note": text(160)}), &["text"]), 40)}),
             &["type", "items"]),
         object(json!({"type": kind("text"), "text": text(2000)}), &["type", "text"]),
+        object(json!({"type": kind("widget"),
+            "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "description": "A published widget's id (the widgets tool)."},
+            "data": {"type": "object", "description": "The widget's JSON input; patch it to update the widget in place."},
+            "title": text(120)}), &["type", "id", "data"]),
         object(json!({"type": kind("table"),
             "columns": items(text(60), 8),
             "rows": items(items(text(120), 8), 40),
@@ -127,9 +163,15 @@ fn title() -> Value {
 }
 
 fn receipt() -> Value {
+    let view = object(
+        json!({"open": {"type": "boolean"}, "width_px": {"type": "integer"},
+            "content_px": {"type": "integer"}, "chars_per_line": {"type": "integer"}}),
+        &["open", "width_px", "content_px", "chars_per_line"],
+    );
     object(
-        json!({"id": {"type": "string"}, "agent": {"type": "string"}, "updated_at": {"type": "integer"}}),
-        &["id", "agent", "updated_at"],
+        json!({"id": {"type": "string"}, "agent": {"type": "string"}, "updated_at": {"type": "integer"},
+            "view": {"oneOf": [view, {"type": "null"}]}}),
+        &["id", "agent", "updated_at", "view"],
     )
 }
 
@@ -145,7 +187,12 @@ enum Kind {
 const BLOCKS: &str = "Block types: checklist {items: [{text, state: todo|doing|done|failed|skipped, note?}]}, \
     progress {label, value, max, note?, tone?}, stats {items: [{label, value, tone?}]}, \
     fields {rows: [{label, value, tone?, mono?}]}, list {items: [{text, tone?, note?}]}, \
-    text {text} (only **bold** and `code`), table {columns, rows, align?}. \
+    text {text} (only **bold** and `code`), table {columns, rows, align?}, \
+    widget {id, data, title?}: a published widget (the widgets tool) drawn in the panel with \
+    data as its input, for what the other blocks cannot show; patching its data updates it \
+    in place. Design a panel widget for the column's width (view.content_px) with a transparent \
+    background; @media (prefers-color-scheme: dark) follows the app's theme; it grows to its \
+    content's height. \
     Tones: neutral, good, warn, bad, info.";
 
 impl Kind {
@@ -154,10 +201,15 @@ impl Kind {
             Kind::Set => (
                 "panel.set",
                 format!(
-                    "Publish a section to the session panel beside the conversation, where the \
-                     user follows progress: plans, counts, findings. Sections are yours, by id: \
-                     setting an id again replaces that section. Keep sections short and current; \
-                     update them as work moves rather than adding new ones. {BLOCKS}"
+                    "Publish a section to the session panel: a narrow column beside the \
+                     conversation in the web UI where the user follows progress (plans, counts, \
+                     findings). Sections are yours, by id: setting an id again replaces that \
+                     section. Keep sections short and current; update them as work moves \
+                     (panel.patch) rather than adding new ones. The column is about \
+                     {DEFAULT_WIDTH_PX} px wide, about 44 characters of text per line: titles \
+                     under 30 characters, notes a few words, tables at most 3 short columns; \
+                     put detail in the conversation, not the panel. The result's view says the \
+                     room the user's panel has now (null when no one has it open). {BLOCKS}"
                 ),
                 object(
                     json!({"id": id(), "title": title(), "badge": badge(),
@@ -278,6 +330,7 @@ impl PanelOp {
         let id = args["id"].as_str().unwrap_or_default();
         let panel = &mut table.panel;
         let mine = |s: &Section, me: &str| s.agent == me && s.id == id;
+        let view = shared.panel_view.lock().unwrap().map(View::describe);
         let value = match self.kind {
             Kind::List => {
                 let only = args["agent"].as_str();
@@ -314,7 +367,7 @@ impl PanelOp {
                         panel.push(section.clone());
                     }
                 }
-                json!({"id": section.id, "agent": section.agent, "updated_at": section.updated_at})
+                json!({"id": section.id, "agent": section.agent, "updated_at": section.updated_at, "view": view})
             }
             Kind::Patch => {
                 let Some(old) = panel.iter().find(|s| mine(s, &self.me)) else {
@@ -342,7 +395,7 @@ impl PanelOp {
                 }
                 section.updated_at = now_ms();
                 fits(&section)?;
-                let receipt = json!({"id": section.id, "agent": section.agent, "updated_at": section.updated_at});
+                let receipt = json!({"id": section.id, "agent": section.agent, "updated_at": section.updated_at, "view": view});
                 *panel
                     .iter_mut()
                     .find(|s| mine(s, &self.me))

@@ -181,6 +181,7 @@ vi.mock("./lib/rpc", async (original) => {
       getModelInfo: vi.fn(),
       renameConversation: vi.fn(async () => ({ title: "", revision: 9n })),
       stop: vi.fn(async () => ({})),
+      reportPanelView: vi.fn(async () => ({})),
       forceSwitch: vi.fn(async () => ({})),
       controlBrowser: vi.fn(async () => ({})),
       openBrowser: vi.fn(async () => ({})),

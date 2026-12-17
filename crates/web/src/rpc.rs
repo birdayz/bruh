@@ -1377,6 +1377,27 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         })
     }
 
+    async fn report_panel_view(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::ReportPanelViewRequest>,
+    ) -> ServiceResult<pb::ReportPanelViewResponse> {
+        crate::valid_id(request.conversation_id).map_err(invalid)?;
+        // Only a conversation that is open: a report never opens one.
+        if let Some(agents) = self
+            .0
+            .hub
+            .live(request.conversation_id)
+            .and_then(|conversation| conversation.agents().cloned())
+        {
+            agents.set_panel_view(Some(bruh_agents::PanelView {
+                open: request.open,
+                width_px: request.width_px.min(4096),
+            }));
+        }
+        Response::ok(pb::ReportPanelViewResponse::default())
+    }
+
     async fn force_switch(
         &self,
         _: RequestContext,

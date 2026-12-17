@@ -167,6 +167,8 @@ pub mod __buffa {
         reg.register_json_any(super::__RUN_ACTION_REQUEST_JSON_ANY);
         reg.register_json_any(super::__RUN_ACTION_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__DELETE_AGENT_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__REPORT_PANEL_VIEW_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__REPORT_PANEL_VIEW_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__DELETE_AGENT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__AGENTS_REMOVED_JSON_ANY);
         reg.register_json_any(super::__BROWSER_LIST_JSON_ANY);
@@ -751,6 +753,14 @@ pub use self::__buffa::view::RunActionResponseOwnedView;
 pub use self::__buffa::view::DeleteAgentRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::DeleteAgentRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportPanelViewRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportPanelViewRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportPanelViewResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::ReportPanelViewResponseOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::DeleteAgentResponseView;
 #[doc(inline)]

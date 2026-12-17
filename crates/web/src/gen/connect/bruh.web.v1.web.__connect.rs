@@ -158,6 +158,14 @@ pub type OwnedDeleteAgentRequestView = ::buffa::view::OwnedView<
 pub type OwnedDeleteAgentResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::DeleteAgentResponseView<'static>,
 >;
+///Shorthand for `OwnedView<ReportPanelViewRequestView<'static>>`.
+pub type OwnedReportPanelViewRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ReportPanelViewResponseView<'static>>`.
+pub type OwnedReportPanelViewResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<ForceSwitchRequestView<'static>>`.
 pub type OwnedForceSwitchRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::ForceSwitchRequestView<'static>,
@@ -1006,6 +1014,40 @@ for ::buffa::view::OwnedView<
         )
     }
 }
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ReportPanelViewResponse>
+for crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ReportPanelViewResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ForceSwitchResponse>
 for crate::proto::bruh::web::v1::__buffa::view::ForceSwitchResponseView<'_> {
     fn encode(
@@ -1822,6 +1864,12 @@ pub const BRUH_SERVICE_DELETE_AGENT_SPEC: ::connectrpc::Spec = ::connectrpc::Spe
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `ReportPanelView` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/ReportPanelView",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `ForceSwitch` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_FORCE_SWITCH_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/ForceSwitch",
@@ -2463,6 +2511,30 @@ pub trait BruhService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::DeleteAgentResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// How much room the session panel has where it is shown, so agents can fit
+    /// what they publish to it (docs/specs/panel.md).
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn report_panel_view<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::ReportPanelViewRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::ReportPanelViewResponse,
             > + Send + use<'a, Self>,
         >,
     > + Send;
@@ -3545,6 +3617,35 @@ impl<S: BruhService> BruhServiceExt for S {
             .with_spec(BRUH_SERVICE_DELETE_AGENT_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
+                "ReportPanelView",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::ReportPanelViewRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.report_panel_view(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::ReportPanelViewResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
                 "ForceSwitch",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -4289,6 +4390,12 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .with_spec(BRUH_SERVICE_DELETE_AGENT_SPEC),
                 )
             }
+            "ReportPanelView" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC),
+                )
+            }
             "ForceSwitch" => {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -4763,6 +4870,28 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .await?
                         .encode::<
                             crate::proto::bruh::web::v1::DeleteAgentResponse,
+                        >(format)
+                })
+            }
+            "ReportPanelView" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::ReportPanelViewRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::ReportPanelViewRequest,
+                    >::from_parts(&req, &body);
+                    svc.report_panel_view(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::ReportPanelViewResponse,
                         >(format)
                 })
             }
@@ -6279,6 +6408,51 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_DELETE_AGENT_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the ReportPanelView RPC. Sends a request to /bruh.web.v1.BruhService/ReportPanelView.
+    pub async fn report_panel_view(
+        &self,
+        request: crate::proto::bruh::web::v1::ReportPanelViewRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.report_panel_view_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ReportPanelView RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn report_panel_view_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::ReportPanelViewRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

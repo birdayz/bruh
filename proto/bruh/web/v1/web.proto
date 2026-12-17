@@ -75,6 +75,9 @@ service BruhService {
   rpc RunAction(RunActionRequest) returns (RunActionResponse);
   // Delete an agent and the agents it created. Never the root.
   rpc DeleteAgent(DeleteAgentRequest) returns (DeleteAgentResponse);
+  // How much room the session panel has where it is shown, so agents can fit
+  // what they publish to it (docs/specs/panel.md).
+  rpc ReportPanelView(ReportPanelViewRequest) returns (ReportPanelViewResponse);
   // Skip remaining graceful teardown countdown on a switching conversation and escalate to SIGKILL.
   rpc ForceSwitch(ForceSwitchRequest) returns (ForceSwitchResponse);
 
@@ -1360,6 +1363,16 @@ message DeleteAgentRequest {
   string conversation_id = 1;
   string agent = 2;
 }
+
+message ReportPanelViewRequest {
+  string conversation_id = 1;
+  // Whether the panel shows at all.
+  bool open = 2;
+  // Its width in CSS pixels.
+  uint32 width_px = 3;
+}
+
+message ReportPanelViewResponse {}
 
 message DeleteAgentResponse {
   // It and every agent it created.

@@ -153,6 +153,7 @@ impl BruhService for Fake {
 
     unsupported! {
         get_account(GetAccountRequest) -> GetAccountResponse,
+        report_panel_view(ReportPanelViewRequest) -> ReportPanelViewResponse,
         list_providers(ListProvidersRequest) -> ListProvidersResponse,
         submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
         get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,
