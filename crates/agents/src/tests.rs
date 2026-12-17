@@ -11,6 +11,7 @@ mod joining_input;
 mod journal;
 mod lifecycle;
 mod ownership;
+mod panel;
 mod scheduling;
 mod script_awaits;
 mod selection;
@@ -1606,7 +1607,7 @@ async fn a_child_keeps_nested_tools_nested_and_lists_them_once() {
     // Recomposed from the child's catalog, not copied with the parent's listing.
     assert_eq!(
         script.description,
-        "script tool\n\n8 more tools are callable only from inside this tool."
+        "script tool\n\n13 more tools are callable only from inside this tool."
     );
 }
 

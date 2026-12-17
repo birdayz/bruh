@@ -35,6 +35,8 @@ import "./side-panel.css";
 export const SIDE_PANEL_MIN = 280;
 export const SIDE_PANEL_MAX = 560;
 export const SIDE_PANEL_DEFAULT = 340;
+/** The narrowest window that has the panel beside an open browser or phone pane. */
+export const SIDE_PANEL_BESIDE_PANE = 1800;
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -202,7 +204,8 @@ function StateIcon({ status }: { status: AgentStatus }) {
     return <LoaderCircle size={13} className="sp-state animate-spin" aria-label="Running" />;
   if (status.state === AgentState.PAUSED)
     return <CircleAlert size={13} className="sp-state paused" aria-label="Paused" />;
-  if (status.lastError) return <CircleX size={13} className="sp-state failed" aria-label="Last turn failed" />;
+  if (status.lastError)
+    return <CircleX size={13} className="sp-state failed" aria-label={`Last turn failed: ${status.lastError}`} />;
   return <i className="sp-state idle" aria-label="Idle" />;
 }
 

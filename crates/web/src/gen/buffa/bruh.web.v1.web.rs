@@ -13514,6 +13514,14 @@ impl ::buffa::Message for WatchResponse {
                         += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::watch_response::Update::Panel(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         if self.seq != 0u64 {
@@ -13646,6 +13654,14 @@ impl ::buffa::Message for WatchResponse {
                 __buffa::oneof::watch_response::Update::SessionSwitch(x) => {
                     ::buffa::types::put_len_delimited_header(
                         15u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::watch_response::Update::Panel(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        16u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -13968,6 +13984,26 @@ impl ::buffa::Message for WatchResponse {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.update = ::core::option::Option::Some(
                         __buffa::oneof::watch_response::Update::SessionSwitch(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            16u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::watch_response::Update::Panel(ref mut existing),
+                ) = self.update
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.update = ::core::option::Option::Some(
+                        __buffa::oneof::watch_response::Update::Panel(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -14396,6 +14432,30 @@ impl<'de> ::serde::Deserialize<'de> for WatchResponse {
                                 }
                                 __oneof_update = Some(
                                     __buffa::oneof::watch_response::Update::SessionSwitch(
+                                        ::buffa::alloc::boxed::Box::new(v),
+                                    ),
+                                );
+                            }
+                        }
+                        "panel" => {
+                            let v: ::core::option::Option<Panel> = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            Panel,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_update.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'update'",
+                                        ),
+                                    );
+                                }
+                                __oneof_update = Some(
+                                    __buffa::oneof::watch_response::Update::Panel(
                                         ::buffa::alloc::boxed::Box::new(v),
                                     ),
                                 );
@@ -15544,6 +15604,15 @@ pub struct Snapshot {
         SessionSwitch,
         ::buffa::Inline<SessionSwitch>,
     >,
+    /// What the agents published to the session panel; absent from older
+    /// servers and from conversations without agents.
+    ///
+    /// Field 20: `panel`
+    #[serde(
+        rename = "panel",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub panel: ::buffa::MessageField<Panel, ::buffa::Inline<Panel>>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -15570,6 +15639,7 @@ impl ::core::fmt::Debug for Snapshot {
             .field("mcp", &self.mcp)
             .field("task_list", &self.task_list)
             .field("session_switch", &self.session_switch)
+            .field("panel", &self.panel)
             .finish()
     }
 }
@@ -15750,6 +15820,14 @@ impl ::buffa::Message for Snapshot {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.panel.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.panel.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -15866,6 +15944,14 @@ impl ::buffa::Message for Snapshot {
                 buf,
             );
             self.session_switch.write_to(__cache, buf);
+        }
+        if self.panel.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                20u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.panel.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16072,6 +16158,17 @@ impl ::buffa::Message for Snapshot {
                     ctx,
                 )?;
             }
+            20u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.panel.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -16099,6 +16196,7 @@ impl ::buffa::Message for Snapshot {
         self.mcp = ::buffa::MessageField::none();
         self.task_list = ::buffa::MessageField::none();
         self.session_switch = ::buffa::MessageField::none();
+        self.panel = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -16129,6 +16227,138 @@ pub const __SNAPSHOT_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::t
     type_url: "type.googleapis.com/bruh.web.v1.Snapshot",
     to_json: ::buffa::type_registry::any_to_json::<Snapshot>,
     from_json: ::buffa::type_registry::any_from_json::<Snapshot>,
+    is_wkt: false,
+};
+/// The session panel (docs/specs/panel.md): sections agents publish to keep the
+/// human posted, as data in a closed block vocabulary, never markup.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct Panel {
+    /// A JSON array of sections, in first-published order: each
+    /// {id, agent, title, badge?, blocks, updated_at}, validated by the host
+    /// against the panel.set schema.
+    ///
+    /// Field 1: `sections_json`
+    #[serde(
+        rename = "sectionsJson",
+        alias = "sections_json",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub sections_json: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for Panel {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("Panel").field("sections_json", &self.sections_json).finish()
+    }
+}
+impl Panel {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Panel";
+}
+::buffa::impl_default_instance!(Panel);
+impl ::buffa::MessageName for Panel {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "Panel";
+    const FULL_NAME: &'static str = "bruh.web.v1.Panel";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.Panel";
+}
+impl ::buffa::Message for Panel {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.sections_json.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.sections_json) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.sections_json.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.sections_json, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.sections_json, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.sections_json.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for Panel {
+    const PROTO_FQN: &'static str = "bruh.web.v1.Panel";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for Panel {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __PANEL_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.Panel",
+    to_json: ::buffa::type_registry::any_to_json::<Panel>,
+    from_json: ::buffa::type_registry::any_from_json::<Panel>,
     is_wkt: false,
 };
 #[derive(Clone, PartialEq, Default)]

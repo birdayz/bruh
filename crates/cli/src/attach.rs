@@ -1549,7 +1549,8 @@ impl Link {
                 self.state.lock().unwrap().browsers = browsers_from_proto(&list);
                 self.browsers.send_modify(|v| *v += 1);
             }
-            Update::Heartbeat(_) => {}
+            // The terminal does not show the session panel yet (docs/specs/panel.md).
+            Update::Heartbeat(_) | Update::Panel(_) => {}
         }
         None
     }

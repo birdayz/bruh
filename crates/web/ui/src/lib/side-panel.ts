@@ -1,6 +1,6 @@
 /**
- * PROTOTYPE. The side panel's model-maintained part: what an agent publishes
- * from `script` to keep the human posted, as data rather than markup.
+ * The session panel's published part (docs/specs/panel.md): what agents
+ * publish from `script` to keep the human posted, as data rather than markup.
  *
  * Each agent owns the sections it publishes, by id; publishing the same id
  * again replaces that section. The web client draws them as cards, the
@@ -14,8 +14,6 @@
  *     ]});
  *     await panel.remove("plan");
  */
-import { useEffect, useState } from "react";
-
 export type Tone = "neutral" | "good" | "warn" | "bad" | "info";
 export type StepState = "todo" | "doing" | "done" | "failed" | "skipped";
 
@@ -48,23 +46,36 @@ export type PanelSection = {
 
 export type PanelDoc = { sections: PanelSection[] };
 
-/** Where a conversation's panel comes from: the demo fakes one; nothing real yet. */
-type Source = (conversation: string, onChange: (doc: PanelDoc | null) => void) => () => void;
-let source: Source | null = null;
-export function setPanelSource(next: Source) {
-  source = next;
+/**
+ * The panel as the host sends it (`Panel.sections_json`): every section, with
+ * `updated_at` in Unix milliseconds. The host validated each against the
+ * `panel.set` schema; anything else here is dropped rather than drawn.
+ */
+export function parsePanel(json: string | undefined): PanelDoc {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json || "[]");
+  } catch {
+    return { sections: [] };
+  }
+  if (!Array.isArray(raw)) return { sections: [] };
+  const sections: PanelSection[] = [];
+  for (const s of raw as Record<string, unknown>[]) {
+    if (!s || typeof s.id !== "string" || typeof s.agent !== "string" || typeof s.title !== "string" || !Array.isArray(s.blocks)) continue;
+    const badge = s.badge as PanelSection["badge"] | undefined;
+    sections.push({
+      id: s.id,
+      agent: s.agent,
+      title: s.title,
+      updatedAt: Number(s.updated_at) || 0,
+      badge: badge && typeof badge.text === "string" ? badge : undefined,
+      blocks: (s.blocks as PanelBlock[]).filter((block) => KNOWN.has(block?.type)),
+    });
+  }
+  return { sections };
 }
 
-/** The conversation's published panel, live; null while there is none. */
-export function usePanelDoc(conversation: string | null): PanelDoc | null {
-  const [doc, setDoc] = useState<PanelDoc | null>(null);
-  useEffect(() => {
-    setDoc(null);
-    if (!conversation || !source) return;
-    return source(conversation, setDoc);
-  }, [conversation]);
-  return doc;
-}
+const KNOWN = new Set<string>(["checklist", "progress", "stats", "fields", "list", "text", "table"]);
 
 const MARK: Record<StepState, string> = { todo: "○", doing: "◐", done: "✓", failed: "✗", skipped: "–" };
 

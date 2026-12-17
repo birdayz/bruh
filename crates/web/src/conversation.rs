@@ -1966,6 +1966,31 @@ impl Conversation {
                 }
             }));
         }
+        if let Some(agents) = conversation.agents.clone() {
+            // What the agents publish to the session panel: the whole panel on
+            // every change, which its limits keep small.
+            let conversation = conversation.clone();
+            let mut changes = agents.panel_changes();
+            tasks.push(tokio::spawn(async move {
+                let closed = conversation.closed.clone();
+                loop {
+                    tokio::select! {
+                        changed = changes.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            let panel = panel_to_proto(&agents);
+                            let _view = conversation.view.lock().unwrap();
+                            conversation.publish(pb::WatchResponse {
+                                update: Some(Update::Panel(Box::new(panel))),
+                                ..Default::default()
+                            });
+                        }
+                        _ = closed.cancelled() => return,
+                    }
+                }
+            }));
+        }
         {
             let conversation = conversation.clone();
             let mut changes = conversation.commands.subscribe();
@@ -2774,6 +2799,7 @@ impl Conversation {
                 })
                 .into(),
             session_switch: view.session_switch.clone().into(),
+            panel: self.agents.as_ref().map(panel_to_proto).into(),
             ..Default::default()
         }
     }
@@ -3837,5 +3863,13 @@ impl Hub {
         for conversation in all {
             conversation.suspend().await;
         }
+    }
+}
+
+/// The session panel as the browser receives it: every section, as JSON.
+fn panel_to_proto(agents: &bruh_agents::Agents) -> pb::Panel {
+    pb::Panel {
+        sections_json: serde_json::to_string(&agents.panel()).unwrap_or_else(|_| "[]".into()),
+        ..Default::default()
     }
 }

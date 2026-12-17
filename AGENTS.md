@@ -52,6 +52,8 @@ the spec first when changing behaviour on purpose.
   session: requests down the tree, notes anywhere, persistence, the terminal.
 - [`docs/specs/session-messaging.md`](docs/specs/session-messaging.md) — explicit
   cross-session notes and requests through live, generation-fenced inbox owners.
+- [`docs/specs/panel.md`](docs/specs/panel.md) — the session panel: the agents' tree
+  and the sections agents publish with `panel.*` in script.
 - [`docs/specs/review.md`](docs/specs/review.md) — code review in the harness: the
   `review` script namespace and `bruh review`.
 - [`docs/specs/configuration.md`](docs/specs/configuration.md) — managed config ownership,

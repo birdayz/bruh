@@ -143,6 +143,9 @@ pub(crate) fn register(
         let def = op.definition();
         set.push(Arc::new(op), def);
     }
+    for (op, def) in crate::panel::operations(agents, me, life) {
+        set.push(Arc::new(op), def);
+    }
     registry.register_set(set)?.set_exposure(Exposure::Nested)?;
     // Native tools that act as this agent, built from its own authority.
     let caller = crate::Caller::new(agents.clone(), me, life);

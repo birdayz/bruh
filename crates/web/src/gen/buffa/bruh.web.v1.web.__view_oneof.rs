@@ -197,6 +197,11 @@ pub mod watch_response {
                 super::super::super::super::__buffa::view::SessionSwitchView<'a>,
             >,
         ),
+        Panel(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::PanelView<'a>,
+            >,
+        ),
     }
 }
 pub mod agent_update {

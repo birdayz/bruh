@@ -70,6 +70,13 @@ impl Caller {
         self.agents.entry(name).map(|entry| entry.cost)
     }
 
+    /// Run one of this agent's `panel.*` operations (`op` is `set`, `patch`,
+    /// `remove`, `clear` or `list`) with the arguments a script would pass;
+    /// its value, or the error a script would see.
+    pub fn panel(&self, op: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::panel::call(&self.agents, &self.me, self.life, op, args)
+    }
+
     /// Every live agent's name, the root's excluded.
     pub fn agent_names(&self) -> Vec<String> {
         self.agents

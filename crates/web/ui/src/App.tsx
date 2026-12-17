@@ -60,8 +60,8 @@ import { useSidebarSwipe } from "./lib/sidebar-swipe";
 import { ChunkBoundary, useReloadableLazy } from "./components/chunk-boundary";
 import { PaneShell } from "./components/browser-shell";
 import type { Handback } from "./components/browser-pane";
-import { SIDE_PANEL_DEFAULT, SIDE_PANEL_MAX, SIDE_PANEL_MIN, SidePanel } from "./components/side-panel";
-import { usePanelDoc } from "./lib/side-panel";
+import { SIDE_PANEL_BESIDE_PANE, SIDE_PANEL_DEFAULT, SIDE_PANEL_MAX, SIDE_PANEL_MIN, SidePanel } from "./components/side-panel";
+import { parsePanel } from "./lib/side-panel";
 import { AgentState } from "./gen/bruh/web/v1/web_pb";
 import { ModelSelector } from "./components/model-selector";
 import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets";
@@ -543,6 +543,10 @@ export default function App() {
     window.addEventListener("resize", resized);
     return () => window.removeEventListener("resize", resized);
   }, []);
+  // A phone opens the panel only when asked: it would cover the conversation.
+  useEffect(() => {
+    if (mobile) setSidePanelState(false);
+  }, [mobile]);
   useEffect(() => {
     if (browserOpen) sessionStorage.setItem("bruh-browser-open", "1");
     else sessionStorage.removeItem("bruh-browser-open");
@@ -770,6 +774,9 @@ export default function App() {
                 break;
               case "secrets":
                 push({ type: "secrets", conversationId: conversation, secrets: update.value });
+                break;
+              case "panel":
+                push({ type: "panel", conversationId: conversation, panel: parsePanel(update.value.sectionsJson) });
                 break;
               case "taskList":
                 push({
@@ -1193,12 +1200,16 @@ export default function App() {
   // The phone's sheet is all there is: the chat behind it takes no focus and
   // no typing, so nothing meant for the page can reach the composer.
   const sheetOpen = (showBrowser || showPhone) && mobile;
-  const panelDoc = usePanelDoc(conversation);
+  /**
+   * The session panel shares the right with the browser and phone panes: on a
+   * window too narrow for all three it gives way while one is open.
+   */
+  const sidePanelShown = sidePanel && !home && !((showBrowser || showPhone) && !mobile && windowWidth < SIDE_PANEL_BESIDE_PANE);
   keyState.current = { blocked, sheetOpen };
   // What a phone's open drawer or sheet covers is out of reach of keys and
   // taps, so that Tab cannot wind up on the page behind it. The sidebar is
   // out of reach while it is shut, or shown only for a swipe.
-  const pageInert = sheetOpen || (mobile && (sidebar || sidePanel));
+  const pageInert = sheetOpen || (mobile && (sidebar || sidePanelShown));
   /** Where a page puts its heading: the app bar, beside the brand. */
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -1211,7 +1222,7 @@ export default function App() {
   const pane = paneWidth(
     browserWidth,
     windowWidth,
-    (sidebar && !mobile ? SIDEBAR_WIDTH : 0) + (sidePanel && !mobile && !home ? sidePanelWidth : 0),
+    (sidebar && !mobile ? SIDEBAR_WIDTH : 0) + (sidePanelShown && !mobile ? sidePanelWidth : 0),
   );
   const [BrowserPane, reloadBrowserPane] = useReloadableLazy(loadBrowserPane);
   /** The open pane's handback, which lets go of held input before control returns. */
@@ -1880,7 +1891,7 @@ export default function App() {
       ) : (
         <div
           ref={setLayout}
-          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""} ${sidePanel && !home ? "with-side-panel" : ""}`}
+          className={`app-layout ${sidebar ? "" : "sidebar-hidden"} ${(showBrowser || showPhone) && !mobile ? "with-browser" : ""} ${sidePanelShown ? "with-side-panel" : ""}`}
           style={{ "--side-panel-width": `${sidePanelWidth}px` } as React.CSSProperties}
           {...dragHandlers}
         >
@@ -1901,15 +1912,20 @@ export default function App() {
               <button
                 className="icon-button side-panel-toggle"
                 onClick={() => {
-                  setSidePanel(!sidePanel);
+                  setSidePanel(!sidePanelShown);
+                  // Asked for beside a pane with no room for both: it takes the pane's place.
+                  if (!sidePanelShown && !mobile && windowWidth < SIDE_PANEL_BESIDE_PANE) {
+                    setBrowserOpen(false);
+                    setPhoneOpen(false);
+                  }
                   if (mobile) setSidebar(false);
                 }}
-                aria-label={sidePanel ? "Collapse panel" : "Open panel"}
-                title={sidePanel ? "Collapse panel" : "Open panel"}
-                aria-expanded={sidePanel}
+                aria-label={sidePanelShown ? "Collapse panel" : "Open panel"}
+                title={sidePanelShown ? "Collapse panel" : "Open panel"}
+                aria-expanded={sidePanelShown}
               >
                 <PanelRight size={18} strokeWidth={1.9} />
-                {!sidePanel && state.agents.some((a) => a.status.state !== AgentState.IDLE) && (
+                {!sidePanelShown && state.agents.some((a) => a.status.state !== AgentState.IDLE) && (
                   <i
                     className={`dot ${state.agents.some((a) => a.status.state === AgentState.PAUSED) ? "warn" : ""}`}
                     aria-hidden="true"
@@ -1989,7 +2005,7 @@ export default function App() {
               className="side-panel-scrim"
               aria-label="Close panel"
               onClick={() => setSidePanel(false)}
-              inert={sheetOpen || !sidePanel}
+              inert={sheetOpen || !sidePanelShown}
             />
           )}
           {!home && (
@@ -2002,11 +2018,11 @@ export default function App() {
               }}
               onDelete={deleteAgent}
               canDelete={state.ready && connection === "online"}
-              doc={panelDoc}
+              doc={state.panel}
               width={sidePanelWidth}
               onWidth={setSidePanelWidth}
               drawer={mobile}
-              inert={sheetOpen || (mobile && (sidebar || !sidePanel)) || (!mobile && !sidePanel)}
+              inert={sheetOpen || !sidePanelShown || (mobile && sidebar)}
               onClose={() => setSidePanel(false)}
             />
           )}

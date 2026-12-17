@@ -1,3 +1,4 @@
+import { parsePanel, type PanelDoc } from "./side-panel";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
@@ -349,6 +350,8 @@ export type ChatState = {
   secrets: SecretState;
   /** The root's background tasks: the latest list, never cached. */
   tasks: Tasks;
+  /** What the agents published to the session panel; null before a live snapshot says. */
+  panel: PanelDoc | null;
   nextKey: number;
   /**
    * Keys for earlier blocks count down from here, so a block shown later
@@ -389,6 +392,7 @@ export type Event =
   | { type: "browsers"; conversationId: string; browsers: BrowserStatus[] }
   | { type: "secrets"; conversationId: string; secrets: SecretState }
   | { type: "tasks"; conversationId: string; tasks: Tasks }
+  | { type: "panel"; conversationId: string; panel: PanelDoc }
   | { type: "session_switch"; conversationId: string; sessionSwitch: SessionSwitch | null; now: number }
   | { type: "sent"; agent: string }
   | { type: "disconnected" }
@@ -405,6 +409,7 @@ export const initialState: ChatState = {
   browsers: [],
   secrets: create(SecretStateSchema, {}),
   tasks: { list: [], omitted: 0n, at: 0 },
+  panel: null,
   nextKey: 0,
   earlierKey: -1,
   sessionSwitch: null,
@@ -896,6 +901,7 @@ export function reduce(state: ChatState, event: Event): ChatState {
         // A cache keeps no browsers or secrets: they are only ever as of now.
         browsers: event.type === "snapshot" ? (event.snapshot.browsers?.browsers ?? []) : state.browsers,
         secrets: event.type === "snapshot" ? (event.snapshot.secrets ?? create(SecretStateSchema, {})) : state.secrets,
+        panel: event.type === "snapshot" ? (event.snapshot.panel ? parsePanel(event.snapshot.panel.sectionsJson) : null) : state.panel,
       };
     case "earlier":
       return withEarlier(state, event);
@@ -914,6 +920,8 @@ export function reduce(state: ChatState, event: Event): ChatState {
       return event.conversationId !== state.id ? state : { ...state, secrets: event.secrets };
     case "tasks":
       return event.conversationId !== state.id ? state : { ...state, tasks: event.tasks };
+    case "panel":
+      return event.conversationId !== state.id ? state : { ...state, panel: event.panel };
     case "session_switch": {
       if (state.id !== event.conversationId) return state;
       const sw = event.sessionSwitch;

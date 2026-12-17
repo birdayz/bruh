@@ -29,7 +29,7 @@ import {
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
-import { setPanelSource, type PanelDoc, type StepState } from "@/lib/side-panel";
+import type { PanelDoc, StepState } from "@/lib/side-panel";
 
 type Entry = MessageInitShape<typeof EntrySchema>;
 // A result's effects, as the host packs them.
@@ -668,17 +668,9 @@ function panelDoc(): PanelDoc {
       ] },
   ] };
 }
-const panelWatchers = new Set<(doc: PanelDoc) => void>();
-const publish = () => {
-  const doc = panelDoc();
-  for (const watch of panelWatchers) watch(doc);
-};
-setPanelSource((conversation, onChange) => {
-  if (conversation !== "panel") return () => {};
-  onChange(panelDoc());
-  panelWatchers.add(onChange);
-  return () => panelWatchers.delete(onChange);
-});
+/** The panel as the host sends it: sections with `updated_at`, as JSON. */
+const panelJson = () => JSON.stringify(panelDoc().sections.map(({ updatedAt, ...s }) => ({ ...s, updated_at: updatedAt })));
+const publish = () => live.get("panel")?.push({ update: { case: "panel", value: { sectionsJson: panelJson() } } });
 
 /** The panel page's heartbeat: agents stream and call tools; the suite counts up, ends, and starts over. */
 let panelTimer: ReturnType<typeof setInterval> | undefined;
@@ -750,6 +742,7 @@ function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
     title: fresh ? "" : chats.find((c) => c.id === id)?.title ?? scenes[id] ?? "Settings",
     browsers: { browsers: [{ agent: "root", running: false }] },
     taskList: busy ? { tasks } : undefined,
+    panel: { sectionsJson: id === "panel" ? panelJson() : "[]" },
   };
 }
 

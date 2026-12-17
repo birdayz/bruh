@@ -1802,6 +1802,44 @@ async fn live_deletions_publish_the_authoritative_historical_agent_catalog() {
 }
 
 #[tokio::test]
+async fn what_agents_publish_to_the_panel_reaches_watchers_and_snapshots() {
+    let (dir, server, factory) = fixture();
+    factory.agents_enabled.store(true, Ordering::SeqCst);
+    let hosted = Hosted::start(&server, &dir.path().join("run/panel.sock"));
+    let (id, mut watch, initial) = opened(&hosted.client).await;
+    let sections =
+        |panel: &pb::Panel| -> Value { serde_json::from_str(&panel.sections_json).unwrap() };
+    assert_eq!(sections(initial.panel.as_option().unwrap()), json!([]));
+    let conversation = server.hub.live(&id).unwrap();
+    let agents = conversation.agents().unwrap();
+    let section = json!({"id": "demo", "title": "Subagent-Demo", "blocks": [
+        {"type": "stats", "items": [{"label": "Markdown files", "value": "58"},
+            {"label": "open todos", "value": "171", "tone": "warn"}]},
+        {"type": "progress", "label": "Todos done", "value": 111, "max": 282}]});
+    agents
+        .caller(bruh_agents::ROOT)
+        .panel("set", section)
+        .unwrap();
+    let updates = seen(&mut watch, |message| {
+        matches!(&message.update, Some(Update::Panel(_)))
+    })
+    .await;
+    let Some(Update::Panel(panel)) = &updates.last().unwrap().update else {
+        unreachable!()
+    };
+    let published = sections(panel);
+    assert_eq!(published[0]["agent"], "root");
+    assert_eq!(published[0]["title"], "Subagent-Demo");
+    assert_eq!(published[0]["blocks"][1]["max"], 282);
+    // A watcher arriving later sees it in its snapshot.
+    assert_eq!(
+        sections(conversation.watch().0.panel.as_option().unwrap()),
+        published
+    );
+    hosted.finish(&server).await;
+}
+
+#[tokio::test]
 async fn runtime_event_details_and_failed_attempt_markers_survive_the_real_watch_producer() {
     use bruh_core::Event;
     use bruh_core::item::Usage;

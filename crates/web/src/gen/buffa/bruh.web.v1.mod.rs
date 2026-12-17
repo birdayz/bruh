@@ -105,6 +105,7 @@ pub mod __buffa {
         reg.register_json_any(super::__FORCE_SWITCH_REQUEST_JSON_ANY);
         reg.register_json_any(super::__FORCE_SWITCH_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__SNAPSHOT_JSON_ANY);
+        reg.register_json_any(super::__PANEL_JSON_ANY);
         reg.register_json_any(super::__AGENT_JSON_ANY);
         reg.register_json_any(super::__DELIVERY_JSON_ANY);
         reg.register_json_any(super::__DELIVERY_INPUT_JSON_ANY);
@@ -502,6 +503,10 @@ pub use self::__buffa::view::ForceSwitchResponseOwnedView;
 pub use self::__buffa::view::SnapshotView;
 #[doc(inline)]
 pub use self::__buffa::view::SnapshotOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::PanelView;
+#[doc(inline)]
+pub use self::__buffa::view::PanelOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::AgentView;
 #[doc(inline)]

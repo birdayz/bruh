@@ -510,6 +510,8 @@ message WatchResponse {
     TaskList task_list = 14;
     // Progress or terminal redirect of an agent-initiated session switch.
     SessionSwitch session_switch = 15;
+    // The session panel changed: every section, replacing the last.
+    Panel panel = 16;
   }
   // This conversation's update sequence: one more for each update published
   // to its watchers, in the order they are published. Zero on heartbeats.
@@ -595,6 +597,18 @@ message Snapshot {
   TaskList task_list = 18;
   // Active or terminal session-switch state; absent when not switching.
   SessionSwitch session_switch = 19;
+  // What the agents published to the session panel; absent from older
+  // servers and from conversations without agents.
+  Panel panel = 20;
+}
+
+// The session panel (docs/specs/panel.md): sections agents publish to keep the
+// human posted, as data in a closed block vocabulary, never markup.
+message Panel {
+  // A JSON array of sections, in first-published order: each
+  // {id, agent, title, badge?, blocks, updated_at}, validated by the host
+  // against the panel.set schema.
+  string sections_json = 1;
 }
 
 message Agent {

@@ -844,16 +844,16 @@ it("lists agents, switches the transcript to one, and sends to it while it runs"
     },
     { status: status("scout", { parent: "root", depth: 1, lastError: "rate limited" }) },
   ]);
-  const row = container.querySelector(".agents-list")!;
+  const row = container.querySelector(".sp-tree")!;
   expect(
     row.querySelector('[aria-label^="Last turn failed"]')?.getAttribute("aria-label"),
   ).toBe("Last turn failed: rate limited");
   expect(row.textContent).toContain("lead");
   expect(row.textContent).toContain("bash · cargo test");
-  expect(row.querySelectorAll(".agent-model")[1].textContent).toBe(status("lead").model);
-  await act(async () => row.querySelectorAll<HTMLButtonElement>(".agent-select")[1].click());
+  expect(row.querySelectorAll(".sp-model-name")[1].textContent).toBe(status("lead").model);
+  await act(async () => row.querySelectorAll<HTMLButtonElement>(".sp-agent-main")[1].click());
   // The agents panel says whom input goes to; the header does not repeat it.
-  expect(row.querySelectorAll(".agent-select")[1].getAttribute("aria-current")).toBe("true");
+  expect(row.querySelectorAll(".sp-agent-main")[1].getAttribute("aria-current")).toBe("true");
   expect(container.querySelector(".talking-to")).toBeNull();
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   expect(textarea.disabled).toBe(false);
@@ -1885,7 +1885,7 @@ it("offers only the messaged agent's steps, and hands its browser back through t
 
   await act(async () => button("lead").click());
   await settle();
-  expect(container.querySelector(".agent-select[aria-current='true']")?.textContent).toContain("lead");
+  expect(container.querySelector(".sp-agent-main[aria-current='true']")?.textContent).toContain("lead");
   expect(container.querySelector(".browser-steps-chip")?.textContent).toContain("3 steps will be sent with your message");
   // Viewing lead shows lead's browser.
   expect(shownAgent()).toBe("lead");

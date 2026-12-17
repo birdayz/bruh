@@ -35,10 +35,12 @@ use tokio::sync::{Notify, watch};
 
 mod answer;
 mod caller;
+mod panel;
 mod script;
 mod tool;
 pub use answer::{Answer, Owned, Started, Unanswered};
 pub use caller::{AgentTools, Caller};
+pub use panel::Section as PanelSection;
 pub use tool::{AgentsTool, without_sudo};
 
 /// The agent the session started with.
@@ -412,6 +414,10 @@ struct Shared {
     closed: std::sync::atomic::AtomicBool,
     /// Native tools each agent gets for itself ([`Agents::add_agent_tools`]).
     agent_tools: Mutex<Vec<Arc<dyn AgentTools>>>,
+    /// Serializes panel writes, as `save` does the manifest's.
+    panel_save: Mutex<()>,
+    /// Bumped whenever the panel changes ([`Agents::panel_changes`]).
+    panel_changed: watch::Sender<u64>,
 }
 
 impl Shared {
@@ -515,6 +521,8 @@ struct Table {
     next_colour: usize,
     /// Never reused, across sessions too: zero belongs to no agent.
     next_life: u64,
+    /// What the agents published to the session panel, in first-published order.
+    panel: Vec<panel::Section>,
 }
 
 /// One agent's incarnation within one session table. A tool outliving either
@@ -733,6 +741,8 @@ impl Agents {
             events,
             closed: std::sync::atomic::AtomicBool::new(false),
             agent_tools: Mutex::new(Vec::new()),
+            panel_save: Mutex::new(()),
+            panel_changed: watch::channel(0).0,
         });
         Agents {
             _owner: Some(Arc::new(Owner(shared.clone()))),
@@ -941,10 +951,32 @@ impl Agents {
         table.root = Some(inbox);
         table.dir = journal.map(agents_dir);
         table.next_colour = 0;
+        let (sections, unreadable) = panel::load(table.dir.as_deref());
+        table.panel = sections;
         drop(table);
         save_manifest(&self.shared.events, ROOT, manifest);
         drop(saving);
+        if let Some(error) = unreadable {
+            let _ = self
+                .shared
+                .events
+                .send((ROOT.to_string(), Event::Error(error)));
+        }
+        self.shared
+            .panel_changed
+            .send_modify(|n| *n = n.wrapping_add(1));
         self.touch();
+    }
+
+    /// The session panel's sections, every agent's, in first-published order
+    /// (`docs/specs/panel.md`).
+    pub fn panel(&self) -> Vec<PanelSection> {
+        panel::snapshot(self)
+    }
+
+    /// Changes whenever the panel does.
+    pub fn panel_changes(&self) -> watch::Receiver<u64> {
+        self.shared.panel_changed.subscribe()
     }
 
     /// Reopen every agent the root's manifest lists, idle, from its journal.
@@ -1663,6 +1695,7 @@ impl Agents {
             if self.shared.exclude.contains(&tool.name)
                 || tool.name == "agents"
                 || script::NAMES.contains(&tool.name.as_str())
+                || panel::NAMES.contains(&tool.name.as_str())
                 || own.contains(&tool.name)
                 || spec
                     .tools

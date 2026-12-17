@@ -313,6 +313,7 @@ pub mod watch_response {
         Mcp(::buffa::alloc::boxed::Box<super::super::super::McpServerList>),
         TaskList(::buffa::alloc::boxed::Box<super::super::super::TaskList>),
         SessionSwitch(::buffa::alloc::boxed::Box<super::super::super::SessionSwitch>),
+        Panel(::buffa::alloc::boxed::Box<super::super::super::Panel>),
     }
     impl ::buffa::Oneof for Update {}
     impl From<super::super::super::Snapshot> for Update {
@@ -466,6 +467,16 @@ pub mod watch_response {
             Self::Some(Update::from(v))
         }
     }
+    impl From<super::super::super::Panel> for Update {
+        fn from(v: super::super::super::Panel) -> Self {
+            Self::Panel(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::Panel> for ::core::option::Option<Update> {
+        fn from(v: super::super::super::Panel) -> Self {
+            Self::Some(Update::from(v))
+        }
+    }
     impl ::serde::Serialize for Update {
         fn serialize<S: ::serde::Serializer>(
             &self,
@@ -518,6 +529,9 @@ pub mod watch_response {
                 }
                 Self::SessionSwitch(v) => {
                     map.serialize_entry("sessionSwitch", &**v)?;
+                }
+                Self::Panel(v) => {
+                    map.serialize_entry("panel", &**v)?;
                 }
             }
             map.end()
