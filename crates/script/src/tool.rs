@@ -105,6 +105,8 @@ impl bruh_core::tool::ToolRenderer for TypeScriptTool {
             commits: done.commits().to_vec(),
             pushes: done.pushes().to_vec(),
             tests: done.tests().to_vec(),
+            schedules: done.schedules().to_vec(),
+            schedules_omitted: done.schedules_omitted(),
         })))
     }
 }

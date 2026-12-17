@@ -148,12 +148,25 @@ impl Db {
         .ok_or_else(|| Invalid("Schedule not found in this project").into())
     }
 
-    pub fn update(&mut self, project: &str, id: &str, patch: Patch, now: i64) -> Result<Job> {
+    /// The job as it was and as written, both in the update's own
+    /// transaction: no other writer's change can fall between them.
+    pub fn update(
+        &mut self,
+        project: &str,
+        id: &str,
+        patch: Patch,
+        now: i64,
+    ) -> Result<(Job, Job)> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut job = Self::find(&tx, project, id)?;
-        let timing_changed = patch.timing.is_some();
+        let before = Self::find(&tx, project, id)?;
+        let mut job = before.clone();
+        // The same timing again is no change: the run it owes stays owed.
+        let timing_changed = patch
+            .timing
+            .as_ref()
+            .is_some_and(|timing| *timing != job.definition.timing);
         if let Some(timing) = patch.timing {
             job.definition.timing = timing;
         }
@@ -197,16 +210,21 @@ impl Db {
             ],
         )?;
         tx.commit()?;
-        Ok(job)
+        Ok((before, job))
     }
 
-    pub fn delete(&self, project: &str, id: &str) -> Result<()> {
-        let changed = self.0.execute(
+    /// Deletes the job and returns it as it was when deleted.
+    pub fn delete(&mut self, project: &str, id: &str) -> Result<Job> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let job = Self::find(&tx, project, id)?;
+        tx.execute(
             "DELETE FROM jobs WHERE project=? AND id=?",
             params![project, id],
         )?;
-        ensure!(changed == 1, Invalid("Schedule not found in this project"));
-        Ok(())
+        tx.commit()?;
+        Ok(job)
     }
 
     pub fn list(&self, project: &str, directory: &Path, page: Page) -> Result<Value> {
@@ -327,5 +345,28 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+/// Tests see when a connection waits for another writer: on the one
+/// connection a test chooses, a busy handler that says so, then waits as the
+/// busy timeout would.
+#[cfg(test)]
+pub(super) mod tests_busy {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static CONTENDED: AtomicBool = AtomicBool::new(false);
+
+    pub fn wait(attempts: i32) -> bool {
+        CONTENDED.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        attempts < 300
+    }
+
+    impl super::Db {
+        /// This connection says when it waits for another writer.
+        pub fn signal_contention(&self) {
+            self.0.busy_handler(Some(wait)).unwrap();
+        }
     }
 }

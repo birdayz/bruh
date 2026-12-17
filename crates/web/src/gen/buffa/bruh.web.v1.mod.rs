@@ -24,12 +24,14 @@ pub mod __buffa {
         pub mod oneof {
             #[allow(unused_imports)]
             use super::*;
+            include!("bruh.web.v1.effects.__view_oneof.rs");
             include!("bruh.web.v1.web.__view_oneof.rs");
         }
     }
     pub mod oneof {
         #[allow(unused_imports)]
         use super::*;
+        include!("bruh.web.v1.effects.__oneof.rs");
         include!("bruh.web.v1.web.__oneof.rs");
     }
     /// Register this package's `Any` type entries and extension entries.
@@ -44,6 +46,10 @@ pub mod __buffa {
         reg.register_json_any(super::__TEST_SUITE_JSON_ANY);
         reg.register_json_any(super::__TEST_COUNTS_JSON_ANY);
         reg.register_json_any(super::__TEST_FAILURE_JSON_ANY);
+        reg.register_json_any(super::__SCHEDULE_JSON_ANY);
+        reg.register_json_any(super::schedule::__CRON_JSON_ANY);
+        reg.register_json_any(super::schedule::__TARGET_JSON_ANY);
+        reg.register_json_any(super::schedule::__PREVIOUS_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_PROVIDERS_REQUEST_JSON_ANY);
@@ -272,6 +278,10 @@ pub use self::__buffa::view::TestCountsOwnedView;
 pub use self::__buffa::view::TestFailureView;
 #[doc(inline)]
 pub use self::__buffa::view::TestFailureOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ScheduleView;
+#[doc(inline)]
+pub use self::__buffa::view::ScheduleOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::GetAccountRequestView;
 #[doc(inline)]

@@ -83,6 +83,14 @@ impl ToolPresentation {
                 }
                 bound_commits(&mut execution.commits);
                 bound_pushes(&mut execution.pushes);
+                for change in &mut execution.schedules {
+                    clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
+                    clip_to(&mut change.message, 8 * 1024);
+                    if let Some(was) = change.previous.as_deref_mut() {
+                        clip_to(&mut was.name, PRESENTATION_LINE_BYTES);
+                        clip_to(&mut was.message, 8 * 1024);
+                    }
+                }
             }
             ToolPresentation::Command(command) => {
                 bound_commits(&mut command.commits);
@@ -190,6 +198,14 @@ pub struct CodeExecution {
     /// Test runs its nested commands reported, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<TestReport>,
+    /// Project schedules its nested calls created, changed or deleted, in the
+    /// order their calls reached the host (the audit's order), at most
+    /// [`MAX_SCHEDULE_CHANGES`]: the earliest by that order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<ScheduleChange>,
+    /// Successful schedule changes after the listed ones: made, not shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub schedules_omitted: usize,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -492,14 +508,115 @@ pub struct Push {
 /// Test reports one result carries at most (a script's nested commands).
 pub const MAX_TEST_REPORTS: usize = 8;
 
+/// Schedule changes one result carries at most.
+pub const MAX_SCHEDULE_CHANGES: usize = 16;
+
+/// Fire times a recurring schedule's change lists ahead.
+pub const SCHEDULE_UPCOMING: usize = 3;
+
+/// A project schedule a call created, changed or deleted, as the scheduler
+/// stored it afterwards (docs/specs/project-schedules.md): what will be sent,
+/// when, and where. Not what the call asked for: what holds now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScheduleChange {
+    pub action: ScheduleAction,
+    pub id: String,
+    pub name: String,
+    pub timing: ScheduleTiming,
+    pub target: ScheduleTarget,
+    /// The message each run delivers.
+    pub message: String,
+    /// After the change; a deleted schedule keeps the state it had.
+    pub state: ScheduleState,
+    /// The next run, Unix milliseconds; none while paused, finished or deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
+    /// A recurring schedule's next runs after `next_at`, at most
+    /// [`SCHEDULE_UPCOMING`], Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upcoming: Vec<i64>,
+    /// What an update changed; empty for any other action.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<ScheduleField>,
+    /// What it was before an update that changed something, so a frontend
+    /// can say "from … to …".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Box<SchedulePrevious>>,
+}
+
+/// A schedule's definition before an update.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SchedulePrevious {
+    pub name: String,
+    pub timing: ScheduleTiming,
+    pub target: ScheduleTarget,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleAction {
+    Created,
+    /// An update that neither paused nor resumed it. `changed` says which
+    /// fields differ; empty (and no `previous`) when the update changed
+    /// nothing, as an id-only update or enabling an active schedule does.
+    Updated,
+    /// Stopped from running, with or without other changes.
+    Paused,
+    /// Armed again, with or without other changes.
+    Resumed,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleTiming {
+    /// Once, at an RFC 3339 time with its offset, as given.
+    At(String),
+    /// Five cron fields in an IANA timezone.
+    Cron { cron: String, timezone: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleTarget {
+    /// A fresh conversation in the project on every run.
+    New,
+    /// The conversation the call was made from.
+    This,
+    /// Another saved conversation of the project, by its `sessions` id.
+    Session(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleState {
+    Active,
+    Paused,
+    /// No further occurrence: a one-off whose run was claimed (not proof it
+    /// succeeded; see its runs), or a schedule with no time left.
+    Finished,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleField {
+    Name,
+    Message,
+    Timing,
+    Target,
+}
+
 /// What a call did beyond its text; see [`Done::file_changes`],
-/// [`Done::commits`], [`Done::tests`].
+/// [`Done::commits`], [`Done::pushes`], [`Done::tests`], [`Done::schedules`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Effects {
     pub(crate) files: Vec<Diff>,
     pub(crate) commits: Vec<Commit>,
     pub(crate) pushes: Vec<Push>,
     pub(crate) tests: Vec<TestReport>,
+    pub(crate) schedules: Vec<ScheduleChange>,
+    pub(crate) schedules_omitted: usize,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1001,13 +1118,53 @@ impl Done {
         commits.unwrap_or_default()
     }
 
+    /// Project schedules the call created, changed or deleted.
+    pub fn schedules(&self) -> &[ScheduleChange] {
+        self.effects.as_deref().map_or(&[], |e| &e.schedules)
+    }
+
+    /// Schedule changes made after the listed ones, counted.
+    pub fn schedules_omitted(&self) -> usize {
+        self.effects.as_deref().map_or(0, |e| e.schedules_omitted)
+    }
+
+    /// The same result, carrying the schedule changes it made, the first
+    /// [`MAX_SCHEDULE_CHANGES`] listed and the rest (with `omitted` more)
+    /// counted.
+    pub fn with_schedules(mut self, mut schedules: Vec<ScheduleChange>, omitted: usize) -> Self {
+        let over = schedules.len().saturating_sub(MAX_SCHEDULE_CHANGES);
+        schedules.truncate(MAX_SCHEDULE_CHANGES);
+        let effects = self.effects_mut();
+        effects.schedules = schedules;
+        effects.schedules_omitted = omitted + over;
+        self.tidy_effects();
+        self
+    }
+
+    /// Takes the schedule changes out, leaving the result without them.
+    pub(crate) fn take_schedules(&mut self) -> (Vec<ScheduleChange>, usize) {
+        let schedules = self.effects.as_deref_mut().map(|e| {
+            (
+                std::mem::take(&mut e.schedules),
+                std::mem::take(&mut e.schedules_omitted),
+            )
+        });
+        self.tidy_effects();
+        schedules.unwrap_or_default()
+    }
+
     fn effects_mut(&mut self) -> &mut Effects {
         self.effects.get_or_insert_with(Default::default)
     }
 
     fn tidy_effects(&mut self) {
         if self.effects.as_deref().is_some_and(|e| {
-            e.files.is_empty() && e.commits.is_empty() && e.pushes.is_empty() && e.tests.is_empty()
+            e.files.is_empty()
+                && e.commits.is_empty()
+                && e.pushes.is_empty()
+                && e.tests.is_empty()
+                && e.schedules.is_empty()
+                && e.schedules_omitted == 0
         }) {
             self.effects = None;
         }
@@ -2289,6 +2446,8 @@ mod tests {
             pushes: done.pushes().to_vec(),
             commits: done.commits().to_vec(),
             tests: Vec::new(),
+            schedules: Vec::new(),
+            schedules_omitted: 0,
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -2371,6 +2530,8 @@ mod tests {
             commits: Vec::new(),
             pushes: Vec::new(),
             tests: Vec::new(),
+            schedules: Vec::new(),
+            schedules_omitted: 0,
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

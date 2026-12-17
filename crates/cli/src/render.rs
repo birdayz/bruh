@@ -972,6 +972,8 @@ mod tests {
                 commits: Vec::new(),
                 pushes: Vec::new(),
                 tests: Vec::new(),
+                schedules: Vec::new(),
+                schedules_omitted: 0,
                 logs: vec![format!("log {payload}")],
                 value: Some(serde_json::json!(format!("ret {payload}"))),
                 error: Some(format!("script err {payload}")),

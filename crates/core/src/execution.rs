@@ -36,6 +36,12 @@ pub struct Operation {
     pub mcp: Option<McpTool>,
 }
 
+/// What a host operation did, for its call's presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostEffect {
+    Schedule(crate::tool::ScheduleChange),
+}
+
 /// A nested tool failure with the original text and, for shell exits, its
 /// reliable numeric status. Admission and protocol errors carry only text.
 #[derive(Debug)]
@@ -65,6 +71,16 @@ pub trait Host: Send + Sync {
         None
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String>;
+    /// [`Host::call`], and what the operation did that a frontend shows as a
+    /// fact (a schedule it created), typed rather than read back from its
+    /// value. A host that wraps another delegates this, not just `call`.
+    async fn call_with_effects(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<(Value, Vec<HostEffect>), String> {
+        self.call(name, args).await.map(|value| (value, Vec::new()))
+    }
     /// Native nested tool execution can attach shell status provenance.
     /// Extension operations admitted by core use the message-only call contract.
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
@@ -261,6 +277,46 @@ struct Collected {
     omitted: OmittedCalls,
     /// The outer call ID and where its itemized calls are reported live.
     progress: Option<(String, crate::event::EventTx)>,
+    /// At most [`crate::tool::MAX_SCHEDULE_CHANGES`] schedule changes, the
+    /// earliest by that order among those settled so far; a change displaced
+    /// or never kept is counted, not held.
+    schedules: Vec<((u64, usize), crate::tool::ScheduleChange)>,
+    schedules_omitted: usize,
+}
+
+impl Collected {
+    /// The kept schedule changes in call order, and how many were not kept.
+    fn take_schedules(&mut self) -> (Vec<crate::tool::ScheduleChange>, usize) {
+        let mut schedules = std::mem::take(&mut self.schedules);
+        schedules.sort_by_key(|(key, _)| *key);
+        (
+            schedules.into_iter().map(|(_, change)| change).collect(),
+            std::mem::take(&mut self.schedules_omitted),
+        )
+    }
+
+    fn keep_schedules(
+        &mut self,
+        admitted: u64,
+        changes: Vec<crate::tool::ScheduleChange>,
+        omitted: usize,
+    ) {
+        self.schedules_omitted += omitted;
+        for (i, change) in changes.into_iter().enumerate() {
+            let key = (admitted, i);
+            if self.schedules.len() < crate::tool::MAX_SCHEDULE_CHANGES {
+                self.schedules.push((key, change));
+                continue;
+            }
+            self.schedules_omitted += 1;
+            let latest = (0..self.schedules.len())
+                .max_by_key(|&j| self.schedules[j].0)
+                .expect("full");
+            if key < self.schedules[latest].0 {
+                self.schedules[latest] = (key, change);
+            }
+        }
+    }
 }
 
 /// Where one admitted call is recorded.
@@ -377,12 +433,20 @@ impl InvocationHost {
 
     /// Record an admitted call as uncertain until it settles.
     fn begin(&self, name: &str, arguments: &str) -> Traced {
+        self.begin_ordered(name, arguments).0
+    }
+
+    /// [`Self::begin`], and the call's place among all this execution's calls
+    /// as the audit orders them, itemized or counted.
+    fn begin_ordered(&self, name: &str, arguments: &str) -> (Traced, u64) {
         let mut collected = self.collected.lock().unwrap();
+        // Calls the audit has recorded, itemized or counted: this one's place.
+        let ordinal = (collected.trace.len() + collected.omitted.calls) as u64;
         if collected.trace.len() >= TRACE_CALLS {
             collected.omitted.calls += 1;
             collected.omitted.failed += 1;
             self.publish_omitted(collected.omitted);
-            return Traced::Counted;
+            return (Traced::Counted, ordinal);
         }
         let index = collected.trace.len();
         let arguments = excerpt(
@@ -401,7 +465,7 @@ impl InvocationHost {
         });
         self.publish_audit(&collected.trace, collected.omitted, None);
         collected.report(index, crate::event::NestedState::Started);
-        Traced::Itemized(index, std::time::Instant::now())
+        (Traced::Itemized(index, std::time::Instant::now()), ordinal)
     }
 
     fn settle(&self, traced: Traced, result: &str, is_error: bool, computer: Option<String>) {
@@ -599,10 +663,12 @@ impl Invocation {
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
                 }
+                let (schedules, schedules_omitted) = collected.take_schedules();
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
-                    .with_tests(tests);
+                    .with_tests(tests)
+                    .with_schedules(schedules, schedules_omitted);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -716,20 +782,23 @@ impl Invocation {
                     match CURRENT_CALL
                         .scope(
                             call_cx,
-                            extension.expect("validated extension").call(&name, parsed),
+                            extension
+                                .expect("validated extension")
+                                .call_with_effects(&name, parsed),
                         )
                         .await
                     {
-                        Ok(value) => {
-                            if let Some(schema) = output_schema {
-                                match validation::validate(&schema, &value) {
-                                    Ok(()) => ToolOut::Done(Done::json(value)),
-                                    Err(error) => {
-                                        ToolOut::err(format!("invalid host output: {error}"))
-                                    }
-                                }
+                        Ok((value, effects)) => {
+                            let schedules = effects
+                                .into_iter()
+                                .map(|HostEffect::Schedule(change)| change)
+                                .collect();
+                            if let Some(schema) = output_schema
+                                && let Err(error) = validation::validate(&schema, &value)
+                            {
+                                ToolOut::err(format!("invalid host output: {error}"))
                             } else {
-                                ToolOut::Done(Done::json(value))
+                                ToolOut::Done(Done::json(value).with_schedules(schedules, 0))
                             }
                         }
                         Err(error) => ToolOut::err(error),
@@ -1174,7 +1243,12 @@ impl Host for InvocationHost {
 
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
         let args = args.to_string();
-        let traced = self.begin(name, &args);
+        #[cfg(test)]
+        if let Ok(gate) = tests::BEFORE_BEGIN.try_with(Arc::clone) {
+            gate.0.notify_one();
+            gate.1.notified().await;
+        }
+        let (traced, admitted) = self.begin_ordered(name, &args);
         let trace = self.native_trace(traced);
         // A call the script makes is not a call of the agent: without the call
         // id, a tool cannot mistake it for the script's own and reattach.
@@ -1304,6 +1378,13 @@ impl Host for InvocationHost {
             if collected.remote_diffs.len() < 64 {
                 collected.remote_diffs.push(diff);
             }
+        }
+        let (schedules, schedules_omitted) = done.take_schedules();
+        if !schedules.is_empty() || schedules_omitted > 0 {
+            self.collected
+                .lock()
+                .unwrap()
+                .keep_schedules(admitted, schedules, schedules_omitted);
         }
         // Text is in the trace; attachments remain Rust-owned. Native facts
         // have already been settled and never enter guest data.

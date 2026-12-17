@@ -28888,7 +28888,7 @@ pub struct ToolResultView<'a> {
         ::buffa::EnumValue<super::super::SyntheticResultKind>,
     >,
     /// What the call did beyond its text, each a message of effects.proto
-    /// (Commit, Merge, Push, TestReport), in the order the call did them within
+    /// (Commit, Merge, Push, TestReport, Schedule), in the order the call did them within
     /// each kind. A client shows the kinds it knows and skips the others. They
     /// are not repeated in `presentation_json`.
     ///
@@ -29377,7 +29377,7 @@ impl ToolResultOwnedView {
         self.0.reborrow().synthetic
     }
     /// What the call did beyond its text, each a message of effects.proto
-    /// (Commit, Merge, Push, TestReport), in the order the call did them within
+    /// (Commit, Merge, Push, TestReport, Schedule), in the order the call did them within
     /// each kind. A client shows the kinds it knows and skips the others. They
     /// are not repeated in `presentation_json`.
     ///

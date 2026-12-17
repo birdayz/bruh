@@ -1,5 +1,6 @@
 //! A tool result's effects on the wire: what the call did beyond its text
-//! (commits, pushes, test runs), each a message of `proto/bruh/web/v1/effects.proto`
+//! (commits, pushes, test runs, schedule changes), each a message of
+//! `proto/bruh/web/v1/effects.proto`
 //! packed in a `google.protobuf.Any`.
 //!
 //! Core keeps them inside its `ToolPresentation` (and journals them there);
@@ -9,11 +10,13 @@
 //! newer sender's effects cost an older reader nothing.
 
 use bruh_core::tool::{
-    Commit, CommitFile, CommitFileStatus, Push, TestCounts, TestFailure, TestReport, TestRunner,
-    TestSuite, TestUnit, ToolPresentation,
+    Commit, CommitFile, CommitFileStatus, Push, ScheduleAction, ScheduleChange, ScheduleField,
+    SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming, TestCounts, TestFailure,
+    TestReport, TestRunner, TestSuite, TestUnit, ToolPresentation,
 };
 use buffa::{Message, MessageName};
 use buffa_types::google::protobuf::Any;
+use buffa_types::google::protobuf::Timestamp;
 
 use crate::proto::bruh::web::v1 as pb;
 
@@ -46,6 +49,10 @@ pub fn presentation_to_proto(
         return (None, Vec::new());
     };
     let mut rest = presentation.clone();
+    let schedules = match &mut rest {
+        ToolPresentation::CodeExecution(execution) => std::mem::take(&mut execution.schedules),
+        _ => Vec::new(),
+    };
     let (commits, pushes, tests) = match &mut rest {
         ToolPresentation::Diff(_) => (Vec::new(), Vec::new(), Vec::new()),
         ToolPresentation::Command(command) => (
@@ -63,6 +70,7 @@ pub fn presentation_to_proto(
     effects.extend(commits.iter().map(|c| pack(&commit_to_proto(c))));
     effects.extend(pushes.iter().map(|p| pack(&push_to_proto(p))));
     effects.extend(tests.iter().map(|t| pack(&test_report_to_proto(t))));
+    effects.extend(schedules.iter().map(|s| pack(&schedule_to_proto(s))));
     (serde_json::to_string(&rest).ok(), effects)
 }
 
@@ -72,6 +80,7 @@ pub fn presentation_to_proto(
 pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<ToolPresentation> {
     let mut presentation: ToolPresentation = serde_json::from_str(json?).ok()?;
     let (mut commits, mut pushes, mut reports) = (Vec::new(), Vec::new(), Vec::new());
+    let mut schedules = Vec::new();
     for any in effects {
         if let Some(commit) = unpack::<pb::Commit>(any) {
             commits.push(commit_from_proto(&commit));
@@ -79,6 +88,8 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             pushes.push(push_from_proto(&push));
         } else if let Some(report) = unpack::<pb::TestReport>(any) {
             reports.extend(test_report_from_proto(&report));
+        } else if let Some(schedule) = unpack::<pb::Schedule>(any) {
+            schedules.extend(schedule_from_proto(&schedule));
         }
     }
     match &mut presentation {
@@ -94,6 +105,7 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             execution.commits.extend(commits);
             execution.pushes.extend(pushes);
             execution.tests.extend(reports);
+            execution.schedules.extend(schedules);
         }
     }
     Some(presentation)
@@ -317,5 +329,180 @@ pub fn test_report_from_proto(report: &pb::TestReport) -> Option<TestReport> {
             .collect(),
         failures_omitted: report.failures_omitted as usize,
         filtered: report.filtered as usize,
+    })
+}
+
+/// A time a protobuf Timestamp can hold (years 1 to 9999); none otherwise,
+/// so a time out of that range costs its own card a field, not the response.
+fn timestamp(ms: i64) -> Option<Timestamp> {
+    const EARLIEST: i64 = -62_135_596_800_000;
+    const LATEST: i64 = 253_402_300_799_999;
+    (EARLIEST..=LATEST).contains(&ms).then(|| Timestamp {
+        seconds: ms.div_euclid(1000),
+        nanos: (ms.rem_euclid(1000) * 1_000_000) as i32,
+        ..Default::default()
+    })
+}
+
+fn millis_of(at: &Timestamp) -> i64 {
+    at.seconds * 1000 + i64::from(at.nanos) / 1_000_000
+}
+
+fn cron_to_proto(cron: &str, timezone: &str) -> Box<pb::schedule::Cron> {
+    Box::new(pb::schedule::Cron {
+        expression: cron.to_owned(),
+        timezone: timezone.to_owned(),
+        ..Default::default()
+    })
+}
+
+fn target_to_proto(target: &ScheduleTarget) -> pb::schedule::Target {
+    use pb::schedule::target::Kind;
+    let (kind, session_id) = match target {
+        ScheduleTarget::New => (Kind::New, String::new()),
+        ScheduleTarget::This => (Kind::This, String::new()),
+        ScheduleTarget::Session(id) => (Kind::Session, id.clone()),
+    };
+    pb::schedule::Target {
+        kind: kind.into(),
+        session_id,
+        ..Default::default()
+    }
+}
+
+fn target_from_proto(target: Option<&pb::schedule::Target>) -> ScheduleTarget {
+    use pb::schedule::target::Kind;
+    match target.and_then(|t| t.kind.as_known()) {
+        Some(Kind::KIND_THIS) => ScheduleTarget::This,
+        Some(Kind::KIND_SESSION) => {
+            ScheduleTarget::Session(target.map(|t| t.session_id.clone()).unwrap_or_default())
+        }
+        _ => ScheduleTarget::New,
+    }
+}
+
+pub fn schedule_to_proto(change: &ScheduleChange) -> pb::Schedule {
+    use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
+    use pb::schedule::{Action, Field, State};
+    pb::Schedule {
+        action: match change.action {
+            ScheduleAction::Created => Action::Created,
+            ScheduleAction::Updated => Action::Updated,
+            ScheduleAction::Paused => Action::Paused,
+            ScheduleAction::Resumed => Action::Resumed,
+            ScheduleAction::Deleted => Action::Deleted,
+        }
+        .into(),
+        id: change.id.clone(),
+        name: change.name.clone(),
+        timing: Some(match &change.timing {
+            ScheduleTiming::At(at) => Timing::At(at.clone()),
+            ScheduleTiming::Cron { cron, timezone } => Timing::Cron(cron_to_proto(cron, timezone)),
+        }),
+        target: target_to_proto(&change.target).into(),
+        message: change.message.clone(),
+        state: match change.state {
+            ScheduleState::Active => State::Active,
+            ScheduleState::Paused => State::Paused,
+            ScheduleState::Finished => State::Finished,
+        }
+        .into(),
+        next_at: change.next_at.and_then(timestamp).into(),
+        upcoming: change
+            .upcoming
+            .iter()
+            .copied()
+            .filter_map(timestamp)
+            .collect(),
+        changed: change
+            .changed
+            .iter()
+            .map(|field| {
+                match field {
+                    ScheduleField::Name => Field::Name,
+                    ScheduleField::Message => Field::Message,
+                    ScheduleField::Timing => Field::Timing,
+                    ScheduleField::Target => Field::Target,
+                }
+                .into()
+            })
+            .collect(),
+        previous: change
+            .previous
+            .as_deref()
+            .map(|was| pb::schedule::Previous {
+                name: was.name.clone(),
+                timing: Some(match &was.timing {
+                    ScheduleTiming::At(at) => Was::At(at.clone()),
+                    ScheduleTiming::Cron { cron, timezone } => {
+                        Was::Cron(cron_to_proto(cron, timezone))
+                    }
+                }),
+                target: target_to_proto(&was.target).into(),
+                message: was.message.clone(),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    }
+}
+
+/// None for a change this side cannot name: an unknown action or no timing.
+pub fn schedule_from_proto(schedule: &pb::Schedule) -> Option<ScheduleChange> {
+    use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
+    use pb::schedule::{Action, Field, State};
+    let previous = schedule.previous.as_option().and_then(|was| {
+        Some(Box::new(SchedulePrevious {
+            name: was.name.clone(),
+            timing: match was.timing.as_ref()? {
+                Was::At(at) => ScheduleTiming::At(at.clone()),
+                Was::Cron(cron) => ScheduleTiming::Cron {
+                    cron: cron.expression.clone(),
+                    timezone: cron.timezone.clone(),
+                },
+            },
+            target: target_from_proto(was.target.as_option()),
+            message: was.message.clone(),
+        }))
+    });
+    Some(ScheduleChange {
+        action: match schedule.action.as_known()? {
+            Action::ACTION_CREATED => ScheduleAction::Created,
+            Action::ACTION_UPDATED => ScheduleAction::Updated,
+            Action::ACTION_PAUSED => ScheduleAction::Paused,
+            Action::ACTION_RESUMED => ScheduleAction::Resumed,
+            Action::ACTION_DELETED => ScheduleAction::Deleted,
+            Action::ACTION_UNSPECIFIED => return None,
+        },
+        id: schedule.id.clone(),
+        name: schedule.name.clone(),
+        timing: match schedule.timing.as_ref()? {
+            Timing::At(at) => ScheduleTiming::At(at.clone()),
+            Timing::Cron(cron) => ScheduleTiming::Cron {
+                cron: cron.expression.clone(),
+                timezone: cron.timezone.clone(),
+            },
+        },
+        target: target_from_proto(schedule.target.as_option()),
+        message: schedule.message.clone(),
+        state: match schedule.state.as_known() {
+            Some(State::STATE_PAUSED) => ScheduleState::Paused,
+            Some(State::STATE_FINISHED) => ScheduleState::Finished,
+            _ => ScheduleState::Active,
+        },
+        next_at: schedule.next_at.as_option().map(millis_of),
+        upcoming: schedule.upcoming.iter().map(millis_of).collect(),
+        changed: schedule
+            .changed
+            .iter()
+            .filter_map(|field| match field.as_known()? {
+                Field::FIELD_NAME => Some(ScheduleField::Name),
+                Field::FIELD_MESSAGE => Some(ScheduleField::Message),
+                Field::FIELD_TIMING => Some(ScheduleField::Timing),
+                Field::FIELD_TARGET => Some(ScheduleField::Target),
+                Field::FIELD_UNSPECIFIED => None,
+            })
+            .collect(),
+        previous,
     })
 }

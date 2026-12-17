@@ -158,3 +158,197 @@ fn serde_urlencoded_project(path: &std::path::Path) -> String {
         .collect();
     format!("project={value}")
 }
+
+/// Runs `source` as a script in a fresh conversation and returns its result.
+async fn script_result(tmp: &tempfile::TempDir, source: &str) -> (Arc<Server>, pb::ToolResult) {
+    let script = json!({"steps":[
+        {"calls":[{"id":"fx","name":"script","args":json!({"source": source}).to_string()}]},
+        {"text":"Done."},
+    ]});
+    let factory = Arc::new(switching::SwitchFactory::new(vec![script.to_string()]));
+    let options = Options::new(
+        "127.0.0.1:7777".parse().unwrap(),
+        tmp.path().to_owned(),
+        tmp.path().join("sessions"),
+        TOKEN.into(),
+    )
+    .unwrap();
+    let store = Arc::new(bruh_session_store::LocalStore::new(tmp.path()).unwrap());
+    let server = Server::new(factory, store, options);
+    let conversation = server.hub.create(&server, None).await.unwrap();
+    conversation
+        .send("", "Change the schedules".into(), false)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (snapshot, _) = conversation.watch();
+            if let Some(result) =
+                snapshot.agents[0]
+                    .transcript
+                    .iter()
+                    .find_map(|entry| match &entry.kind {
+                        Some(pb::__buffa::oneof::entry::Kind::ToolResult(r)) if r.id == "fx" => {
+                            Some((**r).clone())
+                        }
+                        _ => None,
+                    })
+            {
+                break result;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the script's result");
+    (server, result)
+}
+
+fn schedules_of(result: &pb::ToolResult) -> Vec<pb::Schedule> {
+    result
+        .effects
+        .iter()
+        .map(|any| any.unpack_if(pb::Schedule::TYPE_URL).unwrap().unwrap())
+        .collect()
+}
+
+/// A script that fails after changing a schedule still says what it changed.
+#[tokio::test]
+async fn a_failing_script_still_says_what_it_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (server, result) = script_result(&tmp, r#"
+        import { schedule } from 'bruh';
+        await schedule.create({name:'Kept', timing:{at:'2099-06-01T12:00:00+02:00'}, message:'Remind me.'});
+        await schedule.update({id:'missing'});
+    "#).await;
+    assert!(result.is_error, "{}", result.output);
+    let changes = schedules_of(&result);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].name, "Kept");
+    server.close().await;
+}
+
+/// What a script's schedule calls did, typed on its result, in call order:
+/// every successful change, from → to for an update, nothing for reads or a
+/// failed call, and past the limit a count. script_result starts no schedule
+/// worker, so nothing runs.
+#[tokio::test]
+async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = r#"
+        import { schedule } from 'bruh';
+        const far = '2099-06-01T12:00:00+02:00';
+        const cron = await schedule.create({name:'Hourly', timing:{cron:'0 * * * *', timezone:'Europe/Berlin'}, message:'Old text.'});
+        await schedule.update({id:cron.id, name:'Quarterly', message:'New text.', timing:{cron:'*/15 * * * *', timezone:'UTC'}, target:{sessionId:'self'}});
+        await schedule.update({id:cron.id, enabled:false});
+        await schedule.update({id:cron.id, enabled:true});
+        await schedule.update({id:cron.id});
+        await schedule.get({id:cron.id});
+        await schedule.list({});
+        await schedule.runs({});
+        let failed = false;
+        try { await schedule.update({id:'missing'}); } catch { failed = true; }
+        if (!failed) throw new Error('a missing schedule updated');
+        const once = await schedule.create({name:'Once', timing:{at:far}, message:'Remind me.'});
+        await schedule.delete({id:once.id});
+        for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, message:'x'});
+        const listed = (await schedule.list({limit:50})).schedules.map((s) => s.id);
+        return {cron: cron.id, once: once.id, listed};
+    "#;
+    let (server, result) = script_result(&tmp, source).await;
+    assert!(!result.is_error, "{}", result.output);
+    let ids: Value = serde_json::from_str(&result.output).unwrap();
+    // The deleted one-off is gone from storage; the cron is still there.
+    let listed: Vec<&str> = ids["listed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    assert!(listed.contains(&ids["cron"].as_str().unwrap()));
+    assert!(!listed.contains(&ids["once"].as_str().unwrap()));
+    assert_eq!(listed.len(), 11);
+    let changes = schedules_of(&result);
+    use pb::__buffa::oneof::schedule::{Timing, previous::Timing as Was};
+    use pb::schedule::{Action, Field, State, target::Kind};
+    let at = |c: &pb::Schedule| c.next_at.as_option().map(|t| t.seconds);
+    let summary: Vec<_> = changes
+        .iter()
+        .map(|c| (c.action.as_known().unwrap(), c.name.as_str()))
+        .collect();
+    let mut expected = vec![
+        (Action::Created, "Hourly"),
+        (Action::Updated, "Quarterly"),
+        (Action::Paused, "Quarterly"),
+        (Action::Resumed, "Quarterly"),
+        (Action::Updated, "Quarterly"),
+        (Action::Created, "Once"),
+        (Action::Deleted, "Once"),
+    ];
+    let bulk: Vec<String> = (0..9).map(|i| format!("Bulk {i}")).collect();
+    expected.extend(bulk.iter().map(|name| (Action::Created, name.as_str())));
+    assert_eq!(summary, expected);
+    // Seventeen changes: the last is counted, not shown.
+    let rest: Value = serde_json::from_str(result.presentation_json.as_deref().unwrap()).unwrap();
+    assert_eq!(rest["schedules_omitted"], 1);
+
+    let [created, updated, paused, resumed, unchanged, once, deleted] = &changes[..7] else {
+        unreachable!()
+    };
+    for change in [created, updated, paused, resumed, unchanged] {
+        assert_eq!(change.id, ids["cron"].as_str().unwrap());
+    }
+    assert_eq!(
+        created.target.as_option().unwrap().kind.as_known(),
+        Some(Kind::New)
+    );
+    assert_eq!(created.upcoming.len(), 3);
+    // The update: each field from → to, the old values distinct from the new.
+    assert_eq!(
+        updated.changed,
+        [Field::Name, Field::Message, Field::Timing, Field::Target].map(buffa::EnumValue::from)
+    );
+    let was = updated.previous.as_option().expect("what it was");
+    assert_eq!(
+        (was.name.as_str(), was.message.as_str()),
+        ("Hourly", "Old text.")
+    );
+    assert!(
+        matches!(&was.timing, Some(Was::Cron(c)) if c.expression == "0 * * * *" && c.timezone == "Europe/Berlin")
+    );
+    assert_eq!(
+        was.target.as_option().unwrap().kind.as_known(),
+        Some(Kind::New)
+    );
+    assert_eq!(updated.message, "New text.");
+    assert!(
+        matches!(&updated.timing, Some(Timing::Cron(c)) if c.expression == "*/15 * * * *" && c.timezone == "UTC")
+    );
+    assert_eq!(
+        updated.target.as_option().unwrap().kind.as_known(),
+        Some(Kind::This)
+    );
+    let next = at(updated).unwrap();
+    assert_eq!(next % 900, 0);
+    let after: Vec<_> = updated.upcoming.iter().map(|t| t.seconds).collect();
+    assert_eq!(after, [next + 900, next + 1800, next + 2700]);
+    // Pause and resume.
+    assert_eq!(
+        (paused.state.as_known(), at(paused)),
+        (Some(State::Paused), None)
+    );
+    assert!(paused.upcoming.is_empty() && paused.changed.is_empty());
+    assert_eq!(resumed.state.as_known(), Some(State::Active));
+    assert!(at(resumed).is_some());
+    // An update that changed nothing says so.
+    assert!(unchanged.changed.is_empty() && unchanged.previous.as_option().is_none());
+    // A one-off keeps the time as given; deleting it leaves no runs.
+    assert_eq!(once.id, ids["once"].as_str().unwrap());
+    assert!(matches!(&once.timing, Some(Timing::At(at)) if at == "2099-06-01T12:00:00+02:00"));
+    assert_eq!(at(once), Some(4_083_991_200));
+    assert_eq!(deleted.id, once.id);
+    assert!(matches!(&deleted.timing, Some(Timing::At(at)) if at == "2099-06-01T12:00:00+02:00"));
+    assert_eq!((at(deleted), deleted.upcoming.len()), (None, 0));
+    assert_eq!(deleted.message, "Remind me.");
+    server.close().await;
+}

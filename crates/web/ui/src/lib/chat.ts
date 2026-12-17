@@ -1,11 +1,11 @@
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, PushSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type Push, type TestReport,
+  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type Push, type Schedule, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, Push, TestReport };
+export type { Commit, Merge, Push, Schedule, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -55,6 +55,8 @@ export type CodeExecution = {
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
+  /** Schedule changes made after the ones in its effects: counted, not shown. */
+  schedules_omitted?: number;
 };
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
@@ -120,15 +122,30 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
     case "bruh.web.v1.Commit": return anyPack(CommitSchema, message);
     case "bruh.web.v1.Push": return anyPack(PushSchema, message);
     case "bruh.web.v1.Merge": return anyPack(MergeSchema, message);
     case "bruh.web.v1.TestReport": return anyPack(TestReportSchema, message);
   }
 }
-export type Effects = { commits?: Commit[]; pushes?: Push[]; merges?: Merge[]; tests?: TestReport[] };
+/** What a call did beyond its text, by kind (a script's nested calls' too). */
+export type Effects = {
+  /** Commits it made. */
+  commits?: Commit[];
+  /** Pushes it sent. */
+  pushes?: Push[];
+  /** Merges it made, fast-forwarded or stopped in. */
+  merges?: Merge[];
+  /** Test runs it reported. */
+  tests?: TestReport[];
+  /** Project schedules it created, changed or deleted. */
+  schedules?: Schedule[];
+  /** Schedule changes after the listed ones: counted, not shown. */
+  schedulesOmitted?: number;
+};
 /**
  * What a call did beyond its text, from its result's `effects`: each a
  * message of effects.proto in a `google.protobuf.Any`. A kind this client
@@ -141,6 +158,7 @@ export function effectsOf(effects: readonly Any[]): Effects {
       if (anyIs(any, CommitSchema)) (out.commits ??= []).push(anyUnpack(any, CommitSchema)!);
       else if (anyIs(any, PushSchema)) (out.pushes ??= []).push(anyUnpack(any, PushSchema)!);
       else if (anyIs(any, MergeSchema)) (out.merges ??= []).push(anyUnpack(any, MergeSchema)!);
+      else if (anyIs(any, ScheduleSchema)) (out.schedules ??= []).push(anyUnpack(any, ScheduleSchema)!);
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
     } catch { /* One that does not decode is not shown. */ }
   }
@@ -207,7 +225,7 @@ function isFileDiff(value: unknown): value is FileDiff {
 export function parsePresentation(text?: string): CodeExecution | undefined {
   try {
     const p = JSON.parse(text ?? "");
-    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff)))) return p;
+    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && (p.schedules_omitted == null || (Number.isSafeInteger(p.schedules_omitted) && p.schedules_omitted >= 0))) return p;
   } catch { /* Unknown presentation retains the ordinary tool output. */ }
   return undefined;
 }
@@ -272,15 +290,7 @@ export type Block = {
   presentation?: CodeExecution;
   /** Single-file diff presentation from direct `edit` / `write` tools. */
   diff?: FileDiff;
-  /** Commits the call (or a script's nested calls) made. */
-  commits?: Commit[];
-  /** Pushes it sent. */
-  pushes?: Push[];
-  /** Merges it made, fast-forwarded or stopped in. */
-  merges?: Merge[];
-  /** Test runs it reported. */
-  tests?: TestReport[];
-};
+} & Effects;
 export type Info = {
   default_model?: string;
   models: string[];
@@ -463,6 +473,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
       index >= 0
         ? blocks[index]
         : { key: nextKey, kind: "tool", text: "", toolId: id };
+    const presentation = e.case === "toolResult" ? parsePresentation(e.value.presentationJson) : undefined;
     const block: Block =
       e.case === "toolCall"
         ? { ...old, name: e.value.name, args: e.value.args, startedAt: old.output === undefined ? old.startedAt ?? performance.now() : undefined }
@@ -472,9 +483,14 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             output: e.value.output,
             outputKind: e.value.outputKind,
             metadata: parseResultMetadata(e.value.metadataJson),
-            presentation: parsePresentation(e.value.presentationJson) ?? old.presentation,
+            presentation: presentation ?? old.presentation,
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
-            ...(e.value.effects.length ? effectsOf(e.value.effects) : { commits: old.commits, pushes: old.pushes, merges: old.merges, tests: old.tests }),
+            // A result without effects keeps the ones an earlier copy had.
+            ...(e.value.effects.length ? {
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined,
+              ...effectsOf(e.value.effects),
+              schedulesOmitted: presentation?.schedules_omitted || undefined,
+            } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
             elapsed:

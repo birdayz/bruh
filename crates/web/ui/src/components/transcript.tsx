@@ -13,6 +13,7 @@ import {
 import { Shimmer } from "./ai-elements/shimmer";
 import { CommitCard, PushLine } from "./commit-card";
 import { MergeCard } from "./merge-card";
+import { ScheduleCard } from "./schedule-card";
 import { Merge_Outcome } from "@/gen/bruh/web/v1/effects_pb";
 import { TestResultsCard } from "./test-results-card";
 import { AgentCard } from "./agent-card";
@@ -241,6 +242,16 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {spawns.map((spawn, index) => <AgentCard key={`${spawn.name}\u0000${index}`} spawn={spawn} color={colorOf(spawn.name)} creator={{ model: creatorModel, effort: creatorEffort }} />)}
       </div>
     );
+    // Schedules it created, changed or deleted; any past the limit, counted.
+    const moreSchedules = block.schedulesOmitted ?? 0;
+    const schedules = ((block.schedules && block.schedules.length > 0) || moreSchedules > 0) && (
+      <div className="tool-schedules">
+        {block.schedules?.map((schedule, index) => <ScheduleCard key={`${index}/${schedule.id}`} schedule={schedule} />)}
+        {moreSchedules > 0 && (
+          <p className="schedule-card-more">{moreSchedules} more schedule change{moreSchedules === 1 ? "" : "s"} not shown</p>
+        )}
+      </div>
+    );
     // Test runs it reported, the same way.
     const tests = block.tests && block.tests.length > 0 && (
       <div className="tool-tests">
@@ -289,6 +300,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           )}
           {agents}
           {commits}
+          {schedules}
           {tests}
         </div>
       );
@@ -349,6 +361,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         </div>}
         {agents}
         {commits}
+        {schedules}
         {tests}
       </div>
     );

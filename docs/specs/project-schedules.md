@@ -57,6 +57,53 @@ rules. Fixed-time jobs run once in a repeated hour or at the first valid time
 after a gap. Interval jobs run on both passes of a repeated hour and skip times
 in a gap.
 
+## What a call shows
+
+A `create`, `update` or `delete` that succeeded adds a schedule change to its
+script's result (`CodeExecution::schedules`, `ScheduleChange`), as a commit adds
+a commit: what the scheduler stored afterwards, not what the call asked for.
+It names the action, the schedule's id and name, its timing (the one-off time
+as given, or the cron fields and timezone), its target (a new conversation per
+run, the calling conversation, or another one by its `sessions` id), its
+message, its state and next run, and for a recurring one the three runs after
+that. An update that stopped the schedule is `paused`, one that armed it again
+(a paused schedule enabled, or a finished one-off given a new time) is
+`resumed`, and any other is `updated`; each lists which of name, message,
+timing and target differ, with the definition before, so a frontend can say
+each one's "from … to …". An update that changed nothing is `updated` with no
+fields and no previous definition. The before and after come from the update's
+own transaction, so another writer's change cannot fall between them; a
+deletion likewise reports the schedule as it was when deleted, with no runs.
+Reads (`get`, `list`, `runs`) and failed calls add nothing.
+
+Changes keep the order their calls reached the host (the audit's order),
+whatever order they settle in. A result lists the earliest 16 by that order;
+the rest are counted (`schedules_omitted`) and shown as a count. While the
+script runs at most 16 are held: a later change displaces none, an earlier one
+displaces the latest held, and either way the one not kept is only counted. An
+update that resubmits the timing a schedule already has is no timing change:
+a run it owes stays owed. A change's following runs count from the time of the
+call, so an overdue run is listed once as next and the missed ones not at all.
+`finished` means no further occurrence (a one-off whose run was claimed), not
+that the run succeeded; its runs say that.
+Times are within what a protobuf Timestamp holds: the scheduler refuses one
+past the year 9999 UTC, and a change carrying such a time anyway omits it
+rather than failing the response.
+
+The web shows each change as a card under the script ([web § Protocol](web.md#protocol)
+carries it as a `Schedule` effect). Closed, it is one row, wrapping only when
+narrow: "Schedule created" (changed, unchanged, paused, resumed, deleted), the
+name, the cron fields and timezone as written (in words on hover, only for
+shapes whose words are exact) or the one-off time as given, the next run as an
+absolute time in the schedule's own timezone (a one-off's next run is its time
+as given, shown once), and the target. Run times that read alike (both passes
+of a repeated hour) carry their UTC offset, and a run in another year its year. A schedule
+with no further runs says so (without claiming its run succeeded). An update
+adds a line per changed field, from → to; a field whose previous value is
+unknown (absent, blank, or an unspecified target) is shown as it is. Open: the message (the old one too when it changed), the
+following runs and the id. A timezone the browser does not know is shown in UTC,
+said so.
+
 ## Execution and history
 
 The daemon keeps schedules and run history in the private session directory,

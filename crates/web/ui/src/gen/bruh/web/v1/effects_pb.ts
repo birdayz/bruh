@@ -1,6 +1,6 @@
 // What a tool call did beyond its text, read from the world after it ran:
 // the commits a command made, the remote branches it pushed, the merges it
-// ran, the tests it reported.
+// ran, the tests it reported, the project schedules it changed.
 //
 // Each travels in `ToolResult.effects` as a `google.protobuf.Any`, so the set
 // of kinds is open: a client shows the kinds it knows and skips the rest, and
@@ -14,13 +14,15 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { Timestamp } from "@bufbuild/protobuf/wkt";
+import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file bruh/web/v1/effects.proto.
  */
 export const file_bruh_web_v1_effects: GenFile = /*@__PURE__*/
-  fileDesc("ChlicnVoL3dlYi92MS9lZmZlY3RzLnByb3RvEgticnVoLndlYi52MSLhAQoGQ29tbWl0EgwKBGhhc2gYASABKAkSEwoGYnJhbmNoGAIgASgJSACIAQESDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEg4KBmF1dGhvchgFIAEoCRINCgVlbWFpbBgGIAEoCRIMCgRkYXRlGAcgASgJEiYKBWZpbGVzGAggAygLMhcuYnJ1aC53ZWIudjEuQ29tbWl0RmlsZRIVCg1maWxlc19vbWl0dGVkGAkgASgNEg0KBWFkZGVkGAogASgNEg8KB3JlbW92ZWQYCyABKA1CCQoHX2JyYW5jaCKrAgoKQ29tbWl0RmlsZRIMCgRwYXRoGAEgASgJEi4KBnN0YXR1cxgCIAEoDjIeLmJydWgud2ViLnYxLkNvbW1pdEZpbGUuU3RhdHVzEhEKBGZyb20YAyABKAlIAIgBARISCgVhZGRlZBgEIAEoDUgBiAEBEhQKB3JlbW92ZWQYBSABKA1IAogBASKCAQoGU3RhdHVzEhYKElNUQVRVU19VTlNQRUNJRklFRBAAEhAKDFNUQVRVU19BRERFRBABEhMKD1NUQVRVU19NT0RJRklFRBACEhIKDlNUQVRVU19ERUxFVEVEEAMSEgoOU1RBVFVTX1JFTkFNRUQQBBIRCg1TVEFUVVNfQ09QSUVEEAVCBwoFX2Zyb21CCAoGX2FkZGVkQgoKCF9yZW1vdmVkIngKBFB1c2gSDgoGcmVtb3RlGAEgASgJEg4KBmJyYW5jaBgCIAEoCRIRCgRmcm9tGAMgASgJSACIAQESCgoCdG8YBCABKAkSDwoHY29tbWl0cxgFIAMoCRIXCg9jb21taXRzX29taXR0ZWQYBiABKA1CBwoFX2Zyb20i0wQKBU1lcmdlEisKB291dGNvbWUYASABKA4yGi5icnVoLndlYi52MS5NZXJnZS5PdXRjb21lEgwKBGZyb20YAiABKAkSDgoGdGFyZ2V0GAMgASgJEgwKBG91cnMYBCABKAkSDgoGdGhlaXJzGAUgASgJEhEKBGJhc2UYBiABKAlIAIgBARITCgZyZXN1bHQYByABKAlIAYgBARIqCghpbmNvbWluZxgIIAMoCzIYLmJydWgud2ViLnYxLk1lcmdlQ29tbWl0EhgKEGluY29taW5nX29taXR0ZWQYCSABKA0SKgoIZGl2ZXJnZWQYCiADKAsyGC5icnVoLndlYi52MS5NZXJnZUNvbW1pdBIYChBkaXZlcmdlZF9vbWl0dGVkGAsgASgNEi0KCWNvbmZsaWN0cxgMIAMoCzIaLmJydWgud2ViLnYxLk1lcmdlQ29uZmxpY3QSFQoIc3RyYXRlZ3kYDSABKAlIAogBARIjCgN2aWEYDiABKA4yFi5icnVoLndlYi52MS5NZXJnZS5WaWEiaAoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASEgoOT1VUQ09NRV9NRVJHRUQQARIYChRPVVRDT01FX0ZBU1RfRk9SV0FSRBACEhYKEk9VVENPTUVfQ09ORkxJQ1RFRBADIjcKA1ZpYRITCg9WSUFfVU5TUEVDSUZJRUQQABINCglWSUFfTUVSR0UQARIMCghWSUFfUFVMTBACQgcKBV9iYXNlQgkKB19yZXN1bHRCCwoJX3N0cmF0ZWd5IkoKC01lcmdlQ29tbWl0EgwKBGhhc2gYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkSDAoEZGF0ZRgEIAEoCSKKAgoNTWVyZ2VDb25mbGljdBIMCgRwYXRoGAEgASgJEgwKBGtpbmQYAiABKAkSEgoFaHVua3MYAyABKA1IAIgBARI5CgpyZXNvbHV0aW9uGAQgASgOMiUuYnJ1aC53ZWIudjEuTWVyZ2VDb25mbGljdC5SZXNvbHV0aW9uIoMBCgpSZXNvbHV0aW9uEhoKFlJFU09MVVRJT05fVU5TUEVDSUZJRUQQABITCg9SRVNPTFVUSU9OX09VUlMQARIVChFSRVNPTFVUSU9OX1RIRUlSUxACEhUKEVJFU09MVVRJT05fRURJVEVEEAMSFgoSUkVTT0xVVElPTl9ERUxFVEVEEARCCAoGX2h1bmtzIs8ECgpUZXN0UmVwb3J0Ei4KBnJ1bm5lchgBIAEoDjIeLmJydWgud2ViLnYxLlRlc3RSZXBvcnQuUnVubmVyEioKBHVuaXQYAiABKA4yHC5icnVoLndlYi52MS5UZXN0UmVwb3J0LlVuaXQSDgoGcGFzc2VkGAMgASgNEg4KBmZhaWxlZBgEIAEoDRIPCgdza2lwcGVkGAUgASgNEhgKC2R1cmF0aW9uX21zGAYgASgNSACIAQESJgoGc3VpdGVzGAcgAygLMhYuYnJ1aC53ZWIudjEuVGVzdFN1aXRlEhYKDnN1aXRlc19vbWl0dGVkGAggASgNEioKCGZhaWx1cmVzGAkgAygLMhguYnJ1aC53ZWIudjEuVGVzdEZhaWx1cmUSGAoQZmFpbHVyZXNfb21pdHRlZBgKIAEoDRIQCghmaWx0ZXJlZBgLIAEoDSKeAQoGUnVubmVyEhYKElJVTk5FUl9VTlNQRUNJRklFRBAAEhAKDFJVTk5FUl9DQVJHTxABEhIKDlJVTk5FUl9ORVhURVNUEAISDQoJUlVOTkVSX0dPEAMSEQoNUlVOTkVSX1BZVEVTVBAEEg8KC1JVTk5FUl9KRVNUEAUSEQoNUlVOTkVSX1ZJVEVTVBAGEhAKDFJVTk5FUl9CQVpFTBAHIlEKBFVuaXQSFAoQVU5JVF9VTlNQRUNJRklFRBAAEg4KClVOSVRfVEVTVFMQARIRCg1VTklUX1BBQ0tBR0VTEAISEAoMVU5JVF9UQVJHRVRTEANCDgoMX2R1cmF0aW9uX21zIowBCglUZXN0U3VpdGUSDAoEbmFtZRgBIAEoCRIOCgZmYWlsZWQYAiABKAgSLAoGY291bnRzGAMgASgLMhcuYnJ1aC53ZWIudjEuVGVzdENvdW50c0gAiAEBEhgKC2R1cmF0aW9uX21zGAQgASgNSAGIAQFCCQoHX2NvdW50c0IOCgxfZHVyYXRpb25fbXMiPQoKVGVzdENvdW50cxIOCgZwYXNzZWQYASABKA0SDgoGZmFpbGVkGAIgASgNEg8KB3NraXBwZWQYAyABKA0iSgoLVGVzdEZhaWx1cmUSDAoEbmFtZRgBIAEoCRISCgVzdWl0ZRgCIAEoCUgAiAEBEg8KB21lc3NhZ2UYAyABKAlCCAoGX3N1aXRlYgZwcm90bzM");
+  fileDesc("ChlicnVoL3dlYi92MS9lZmZlY3RzLnByb3RvEgticnVoLndlYi52MSLhAQoGQ29tbWl0EgwKBGhhc2gYASABKAkSEwoGYnJhbmNoGAIgASgJSACIAQESDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEg4KBmF1dGhvchgFIAEoCRINCgVlbWFpbBgGIAEoCRIMCgRkYXRlGAcgASgJEiYKBWZpbGVzGAggAygLMhcuYnJ1aC53ZWIudjEuQ29tbWl0RmlsZRIVCg1maWxlc19vbWl0dGVkGAkgASgNEg0KBWFkZGVkGAogASgNEg8KB3JlbW92ZWQYCyABKA1CCQoHX2JyYW5jaCKrAgoKQ29tbWl0RmlsZRIMCgRwYXRoGAEgASgJEi4KBnN0YXR1cxgCIAEoDjIeLmJydWgud2ViLnYxLkNvbW1pdEZpbGUuU3RhdHVzEhEKBGZyb20YAyABKAlIAIgBARISCgVhZGRlZBgEIAEoDUgBiAEBEhQKB3JlbW92ZWQYBSABKA1IAogBASKCAQoGU3RhdHVzEhYKElNUQVRVU19VTlNQRUNJRklFRBAAEhAKDFNUQVRVU19BRERFRBABEhMKD1NUQVRVU19NT0RJRklFRBACEhIKDlNUQVRVU19ERUxFVEVEEAMSEgoOU1RBVFVTX1JFTkFNRUQQBBIRCg1TVEFUVVNfQ09QSUVEEAVCBwoFX2Zyb21CCAoGX2FkZGVkQgoKCF9yZW1vdmVkIngKBFB1c2gSDgoGcmVtb3RlGAEgASgJEg4KBmJyYW5jaBgCIAEoCRIRCgRmcm9tGAMgASgJSACIAQESCgoCdG8YBCABKAkSDwoHY29tbWl0cxgFIAMoCRIXCg9jb21taXRzX29taXR0ZWQYBiABKA1CBwoFX2Zyb20i0wQKBU1lcmdlEisKB291dGNvbWUYASABKA4yGi5icnVoLndlYi52MS5NZXJnZS5PdXRjb21lEgwKBGZyb20YAiABKAkSDgoGdGFyZ2V0GAMgASgJEgwKBG91cnMYBCABKAkSDgoGdGhlaXJzGAUgASgJEhEKBGJhc2UYBiABKAlIAIgBARITCgZyZXN1bHQYByABKAlIAYgBARIqCghpbmNvbWluZxgIIAMoCzIYLmJydWgud2ViLnYxLk1lcmdlQ29tbWl0EhgKEGluY29taW5nX29taXR0ZWQYCSABKA0SKgoIZGl2ZXJnZWQYCiADKAsyGC5icnVoLndlYi52MS5NZXJnZUNvbW1pdBIYChBkaXZlcmdlZF9vbWl0dGVkGAsgASgNEi0KCWNvbmZsaWN0cxgMIAMoCzIaLmJydWgud2ViLnYxLk1lcmdlQ29uZmxpY3QSFQoIc3RyYXRlZ3kYDSABKAlIAogBARIjCgN2aWEYDiABKA4yFi5icnVoLndlYi52MS5NZXJnZS5WaWEiaAoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASEgoOT1VUQ09NRV9NRVJHRUQQARIYChRPVVRDT01FX0ZBU1RfRk9SV0FSRBACEhYKEk9VVENPTUVfQ09ORkxJQ1RFRBADIjcKA1ZpYRITCg9WSUFfVU5TUEVDSUZJRUQQABINCglWSUFfTUVSR0UQARIMCghWSUFfUFVMTBACQgcKBV9iYXNlQgkKB19yZXN1bHRCCwoJX3N0cmF0ZWd5IkoKC01lcmdlQ29tbWl0EgwKBGhhc2gYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkSDAoEZGF0ZRgEIAEoCSKKAgoNTWVyZ2VDb25mbGljdBIMCgRwYXRoGAEgASgJEgwKBGtpbmQYAiABKAkSEgoFaHVua3MYAyABKA1IAIgBARI5CgpyZXNvbHV0aW9uGAQgASgOMiUuYnJ1aC53ZWIudjEuTWVyZ2VDb25mbGljdC5SZXNvbHV0aW9uIoMBCgpSZXNvbHV0aW9uEhoKFlJFU09MVVRJT05fVU5TUEVDSUZJRUQQABITCg9SRVNPTFVUSU9OX09VUlMQARIVChFSRVNPTFVUSU9OX1RIRUlSUxACEhUKEVJFU09MVVRJT05fRURJVEVEEAMSFgoSUkVTT0xVVElPTl9ERUxFVEVEEARCCAoGX2h1bmtzIs8ECgpUZXN0UmVwb3J0Ei4KBnJ1bm5lchgBIAEoDjIeLmJydWgud2ViLnYxLlRlc3RSZXBvcnQuUnVubmVyEioKBHVuaXQYAiABKA4yHC5icnVoLndlYi52MS5UZXN0UmVwb3J0LlVuaXQSDgoGcGFzc2VkGAMgASgNEg4KBmZhaWxlZBgEIAEoDRIPCgdza2lwcGVkGAUgASgNEhgKC2R1cmF0aW9uX21zGAYgASgNSACIAQESJgoGc3VpdGVzGAcgAygLMhYuYnJ1aC53ZWIudjEuVGVzdFN1aXRlEhYKDnN1aXRlc19vbWl0dGVkGAggASgNEioKCGZhaWx1cmVzGAkgAygLMhguYnJ1aC53ZWIudjEuVGVzdEZhaWx1cmUSGAoQZmFpbHVyZXNfb21pdHRlZBgKIAEoDRIQCghmaWx0ZXJlZBgLIAEoDSKeAQoGUnVubmVyEhYKElJVTk5FUl9VTlNQRUNJRklFRBAAEhAKDFJVTk5FUl9DQVJHTxABEhIKDlJVTk5FUl9ORVhURVNUEAISDQoJUlVOTkVSX0dPEAMSEQoNUlVOTkVSX1BZVEVTVBAEEg8KC1JVTk5FUl9KRVNUEAUSEQoNUlVOTkVSX1ZJVEVTVBAGEhAKDFJVTk5FUl9CQVpFTBAHIlEKBFVuaXQSFAoQVU5JVF9VTlNQRUNJRklFRBAAEg4KClVOSVRfVEVTVFMQARIRCg1VTklUX1BBQ0tBR0VTEAISEAoMVU5JVF9UQVJHRVRTEANCDgoMX2R1cmF0aW9uX21zIowBCglUZXN0U3VpdGUSDAoEbmFtZRgBIAEoCRIOCgZmYWlsZWQYAiABKAgSLAoGY291bnRzGAMgASgLMhcuYnJ1aC53ZWIudjEuVGVzdENvdW50c0gAiAEBEhgKC2R1cmF0aW9uX21zGAQgASgNSAGIAQFCCQoHX2NvdW50c0IOCgxfZHVyYXRpb25fbXMiPQoKVGVzdENvdW50cxIOCgZwYXNzZWQYASABKA0SDgoGZmFpbGVkGAIgASgNEg8KB3NraXBwZWQYAyABKA0iSgoLVGVzdEZhaWx1cmUSDAoEbmFtZRgBIAEoCRISCgVzdWl0ZRgCIAEoCUgAiAEBEg8KB21lc3NhZ2UYAyABKAlCCAoGX3N1aXRlIuoICghTY2hlZHVsZRIsCgZhY3Rpb24YASABKA4yHC5icnVoLndlYi52MS5TY2hlZHVsZS5BY3Rpb24SCgoCaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIMCgJhdBgEIAEoCUgAEioKBGNyb24YBSABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAYgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYByABKAkSKgoFc3RhdGUYCCABKA4yGy5icnVoLndlYi52MS5TY2hlZHVsZS5TdGF0ZRIrCgduZXh0X2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgh1cGNvbWluZxgKIAMoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoHY2hhbmdlZBgLIAMoDjIbLmJydWgud2ViLnYxLlNjaGVkdWxlLkZpZWxkEjAKCHByZXZpb3VzGAwgASgLMh4uYnJ1aC53ZWIudjEuU2NoZWR1bGUuUHJldmlvdXMaLAoEQ3JvbhISCgpleHByZXNzaW9uGAEgASgJEhAKCHRpbWV6b25lGAIgASgJGpoBCgZUYXJnZXQSLwoEa2luZBgBIAEoDjIhLmJydWgud2ViLnYxLlNjaGVkdWxlLlRhcmdldC5LaW5kEhIKCnNlc3Npb25faWQYAiABKAkiSwoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDAoIS0lORF9ORVcQARINCglLSU5EX1RISVMQAhIQCgxLSU5EX1NFU1NJT04QAxqbAQoIUHJldmlvdXMSDAoEbmFtZRgBIAEoCRIMCgJhdBgCIAEoCUgAEioKBGNyb24YAyABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAQgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYBSABKAlCCAoGdGltaW5nIoMBCgZBY3Rpb24SFgoSQUNUSU9OX1VOU1BFQ0lGSUVEEAASEgoOQUNUSU9OX0NSRUFURUQQARISCg5BQ1RJT05fVVBEQVRFRBACEhEKDUFDVElPTl9QQVVTRUQQAxISCg5BQ1RJT05fUkVTVU1FRBAEEhIKDkFDVElPTl9ERUxFVEVEEAUiVgoFU3RhdGUSFQoRU1RBVEVfVU5TUEVDSUZJRUQQABIQCgxTVEFURV9BQ1RJVkUQARIQCgxTVEFURV9QQVVTRUQQAhISCg5TVEFURV9GSU5JU0hFRBADImUKBUZpZWxkEhUKEUZJRUxEX1VOU1BFQ0lGSUVEEAASDgoKRklFTERfTkFNRRABEhEKDUZJRUxEX01FU1NBR0UQAhIQCgxGSUVMRF9USU1JTkcQAxIQCgxGSUVMRF9UQVJHRVQQBEIICgZ0aW1pbmdiBnByb3RvMw", [file_google_protobuf_timestamp]);
 
 /**
  * A commit a command made, as `git show` describes it.
@@ -564,8 +566,9 @@ export type TestReport = Message<"bruh.web.v1.TestReport"> & {
   skipped: number;
 
   /**
-   * The run's own wall time, when it said. Counts and times on this file's
-   * messages are 32 bits, so a browser reads them as numbers.
+   * The run's own wall time, when it said. Counts and durations in this file
+   * are 32 bits, so a browser reads them as numbers; points in time are
+   * google.protobuf.Timestamp.
    *
    * @generated from field: optional uint32 duration_ms = 6;
    */
@@ -789,4 +792,350 @@ export type TestFailure = Message<"bruh.web.v1.TestFailure"> & {
  */
 export const TestFailureSchema: GenMessage<TestFailure> = /*@__PURE__*/
   messageDesc(file_bruh_web_v1_effects, 9);
+
+/**
+ * A project schedule a call created, changed or deleted, as the scheduler
+ * stored it afterwards (docs/specs/project-schedules.md): what will be sent,
+ * when, and where.
+ *
+ * @generated from message bruh.web.v1.Schedule
+ */
+export type Schedule = Message<"bruh.web.v1.Schedule"> & {
+  /**
+   * @generated from field: bruh.web.v1.Schedule.Action action = 1;
+   */
+  action: Schedule_Action;
+
+  /**
+   * @generated from field: string id = 2;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 3;
+   */
+  name: string;
+
+  /**
+   * @generated from oneof bruh.web.v1.Schedule.timing
+   */
+  timing: {
+    /**
+     * Once, at an RFC 3339 time with the offset it was given in.
+     *
+     * @generated from field: string at = 4;
+     */
+    value: string;
+    case: "at";
+  } | {
+    /**
+     * @generated from field: bruh.web.v1.Schedule.Cron cron = 5;
+     */
+    value: Schedule_Cron;
+    case: "cron";
+  } | { case: undefined; value?: undefined };
+
+  /**
+   * @generated from field: bruh.web.v1.Schedule.Target target = 6;
+   */
+  target?: Schedule_Target | undefined;
+
+  /**
+   * The message each run delivers.
+   *
+   * @generated from field: string message = 7;
+   */
+  message: string;
+
+  /**
+   * After the change; a deleted schedule keeps the state it had.
+   *
+   * @generated from field: bruh.web.v1.Schedule.State state = 8;
+   */
+  state: Schedule_State;
+
+  /**
+   * The next run; absent while paused, finished or deleted.
+   *
+   * @generated from field: google.protobuf.Timestamp next_at = 9;
+   */
+  nextAt?: Timestamp | undefined;
+
+  /**
+   * A recurring schedule's next runs after next_at, at most three.
+   *
+   * @generated from field: repeated google.protobuf.Timestamp upcoming = 10;
+   */
+  upcoming: Timestamp[];
+
+  /**
+   * What an update changed; empty for any other action.
+   *
+   * @generated from field: repeated bruh.web.v1.Schedule.Field changed = 11;
+   */
+  changed: Schedule_Field[];
+
+  /**
+   * The definition before an update that changed something.
+   *
+   * @generated from field: bruh.web.v1.Schedule.Previous previous = 12;
+   */
+  previous?: Schedule_Previous | undefined;
+};
+
+/**
+ * Describes the message bruh.web.v1.Schedule.
+ * Use `create(ScheduleSchema)` to create a new message.
+ */
+export const ScheduleSchema: GenMessage<Schedule> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 10);
+
+/**
+ * Five cron fields in an IANA timezone.
+ *
+ * @generated from message bruh.web.v1.Schedule.Cron
+ */
+export type Schedule_Cron = Message<"bruh.web.v1.Schedule.Cron"> & {
+  /**
+   * @generated from field: string expression = 1;
+   */
+  expression: string;
+
+  /**
+   * @generated from field: string timezone = 2;
+   */
+  timezone: string;
+};
+
+/**
+ * Describes the message bruh.web.v1.Schedule.Cron.
+ * Use `create(Schedule_CronSchema)` to create a new message.
+ */
+export const Schedule_CronSchema: GenMessage<Schedule_Cron> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 10, 0);
+
+/**
+ * Where each run's message goes.
+ *
+ * @generated from message bruh.web.v1.Schedule.Target
+ */
+export type Schedule_Target = Message<"bruh.web.v1.Schedule.Target"> & {
+  /**
+   * @generated from field: bruh.web.v1.Schedule.Target.Kind kind = 1;
+   */
+  kind: Schedule_Target_Kind;
+
+  /**
+   * Its `sessions` id, for KIND_SESSION.
+   *
+   * @generated from field: string session_id = 2;
+   */
+  sessionId: string;
+};
+
+/**
+ * Describes the message bruh.web.v1.Schedule.Target.
+ * Use `create(Schedule_TargetSchema)` to create a new message.
+ */
+export const Schedule_TargetSchema: GenMessage<Schedule_Target> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 10, 1);
+
+/**
+ * @generated from enum bruh.web.v1.Schedule.Target.Kind
+ */
+export enum Schedule_Target_Kind {
+  /**
+   * @generated from enum value: KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * A fresh conversation in the project on every run.
+   *
+   * @generated from enum value: KIND_NEW = 1;
+   */
+  NEW = 1,
+
+  /**
+   * The conversation the call was made from.
+   *
+   * @generated from enum value: KIND_THIS = 2;
+   */
+  THIS = 2,
+
+  /**
+   * Another saved conversation of the project.
+   *
+   * @generated from enum value: KIND_SESSION = 3;
+   */
+  SESSION = 3,
+}
+
+/**
+ * Describes the enum bruh.web.v1.Schedule.Target.Kind.
+ */
+export const Schedule_Target_KindSchema: GenEnum<Schedule_Target_Kind> = /*@__PURE__*/
+  enumDesc(file_bruh_web_v1_effects, 10, 1, 0);
+
+/**
+ * @generated from message bruh.web.v1.Schedule.Previous
+ */
+export type Schedule_Previous = Message<"bruh.web.v1.Schedule.Previous"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from oneof bruh.web.v1.Schedule.Previous.timing
+   */
+  timing: {
+    /**
+     * @generated from field: string at = 2;
+     */
+    value: string;
+    case: "at";
+  } | {
+    /**
+     * @generated from field: bruh.web.v1.Schedule.Cron cron = 3;
+     */
+    value: Schedule_Cron;
+    case: "cron";
+  } | { case: undefined; value?: undefined };
+
+  /**
+   * @generated from field: bruh.web.v1.Schedule.Target target = 4;
+   */
+  target?: Schedule_Target | undefined;
+
+  /**
+   * @generated from field: string message = 5;
+   */
+  message: string;
+};
+
+/**
+ * Describes the message bruh.web.v1.Schedule.Previous.
+ * Use `create(Schedule_PreviousSchema)` to create a new message.
+ */
+export const Schedule_PreviousSchema: GenMessage<Schedule_Previous> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 10, 2);
+
+/**
+ * @generated from enum bruh.web.v1.Schedule.Action
+ */
+export enum Schedule_Action {
+  /**
+   * @generated from enum value: ACTION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: ACTION_CREATED = 1;
+   */
+  CREATED = 1,
+
+  /**
+   * An update that neither paused nor resumed it. `changed` says which
+   * fields differ; empty (and no `previous`) when it changed nothing.
+   *
+   * @generated from enum value: ACTION_UPDATED = 2;
+   */
+  UPDATED = 2,
+
+  /**
+   * Stopped from running, with or without other changes.
+   *
+   * @generated from enum value: ACTION_PAUSED = 3;
+   */
+  PAUSED = 3,
+
+  /**
+   * Armed again, with or without other changes.
+   *
+   * @generated from enum value: ACTION_RESUMED = 4;
+   */
+  RESUMED = 4,
+
+  /**
+   * @generated from enum value: ACTION_DELETED = 5;
+   */
+  DELETED = 5,
+}
+
+/**
+ * Describes the enum bruh.web.v1.Schedule.Action.
+ */
+export const Schedule_ActionSchema: GenEnum<Schedule_Action> = /*@__PURE__*/
+  enumDesc(file_bruh_web_v1_effects, 10, 0);
+
+/**
+ * @generated from enum bruh.web.v1.Schedule.State
+ */
+export enum Schedule_State {
+  /**
+   * @generated from enum value: STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: STATE_ACTIVE = 1;
+   */
+  ACTIVE = 1,
+
+  /**
+   * @generated from enum value: STATE_PAUSED = 2;
+   */
+  PAUSED = 2,
+
+  /**
+   * No further occurrence: a one-off whose run was claimed (not proof it
+   * succeeded; see its runs), or a schedule with no time left.
+   *
+   * @generated from enum value: STATE_FINISHED = 3;
+   */
+  FINISHED = 3,
+}
+
+/**
+ * Describes the enum bruh.web.v1.Schedule.State.
+ */
+export const Schedule_StateSchema: GenEnum<Schedule_State> = /*@__PURE__*/
+  enumDesc(file_bruh_web_v1_effects, 10, 1);
+
+/**
+ * @generated from enum bruh.web.v1.Schedule.Field
+ */
+export enum Schedule_Field {
+  /**
+   * @generated from enum value: FIELD_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: FIELD_NAME = 1;
+   */
+  NAME = 1,
+
+  /**
+   * @generated from enum value: FIELD_MESSAGE = 2;
+   */
+  MESSAGE = 2,
+
+  /**
+   * @generated from enum value: FIELD_TIMING = 3;
+   */
+  TIMING = 3,
+
+  /**
+   * @generated from enum value: FIELD_TARGET = 4;
+   */
+  TARGET = 4,
+}
+
+/**
+ * Describes the enum bruh.web.v1.Schedule.Field.
+ */
+export const Schedule_FieldSchema: GenEnum<Schedule_Field> = /*@__PURE__*/
+  enumDesc(file_bruh_web_v1_effects, 10, 2);
 
