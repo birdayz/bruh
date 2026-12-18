@@ -51,6 +51,8 @@ pub mod __buffa {
         reg.register_json_any(super::schedule::__TARGET_JSON_ANY);
         reg.register_json_any(super::schedule::__PREVIOUS_JSON_ANY);
         reg.register_json_any(super::__SKILL_LOAD_JSON_ANY);
+        reg.register_json_any(super::__MESSAGE_SENT_JSON_ANY);
+        reg.register_json_any(super::message_sent::__SESSION_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_PROVIDERS_REQUEST_JSON_ANY);
@@ -122,6 +124,7 @@ pub mod __buffa {
         reg.register_json_any(super::__DELTA_JSON_ANY);
         reg.register_json_any(super::__ENTRY_JSON_ANY);
         reg.register_json_any(super::__MESSAGE_JSON_ANY);
+        reg.register_json_any(super::__AGENT_SENDER_JSON_ANY);
         reg.register_json_any(super::__BROWSER_ACTIVITY_JSON_ANY);
         reg.register_json_any(super::__ATTACHMENT_JSON_ANY);
         reg.register_json_any(super::__REASONING_JSON_ANY);
@@ -290,6 +293,10 @@ pub use self::__buffa::view::ScheduleOwnedView;
 pub use self::__buffa::view::SkillLoadView;
 #[doc(inline)]
 pub use self::__buffa::view::SkillLoadOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::MessageSentView;
+#[doc(inline)]
+pub use self::__buffa::view::MessageSentOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::GetAccountRequestView;
 #[doc(inline)]
@@ -574,6 +581,10 @@ pub use self::__buffa::view::EntryOwnedView;
 pub use self::__buffa::view::MessageView;
 #[doc(inline)]
 pub use self::__buffa::view::MessageOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::AgentSenderView;
+#[doc(inline)]
+pub use self::__buffa::view::AgentSenderOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::BrowserActivityView;
 #[doc(inline)]

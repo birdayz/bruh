@@ -1,5 +1,6 @@
 //! A tool result's effects on the wire: what the call did beyond its text
-//! (commits, pushes, test runs, schedule changes, skill loads), each a message of
+//! (commits, pushes, test runs, schedule changes, skill loads, messages sent),
+//! each a message of
 //! `proto/bruh/web/v1/effects.proto`
 //! packed in a `google.protobuf.Any`.
 //!
@@ -10,9 +11,10 @@
 //! newer sender's effects cost an older reader nothing.
 
 use bruh_core::tool::{
-    Commit, CommitFile, CommitFileStatus, Push, ScheduleAction, ScheduleChange, ScheduleField,
-    SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming, SkillLoad, TestCounts,
-    TestFailure, TestReport, TestRunner, TestSuite, TestUnit, ToolPresentation,
+    Commit, CommitFile, CommitFileStatus, MessageKind, MessageOutcome, MessageSent, MessageTarget,
+    Push, ScheduleAction, ScheduleChange, ScheduleField, SchedulePrevious, ScheduleState,
+    ScheduleTarget, ScheduleTiming, SkillLoad, TestCounts, TestFailure, TestReport, TestRunner,
+    TestSuite, TestUnit, ToolPresentation,
 };
 use buffa::{Message, MessageName};
 use buffa_types::google::protobuf::Any;
@@ -49,13 +51,16 @@ pub fn presentation_to_proto(
         return (None, Vec::new());
     };
     let mut rest = presentation.clone();
-    let (schedules, skills) = match &mut rest {
+    let (schedules, skills, messages) = match &mut rest {
         ToolPresentation::CodeExecution(execution) => (
             std::mem::take(&mut execution.schedules),
             std::mem::take(&mut execution.skills),
+            std::mem::take(&mut execution.messages),
         ),
-        ToolPresentation::Skills(skills) => (Vec::new(), std::mem::take(&mut skills.loads)),
-        _ => (Vec::new(), Vec::new()),
+        ToolPresentation::Skills(skills) => {
+            (Vec::new(), std::mem::take(&mut skills.loads), Vec::new())
+        }
+        _ => (Vec::new(), Vec::new(), Vec::new()),
     };
     let (commits, pushes, tests) = match &mut rest {
         ToolPresentation::Diff(_) | ToolPresentation::Skills(_) => {
@@ -78,6 +83,7 @@ pub fn presentation_to_proto(
     effects.extend(tests.iter().map(|t| pack(&test_report_to_proto(t))));
     effects.extend(schedules.iter().map(|s| pack(&schedule_to_proto(s))));
     effects.extend(skills.iter().map(|s| pack(&skill_to_proto(s))));
+    effects.extend(messages.iter().map(|m| pack(&message_to_proto(m))));
     (serde_json::to_string(&rest).ok(), effects)
 }
 
@@ -87,7 +93,7 @@ pub fn presentation_to_proto(
 pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<ToolPresentation> {
     let mut presentation: ToolPresentation = serde_json::from_str(json?).ok()?;
     let (mut commits, mut pushes, mut reports) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut schedules, mut skills) = (Vec::new(), Vec::new());
+    let (mut schedules, mut skills, mut messages) = (Vec::new(), Vec::new(), Vec::new());
     for any in effects {
         if let Some(commit) = unpack::<pb::Commit>(any) {
             commits.push(commit_from_proto(&commit));
@@ -99,6 +105,8 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             schedules.extend(schedule_from_proto(&schedule));
         } else if let Some(skill) = unpack::<pb::SkillLoad>(any) {
             skills.push(skill_from_proto(&skill));
+        } else if let Some(message) = unpack::<pb::MessageSent>(any) {
+            messages.extend(message_from_proto(&message));
         }
     }
     match &mut presentation {
@@ -116,6 +124,7 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             execution.tests.extend(reports);
             execution.schedules.extend(schedules);
             execution.skills.extend(skills);
+            execution.messages.extend(messages);
         }
         ToolPresentation::Skills(presentation) => presentation.loads.extend(skills),
     }
@@ -541,4 +550,72 @@ pub fn skill_from_proto(load: &pb::SkillLoad) -> SkillLoad {
         bytes: load.size as usize,
         instructions: load.instructions.clone(),
     }
+}
+
+pub fn message_to_proto(message: &MessageSent) -> pb::MessageSent {
+    use pb::__buffa::oneof::message_sent::{Outcome, To};
+    use pb::message_sent::Kind;
+    let (outcome, answer_size) = match &message.outcome {
+        None => (None, 0),
+        Some(MessageOutcome::Answer { text, bytes }) => {
+            (Some(Outcome::Answer(text.clone())), count(*bytes))
+        }
+        Some(MessageOutcome::Failure(reason)) => (Some(Outcome::Failure(reason.clone())), 0),
+    };
+    pb::MessageSent {
+        to: Some(match &message.to {
+            MessageTarget::Agent(name) => To::Agent(name.clone()),
+            MessageTarget::Session { id, title } => pb::message_sent::Session {
+                id: id.clone(),
+                title: title.clone(),
+                ..Default::default()
+            }
+            .into(),
+        }),
+        kind: match message.kind {
+            MessageKind::Request => Kind::KIND_REQUEST,
+            MessageKind::Note => Kind::KIND_NOTE,
+        }
+        .into(),
+        request: message.request.clone(),
+        body: message.body.clone(),
+        size: count(message.bytes),
+        awaited: message.awaited,
+        outcome,
+        answer_size,
+        ..Default::default()
+    }
+}
+
+/// A message as core keeps it; one without a receiver or a known kind is
+/// not one.
+pub fn message_from_proto(message: &pb::MessageSent) -> Option<MessageSent> {
+    use pb::__buffa::oneof::message_sent::{Outcome, To};
+    use pb::message_sent::Kind;
+    Some(MessageSent {
+        to: match message.to.as_ref()? {
+            To::Agent(name) => MessageTarget::Agent(name.clone()),
+            To::Session(session) => MessageTarget::Session {
+                id: session.id.clone(),
+                title: session.title.clone(),
+            },
+        },
+        kind: match message.kind.as_known()? {
+            Kind::KIND_REQUEST => MessageKind::Request,
+            Kind::KIND_NOTE => MessageKind::Note,
+            Kind::KIND_UNSPECIFIED => return None,
+        },
+        request: message.request.clone(),
+        body: message.body.clone(),
+        bytes: message.size as usize,
+        awaited: message.awaited,
+        outcome: message.outcome.as_ref().map(|outcome| match outcome {
+            Outcome::Answer(text) => MessageOutcome::Answer {
+                text: text.clone(),
+                bytes: message.answer_size as usize,
+            },
+            Outcome::Failure(reason) => MessageOutcome::Failure(reason.clone()),
+        }),
+        handoff: None,
+    })
 }

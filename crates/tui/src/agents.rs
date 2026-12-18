@@ -32,15 +32,21 @@ pub fn header(text: &str) -> Option<Header<'_>> {
             body,
         });
     }
-    let reply = inner.starts_with("reply from ");
+    if let Some(reply) = bruh_agents::parse_reply_header(first) {
+        return Some(Header {
+            from: reply.from,
+            request: None,
+            reply: true,
+            body,
+        });
+    }
     let from = inner
-        .strip_prefix("reply from ")
-        .or_else(|| inner.strip_prefix("note from "))
+        .strip_prefix("note from ")
         .or_else(|| inner.strip_prefix("session handoff from "))?;
     Some(Header {
         from,
         request: None,
-        reply,
+        reply: false,
         body,
     })
 }
@@ -920,6 +926,9 @@ mod tests {
         assert_eq!((h.from, h.request, h.body), ("tests", None, "red"));
         assert!(!h.reply);
         let h = header("[reply from tests]\nall green").unwrap();
+        assert_eq!((h.from, h.request, h.body), ("tests", None, "all green"));
+        assert!(h.reply);
+        let h = header("[reply from tests to #3, #4]\nall green").unwrap();
         assert_eq!((h.from, h.request, h.body), ("tests", None, "all green"));
         assert!(h.reply);
         assert!(header("hello").is_none());

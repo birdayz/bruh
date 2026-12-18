@@ -103,7 +103,10 @@ async fn project_schedules_run_script_reminders_and_report_turn_errors() {
     let (snapshot, _) = source.watch();
     assert_eq!(snapshot.human_turns, Some(1));
     assert!(snapshot.agents[0].transcript.iter().any(|entry| {
-        matches!(&entry.kind, Some(pb::__buffa::oneof::entry::Kind::Message(m)) if m.text.contains(" schedule@scheduler]\n:quit"))
+        matches!(&entry.kind, Some(pb::__buffa::oneof::entry::Kind::Message(m))
+            if m.sender.as_option().is_some_and(|s| s.name == "schedule@scheduler" && s.remote
+                && s.header.ends_with(" schedule@scheduler]\n"))
+                && m.text.ends_with("]\n:quit"))
     }));
     let remote_run = runs.iter().find(|run| run["name"] == "Standalone").unwrap();
     assert_eq!(remote_run["status"], "completed", "{remote_run}");

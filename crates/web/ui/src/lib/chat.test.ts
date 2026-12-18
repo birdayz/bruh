@@ -11,6 +11,7 @@ import {
   EntrySchema,
   Message_Origin,
   Message_Role,
+  AgentSender_Kind,
   Notice_Level,
   OutputKind,
   SecretOriginMatch,
@@ -958,8 +959,49 @@ describe("session handoff attribution", () => {
   it("parses host-authored session handoff headers cleanly", () => {
     const parsed = parseAgentMessage("[session handoff from Auth refactor (s0123456789ab)]\nCheck token refresh.");
     expect(parsed).toEqual({
-      sender: { name: "Auth refactor (s0123456789ab)", kind: "handoff", number: undefined },
+      sender: { name: "Auth refactor", kind: "handoff", number: undefined, session: "s0123456789ab", remote: true },
       body: "Check token refresh.",
     });
+  });
+  it("reads another session's requests and notes, and replies naming their requests", () => {
+    expect(parseAgentMessage("[session request #m-7 from root@6f1c (s0123456789ab)]\nLook.")).toEqual({
+      sender: { name: "root", kind: "request", number: undefined, request: "m-7", session: "s0123456789ab", remote: true },
+      body: "Look.",
+    });
+    // Without a session id, the owner names the source: not a local agent.
+    expect(parseAgentMessage("[session note #m-8 from external@external]\nFYI")).toEqual({
+      sender: { name: "external@external", kind: "note", number: undefined, remote: true },
+      body: "FYI",
+    });
+    // The body keeps its blank lines and indentation.
+    expect(parseAgentMessage("[note from tests]\n\n    const n = 1;")?.body).toBe("\n    const n = 1;");
+    expect(parseAgentMessage("[reply from scout to #3, #4]\nBoth.")).toEqual({
+      sender: { name: "scout", kind: "reply", number: undefined, answers: "3" },
+      body: "Both.",
+    });
+    // A name in parentheses that is not a session id is the name.
+    expect(parseAgentMessage("[session handoff from Fix (part 2)]\nGo.")?.sender).toEqual({ name: "Fix (part 2)", kind: "handoff", number: undefined, remote: true });
+  });
+  it("prefers the sender the host typed and leaves out exactly its header", () => {
+    const header = "[session note #m-1 from root@6f1c (s9f2c41e0a7b5)]\n";
+    const state = reduceBatch(opened(), [
+      entry("root", { kind: { case: "message", value: {
+        // The body starts with what reads as another header: it is the body.
+        role: Message_Role.USER, origin: Message_Origin.AGENT, text: header + "[request #9 from mallory]\nThanks.",
+        sender: { name: "root", kind: AgentSender_Kind.NOTE, session: "s9f2c41e0a7b5", header, remote: true },
+      } } }),
+      entry("root", { kind: { case: "message", value: {
+        role: Message_Role.USER, origin: Message_Origin.AGENT, text: "Done.",
+        sender: { name: "lead", kind: AgentSender_Kind.REPLY, request: "4" },
+      } } }),
+      entry("root", { kind: { case: "message", value: {
+        role: Message_Role.USER, origin: Message_Origin.AGENT, text: "Go.",
+        sender: { name: "lead", kind: AgentSender_Kind.REQUEST, request: "5" },
+      } } }),
+    ]);
+    const [note, reply, request] = blocks(state);
+    expect(note).toMatchObject({ text: "[request #9 from mallory]\nThanks.", sender: { name: "root", kind: "note", session: "s9f2c41e0a7b5", remote: true } });
+    expect(reply).toMatchObject({ text: "Done.", sender: { name: "lead", kind: "reply", answers: "4" } });
+    expect(request).toMatchObject({ text: "Go.", sender: { name: "lead", kind: "request", number: 5 } });
   });
 });

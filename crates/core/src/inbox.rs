@@ -451,6 +451,15 @@ impl Inbox {
         if envelope.request_id.is_empty() || envelope.message.trim().is_empty() {
             return Err("session messages require an id and nonblank message".into());
         }
+        // The sending session's id, as `sessions` names it, so the receiver
+        // can answer or read it (resolved before the queue is locked).
+        let session = envelope
+            .source
+            .identity
+            .session
+            .as_deref()
+            .map(|path| format!(" ({})", crate::switching::session_handle(path)))
+            .unwrap_or_default();
         let mut queue = self.inner.queue.lock().unwrap();
         validate_message_identity(&queue, identity)?;
         if envelope.source.identity == *identity {
@@ -465,7 +474,7 @@ impl Inbox {
         };
         let mut input = PluginInput::new(
             format!(
-                "[session {kind} #{} from {}@{}]\n{}",
+                "[session {kind} #{} from {}@{}{session}]\n{}",
                 envelope.request_id,
                 envelope.source.agent,
                 envelope.source.identity.owner,

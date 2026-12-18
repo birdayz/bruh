@@ -24,7 +24,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file bruh/web/v1/effects.proto.
  */
 export const file_bruh_web_v1_effects: GenFile = /*@__PURE__*/
-  fileDesc("ChlicnVoL3dlYi92MS9lZmZlY3RzLnByb3RvEgticnVoLndlYi52MSLhAQoGQ29tbWl0EgwKBGhhc2gYASABKAkSEwoGYnJhbmNoGAIgASgJSACIAQESDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEg4KBmF1dGhvchgFIAEoCRINCgVlbWFpbBgGIAEoCRIMCgRkYXRlGAcgASgJEiYKBWZpbGVzGAggAygLMhcuYnJ1aC53ZWIudjEuQ29tbWl0RmlsZRIVCg1maWxlc19vbWl0dGVkGAkgASgNEg0KBWFkZGVkGAogASgNEg8KB3JlbW92ZWQYCyABKA1CCQoHX2JyYW5jaCKrAgoKQ29tbWl0RmlsZRIMCgRwYXRoGAEgASgJEi4KBnN0YXR1cxgCIAEoDjIeLmJydWgud2ViLnYxLkNvbW1pdEZpbGUuU3RhdHVzEhEKBGZyb20YAyABKAlIAIgBARISCgVhZGRlZBgEIAEoDUgBiAEBEhQKB3JlbW92ZWQYBSABKA1IAogBASKCAQoGU3RhdHVzEhYKElNUQVRVU19VTlNQRUNJRklFRBAAEhAKDFNUQVRVU19BRERFRBABEhMKD1NUQVRVU19NT0RJRklFRBACEhIKDlNUQVRVU19ERUxFVEVEEAMSEgoOU1RBVFVTX1JFTkFNRUQQBBIRCg1TVEFUVVNfQ09QSUVEEAVCBwoFX2Zyb21CCAoGX2FkZGVkQgoKCF9yZW1vdmVkIngKBFB1c2gSDgoGcmVtb3RlGAEgASgJEg4KBmJyYW5jaBgCIAEoCRIRCgRmcm9tGAMgASgJSACIAQESCgoCdG8YBCABKAkSDwoHY29tbWl0cxgFIAMoCRIXCg9jb21taXRzX29taXR0ZWQYBiABKA1CBwoFX2Zyb20i0wQKBU1lcmdlEisKB291dGNvbWUYASABKA4yGi5icnVoLndlYi52MS5NZXJnZS5PdXRjb21lEgwKBGZyb20YAiABKAkSDgoGdGFyZ2V0GAMgASgJEgwKBG91cnMYBCABKAkSDgoGdGhlaXJzGAUgASgJEhEKBGJhc2UYBiABKAlIAIgBARITCgZyZXN1bHQYByABKAlIAYgBARIqCghpbmNvbWluZxgIIAMoCzIYLmJydWgud2ViLnYxLk1lcmdlQ29tbWl0EhgKEGluY29taW5nX29taXR0ZWQYCSABKA0SKgoIZGl2ZXJnZWQYCiADKAsyGC5icnVoLndlYi52MS5NZXJnZUNvbW1pdBIYChBkaXZlcmdlZF9vbWl0dGVkGAsgASgNEi0KCWNvbmZsaWN0cxgMIAMoCzIaLmJydWgud2ViLnYxLk1lcmdlQ29uZmxpY3QSFQoIc3RyYXRlZ3kYDSABKAlIAogBARIjCgN2aWEYDiABKA4yFi5icnVoLndlYi52MS5NZXJnZS5WaWEiaAoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASEgoOT1VUQ09NRV9NRVJHRUQQARIYChRPVVRDT01FX0ZBU1RfRk9SV0FSRBACEhYKEk9VVENPTUVfQ09ORkxJQ1RFRBADIjcKA1ZpYRITCg9WSUFfVU5TUEVDSUZJRUQQABINCglWSUFfTUVSR0UQARIMCghWSUFfUFVMTBACQgcKBV9iYXNlQgkKB19yZXN1bHRCCwoJX3N0cmF0ZWd5IkoKC01lcmdlQ29tbWl0EgwKBGhhc2gYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkSDAoEZGF0ZRgEIAEoCSKKAgoNTWVyZ2VDb25mbGljdBIMCgRwYXRoGAEgASgJEgwKBGtpbmQYAiABKAkSEgoFaHVua3MYAyABKA1IAIgBARI5CgpyZXNvbHV0aW9uGAQgASgOMiUuYnJ1aC53ZWIudjEuTWVyZ2VDb25mbGljdC5SZXNvbHV0aW9uIoMBCgpSZXNvbHV0aW9uEhoKFlJFU09MVVRJT05fVU5TUEVDSUZJRUQQABITCg9SRVNPTFVUSU9OX09VUlMQARIVChFSRVNPTFVUSU9OX1RIRUlSUxACEhUKEVJFU09MVVRJT05fRURJVEVEEAMSFgoSUkVTT0xVVElPTl9ERUxFVEVEEARCCAoGX2h1bmtzIs8ECgpUZXN0UmVwb3J0Ei4KBnJ1bm5lchgBIAEoDjIeLmJydWgud2ViLnYxLlRlc3RSZXBvcnQuUnVubmVyEioKBHVuaXQYAiABKA4yHC5icnVoLndlYi52MS5UZXN0UmVwb3J0LlVuaXQSDgoGcGFzc2VkGAMgASgNEg4KBmZhaWxlZBgEIAEoDRIPCgdza2lwcGVkGAUgASgNEhgKC2R1cmF0aW9uX21zGAYgASgNSACIAQESJgoGc3VpdGVzGAcgAygLMhYuYnJ1aC53ZWIudjEuVGVzdFN1aXRlEhYKDnN1aXRlc19vbWl0dGVkGAggASgNEioKCGZhaWx1cmVzGAkgAygLMhguYnJ1aC53ZWIudjEuVGVzdEZhaWx1cmUSGAoQZmFpbHVyZXNfb21pdHRlZBgKIAEoDRIQCghmaWx0ZXJlZBgLIAEoDSKeAQoGUnVubmVyEhYKElJVTk5FUl9VTlNQRUNJRklFRBAAEhAKDFJVTk5FUl9DQVJHTxABEhIKDlJVTk5FUl9ORVhURVNUEAISDQoJUlVOTkVSX0dPEAMSEQoNUlVOTkVSX1BZVEVTVBAEEg8KC1JVTk5FUl9KRVNUEAUSEQoNUlVOTkVSX1ZJVEVTVBAGEhAKDFJVTk5FUl9CQVpFTBAHIlEKBFVuaXQSFAoQVU5JVF9VTlNQRUNJRklFRBAAEg4KClVOSVRfVEVTVFMQARIRCg1VTklUX1BBQ0tBR0VTEAISEAoMVU5JVF9UQVJHRVRTEANCDgoMX2R1cmF0aW9uX21zIowBCglUZXN0U3VpdGUSDAoEbmFtZRgBIAEoCRIOCgZmYWlsZWQYAiABKAgSLAoGY291bnRzGAMgASgLMhcuYnJ1aC53ZWIudjEuVGVzdENvdW50c0gAiAEBEhgKC2R1cmF0aW9uX21zGAQgASgNSAGIAQFCCQoHX2NvdW50c0IOCgxfZHVyYXRpb25fbXMiPQoKVGVzdENvdW50cxIOCgZwYXNzZWQYASABKA0SDgoGZmFpbGVkGAIgASgNEg8KB3NraXBwZWQYAyABKA0iSgoLVGVzdEZhaWx1cmUSDAoEbmFtZRgBIAEoCRISCgVzdWl0ZRgCIAEoCUgAiAEBEg8KB21lc3NhZ2UYAyABKAlCCAoGX3N1aXRlIuoICghTY2hlZHVsZRIsCgZhY3Rpb24YASABKA4yHC5icnVoLndlYi52MS5TY2hlZHVsZS5BY3Rpb24SCgoCaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIMCgJhdBgEIAEoCUgAEioKBGNyb24YBSABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAYgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYByABKAkSKgoFc3RhdGUYCCABKA4yGy5icnVoLndlYi52MS5TY2hlZHVsZS5TdGF0ZRIrCgduZXh0X2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgh1cGNvbWluZxgKIAMoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoHY2hhbmdlZBgLIAMoDjIbLmJydWgud2ViLnYxLlNjaGVkdWxlLkZpZWxkEjAKCHByZXZpb3VzGAwgASgLMh4uYnJ1aC53ZWIudjEuU2NoZWR1bGUuUHJldmlvdXMaLAoEQ3JvbhISCgpleHByZXNzaW9uGAEgASgJEhAKCHRpbWV6b25lGAIgASgJGpoBCgZUYXJnZXQSLwoEa2luZBgBIAEoDjIhLmJydWgud2ViLnYxLlNjaGVkdWxlLlRhcmdldC5LaW5kEhIKCnNlc3Npb25faWQYAiABKAkiSwoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDAoIS0lORF9ORVcQARINCglLSU5EX1RISVMQAhIQCgxLSU5EX1NFU1NJT04QAxqbAQoIUHJldmlvdXMSDAoEbmFtZRgBIAEoCRIMCgJhdBgCIAEoCUgAEioKBGNyb24YAyABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAQgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYBSABKAlCCAoGdGltaW5nIoMBCgZBY3Rpb24SFgoSQUNUSU9OX1VOU1BFQ0lGSUVEEAASEgoOQUNUSU9OX0NSRUFURUQQARISCg5BQ1RJT05fVVBEQVRFRBACEhEKDUFDVElPTl9QQVVTRUQQAxISCg5BQ1RJT05fUkVTVU1FRBAEEhIKDkFDVElPTl9ERUxFVEVEEAUiVgoFU3RhdGUSFQoRU1RBVEVfVU5TUEVDSUZJRUQQABIQCgxTVEFURV9BQ1RJVkUQARIQCgxTVEFURV9QQVVTRUQQAhISCg5TVEFURV9GSU5JU0hFRBADImUKBUZpZWxkEhUKEUZJRUxEX1VOU1BFQ0lGSUVEEAASDgoKRklFTERfTkFNRRABEhEKDUZJRUxEX01FU1NBR0UQAhIQCgxGSUVMRF9USU1JTkcQAxIQCgxGSUVMRF9UQVJHRVQQBEIICgZ0aW1pbmcigwEKCVNraWxsTG9hZBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhEKCWRpcmVjdG9yeRgEIAEoCRIQCghyZXZpc2lvbhgFIAEoCRIMCgRzaXplGAYgASgNEhQKDGluc3RydWN0aW9ucxgHIAEoCWIGcHJvdG8z", [file_google_protobuf_timestamp]);
+  fileDesc("ChlicnVoL3dlYi92MS9lZmZlY3RzLnByb3RvEgticnVoLndlYi52MSLhAQoGQ29tbWl0EgwKBGhhc2gYASABKAkSEwoGYnJhbmNoGAIgASgJSACIAQESDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEg4KBmF1dGhvchgFIAEoCRINCgVlbWFpbBgGIAEoCRIMCgRkYXRlGAcgASgJEiYKBWZpbGVzGAggAygLMhcuYnJ1aC53ZWIudjEuQ29tbWl0RmlsZRIVCg1maWxlc19vbWl0dGVkGAkgASgNEg0KBWFkZGVkGAogASgNEg8KB3JlbW92ZWQYCyABKA1CCQoHX2JyYW5jaCKrAgoKQ29tbWl0RmlsZRIMCgRwYXRoGAEgASgJEi4KBnN0YXR1cxgCIAEoDjIeLmJydWgud2ViLnYxLkNvbW1pdEZpbGUuU3RhdHVzEhEKBGZyb20YAyABKAlIAIgBARISCgVhZGRlZBgEIAEoDUgBiAEBEhQKB3JlbW92ZWQYBSABKA1IAogBASKCAQoGU3RhdHVzEhYKElNUQVRVU19VTlNQRUNJRklFRBAAEhAKDFNUQVRVU19BRERFRBABEhMKD1NUQVRVU19NT0RJRklFRBACEhIKDlNUQVRVU19ERUxFVEVEEAMSEgoOU1RBVFVTX1JFTkFNRUQQBBIRCg1TVEFUVVNfQ09QSUVEEAVCBwoFX2Zyb21CCAoGX2FkZGVkQgoKCF9yZW1vdmVkIngKBFB1c2gSDgoGcmVtb3RlGAEgASgJEg4KBmJyYW5jaBgCIAEoCRIRCgRmcm9tGAMgASgJSACIAQESCgoCdG8YBCABKAkSDwoHY29tbWl0cxgFIAMoCRIXCg9jb21taXRzX29taXR0ZWQYBiABKA1CBwoFX2Zyb20i0wQKBU1lcmdlEisKB291dGNvbWUYASABKA4yGi5icnVoLndlYi52MS5NZXJnZS5PdXRjb21lEgwKBGZyb20YAiABKAkSDgoGdGFyZ2V0GAMgASgJEgwKBG91cnMYBCABKAkSDgoGdGhlaXJzGAUgASgJEhEKBGJhc2UYBiABKAlIAIgBARITCgZyZXN1bHQYByABKAlIAYgBARIqCghpbmNvbWluZxgIIAMoCzIYLmJydWgud2ViLnYxLk1lcmdlQ29tbWl0EhgKEGluY29taW5nX29taXR0ZWQYCSABKA0SKgoIZGl2ZXJnZWQYCiADKAsyGC5icnVoLndlYi52MS5NZXJnZUNvbW1pdBIYChBkaXZlcmdlZF9vbWl0dGVkGAsgASgNEi0KCWNvbmZsaWN0cxgMIAMoCzIaLmJydWgud2ViLnYxLk1lcmdlQ29uZmxpY3QSFQoIc3RyYXRlZ3kYDSABKAlIAogBARIjCgN2aWEYDiABKA4yFi5icnVoLndlYi52MS5NZXJnZS5WaWEiaAoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASEgoOT1VUQ09NRV9NRVJHRUQQARIYChRPVVRDT01FX0ZBU1RfRk9SV0FSRBACEhYKEk9VVENPTUVfQ09ORkxJQ1RFRBADIjcKA1ZpYRITCg9WSUFfVU5TUEVDSUZJRUQQABINCglWSUFfTUVSR0UQARIMCghWSUFfUFVMTBACQgcKBV9iYXNlQgkKB19yZXN1bHRCCwoJX3N0cmF0ZWd5IkoKC01lcmdlQ29tbWl0EgwKBGhhc2gYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkSDAoEZGF0ZRgEIAEoCSKKAgoNTWVyZ2VDb25mbGljdBIMCgRwYXRoGAEgASgJEgwKBGtpbmQYAiABKAkSEgoFaHVua3MYAyABKA1IAIgBARI5CgpyZXNvbHV0aW9uGAQgASgOMiUuYnJ1aC53ZWIudjEuTWVyZ2VDb25mbGljdC5SZXNvbHV0aW9uIoMBCgpSZXNvbHV0aW9uEhoKFlJFU09MVVRJT05fVU5TUEVDSUZJRUQQABITCg9SRVNPTFVUSU9OX09VUlMQARIVChFSRVNPTFVUSU9OX1RIRUlSUxACEhUKEVJFU09MVVRJT05fRURJVEVEEAMSFgoSUkVTT0xVVElPTl9ERUxFVEVEEARCCAoGX2h1bmtzIs8ECgpUZXN0UmVwb3J0Ei4KBnJ1bm5lchgBIAEoDjIeLmJydWgud2ViLnYxLlRlc3RSZXBvcnQuUnVubmVyEioKBHVuaXQYAiABKA4yHC5icnVoLndlYi52MS5UZXN0UmVwb3J0LlVuaXQSDgoGcGFzc2VkGAMgASgNEg4KBmZhaWxlZBgEIAEoDRIPCgdza2lwcGVkGAUgASgNEhgKC2R1cmF0aW9uX21zGAYgASgNSACIAQESJgoGc3VpdGVzGAcgAygLMhYuYnJ1aC53ZWIudjEuVGVzdFN1aXRlEhYKDnN1aXRlc19vbWl0dGVkGAggASgNEioKCGZhaWx1cmVzGAkgAygLMhguYnJ1aC53ZWIudjEuVGVzdEZhaWx1cmUSGAoQZmFpbHVyZXNfb21pdHRlZBgKIAEoDRIQCghmaWx0ZXJlZBgLIAEoDSKeAQoGUnVubmVyEhYKElJVTk5FUl9VTlNQRUNJRklFRBAAEhAKDFJVTk5FUl9DQVJHTxABEhIKDlJVTk5FUl9ORVhURVNUEAISDQoJUlVOTkVSX0dPEAMSEQoNUlVOTkVSX1BZVEVTVBAEEg8KC1JVTk5FUl9KRVNUEAUSEQoNUlVOTkVSX1ZJVEVTVBAGEhAKDFJVTk5FUl9CQVpFTBAHIlEKBFVuaXQSFAoQVU5JVF9VTlNQRUNJRklFRBAAEg4KClVOSVRfVEVTVFMQARIRCg1VTklUX1BBQ0tBR0VTEAISEAoMVU5JVF9UQVJHRVRTEANCDgoMX2R1cmF0aW9uX21zIowBCglUZXN0U3VpdGUSDAoEbmFtZRgBIAEoCRIOCgZmYWlsZWQYAiABKAgSLAoGY291bnRzGAMgASgLMhcuYnJ1aC53ZWIudjEuVGVzdENvdW50c0gAiAEBEhgKC2R1cmF0aW9uX21zGAQgASgNSAGIAQFCCQoHX2NvdW50c0IOCgxfZHVyYXRpb25fbXMiPQoKVGVzdENvdW50cxIOCgZwYXNzZWQYASABKA0SDgoGZmFpbGVkGAIgASgNEg8KB3NraXBwZWQYAyABKA0iSgoLVGVzdEZhaWx1cmUSDAoEbmFtZRgBIAEoCRISCgVzdWl0ZRgCIAEoCUgAiAEBEg8KB21lc3NhZ2UYAyABKAlCCAoGX3N1aXRlIuoICghTY2hlZHVsZRIsCgZhY3Rpb24YASABKA4yHC5icnVoLndlYi52MS5TY2hlZHVsZS5BY3Rpb24SCgoCaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIMCgJhdBgEIAEoCUgAEioKBGNyb24YBSABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAYgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYByABKAkSKgoFc3RhdGUYCCABKA4yGy5icnVoLndlYi52MS5TY2hlZHVsZS5TdGF0ZRIrCgduZXh0X2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgh1cGNvbWluZxgKIAMoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoHY2hhbmdlZBgLIAMoDjIbLmJydWgud2ViLnYxLlNjaGVkdWxlLkZpZWxkEjAKCHByZXZpb3VzGAwgASgLMh4uYnJ1aC53ZWIudjEuU2NoZWR1bGUuUHJldmlvdXMaLAoEQ3JvbhISCgpleHByZXNzaW9uGAEgASgJEhAKCHRpbWV6b25lGAIgASgJGpoBCgZUYXJnZXQSLwoEa2luZBgBIAEoDjIhLmJydWgud2ViLnYxLlNjaGVkdWxlLlRhcmdldC5LaW5kEhIKCnNlc3Npb25faWQYAiABKAkiSwoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDAoIS0lORF9ORVcQARINCglLSU5EX1RISVMQAhIQCgxLSU5EX1NFU1NJT04QAxqbAQoIUHJldmlvdXMSDAoEbmFtZRgBIAEoCRIMCgJhdBgCIAEoCUgAEioKBGNyb24YAyABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAQgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYBSABKAlCCAoGdGltaW5nIoMBCgZBY3Rpb24SFgoSQUNUSU9OX1VOU1BFQ0lGSUVEEAASEgoOQUNUSU9OX0NSRUFURUQQARISCg5BQ1RJT05fVVBEQVRFRBACEhEKDUFDVElPTl9QQVVTRUQQAxISCg5BQ1RJT05fUkVTVU1FRBAEEhIKDkFDVElPTl9ERUxFVEVEEAUiVgoFU3RhdGUSFQoRU1RBVEVfVU5TUEVDSUZJRUQQABIQCgxTVEFURV9BQ1RJVkUQARIQCgxTVEFURV9QQVVTRUQQAhISCg5TVEFURV9GSU5JU0hFRBADImUKBUZpZWxkEhUKEUZJRUxEX1VOU1BFQ0lGSUVEEAASDgoKRklFTERfTkFNRRABEhEKDUZJRUxEX01FU1NBR0UQAhIQCgxGSUVMRF9USU1JTkcQAxIQCgxGSUVMRF9UQVJHRVQQBEIICgZ0aW1pbmcigwEKCVNraWxsTG9hZBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhEKCWRpcmVjdG9yeRgEIAEoCRIQCghyZXZpc2lvbhgFIAEoCRIMCgRzaXplGAYgASgNEhQKDGluc3RydWN0aW9ucxgHIAEoCSLuAgoLTWVzc2FnZVNlbnQSDwoFYWdlbnQYASABKAlIABIzCgdzZXNzaW9uGAIgASgLMiAuYnJ1aC53ZWIudjEuTWVzc2FnZVNlbnQuU2Vzc2lvbkgAEisKBGtpbmQYAyABKA4yHS5icnVoLndlYi52MS5NZXNzYWdlU2VudC5LaW5kEg8KB3JlcXVlc3QYBCABKAkSDAoEYm9keRgFIAEoCRIMCgRzaXplGAYgASgNEg8KB2F3YWl0ZWQYByABKAgSEAoGYW5zd2VyGAggASgJSAESEQoHZmFpbHVyZRgJIAEoCUgBEhMKC2Fuc3dlcl9zaXplGAogASgNGiQKB1Nlc3Npb24SCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkiPQoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASEAoMS0lORF9SRVFVRVNUEAESDQoJS0lORF9OT1RFEAJCBAoCdG9CCQoHb3V0Y29tZWIGcHJvdG8z", [file_google_protobuf_timestamp]);
 
 /**
  * A commit a command made, as `git show` describes it.
@@ -1204,4 +1204,169 @@ export type SkillLoad = Message<"bruh.web.v1.SkillLoad"> & {
  */
 export const SkillLoadSchema: GenMessage<SkillLoad> = /*@__PURE__*/
   messageDesc(file_bruh_web_v1_effects, 11);
+
+/**
+ * A message a call sent to another agent of the session or to another
+ * session (docs/specs/agents.md, docs/specs/session-messaging.md), as the
+ * receiver's inbox accepted it.
+ *
+ * @generated from message bruh.web.v1.MessageSent
+ */
+export type MessageSent = Message<"bruh.web.v1.MessageSent"> & {
+  /**
+   * @generated from oneof bruh.web.v1.MessageSent.to
+   */
+  to: {
+    /**
+     * An agent of this session, by name.
+     *
+     * @generated from field: string agent = 1;
+     */
+    value: string;
+    case: "agent";
+  } | {
+    /**
+     * @generated from field: bruh.web.v1.MessageSent.Session session = 2;
+     */
+    value: MessageSent_Session;
+    case: "session";
+  } | { case: undefined; value?: undefined };
+
+  /**
+   * @generated from field: bruh.web.v1.MessageSent.Kind kind = 3;
+   */
+  kind: MessageSent_Kind;
+
+  /**
+   * The request's id (`3` for an agent's request #3, a session request's
+   * receipt id); empty for a note.
+   *
+   * @generated from field: string request = 4;
+   */
+  request: string;
+
+  /**
+   * What was sent, at most 8 KiB of it.
+   *
+   * @generated from field: string body = 5;
+   */
+  body: string;
+
+  /**
+   * Its full size in bytes.
+   *
+   * @generated from field: uint32 size = 6;
+   */
+  size: number;
+
+  /**
+   * Whether the call awaited the answer (`agents.ask`, `sessions.ask`).
+   * Unawaited, an agent's answer reaches the sender's inbox as a reply; a
+   * session's is read with `sessions.wait`.
+   *
+   * @generated from field: bool awaited = 7;
+   */
+  awaited: boolean;
+
+  /**
+   * What an awaited request came to, when the call saw it end; neither when
+   * its script ended first.
+   *
+   * @generated from oneof bruh.web.v1.MessageSent.outcome
+   */
+  outcome: {
+    /**
+     * The answer: the final message of the turn that took the request, at
+     * most 8 KiB of it.
+     *
+     * @generated from field: string answer = 8;
+     */
+    value: string;
+    case: "answer";
+  } | {
+    /**
+     * Why there is none: the turn failed or stopped, or the receiver went
+     * away. At most 8 KiB; one cut short ends saying how much is missing.
+     *
+     * @generated from field: string failure = 9;
+     */
+    value: string;
+    case: "failure";
+  } | { case: undefined; value?: undefined };
+
+  /**
+   * The answer's full size in bytes.
+   *
+   * @generated from field: uint32 answer_size = 10;
+   */
+  answerSize: number;
+};
+
+/**
+ * Describes the message bruh.web.v1.MessageSent.
+ * Use `create(MessageSentSchema)` to create a new message.
+ */
+export const MessageSentSchema: GenMessage<MessageSent> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 12);
+
+/**
+ * Another session the sender may message.
+ *
+ * @generated from message bruh.web.v1.MessageSent.Session
+ */
+export type MessageSent_Session = Message<"bruh.web.v1.MessageSent.Session"> & {
+  /**
+   * Its `sessions` id.
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * The last title the catalog listed it with; empty when it had none or
+   * none was at hand.
+   *
+   * @generated from field: string title = 2;
+   */
+  title: string;
+};
+
+/**
+ * Describes the message bruh.web.v1.MessageSent.Session.
+ * Use `create(MessageSent_SessionSchema)` to create a new message.
+ */
+export const MessageSent_SessionSchema: GenMessage<MessageSent_Session> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 12, 0);
+
+/**
+ * @generated from enum bruh.web.v1.MessageSent.Kind
+ */
+export enum MessageSent_Kind {
+  /**
+   * @generated from enum value: KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Owes a reply: an agent's comes back to the sender's inbox or to the
+   * call that awaited it; a session's is read by its id (`sessions.wait`)
+   * or by the call that awaited it.
+   *
+   * @generated from enum value: KIND_REQUEST = 1;
+   */
+  REQUEST = 1,
+
+  /**
+   * Expects none.
+   *
+   * @generated from enum value: KIND_NOTE = 2;
+   */
+  NOTE = 2,
+}
+
+/**
+ * Describes the enum bruh.web.v1.MessageSent.Kind.
+ */
+export const MessageSent_KindSchema: GenEnum<MessageSent_Kind> = /*@__PURE__*/
+  enumDesc(file_bruh_web_v1_effects, 12, 0);
 

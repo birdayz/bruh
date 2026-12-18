@@ -214,7 +214,10 @@ async fn daemon_session_switch_redirects_watchers_delivers_handoff_and_closes_so
             if has_reply {
                 assert_eq!(snap.human_turns, Some(1), "handoff must not increment human_turns");
                 let has_handoff = snap.agents[0].transcript.iter().any(|e| {
-                    matches!(&e.kind, Some(pb::__buffa::oneof::entry::Kind::Message(m)) if m.text.starts_with("[session handoff from ") && m.text.contains("Check token refresh middleware."))
+                    matches!(&e.kind, Some(pb::__buffa::oneof::entry::Kind::Message(m))
+                        if m.sender.as_option().is_some_and(|s| s.header.starts_with("[session handoff from ")
+                            && s.kind.as_known() == Some(pb::agent_sender::Kind::KIND_HANDOFF))
+                            && m.text.contains("Check token refresh middleware."))
                 });
                 assert!(has_handoff, "handoff provenance header missing");
                 break;

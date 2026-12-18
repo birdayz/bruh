@@ -939,7 +939,7 @@ operations as `{input, options}` and `{results}`.
 and its task is queued, exactly as `agents.send` queues one: awaiting it returns
 the creation summary and `Request #N queued for NAME. Its final reply will arrive
 in your inbox.`, and the answer arrives in the caller's inbox as a
-`[reply from NAME]`. It never waits for the task, so a long task cannot hold a
+`[reply from NAME to #N]`. It never waits for the task, so a long task cannot hold a
 foreground script past its wall time. Waiting is explicit: `wait: true` (with a
 task) makes the spawn await the answer, and `agents.ask` awaits a follow-up's;
 everything below about `spawn` means a waiting spawn.
@@ -957,7 +957,7 @@ agent is deleted or paused.
   script has ended once its module settles (it returns or throws): outstanding
   answers do not hold it open — their request was queued before the call resolved,
   so no effect is left uncertain — and an answer not taken before then, or before
-  cancellation, goes to the caller's inbox as an ordinary `[reply from NAME]`.
+  cancellation, goes to the caller's inbox as an ordinary `[reply from NAME to #N]`.
   `agents.send` queues a follow-up without awaiting its answer.
 - **Time.** Awaiting is a wait: it costs wall time, never active time. A foreground
   script with `timeout_ms` may await within it; it holds the model step until the

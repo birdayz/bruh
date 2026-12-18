@@ -40,6 +40,9 @@ pub struct Operation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEffect {
     Schedule(crate::tool::ScheduleChange),
+    /// A message it sent to another session, with what came back when it
+    /// awaited the answer.
+    Message(crate::tool::MessageSent),
 }
 
 /// A nested tool failure with the original text and, for shell exits, its
@@ -72,14 +75,16 @@ pub trait Host: Send + Sync {
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String>;
     /// [`Host::call`], and what the operation did that a frontend shows as a
-    /// fact (a schedule it created), typed rather than read back from its
-    /// value. A host that wraps another delegates this, not just `call`.
+    /// fact (a schedule it created, a message it sent), typed rather than read
+    /// back from its value. A failed call may have done something too (a
+    /// message sent whose awaited answer failed), so effects come either way.
+    /// A host that wraps another delegates this, not just `call`.
     async fn call_with_effects(
         &self,
         name: &str,
         args: Value,
-    ) -> Result<(Value, Vec<HostEffect>), String> {
-        self.call(name, args).await.map(|value| (value, Vec::new()))
+    ) -> (Result<Value, String>, Vec<HostEffect>) {
+        (self.call(name, args).await, Vec::new())
     }
     /// Native nested tool execution can attach shell status provenance.
     /// Extension operations admitted by core use the message-only call contract.
@@ -280,6 +285,12 @@ struct Collected {
     schedules: Kept<crate::tool::ScheduleChange>,
     /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
     skills: Kept<crate::tool::SkillLoad>,
+    /// Messages sent, at most [`crate::tool::MAX_MESSAGES`].
+    messages: Kept<crate::tool::MessageSent>,
+    /// Where an awaited message's answer comes through: the tickets of the
+    /// messages kept are watched there, so the execution can say what came
+    /// back, and no others.
+    handoffs: Option<Handoffs>,
 }
 
 /// What calls reported, kept by the order the audit gave the calls: at most
@@ -301,8 +312,10 @@ impl<T> Kept<T> {
         }
     }
 
-    fn keep(&mut self, ordinal: u64, items: Vec<T>, omitted: usize) {
+    /// Returns what is no longer held: items not kept and those displaced.
+    fn keep(&mut self, ordinal: u64, items: Vec<T>, omitted: usize) -> Vec<T> {
         self.omitted += omitted;
+        let mut dropped = Vec::new();
         for (i, item) in items.into_iter().enumerate() {
             let key = (ordinal, i);
             if self.held.len() < self.limit {
@@ -314,9 +327,13 @@ impl<T> Kept<T> {
                 .max_by_key(|&j| self.held[j].0)
                 .expect("full");
             if key < self.held[latest].0 {
-                self.held[latest] = (key, item);
+                let (_, displaced) = std::mem::replace(&mut self.held[latest], (key, item));
+                dropped.push(displaced);
+            } else {
+                dropped.push(item);
             }
         }
+        dropped
     }
 
     /// The kept items in call order, and how many were not kept.
@@ -346,6 +363,8 @@ impl Default for Collected {
             progress: None,
             schedules: Kept::new(crate::tool::MAX_SCHEDULE_CHANGES),
             skills: Kept::new(crate::tool::MAX_SKILL_LOADS),
+            messages: Kept::new(crate::tool::MAX_MESSAGES),
+            handoffs: None,
         }
     }
 }
@@ -357,6 +376,33 @@ impl Collected {
         self.schedules.keep(ordinal, schedules, schedules_omitted);
         let (skills, skills_omitted) = done.take_skills();
         self.skills.keep(ordinal, skills, skills_omitted);
+        let (messages, messages_omitted) = done.take_messages();
+        if let Some(handoffs) = &self.handoffs {
+            for ticket in messages.iter().filter_map(|m| m.handoff) {
+                handoffs.watch(ticket);
+            }
+        }
+        let dropped = self.messages.keep(ordinal, messages, messages_omitted);
+        if let Some(handoffs) = &self.handoffs {
+            for ticket in dropped.iter().filter_map(|m| m.handoff) {
+                handoffs.unwatch(ticket);
+            }
+        }
+    }
+
+    /// The messages kept, in call order, each awaited one with what its
+    /// handoff came to if the execution took it; and how many were not kept.
+    fn take_messages(&mut self) -> (Vec<crate::tool::MessageSent>, usize) {
+        let (mut messages, omitted) = self.messages.take();
+        for message in &mut messages {
+            let Some(ticket) = message.handoff.take() else {
+                continue;
+            };
+            if let Some(outcome) = self.handoffs.as_ref().and_then(|h| h.take_outcome(ticket)) {
+                message.outcome = Some(outcome);
+            }
+        }
+        (messages, omitted)
     }
 }
 
@@ -643,6 +689,7 @@ impl Invocation {
                     progress: (!background)
                         .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
                         .flatten(),
+                    handoffs: Some(handoffs.clone()),
                     ..Collected::default()
                 })),
                 files: crate::fs_op::Files::default(),
@@ -707,12 +754,14 @@ impl Invocation {
                 }
                 let (schedules, schedules_omitted) = collected.schedules.take();
                 let (skills, skills_omitted) = collected.skills.take();
+                let (messages, messages_omitted) = collected.take_messages();
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
                     .with_tests(tests)
                     .with_schedules(schedules, schedules_omitted)
-                    .with_skills(skills, skills_omitted);
+                    .with_skills(skills, skills_omitted)
+                    .with_messages(messages, messages_omitted);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -823,30 +872,36 @@ impl Invocation {
                         call_id: self_call_id,
                         foreground: !self_background,
                     };
-                    match CURRENT_CALL
+                    let (result, effects) = CURRENT_CALL
                         .scope(
                             call_cx,
                             extension
                                 .expect("validated extension")
                                 .call_with_effects(&name, parsed),
                         )
-                        .await
-                    {
-                        Ok((value, effects)) => {
-                            let schedules = effects
-                                .into_iter()
-                                .map(|HostEffect::Schedule(change)| change)
-                                .collect();
-                            if let Some(schema) = output_schema
-                                && let Err(error) = validation::validate(&schema, &value)
-                            {
-                                ToolOut::err(format!("invalid host output: {error}"))
-                            } else {
-                                ToolOut::Done(Done::json(value).with_schedules(schedules, 0))
-                            }
+                        .await;
+                    let (mut schedules, mut messages) = (Vec::new(), Vec::new());
+                    for effect in effects {
+                        match effect {
+                            HostEffect::Schedule(change) => schedules.push(change),
+                            HostEffect::Message(message) => messages.push(message),
                         }
-                        Err(error) => ToolOut::err(error),
                     }
+                    // A failure may have done something (a message sent whose
+                    // answer failed); a host that broke its own contract is
+                    // not believed about anything.
+                    let done = match result {
+                        Ok(value) => match output_schema
+                            .map(|schema| validation::validate(&schema, &value))
+                        {
+                            Some(Err(error)) => {
+                                return ToolOut::err(format!("invalid host output: {error}"));
+                            }
+                            _ => Done::json(value),
+                        },
+                        Err(error) => Done::err(error),
+                    };
+                    ToolOut::Done(done.with_schedules(schedules, 0).with_messages(messages, 0))
                 }
             },
         ))) else {

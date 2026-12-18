@@ -389,3 +389,88 @@ fn a_scripts_skill_loads_as_a_browser_receives_them() {
     assert_eq!(names, ["ui-copy", "browser"]);
     assert_eq!(back(json), Some(presentation));
 }
+
+/// A script's messages travel as typed effects in the order it sent them: to
+/// an agent and to a session, a note and requests, an awaited answer and a
+/// failure; its presentation JSON keeps only the count of those not listed,
+/// and both come back as they were.
+#[test]
+fn a_scripts_messages_as_a_browser_receives_them() {
+    let presentation = serde_json::json!({
+        "kind": "code_execution", "language": "typescript",
+        "source": "await agents.ask('tests', 'Run the settings suite.')",
+        "logs": [], "error": null, "calls": [], "messages_omitted": 2,
+        "messages": [
+            {"to": {"agent": "reviewer"}, "kind": "request", "request": "1",
+             "body": "Review the changelog.", "bytes": 21},
+            {"to": {"session": {"id": "s9f2c41e0a7b5", "title": "Docs site"}}, "kind": "note",
+             "body": "We ship at 16:00.", "bytes": 17},
+            {"to": {"agent": "tests"}, "kind": "request", "request": "2",
+             "body": "Run the settings suite.", "bytes": 23, "awaited": true,
+             "outcome": {"answer": {"text": "48 passed", "bytes": 9000}}},
+            {"to": {"session": {"id": "s0123456789ab"}}, "kind": "request", "request": "m-7",
+             "body": "ä", "bytes": 2, "awaited": true,
+             "outcome": {"failure": "session request m-7 stopped"}},
+        ],
+    });
+    let (presentation, json, fixture) = wire(
+        &presentation.to_string(),
+        "ui/src/components/message-script-result.json",
+    );
+    assert_eq!(json, fixture, "the web's fixture is stale");
+    let rest: Value = serde_json::from_str(json["presentationJson"].as_str().unwrap()).unwrap();
+    assert!(rest.get("messages").is_none(), "{rest}");
+    assert_eq!(rest["messages_omitted"], 2);
+    let effects = json["effects"].as_array().unwrap();
+    assert!(
+        effects
+            .iter()
+            .all(|e| e["@type"] == pb::MessageSent::TYPE_URL)
+    );
+    assert_eq!(effects[0]["agent"], "reviewer");
+    assert_eq!(effects[0]["kind"], "KIND_REQUEST");
+    assert_eq!(effects[1]["session"]["title"], "Docs site");
+    assert_eq!(effects[2]["answer"], "48 passed");
+    assert_eq!(effects[2]["answerSize"], 9000);
+    assert_eq!(effects[3]["failure"], "session request m-7 stopped");
+    assert_eq!(back(json), Some(presentation));
+}
+
+/// A message effect without a receiver or with a kind this side does not know
+/// is no message: it is skipped, and the valid ones around it keep their order.
+#[test]
+fn a_malformed_message_is_skipped_and_the_rest_kept_in_order() {
+    use pb::__buffa::oneof::message_sent::To;
+    let message = |to: Option<To>, kind: buffa::EnumValue<pb::message_sent::Kind>, body: &str| {
+        pack(&pb::MessageSent {
+            to,
+            kind,
+            body: body.into(),
+            size: body.len() as u32,
+            ..Default::default()
+        })
+    };
+    let agent = |name: &str| Some(To::Agent(name.into()));
+    use pb::message_sent::Kind::{KIND_NOTE, KIND_REQUEST, KIND_UNSPECIFIED};
+    let effects = [
+        message(agent("a"), KIND_NOTE.into(), "first"),
+        message(None, KIND_NOTE.into(), "nowhere"),
+        message(agent("b"), KIND_UNSPECIFIED.into(), "no kind"),
+        // A kind from a newer sender.
+        message(agent("b"), 7.into(), "newer kind"),
+        message(agent("c"), KIND_REQUEST.into(), "last"),
+    ];
+    let json = serde_json::json!({
+        "kind": "code_execution", "language": "typescript", "source": "",
+        "logs": [], "error": null, "calls": [], "messages_omitted": 1,
+    })
+    .to_string();
+    let Some(ToolPresentation::CodeExecution(execution)) =
+        presentation_from_proto(Some(&json), &effects)
+    else {
+        panic!("a code execution")
+    };
+    let bodies: Vec<_> = execution.messages.iter().map(|m| m.body.as_str()).collect();
+    assert_eq!(bodies, ["first", "last"]);
+    assert_eq!(execution.messages_omitted, 1);
+}

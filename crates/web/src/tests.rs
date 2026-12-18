@@ -1336,19 +1336,18 @@ async fn agents_appear_on_the_stream_take_the_humans_input_and_come_back() {
         .iter()
         .filter_map(|e| e["message"]["text"].as_str().map(str::to_string))
         .collect();
-    assert!(
-        said.iter().any(|t| t.starts_with("[request #1 from root]")),
-        "{said:?}"
-    );
     assert!(said.iter().any(|t| t == "hi from helper"), "{said:?}");
+    // Root's request arrives typed: its sender, and the text without the header.
+    let request = entries(&seen, "helper")
+        .into_iter()
+        .find(|e| e["message"]["sender"]["kind"] == "KIND_REQUEST")
+        .unwrap_or_else(|| panic!("{said:?}"));
+    assert_eq!(request["message"]["origin"], "ORIGIN_AGENT");
+    assert_eq!(request["message"]["sender"]["name"], "root");
+    assert_eq!(request["message"]["sender"]["request"], "1");
     assert_eq!(
-        entries(&seen, "helper")
-            .iter()
-            .find(|e| e["message"]["text"]
-                .as_str()
-                .is_some_and(|t| t.starts_with("[request")))
-            .unwrap()["message"]["origin"],
-        "ORIGIN_AGENT"
+        request["message"]["sender"]["header"],
+        "[request #1 from root]\n"
     );
 
     // The human types to the helper directly.

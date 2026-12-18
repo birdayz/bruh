@@ -78,3 +78,68 @@ pub mod schedule {
         }
     }
 }
+pub mod message_sent {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum To {
+        Agent(::buffa::alloc::string::String),
+        Session(::buffa::alloc::boxed::Box<super::super::super::message_sent::Session>),
+    }
+    impl ::buffa::Oneof for To {}
+    impl From<super::super::super::message_sent::Session> for To {
+        fn from(v: super::super::super::message_sent::Session) -> Self {
+            Self::Session(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::message_sent::Session>
+    for ::core::option::Option<To> {
+        fn from(v: super::super::super::message_sent::Session) -> Self {
+            Self::Some(To::from(v))
+        }
+    }
+    impl ::serde::Serialize for To {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            use ::serde::ser::SerializeMap;
+            let mut map = s.serialize_map(Some(1))?;
+            match self {
+                Self::Agent(v) => {
+                    map.serialize_entry("agent", v)?;
+                }
+                Self::Session(v) => {
+                    map.serialize_entry("session", &**v)?;
+                }
+            }
+            map.end()
+        }
+    }
+    /// What an awaited request came to, when the call saw it end; neither when
+    /// its script ended first.
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum Outcome {
+        Answer(::buffa::alloc::string::String),
+        Failure(::buffa::alloc::string::String),
+    }
+    impl ::buffa::Oneof for Outcome {}
+    impl ::serde::Serialize for Outcome {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            use ::serde::ser::SerializeMap;
+            let mut map = s.serialize_map(Some(1))?;
+            match self {
+                Self::Answer(v) => {
+                    map.serialize_entry("answer", v)?;
+                }
+                Self::Failure(v) => {
+                    map.serialize_entry("failure", v)?;
+                }
+            }
+            map.end()
+        }
+    }
+}

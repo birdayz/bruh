@@ -124,14 +124,32 @@ fn agent_messages(items: &[Item], prefix: &str) -> Vec<String> {
         .collect()
 }
 
+/// The number root's request to `name` got, read from `name`'s journal:
+/// concurrent spawns are numbered in whichever order they reached the table.
+fn requested(s: &Session, name: &str) -> u64 {
+    let journal = s.agents.entry(name).unwrap().journal.expect("a journal");
+    bruh_session_store::load(&journal)
+        .unwrap()
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Message { text, .. } => text
+                .strip_prefix("[request #")
+                .and_then(|rest| rest.split_once(" from root]"))
+                .and_then(|(id, _)| id.parse().ok()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no request to {name}"))
+}
+
 fn replies_anywhere(s: &Session) -> Vec<String> {
-    let mut replies = agent_messages(s.root.items(), "[reply from");
+    let mut replies = agent_messages(s.root.items(), "[reply");
     replies.extend(
         s.root
             .inbox()
             .pending_users()
             .into_iter()
-            .filter(|text| text.starts_with("[reply from")),
+            .filter(|text| text.starts_with("[reply")),
     );
     replies
 }
@@ -247,7 +265,7 @@ async fn a_spawned_task_settles_once_queued_and_its_answer_reaches_the_inbox() {
     idle(&s.agents).await;
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from helper]\nFinished after all."]
+        ["[reply from helper to #1]\nFinished after all."]
     );
 }
 
@@ -297,7 +315,7 @@ async fn a_script_that_ends_first_leaves_the_answer_in_the_inbox() {
     idle(&s.agents).await;
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from helper]\nFinished after all."]
+        ["[reply from helper to #1]\nFinished after all."]
     );
 }
 
@@ -361,7 +379,10 @@ async fn an_unawaited_spawn_keeps_fast_success_and_failure_for_the_inbox() {
         let replies = replies_anywhere(&s);
         assert_eq!(replies.len(), 1, "{replies:?}");
         assert!(
-            replies[0].starts_with("[reply from helper]\n"),
+            replies[0].starts_with(&format!(
+                "[reply from helper to #{}]\n",
+                requested(&s, "helper")
+            )),
             "{replies:?}"
         );
         assert!(
@@ -465,13 +486,14 @@ async fn cancelling_the_script_stops_the_agents_it_created() {
     idle(&s.agents).await;
     let mut replies = s.root.inbox().pending_users();
     replies.sort();
-    assert_eq!(
-        replies,
-        [
-            "[reply from one]\none was stopped",
-            "[reply from two]\ntwo was stopped",
-        ]
-    );
+    let mut expected = ["one", "two"].map(|name| {
+        format!(
+            "[reply from {name} to #{}]\n{name} was stopped",
+            requested(&s, name)
+        )
+    });
+    expected.sort();
+    assert_eq!(replies, expected);
     for name in ["one", "two"] {
         let entry = s.agents.entry(name).unwrap();
         assert_eq!(entry.state, State::Idle, "{name}");
@@ -618,7 +640,10 @@ async fn a_background_script_awaits_longer_than_the_foreground_wall_limit() {
     idle(&s.agents).await;
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from quick]\nToo late for the script."],
+        [format!(
+            "[reply from quick to #{}]\nToo late for the script.",
+            requested(&s, "quick")
+        )],
         "the abandoned answer goes to the inbox, the awaited one does not"
     );
     s.root.run_pending(&tx).await.unwrap();
@@ -758,7 +783,355 @@ async fn spawn_send_list_models_and_stop_operate_directly_in_the_agents_namespac
     assert!(
         pending
             .iter()
-            .any(|m| m == "[reply from worker]\nWorker finished in background."),
+            .any(|m| m == "[reply from worker to #1]\nWorker finished in background."),
         "{pending:?}"
     );
+}
+
+/// What a script's `agents.ask` and `agents.send` sent is in its
+/// presentation, in call order: an asked request with the answer the script
+/// took, a failed one with why, a sent one as queued, whose reply then reaches
+/// the inbox naming the request it answers; and a child's note to its creator
+/// in the child's. An execution record keeps them as they were.
+#[tokio::test]
+async fn a_scripts_messages_are_presented_with_what_came_back() {
+    let mut note = run_script(
+        "h1",
+        "await agents.send({to: 'root', message: 'FYI root'}); return 'sent';",
+        false,
+    );
+    note["agent"] = serde_json::json!("helper");
+    let (provider, _entered) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "await agents.spawn({name: 'helper'}); await agents.spawn({name: 'failer'}); \
+                 const answer = await agents.ask('helper', 'What is it?'); \
+                 let failure = null; \
+                 try { await agents.ask('failer', 'Try this.'); } catch (e) { failure = e.message; } \
+                 await agents.send({to: 'helper', message: 'Also this.'}); \
+                 return {answer, failure};",
+                false,
+            ),
+            { "agent": "helper", "text": "It is the answer." },
+            { "agent": "failer", "error": "deliberate failure" },
+            { "text": "done" },
+            note,
+            { "agent": "helper", "text": "Noted." },
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    idle(&s.agents).await;
+    let value = script_value(&s.root, "s1");
+    assert_eq!(value["answer"], "It is the answer.");
+    let failure = value["failure"]
+        .as_str()
+        .expect("the ask failed")
+        .to_owned();
+    assert!(failure.contains("deliberate failure"), "{failure}");
+    let messages = |agent: &bruh_core::Agent, call: &str| {
+        let presentation = agent
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                Item::ToolResult {
+                    id, presentation, ..
+                } if id == call => presentation.clone(),
+                _ => None,
+            })
+            .expect("a presentation");
+        let bruh_core::tool::ToolPresentation::CodeExecution(execution) = presentation else {
+            panic!("a code execution")
+        };
+        execution
+    };
+    let execution = messages(&s.root, "s1");
+    use bruh_core::tool::{MessageKind, MessageOutcome, MessageTarget};
+    let seen: Vec<_> = execution
+        .messages
+        .iter()
+        .map(|m| {
+            (
+                m.to.clone(),
+                m.kind,
+                m.request.as_str(),
+                m.body.as_str(),
+                m.awaited,
+                m.outcome.clone(),
+            )
+        })
+        .collect();
+    let to = |name: &str| MessageTarget::Agent(name.into());
+    assert_eq!(
+        seen,
+        [
+            (
+                to("helper"),
+                MessageKind::Request,
+                "1",
+                "What is it?",
+                true,
+                Some(MessageOutcome::answer("It is the answer.")),
+            ),
+            (
+                to("failer"),
+                MessageKind::Request,
+                "2",
+                "Try this.",
+                true,
+                Some(MessageOutcome::failure(&failure)),
+            ),
+            (
+                to("helper"),
+                MessageKind::Request,
+                "3",
+                "Also this.",
+                false,
+                None
+            ),
+        ]
+    );
+    // The child's note to its creator: a note, numbered by nobody, as its
+    // journal keeps it with the execution and gives it back.
+    let journal = s
+        .agents
+        .entry("helper")
+        .unwrap()
+        .journal
+        .expect("a journal");
+    let loaded = bruh_session_store::load(&journal).unwrap();
+    let child = loaded
+        .records
+        .iter()
+        .find_map(|record| match record {
+            bruh_core::session::SessionRecord::Execution(trace) if trace.call_id == "h1" => {
+                trace.presentation.clone()
+            }
+            _ => None,
+        })
+        .expect("the execution record keeps the presentation");
+    let bruh_core::tool::ToolPresentation::CodeExecution(child) = child else {
+        panic!("a code execution")
+    };
+    let notes: Vec<_> = child
+        .messages
+        .iter()
+        .map(|m| (m.to.clone(), m.kind, m.request.as_str(), m.awaited))
+        .collect();
+    assert_eq!(notes, [(to("root"), MessageKind::Note, "", false)]);
+    let mut inbox = replies_anywhere(&s);
+    inbox.extend(agent_messages(s.root.items(), "[note from helper]"));
+    inbox.extend(
+        s.root
+            .inbox()
+            .pending_users()
+            .into_iter()
+            .filter(|text| text.starts_with("[note")),
+    );
+    inbox.sort();
+    assert_eq!(
+        inbox,
+        [
+            "[note from helper]\nFYI root",
+            "[reply from helper to #3]\nNoted."
+        ]
+    );
+    // No handoff ticket goes with a message.
+    let journaled = serde_json::to_string(&execution.messages).unwrap();
+    assert!(!journaled.contains("handoff"), "{journaled}");
+}
+
+/// A script that ends before taking its ask's answer: the card shows the
+/// request awaited and without an outcome, and the answer reaches the inbox
+/// once, naming that request.
+#[tokio::test]
+async fn an_ask_the_script_never_took_is_shown_queued_and_answered_in_the_inbox() {
+    let (provider, mut entered_rx) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "s1",
+                "await agents.spawn({name: 'helper'}); \
+                 const pending = agents.ask('helper', 'Later?'); \
+                 pending.catch(() => {}); \
+                 await new Promise((resolve) => setTimeout(resolve, 300)); \
+                 return 'ended';",
+                false,
+            ),
+            { "text": "done" },
+            { "agent": "helper", "text": "Later answer." },
+        ]),
+        &["helper"],
+    );
+    let mut s = scripted(provider.clone(), bruh_script::Limits::default());
+    let (tx, _rx) = bruh_core::event::channel();
+    s.root.run("go", &tx).await.unwrap();
+    assert_eq!(script_value(&s.root, "s1"), "ended");
+    entered(&mut entered_rx, "helper").await;
+    provider.open("helper");
+    idle(&s.agents).await;
+    let presentation = s
+        .root
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult {
+                id, presentation, ..
+            } if id == "s1" => presentation.clone(),
+            _ => None,
+        })
+        .expect("a presentation");
+    let bruh_core::tool::ToolPresentation::CodeExecution(execution) = presentation else {
+        panic!("a code execution")
+    };
+    let seen: Vec<_> = execution
+        .messages
+        .iter()
+        .map(|m| {
+            (
+                m.request.as_str(),
+                m.body.as_str(),
+                m.awaited,
+                m.outcome.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, [("1", "Later?", true, None)]);
+    assert_eq!(
+        replies_anywhere(&s),
+        ["[reply from helper to #1]\nLater answer."]
+    );
+}
+
+/// Session messages for a real script: `note…` is sent, `forever` is sent
+/// and its wait never ends.
+struct Peers;
+#[async_trait::async_trait]
+impl bruh_core::execution::Host for Peers {
+    fn operations(&self) -> Vec<bruh_core::execution::Operation> {
+        vec![bruh_core::execution::Operation {
+            name: "sessions.ask".into(),
+            description: "Ask a peer session.".into(),
+            input_schema: serde_json::json!({"type":"object","properties":{"body":{"type":"string"}},"required":["body"]}),
+            output_schema: Some(serde_json::json!({})),
+            mcp: None,
+        }]
+    }
+    async fn call(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {
+        unreachable!("called through call_with_effects")
+    }
+    async fn call_with_effects(
+        &self,
+        _: &str,
+        args: serde_json::Value,
+    ) -> (
+        Result<serde_json::Value, String>,
+        Vec<bruh_core::execution::HostEffect>,
+    ) {
+        use bruh_core::execution::HostEffect;
+        use bruh_core::tool::{MessageKind, MessageSent, MessageTarget};
+        let body = args["body"].as_str().unwrap();
+        let to = MessageTarget::Session {
+            id: "s0123456789ab".into(),
+            title: String::new(),
+        };
+        if body.starts_with("note") {
+            let sent = MessageSent::new(to, MessageKind::Note, String::new(), body);
+            return (
+                Ok(serde_json::json!("queued")),
+                vec![HostEffect::Message(sent)],
+            );
+        }
+        std::future::pending::<()>().await;
+        unreachable!()
+    }
+}
+
+/// Through the real script tool: a script over the limit lists the first
+/// sixteen messages and counts the rest; one whose deadline ends it while an
+/// ask waits shows what settled before, in its failed result (the ask left
+/// waiting never settled: a known limit, it has no card).
+#[tokio::test]
+async fn a_real_scripts_presentation_lists_and_counts_and_survives_a_timeout() {
+    let timed = |id: &str, source: &str| {
+        serde_json::json!({
+            "calls": [{
+                "id": id,
+                "name": "script",
+                // Room for the realm to start on a loaded machine; the ask
+                // waits forever, so the deadline is what ends it.
+                "args": serde_json::json!({ "source": source, "timeout_ms": 5000 }).to_string(),
+            }]
+        })
+    };
+    let (provider, _entered) = Gated::new(
+        serde_json::json!([
+            run_script(
+                "many",
+                "for (let i = 0; i < 18; i++) await sessions.ask({body: 'note' + String(i).padStart(2, '0')}); \
+                 return 'sent';",
+                false,
+            ),
+            timed(
+                "late",
+                "await sessions.ask({body: 'note'}); await sessions.ask({body: 'forever'}); return 'never';",
+            ),
+            { "text": "done" },
+        ]),
+        &[],
+    );
+    let mut s = scripted(provider, bruh_script::Limits::default());
+    s.root.set_execution_host(Arc::new(Peers));
+    let (tx, _rx) = bruh_core::event::channel();
+    tokio::time::timeout(Duration::from_secs(60), s.root.run("go", &tx))
+        .await
+        .expect("the deadline ends the script")
+        .unwrap();
+    let execution = |call: &str| {
+        let presentation = s
+            .root
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                Item::ToolResult {
+                    id, presentation, ..
+                } if id == call => presentation.clone(),
+                _ => None,
+            })
+            .expect("a presentation");
+        let bruh_core::tool::ToolPresentation::CodeExecution(execution) = presentation else {
+            panic!("a code execution")
+        };
+        execution
+    };
+    let many = execution("many");
+    let bodies: Vec<_> = many.messages.iter().map(|m| m.body.clone()).collect();
+    assert_eq!(
+        bodies,
+        (0..16).map(|i| format!("note{i:02}")).collect::<Vec<_>>()
+    );
+    assert_eq!(many.messages_omitted, 2);
+    let late = execution("late");
+    assert!(
+        late.error
+            .as_deref()
+            .is_some_and(|e| e.contains("wall time")),
+        "{:?}",
+        late.error
+    );
+    let seen: Vec<_> = late
+        .messages
+        .iter()
+        .map(|m| {
+            (
+                m.body.as_str(),
+                m.request.as_str(),
+                m.awaited,
+                m.outcome.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, [("note", "", false, None)]);
 }

@@ -313,6 +313,8 @@ mod tests {
             schedules_omitted: 0,
             skills: Vec::new(),
             skills_omitted: 0,
+            messages: Vec::new(),
+            messages_omitted: 0,
         }
     }
 

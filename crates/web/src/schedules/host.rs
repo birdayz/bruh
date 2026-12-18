@@ -54,22 +54,22 @@ impl Host for Scoped {
     }
 
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
-        self.call_with_effects(name, args)
-            .await
-            .map(|(value, _)| value)
+        self.call_with_effects(name, args).await.0
     }
 
     async fn call_with_effects(
         &self,
         name: &str,
         args: Value,
-    ) -> Result<(Value, Vec<HostEffect>), String> {
+    ) -> (Result<Value, String>, Vec<HostEffect>) {
         if name.starts_with("schedule.") {
-            let (value, change) = self.grant.call(name, args).await?;
-            Ok((
-                value,
-                change.map(HostEffect::Schedule).into_iter().collect(),
-            ))
+            match self.grant.call(name, args).await {
+                Ok((value, change)) => (
+                    Ok(value),
+                    change.map(HostEffect::Schedule).into_iter().collect(),
+                ),
+                Err(error) => (Err(error), Vec::new()),
+            }
         } else {
             self.host.call_with_effects(name, args).await
         }

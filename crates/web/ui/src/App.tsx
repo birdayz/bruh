@@ -111,6 +111,7 @@ import {
   lastPromptOf,
   pushedCommits,
   pushedLines,
+  requestTargets,
   reduceBatch,
   viewedAgent,
   type AgentView,
@@ -1275,6 +1276,7 @@ export default function App() {
   const blocks = agent?.blocks ?? [];
   // Where each commit shown went, from every push in this transcript.
   const pushed = useMemo(() => pushedCommits(agent?.blocks ?? []), [agent?.blocks]);
+  const targets = useMemo(() => requestTargets(agent?.blocks ?? []), [agent?.blocks]);
   const lastUser = lastPromptOf(agent);
   const loadingConversation = connection === "connecting" && !state.ready;
   const empty =
@@ -1656,6 +1658,7 @@ export default function App() {
                           creatorModel={agent?.status.model}
                           creatorEffort={agent?.status.effort}
                           pushed={pushedLines(block, pushed)}
+                          requestTarget={targets.get(block.key)}
                         />
                       </Suspense>
                     ))}

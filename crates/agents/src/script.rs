@@ -20,7 +20,10 @@ use bruh_core::Registry;
 use bruh_core::diagnostics::model_error;
 use bruh_core::execution::Handoffs;
 use bruh_core::provider::ProviderId;
-use bruh_core::tool::{Async, Concurrency, Done, Exposure, Tool, ToolCtx, ToolDef, ToolOut};
+use bruh_core::tool::{
+    Async, Concurrency, Done, Exposure, MessageKind, MessageSent, MessageTarget, Tool, ToolCtx,
+    ToolDef, ToolOut,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -392,7 +395,9 @@ impl ScriptOp {
         Ok(json!({ "created": created, "handoff": ticket }))
     }
 
-    async fn ask(&self, args: AskArgs) -> Result<Value, String> {
+    /// The ticket and request number, and the request as sent: its answer is
+    /// read from the ticket when the execution ends, if it took it.
+    async fn ask(&self, args: AskArgs) -> Result<(Value, MessageSent), String> {
         let handoffs = Handoffs::current().ok_or(NOT_IN_A_SCRIPT)?;
         self.agents
             .revive(&args.name)
@@ -403,11 +408,20 @@ impl ScriptOp {
             .ask_at(&self.me, &args.name, &args.message, self.life)
             .map_err(|error| model_error(&error))?;
         let request = answer.request();
+        let mut sent = MessageSent::new(
+            MessageTarget::Agent(args.name.clone()),
+            MessageKind::Request,
+            request.to_string(),
+            &args.message,
+        )
+        .awaited(None);
         let ticket = hand_over(&handoffs, answer)?;
-        Ok(json!({ "handoff": ticket, "request": request }))
+        sent.handoff = Some(ticket);
+        Ok((json!({ "handoff": ticket, "request": request }), sent))
     }
 
-    async fn send_text(&self, to: &str, message: &str) -> Result<String, String> {
+    /// What to tell the model, and the message as sent.
+    async fn send_text(&self, to: &str, message: &str) -> Result<(String, MessageSent), String> {
         self.agents
             .revive(to)
             .await
@@ -416,11 +430,18 @@ impl ScriptOp {
             .agents
             .send_at(&self.me, to, message, self.life)
             .map_err(|error| model_error(&error))?;
+        let target = MessageTarget::Agent(to.to_owned());
         Ok(match sent {
-            Sent::Note => format!("Note queued for {to}. Notes get no reply."),
-            Sent::Request { id } => {
-                format!("Request #{id} queued for {to}. Its final reply will arrive in your inbox.")
-            }
+            Sent::Note => (
+                format!("Note queued for {to}. Notes get no reply."),
+                MessageSent::new(target, MessageKind::Note, String::new(), message),
+            ),
+            Sent::Request { id } => (
+                format!(
+                    "Request #{id} queued for {to}. Its final reply will arrive in your inbox."
+                ),
+                MessageSent::new(target, MessageKind::Request, id.to_string(), message),
+            ),
         })
     }
 }
@@ -493,14 +514,16 @@ impl Tool for ScriptOp {
             },
             Kind::Ask => match serde_json::from_value(args) {
                 Ok(args) => match self.ask(args).await {
-                    Ok(value) => ToolOut::Done(Done::json(value)),
+                    Ok((value, sent)) => {
+                        ToolOut::Done(Done::json(value).with_messages(vec![sent], 0))
+                    }
                     Err(error) => ToolOut::err(error),
                 },
                 Err(error) => ToolOut::err(format!("bad arguments: {error}")),
             },
             Kind::Send => match serde_json::from_value::<SendArgs>(args) {
                 Ok(args) => match self.send_text(&args.to, &args.message).await {
-                    Ok(text) => ToolOut::ok(text),
+                    Ok((text, sent)) => ToolOut::Done(Done::ok(text).with_messages(vec![sent], 0)),
                     Err(error) => ToolOut::err(error),
                 },
                 Err(error) => ToolOut::err(format!("bad arguments: {error}")),

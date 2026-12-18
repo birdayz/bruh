@@ -1,0 +1,48 @@
+{
+  "id": "call",
+  "output": "…",
+  "presentationJson": "{\"kind\":\"code_execution\",\"language\":\"typescript\",\"source\":\"await agents.ask('tests', 'Run the settings suite.')\",\"logs\":[],\"error\":null,\"calls\":[],\"messages_omitted\":2}",
+  "effects": [
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.MessageSent",
+      "kind": "KIND_REQUEST",
+      "request": "1",
+      "body": "Review the changelog.",
+      "size": 21,
+      "agent": "reviewer"
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.MessageSent",
+      "kind": "KIND_NOTE",
+      "body": "We ship at 16:00.",
+      "size": 17,
+      "session": {
+        "id": "s9f2c41e0a7b5",
+        "title": "Docs site"
+      }
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.MessageSent",
+      "kind": "KIND_REQUEST",
+      "request": "2",
+      "body": "Run the settings suite.",
+      "size": 23,
+      "awaited": true,
+      "answerSize": 9000,
+      "agent": "tests",
+      "answer": "48 passed"
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.MessageSent",
+      "kind": "KIND_REQUEST",
+      "request": "m-7",
+      "body": "ä",
+      "size": 2,
+      "awaited": true,
+      "session": {
+        "id": "s0123456789ab"
+      },
+      "failure": "session request m-7 stopped"
+    }
+  ]
+}

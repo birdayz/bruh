@@ -121,9 +121,11 @@ impl NativeTrace {
         let mut effects = Done::default();
         let (skills, skills_omitted) = done.take_skills();
         let (schedules, schedules_omitted) = done.take_schedules();
+        let (messages, messages_omitted) = done.take_messages();
         effects = effects
             .with_skills(skills, skills_omitted)
-            .with_schedules(schedules, schedules_omitted);
+            .with_schedules(schedules, schedules_omitted)
+            .with_messages(messages, messages_omitted);
         let (reply, accepted) = oneshot::channel();
         let settlement = FactSettlement {
             effects,

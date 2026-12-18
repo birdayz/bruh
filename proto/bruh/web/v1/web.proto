@@ -911,8 +911,10 @@ message Message {
     ORIGIN_RUNTIME = 1;
     // A summary written by compaction.
     ORIGIN_COMPACTION = 2;
-    // A message from another agent: `[request #N from X]`, `[note from X]`,
-    // or `[reply from X]` leads the text.
+    // A message from another agent or session. The host's header leads the
+    // text (`[request #N from X]`, `[note from X]`, `[reply from X to #N]`,
+    // `[session note #ID from A@OWNER (sID)]`, …); `sender` says what it
+    // means when the host read it, and readers parse the text only without it.
     ORIGIN_AGENT = 3;
   }
   Role role = 1;
@@ -922,6 +924,38 @@ message Message {
   // Steps the human took in an agent's browser, handed over with this message
   // in a `<bruh-browser-activity>` block that `text` no longer contains.
   BrowserActivity browser_activity = 5;
+  // For ORIGIN_AGENT: who sent it and as what, read from the header that
+  // leads `text` (`sender.header`).
+  AgentSender sender = 6;
+}
+
+// The sender of a message from another agent or session.
+message AgentSender {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_REQUEST = 1;
+    KIND_NOTE = 2;
+    KIND_REPLY = 3;
+    KIND_HANDOFF = 4;
+  }
+  // Who sent it: an agent's name (of this session, or of another session
+  // that has an id), a handoff's session title, or `AGENT@OWNER` for a
+  // source without a session id (an external client, a schedule).
+  string name = 1;
+  Kind kind = 2;
+  // A request's id (an agent request's number, a session request's receipt
+  // id); for a reply, the first request it answers, when it names one.
+  string request = 3;
+  // The sending session's id, when it came from another session.
+  string session = 4;
+  // The header as the receiver read it, with the line break after it when a
+  // body follows: the exact prefix of `Message.text`, which keeps it so a
+  // reader that does not know `sender` still reads the message as before. A
+  // reader that shows the sender leaves it out.
+  string header = 5;
+  // From another session (or an external client or schedule, which have no
+  // session id), not an agent of this one.
+  bool remote = 6;
 }
 
 message BrowserActivity {

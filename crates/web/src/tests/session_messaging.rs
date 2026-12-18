@@ -423,6 +423,7 @@ async fn native_typescript_uses_live_scoped_owners_and_reads_durable_final_repli
         json!([
             {"text":"durable final"},
             {"text":"durable final"},
+            {"text":"durable final"},
             {"text":"durable final"}
         ]),
     );
@@ -434,6 +435,7 @@ async fn native_typescript_uses_live_scoped_owners_and_reads_durable_final_repli
         .await
         .unwrap();
     let scope = directory.scope(source_inbox.clone());
+    let wrapped_inbox = source_inbox.clone();
     let host = Arc::new(
         bruh_script::HarnessHost::new(
             bruh_core::provider::Providers::new(),
@@ -482,6 +484,48 @@ async fn native_typescript_uses_live_scoped_owners_and_reads_durable_final_repli
             .to_string()
             .contains(&temp.path().display().to_string())
     );
+    // Through the host a conversation installs (schedules around the
+    // harness), a request sent without waiting shows as sent, with the
+    // receipt's id sessions.wait takes.
+    let (_server_dir, server, _) = crate::tests::fixture(json!([]));
+    let wrapped = crate::schedules::with_schedules(
+        &server,
+        host.clone(),
+        wrapped_inbox,
+        temp.path().display().to_string(),
+    );
+    let target_id = bruh_core::switching::session_handle(&sessions.join("target.jsonl"));
+    let (receipt, effects) = wrapped
+        .call_with_effects(
+            "sessions.send",
+            json!({"id": target_id, "message": "wrapped request", "request": true}),
+        )
+        .await;
+    let receipt = receipt.unwrap();
+    let [bruh_core::execution::HostEffect::Message(sent)] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(
+        (
+            &sent.to,
+            sent.kind,
+            sent.request.as_str(),
+            sent.body.as_str(),
+            sent.awaited,
+            &sent.outcome
+        ),
+        (
+            &bruh_core::tool::MessageTarget::Session {
+                id: target_id.clone(),
+                title: String::new()
+            },
+            bruh_core::tool::MessageKind::Request,
+            receipt["requestId"].as_str().unwrap(),
+            "wrapped request",
+            false,
+            &None
+        )
+    );
     let request_id = execution.value["receipt"]["requestId"].as_str().unwrap();
     target_registration.close().await;
     let durable = bruh_script::execute(
@@ -500,14 +544,41 @@ async fn native_typescript_uses_live_scoped_owners_and_reads_durable_final_repli
     let source = source_task.await.unwrap();
     let target = target_task.await.unwrap();
     assert_eq!(target.human_turns(), 0);
-    for text in ["native note", "native question", "native follow-up"] {
+    // Each arrives headed with who sent it, from which session: the source's
+    // own catalog id, which the target can read or answer.
+    let source_id = bruh_core::switching::session_handle(&sessions.join("source.jsonl"));
+    for (text, kind) in [
+        ("native note", "note"),
+        ("native question", "request"),
+        ("native follow-up", "request"),
+    ] {
+        let received = target
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                bruh_core::Item::Message {
+                    text: received,
+                    origin: Some(MessageOrigin::Agent),
+                    ..
+                } if received.ends_with(text) => Some(received.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("target did not receive {text}"));
+        let (header, body) = received.split_once('\n').unwrap();
+        assert_eq!(body, text);
         assert!(
-            target.items().iter().any(|item| matches!(
-                item,
-                bruh_core::Item::Message { text: received, origin: Some(MessageOrigin::Agent), .. }
-                    if received.contains(text)
-            )),
-            "target did not receive {text}"
+            header.starts_with(&format!("[session {kind} #")),
+            "{header}"
+        );
+        assert!(header.ends_with(&format!(" ({source_id})]")), "{header}");
+        let sender = crate::sender::sender(&received).unwrap();
+        assert_eq!(
+            (
+                sender.session.as_str(),
+                sender.remote,
+                sender.header.as_str()
+            ),
+            (source_id.as_str(), true, &received[..header.len() + 1])
         );
     }
     source_registration.close().await;

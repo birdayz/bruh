@@ -2,11 +2,11 @@ import { parsePanel, type PanelDoc } from "./side-panel";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type Push, type Schedule, type SkillLoad, type TestReport,
+  CommitSchema, MergeSchema, MessageSentSchema, MessageSent_Kind, PushSchema, ScheduleSchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type MessageSent, type Push, type Schedule, type SkillLoad, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, Push, Schedule, SkillLoad, TestReport };
+export type { Commit, Merge, MessageSent, Push, Schedule, SkillLoad, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -17,6 +17,8 @@ import {
   SecretStateSchema,
   SessionSwitchState,
   TurnEnded_Reason,
+  AgentSender_Kind,
+  type AgentSender,
   type AgentStatus,
   type SessionSwitch,
   type AgentUpdate,
@@ -42,6 +44,14 @@ export type Sender = {
   kind: "request" | "note" | "reply" | "handoff";
   /** The request's number, for requests. */
   number?: number;
+  /** For a reply, the request it answers, when known. */
+  answers?: string;
+  /** The sending session's id, when it came from another session. */
+  session?: string;
+  /** From another session, an external client or a schedule: not an agent of this one. */
+  remote?: boolean;
+  /** A session request's id, as its sender knows it (only the sender can wait on it). */
+  request?: string;
 };
 export type CodeExecution = {
   kind: "code_execution";
@@ -60,6 +70,8 @@ export type CodeExecution = {
   schedules_omitted?: number;
   /** Skill loads made after the ones in its effects: counted, not shown. */
   skills_omitted?: number;
+  /** Messages sent after the ones in its effects: counted, not shown. */
+  messages_omitted?: number;
 };
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
@@ -75,6 +87,8 @@ export type AgentSpawn = {
   /** The start failed. */
   failed?: boolean;
   error?: string;
+  /** The number of the request its task became, when one was queued. */
+  request?: string;
 };
 const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 function spawnOf(args: unknown, failed: boolean, output: string): AgentSpawn | undefined {
@@ -93,7 +107,48 @@ function spawnOf(args: unknown, failed: boolean, output: string): AgentSpawn | u
     tools: Array.isArray(a.tools) && a.tools.every((t) => typeof t === "string") ? (a.tools as string[]) : undefined,
     failed: failed || undefined,
     error: failed ? str(output.trim()) : undefined,
+    request: failed ? undefined : /\bRequest #(\d+) queued\b/.exec(output)?.[1],
   };
+}
+
+/** Where a script's sent message, or an agent it started, is in the transcript. */
+export const sentAnchor = (blockKey: number, index: number) => `sent-${blockKey}-${index}`;
+export const spawnAnchor = (blockKey: number, index: number) => `spawn-${blockKey}-${index}`;
+
+/**
+ * For each reply in `blocks` that names a request, where that request's card
+ * is: the latest one sent to that agent with that number before the reply (a
+ * script's message, or an agent's start with its task), else the first after
+ * it (a background script collected later). A reply whose request has no card
+ * among `blocks` (an earlier page, a direct `agents` send) has none.
+ */
+export function requestTargets(blocks: readonly Block[]): Map<number, string> {
+  const cards = new Map<string, string>();
+  const targets = new Map<number, string>();
+  // Replies with no card before them, by what they answer: a background
+  // script's cards come with its collection, which can follow the reply.
+  const waiting = new Map<string, number[]>();
+  for (const block of blocks) {
+    if (block.kind === "tool") {
+      const found = (key: string, id: string) => {
+        cards.set(key, id);
+        for (const reply of waiting.get(key) ?? []) targets.set(reply, id);
+        waiting.delete(key);
+      };
+      block.messages?.forEach((m, i) => {
+        if (m.to.case === "agent" && m.request) found(`${m.to.value}#${m.request}`, sentAnchor(block.key, i));
+      });
+      agentSpawns(block).forEach((spawn, i) => {
+        if (spawn.request) found(`${spawn.name}#${spawn.request}`, spawnAnchor(block.key, i));
+      });
+    } else if (block.sender?.kind === "reply" && block.sender.answers && !block.sender.remote) {
+      const key = `${block.sender.name}#${block.sender.answers}`;
+      const card = cards.get(key);
+      if (card) targets.set(block.key, card);
+      else waiting.set(key, [...(waiting.get(key) ?? []), block.key]);
+    }
+  }
+  return targets;
 }
 const parse = (text?: string): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
 /**
@@ -125,8 +180,9 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad | MessageSent): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.MessageSent": return anyPack(MessageSentSchema, message);
     case "bruh.web.v1.SkillLoad": return anyPack(SkillLoadSchema, message);
     case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
     case "bruh.web.v1.Commit": return anyPack(CommitSchema, message);
@@ -149,10 +205,14 @@ export type Effects = {
   schedules?: Schedule[];
   /** Skills it loaded into the conversation. */
   skills?: SkillLoad[];
+  /** Messages it sent to other agents or sessions. */
+  messages?: MessageSent[];
   /** Schedule changes after the listed ones: counted, not shown. */
   schedulesOmitted?: number;
   /** Skill loads after the listed ones: counted, not shown. */
   skillsOmitted?: number;
+  /** Messages sent after the listed ones: counted, not shown. */
+  messagesOmitted?: number;
 };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
@@ -168,6 +228,12 @@ export function effectsOf(effects: readonly Any[]): Effects {
       else if (anyIs(any, MergeSchema)) (out.merges ??= []).push(anyUnpack(any, MergeSchema)!);
       else if (anyIs(any, ScheduleSchema)) (out.schedules ??= []).push(anyUnpack(any, ScheduleSchema)!);
       else if (anyIs(any, SkillLoadSchema)) (out.skills ??= []).push(anyUnpack(any, SkillLoadSchema)!);
+      else if (anyIs(any, MessageSentSchema)) {
+        // As the host reads them: one without a receiver or a known kind is no message.
+        const message = anyUnpack(any, MessageSentSchema)!;
+        if (message.to.case && (message.kind === MessageSent_Kind.REQUEST || message.kind === MessageSent_Kind.NOTE))
+          (out.messages ??= []).push(message);
+      }
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
     } catch { /* One that does not decode is not shown. */ }
   }
@@ -234,7 +300,7 @@ function isFileDiff(value: unknown): value is FileDiff {
 export function parsePresentation(text?: string): CodeExecution | undefined {
   try {
     const p = JSON.parse(text ?? "");
-    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && [p.schedules_omitted, p.skills_omitted].every((n) => n == null || (Number.isSafeInteger(n) && n >= 0))) return p;
+    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && [p.schedules_omitted, p.skills_omitted, p.messages_omitted].every((n) => n == null || (Number.isSafeInteger(n) && n >= 0))) return p;
   } catch { /* Unknown presentation retains the ordinary tool output. */ }
   return undefined;
 }
@@ -435,25 +501,62 @@ const ORIGINS: Partial<Record<Message_Origin, Block["origin"]>> = {
   [Message_Origin.COMPACTION]: "compaction",
 };
 
-/** A request, note, or reply header from another agent, then the body. */
+/**
+ * A request, note, or reply header from another agent or session, then the
+ * body: what a host without `Message.sender` sent (crates/web/src/sender.rs
+ * reads the same headers).
+ */
 export function parseAgentMessage(
   text: string,
 ): { sender: Sender; body: string } | null {
-  const match = /^\[(request #(\d+)|session handoff|note|reply) from ([^\]]+)\]\s*/.exec(text);
+  // The header line, then one space or line break: the body keeps the rest.
+  const reply = /^\[reply from ([^\s\]]+)(?: to #(\d+)(?:, #\d+)*)?\](?: |\n)?/.exec(text);
+  if (reply) {
+    return {
+      sender: { name: reply[1], kind: "reply", number: undefined, ...(reply[2] ? { answers: reply[2] } : {}) },
+      body: text.slice(reply[0].length),
+    };
+  }
+  const match = /^\[(request #(\d+)|session (request|note) #([^\s\]]+)|session handoff|note) from ([^\]\n]+)\](?: |\n)?/.exec(text);
   if (!match) return null;
+  let name = match[5].trim();
+  const remote = !!match[3] || match[1] === "session handoff";
+  // `… (s0123456789ab)`: the sending session's id.
+  const fromSession = /^(.*) \((s[0-9a-f]{12})\)$/.exec(name);
+  const session = fromSession && remote ? fromSession[2] : undefined;
+  if (session) name = fromSession![1];
+  // Another session's agent comes as `agent@owner`; without a session id,
+  // the owner is what names the source.
+  if (match[3] && session) name = name.split("@")[0];
+  const kind: Sender["kind"] = match[2] || match[3] === "request"
+    ? "request"
+    : match[1] === "session handoff"
+      ? "handoff"
+      : "note";
   return {
     sender: {
-      name: match[3].trim(),
-      kind: match[2]
-        ? "request"
-        : match[1] === "session handoff"
-          ? "handoff"
-          : match[1] === "reply"
-            ? "reply"
-            : "note",
+      name,
+      kind,
       number: match[2] ? Number(match[2]) : undefined,
+      ...(match[3] === "request" ? { request: match[4] } : {}),
+      ...(session ? { session } : {}),
+      ...(remote ? { remote } : {}),
     },
     body: text.slice(match[0].length),
+  };
+}
+
+/** Who sent a message, as the host typed it (`Message.sender`). */
+function senderOf(s: AgentSender): Sender {
+  const kind = s.kind === AgentSender_Kind.REQUEST ? "request" : s.kind === AgentSender_Kind.REPLY ? "reply" : s.kind === AgentSender_Kind.HANDOFF ? "handoff" : "note";
+  // A remote request's id is its sender's receipt, kept as written.
+  const number = kind === "request" && !s.remote && /^\d+$/.test(s.request) ? Number(s.request) : undefined;
+  return {
+    name: s.name, kind, number,
+    ...(kind === "reply" && s.request ? { answers: s.request } : {}),
+    ...(s.session ? { session: s.session } : {}),
+    ...(s.remote ? { remote: true } : {}),
+    ...(kind === "request" && number === undefined && s.request ? { request: s.request } : {}),
   };
 }
 
@@ -500,10 +603,11 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
             ...(e.value.effects.length ? {
-              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined,
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined, messages: undefined,
               ...effectsOf(e.value.effects),
               schedulesOmitted: presentation?.schedules_omitted || undefined,
               skillsOmitted: presentation?.skills_omitted || undefined,
+              messagesOmitted: presentation?.messages_omitted || undefined,
             } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,
@@ -546,10 +650,18 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
     const origin = kind === "user" ? ORIGINS[e.value.origin] : undefined;
     if (origin) extra.origin = origin;
     if (origin === "agent") {
-      const parsed = parseAgentMessage(text);
-      if (parsed) {
-        extra.sender = parsed.sender;
-        text = parsed.body;
+      // The host's reading of the header wins; the text keeps the header
+      // (for older readers), which is left out here.
+      const typed = e.value.sender;
+      if (typed && typed.kind !== AgentSender_Kind.UNSPECIFIED) {
+        extra.sender = senderOf(typed);
+        if (typed.header && text.startsWith(typed.header)) text = text.slice(typed.header.length);
+      } else {
+        const parsed = parseAgentMessage(text);
+        if (parsed) {
+          extra.sender = parsed.sender;
+          text = parsed.body;
+        }
       }
     } else if (kind === "user" && !origin) {
       const stripped = stripUserGeoloc(text);

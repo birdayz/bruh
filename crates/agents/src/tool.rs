@@ -70,7 +70,8 @@ impl AgentsTool {
                 reply of that turn arrives in your inbox. create and send return immediately with \
                 a queued acknowledgement. Continue other work or end your turn; a reply wakes you \
                 when it arrives. Multiple requests consumed in one turn receive one final reply \
-                per requester. A `[reply from NAME]` is a result, not a request to answer NAME. \
+                per requester, headed `[reply from NAME to #N]` with the requests it answers. A reply \
+                is a result, not a request to answer NAME. \
                 When a descendant reply resumes your turn without other requesters, your final \
                 synthesis goes to your creator, not back to that descendant. Use stop to cancel a turn. \
                 Sent to anyone else (your creator, a sibling, root) it is a note that is queued \

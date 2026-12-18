@@ -118,7 +118,7 @@ impl Drop for Waiter {
 /// **One delivery.** While this is held and unresolved, the answer resolves it
 /// and is not queued to the requester's inbox. Dropping it unresolved lets it
 /// go: an answer that arrives afterwards, or that arrived and was never taken,
-/// enters the requester's inbox as an ordinary `[reply from NAME]`, once, as if
+/// enters the requester's inbox as an ordinary `[reply from NAME to #N]`, once, as if
 /// nothing had awaited it. Arrival and dropping are serialized, so an answer
 /// never reaches both places or neither. A resolved answer has been delivered;
 /// nothing goes to the inbox after that.
@@ -191,8 +191,13 @@ impl Drop for Answer {
             let text = match &outcome {
                 Ok(text) | Err(text) => text,
             };
-            self.agents
-                .late_reply(self.generation, &self.requester, &self.agent, text);
+            self.agents.late_reply(
+                self.generation,
+                &self.requester,
+                &self.agent,
+                self.request,
+                text,
+            );
         }
     }
 }
@@ -258,7 +263,7 @@ pub struct Started {
 
 impl Agents {
     /// An answer that arrived for an [`Answer`] dropped before taking it.
-    fn late_reply(&self, generation: u64, requester: &str, agent: &str, text: &str) {
+    fn late_reply(&self, generation: u64, requester: &str, agent: &str, request: u64, text: &str) {
         let table = self.shared.table.lock().unwrap();
         if table.generation != generation {
             return;
@@ -266,7 +271,7 @@ impl Agents {
         if let Some(inbox) = inbox_of(&table, requester) {
             deliver(
                 &inbox,
-                format!("[reply from {agent}]\n{text}"),
+                format!("{}\n{text}", crate::reply_header(agent, &[request])),
                 (requester == ROOT).then_some(table.root_generation),
                 true,
                 None,

@@ -149,6 +149,33 @@ it("shows a direct skill load and a script's two", async () => {
   expect(loads).toEqual([["code-review"], ["ui-copy", "browser"]]);
 });
 
+it("shows what scripts sent and what came back, then the replies, typed", async () => {
+  const client = await open();
+  const { effectsOf } = await import("@/lib/chat");
+  const { AgentSender_Kind: Kind } = await import("@/gen/bruh/web/v1/web_pb");
+  const transcript = (await snapshot(client, "messages")).agents[0].transcript;
+  const sent = transcript.flatMap((entry) =>
+    entry.kind.case === "toolResult" ? [effectsOf(entry.kind.value.effects).messages?.map((m) =>
+      [m.to.case === "session" ? m.to.value.title : m.to.value, m.request, m.outcome.case ?? "queued"]) ?? []] : []);
+  expect(sent).toEqual([
+    [["reviewer", "1", "queued"], ["Docs site", "", "queued"]],
+    [["tests", "2", "answer"], ["navigation", "3", "failure"]],
+  ]);
+  const senders = transcript.flatMap((entry) =>
+    entry.kind.case === "message" && entry.kind.value.sender ? [entry.kind.value.sender] : []);
+  // Each as the host writes it: the header leads the text.
+  const texts = transcript.flatMap((entry) => entry.kind.case === "message" && entry.kind.value.sender ? [entry.kind.value.text] : []);
+  expect(texts.map((text) => text.split("\n")[0])).toEqual([
+    "[reply from reviewer to #1]",
+    "[session note #m-1 from root@6f1c3a (s9f2c41e0a7b5)]",
+  ]);
+  expect(senders.map((s) => s.header)).toEqual(texts.map((text) => text.split("\n")[0] + "\n"));
+  expect(senders.map((s) => [s.name, s.kind, s.request, s.session])).toEqual([
+    ["reviewer", Kind.REPLY, "1", ""],
+    ["root", Kind.NOTE, "", "s9f2c41e0a7b5"],
+  ]);
+});
+
 it("remembers where a conversation started and which model was picked", async () => {
   const client = await open();
   const { id } = await client.createConversation({ cwd: "/home/demo/projects/japan-trip" });

@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/agents` and `/c/panel`
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/messages`, `/c/agents` and `/c/panel`
  * (prototype: the right-hand panel with a tree of agents and what they publish). Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
@@ -15,7 +15,7 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
 import {
-  AgentLiveStep_Kind, AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
+  AgentLiveStep_Kind, AgentSender_Kind as SenderKind, AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
   QuotaErrorKind, QuotaStatus, TaskStateKind, TurnEnded_Reason,
   type AgentStatusSchema, type AgentUpdateSchema, type EntrySchema, type QuotaReportSchema, type SnapshotSchema,
   type WatchResponseSchema,
@@ -24,7 +24,7 @@ import {
   CommitFile_Status as FileStatus, CommitSchema, MergeConflict_Resolution as Resolution, MergeSchema, Merge_Outcome as Outcome,
   Merge_Via as Via, PushSchema, TestReportSchema, TestReport_Runner as Runner,
   ScheduleSchema, Schedule_Action as ScheduleAction, Schedule_Field as ScheduleField, Schedule_State as ScheduleState,
-  Schedule_Target_Kind as TargetKind, SkillLoadSchema,
+  Schedule_Target_Kind as TargetKind, SkillLoadSchema, MessageSentSchema, MessageSent_Kind as SentKind,
 } from "@/gen/bruh/web/v1/effects_pb";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
@@ -86,7 +86,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", agents: "Polish the settings panel", panel: "Ship release 0.14" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", messages: "Coordinate the 0.14 release", agents: "Polish the settings panel", panel: "Ship release 0.14" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -542,6 +542,78 @@ await skills.load("browser");`, logs: [], calls: [] }),
   bot("Both skills are loaded."),
 ];
 
+// The messages page: requests and notes sent from scripts, an awaited answer
+// and a failure, then what came back, typed by the host.
+const sentFx = (init: MessageInitShape<typeof MessageSentSchema>) => {
+  const body = init.body ?? "";
+  const answer = init.outcome?.case === "answer" ? init.outcome.value : "";
+  return packEffect(create(MessageSentSchema, { size: new TextEncoder().encode(body).length, answerSize: new TextEncoder().encode(answer).length, ...init }));
+};
+/** A message from another agent (or, with `session`, another session's), as the host sends it: the header leads the text. */
+const from = (name: string, kind: SenderKind, text: string, request = "", session = ""): Entry => {
+  const header = session
+    ? `[session ${kind === SenderKind.REQUEST ? "request" : "note"} #m-${request || "1"} from ${name}@6f1c3a (${session})]\n`
+    : kind === SenderKind.REPLY ? `[reply from ${name} to #${request}]\n`
+    : kind === SenderKind.REQUEST ? `[request #${request} from ${name}]\n`
+    : `[note from ${name}]\n`;
+  return { kind: { case: "message", value: { role: Message_Role.USER, text: header + text, origin: Message_Origin.AGENT,
+    sender: { name, kind, request, session, header, remote: !!session } } } };
+};
+const script = (id: string, source: string, output: string, effects: ReturnType<typeof sentFx>[], calls: object[]): Entry[] => [
+  call(id, "script", { source }),
+  { kind: { case: "toolResult", value: {
+    id, elapsedMs: 840n, output,
+    presentationJson: JSON.stringify({ kind: "code_execution", language: "typescript", source, logs: [], calls }),
+    effects,
+  } } },
+];
+const reviewBrief = `Review CHANGELOG.md for 0.14 against the commits since v0.13.0.
+
+- Every user-visible change has an entry, in the user's words.
+- Breaking changes are listed first, with what to do.
+- No internal refactors.
+
+Reply with the entries you would change and why.`;
+const docsNote = "0.14 ships today at 16:00. The settings and schedule pages changed; screenshots in docs/settings.md are stale.";
+const testsAnswer = `settings: 48 passed, 0 failed (3.1 s).
+The dropdown regression test from #412 is in and passing.`;
+const sendSource = `await agents.send({ to: "reviewer", message: ${JSON.stringify(reviewBrief)} });
+await sessions.send({ id: "s9f2c41e0a7b5", message: ${JSON.stringify(docsNote)} });`;
+const askSource = `const results = await Promise.allSettled([
+  agents.ask("tests", "Run the settings suite and report failures."),
+  agents.ask("navigation", "Check keyboard navigation in the drawer."),
+]);
+return results.map((r) => r.status === "fulfilled" ? r : { status: r.status, reason: r.reason.message });`;
+const messageTurn: Entry[] = [
+  user("Get the release notes reviewed, check the tests, and let the docs session know we ship today."),
+  ...script("m1", sendSource, "null", [
+    sentFx({ to: { case: "agent", value: "reviewer" }, kind: SentKind.REQUEST, request: "1", body: reviewBrief }),
+    sentFx({ to: { case: "session", value: { id: "s9f2c41e0a7b5", title: "Docs site" } }, kind: SentKind.NOTE, body: docsNote }),
+  ], [
+    { name: "agents.send", arguments: JSON.stringify({ to: "reviewer", message: reviewBrief }), result: "Request #1 queued for reviewer. Its final reply will arrive in your inbox.", is_error: false, elapsed_ms: 4 },
+    { name: "sessions.send", arguments: JSON.stringify({ id: "s9f2c41e0a7b5", message: docsNote }), result: JSON.stringify({ requestId: "5d0f2a64-9c1e-4f7b-8a3d-2e6b1c9f0a47", kind: "note", status: "queued" }), is_error: false, elapsed_ms: 9 },
+  ]),
+  ...script("m2", askSource, JSON.stringify([{ status: "fulfilled", value: testsAnswer }, { status: "rejected", reason: "navigation stopped: Provider returned 429 (rate limited)." }]), [
+    sentFx({ to: { case: "agent", value: "tests" }, kind: SentKind.REQUEST, request: "2", body: "Run the settings suite and report failures.", awaited: true, outcome: { case: "answer", value: testsAnswer } }),
+    sentFx({ to: { case: "agent", value: "navigation" }, kind: SentKind.REQUEST, request: "3", body: "Check keyboard navigation in the drawer.", awaited: true, outcome: { case: "failure", value: "navigation stopped: Provider returned 429 (rate limited)." } }),
+  ], [
+    { name: "agents.ask", arguments: JSON.stringify({ name: "tests", message: "Run the settings suite and report failures." }), result: JSON.stringify({ handoff: 1, request: 2 }), is_error: false, elapsed_ms: 3 },
+    { name: "agents.ask", arguments: JSON.stringify({ name: "navigation", message: "Check keyboard navigation in the drawer." }), result: JSON.stringify({ handoff: 2, request: 3 }), is_error: false, elapsed_ms: 3 },
+  ]),
+  bot("Tests pass. The navigation check failed on a rate limit; I'll retry it after the review."),
+  from("reviewer", SenderKind.REPLY, `Two entries need changes:
+
+1. **Schedules** — say what users can do now ("pause and resume a schedule"), not "schedule actions".
+2. The \`--cwd\` change is breaking; move it to the top with the migration line.`, "1"),
+  from("root", SenderKind.NOTE, "Thanks. I'll refresh the settings screenshots before 16:00.", "", "s9f2c41e0a7b5"),
+  bot("Both changelog fixes are applied, and the docs session is on the screenshots."),
+];
+const messageCrew = [
+  { name: "reviewer", number: "1", request: reviewBrief, said: "Two entries need changes." },
+  { name: "tests", number: "2", request: "Run the settings suite and report failures.", said: testsAnswer },
+  { name: "navigation", number: "3", request: "Check keyboard navigation in the drawer.", said: "", lastError: "Provider returned 429 (rate limited)." },
+];
+
 // The agents page: a busy root with three sub-agents and background tasks.
 const crew = [
   { name: "visuals", model: "aurora-2-lite", request: "Tidy spacing in the sidebar and check both themes.", said: "Spacing and contrast are updated in both themes." },
@@ -786,11 +858,18 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents" || id === "panel";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : id === "messages" ? messageTurn : turn;
   if (id === "panel") startPanelSim();
   const team = id === "panel" ? squad.map((m) => ({
     status: memberStatus(m),
     transcript: [say(Message_Role.USER, `[request #1 from ${m.parent}]\n${m.request}`, Message_Origin.AGENT), bot(m.said ?? "")],
+  })) : id === "messages" ? messageCrew.map(({ name, number, request, said, ...rest }, i) => ({
+    status: statusOf(id, {
+      name, model: "aurora-2-lite", parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,
+      cost: { steps: 6 - i, freshInput: 12_000n, cachedInput: 40_000n, output: 2_000n },
+      ...rest,
+    }),
+    transcript: [from("root", SenderKind.REQUEST, request, number), ...(said ? [bot(said)] : [])],
   })) : !busy ? [] : crew.map(({ name, model, request, said, ...rest }, i) => ({
     status: statusOf(id, {
       name, model, parent: "root", depth: 1, state: AgentState.IDLE, phase: Phase.IDLE, activity: undefined,

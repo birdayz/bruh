@@ -480,7 +480,7 @@ async fn create_and_send_acknowledge_immediately_and_deliver_replies_to_the_inbo
     idle(&s.agents).await;
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from explorer]\nThere are three callers."]
+        ["[reply from explorer to #1]\nThere are three callers."]
     );
     s.root.run("and then?", &tx).await.unwrap();
     let second = results(&s.root);
@@ -489,11 +489,11 @@ async fn create_and_send_acknowledge_immediately_and_deliver_replies_to_the_inbo
     idle(&s.agents).await;
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from explorer]\nThe one in lib.rs."]
+        ["[reply from explorer to #2]\nThe one in lib.rs."]
     );
     assert!(s.root.items().iter().any(|item| matches!(item,
         Item::Message { origin: Some(MessageOrigin::Agent), text, .. }
-        if text == "[reply from explorer]\nThere are three callers.")));
+        if text == "[reply from explorer to #1]\nThere are three callers.")));
     let entry = s.agents.entry("explorer").unwrap();
     assert_eq!(entry.turns, 2);
     assert_eq!(entry.last_reply.as_deref(), Some("The one in lib.rs."));
@@ -518,7 +518,7 @@ async fn several_requests_in_one_turn_deliver_one_final_reply_per_requester() {
     idle(&s.agents).await;
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from helper]\nBoth done."]
+        ["[reply from helper to #1, #2]\nBoth done."]
     );
     assert_eq!(s.agents.entry("helper").unwrap().turns, 1);
     assert!(s.agents.entry("helper").unwrap().waiting.is_empty());
@@ -814,6 +814,7 @@ fn joining_input_clears_the_final_candidate_but_keeps_committed_partial_work() {
     for input in [
         "[request #4 from root]\njoin this turn",
         "[reply from helper]\ncontinue this turn",
+        "[reply from helper to #2, #3]\ncontinue this turn",
     ] {
         let mut reply = TurnReply::default();
         reply.record(&Item::assistant("committed partial work"));
@@ -847,12 +848,12 @@ async fn a_grandchild_replies_to_each_distinct_requester_once() {
     assert_eq!(
         s.root.inbox().pending_users(),
         [
-            "[reply from digger]\nFound it.",
+            "[reply from digger to #1, #2]\nFound it.",
             "[reply from lead]\nNoted.",
         ]
     );
     let lead = said(&s.agents.entry("lead").unwrap().journal.unwrap());
-    assert_eq!(lead, ["[reply from digger]\nFound it.", "Noted."]);
+    assert_eq!(lead, ["[reply from digger to #3]\nFound it.", "Noted."]);
     assert_eq!(s.agents.entry("digger").unwrap().turns, 1);
 }
 
@@ -907,7 +908,7 @@ async fn a_descendant_reply_resumes_an_idle_creator_and_its_result_reaches_root(
     assert_eq!(s.agents.entry("lead").unwrap().state, State::Idle);
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from lead]\nDelegated; waiting for results."]
+        ["[reply from lead to #1]\nDelegated; waiting for results."]
     );
     provider.release.notify_one();
     idle(&s.agents).await;
@@ -915,14 +916,14 @@ async fn a_descendant_reply_resumes_an_idle_creator_and_its_result_reaches_root(
     assert_eq!(
         s.root.inbox().pending_users(),
         [
-            "[reply from lead]\nDelegated; waiting for results.",
+            "[reply from lead to #1]\nDelegated; waiting for results.",
             "[reply from lead]\nThe fix is ready.",
         ]
     );
     let lead = said(&s.agents.entry("lead").unwrap().journal.unwrap());
     assert!(
         lead.iter()
-            .any(|text| text == "[reply from digger]\nFound the bug.")
+            .any(|text| text == "[reply from digger to #2]\nFound the bug.")
     );
 }
 
@@ -962,7 +963,7 @@ async fn a_creator_silent_after_a_descendant_reply_forwards_nothing() {
     );
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from lead]\nDelegated; waiting for results."]
+        ["[reply from lead to #1]\nDelegated; waiting for results."]
     );
 }
 
@@ -1019,14 +1020,14 @@ async fn a_deleted_descendant_failure_resumes_its_creator_and_reaches_root() {
     assert_eq!(
         s.root.inbox().pending_users(),
         [
-            "[reply from lead]\nDelegated.",
+            "[reply from lead to #1]\nDelegated.",
             "[reply from lead]\nDigger was deleted; reporting failure.",
         ]
     );
     let lead = said(&s.agents.entry("lead").unwrap().journal.unwrap());
     assert!(
         lead.iter()
-            .any(|text| text == "[reply from digger]\ndigger was deleted")
+            .any(|text| text == "[reply from digger to #2]\ndigger was deleted")
     );
 }
 
@@ -1116,7 +1117,7 @@ async fn compaction_removing_older_request_headers_does_not_lose_reply_ownership
     assert_eq!(compactions.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from helper]\nBoth requests completed."]
+        ["[reply from helper to #1, #2]\nBoth requests completed."]
     );
     assert!(agents.entry("helper").unwrap().waiting.is_empty());
     let history = said(&agents.entry("helper").unwrap().journal.unwrap());
@@ -1176,7 +1177,7 @@ async fn stopping_or_deleting_an_agent_clears_its_requests() {
     assert!(digger.waiting.is_empty());
     assert_eq!(
         s.root.inbox().pending_users(),
-        ["[reply from digger]\ndigger was stopped"]
+        ["[reply from digger to #1, #2]\ndigger was stopped"]
     );
     s.agents.send(ROOT, "digger", "try again").unwrap();
     s.agents.send(ROOT, "digger", "and again").unwrap();
@@ -1187,8 +1188,8 @@ async fn stopping_or_deleting_an_agent_clears_its_requests() {
     assert_eq!(
         s.root.inbox().pending_users(),
         [
-            "[reply from digger]\ndigger was stopped",
-            "[reply from digger]\ndigger was deleted",
+            "[reply from digger to #1, #2]\ndigger was stopped",
+            "[reply from digger to #3, #4]\ndigger was deleted",
         ]
     );
     assert!(s.agents.send(ROOT, "digger", "hello?").is_err());
@@ -1211,7 +1212,7 @@ async fn a_failed_turn_delivers_one_failure_for_duplicate_requests() {
     let replies = s.root.inbox().pending_users();
     assert_eq!(replies.len(), 1, "{replies:?}");
     assert!(
-        replies[0].starts_with("[reply from helper]\nhelper failed:"),
+        replies[0].starts_with("[reply from helper to #1, #2]\nhelper failed:"),
         "{replies:?}"
     );
     assert!(replies[0].contains("deliberate failure"), "{replies:?}");
@@ -1265,7 +1266,7 @@ async fn an_agent_keeps_answering_its_creator_without_the_human_speaking() {
     assert_eq!(worker.state, State::Idle);
     assert_eq!(worker.turns, TURNS as u32);
     let expected: Vec<String> = (1..=TURNS)
-        .map(|n| format!("[reply from worker]\ndone {n}"))
+        .map(|n| format!("[reply from worker to #{n}]\ndone {n}"))
         .collect();
     assert_eq!(s.root.inbox().pending_users(), expected);
 }
@@ -1321,7 +1322,10 @@ async fn a_whole_tree_comes_back_and_remembers() {
         panic!("root → grandchild is a request");
     };
     idle(&again).await;
-    assert_eq!(root.pending_users(), ["[reply from digger]\nthe dig was 9"]);
+    assert_eq!(
+        root.pending_users(),
+        ["[reply from digger to #3]\nthe dig was 9"]
+    );
     let journal = again.entry("digger").unwrap().journal.unwrap();
     let records = bruh_session_store::load(&journal).unwrap().items;
     let said: Vec<_> = records
@@ -1778,5 +1782,39 @@ async fn running_agent_tracks_live_step_parallel_tools_and_clears_tool_activity_
             break;
         }
         sub.changed().await.unwrap();
+    }
+}
+
+/// The one reader of reply headers gives every request a reply names, in the
+/// order written, and nothing for one that is not a reply's header.
+#[test]
+fn reply_headers_name_their_sender_and_every_request() {
+    let parse = |line| parse_reply_header(line).map(|r| (r.from, r.requests));
+    assert_eq!(parse("[reply from scout]"), Some(("scout", vec![])));
+    // Root is no agent one can create, but it replies.
+    assert_eq!(parse("[reply from root to #3]"), Some(("root", vec![3])));
+    assert_eq!(parse("[reply from scout to #3]"), Some(("scout", vec![3])));
+    assert_eq!(
+        parse("[reply from scout to #12, #3, #40]"),
+        Some(("scout", vec![12, 3, 40]))
+    );
+    assert_eq!(
+        reply_header("scout", &[4, 3, 4]),
+        "[reply from scout to #3, #4]"
+    );
+    assert_eq!(reply_header("scout", &[]), "[reply from scout]");
+    for line in [
+        "[reply from scout to #3, #x]",
+        "[reply from scout to #3 #4]",
+        "[reply from scout to #]",
+        "[reply from ]",
+        "[reply from scout to 3]",
+        "[reply from scout and more]",
+        "[reply from Scout]",
+        "[reply from scout to #3]\n",
+        "[note from scout]",
+        "reply from scout",
+    ] {
+        assert_eq!(parse(line), None, "{line}");
     }
 }

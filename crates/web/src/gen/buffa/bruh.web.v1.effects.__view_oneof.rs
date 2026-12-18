@@ -29,3 +29,21 @@ pub mod schedule {
         }
     }
 }
+pub mod message_sent {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, Debug)]
+    pub enum To<'a> {
+        Agent(&'a str),
+        Session(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::message_sent::SessionView<'a>,
+            >,
+        ),
+    }
+    #[derive(Clone, Debug)]
+    pub enum Outcome<'a> {
+        Answer(&'a str),
+        Failure(&'a str),
+    }
+}

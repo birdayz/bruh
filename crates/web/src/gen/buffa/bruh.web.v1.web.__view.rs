@@ -27546,6 +27546,13 @@ pub struct MessageView<'a> {
     pub browser_activity: ::buffa::MessageFieldView<
         super::super::__buffa::view::BrowserActivityView<'a>,
     >,
+    /// For ORIGIN_AGENT: who sent it and as what, read from the header that
+    /// leads `text` (`sender.header`).
+    ///
+    /// Field 6: `sender`
+    pub sender: ::buffa::MessageFieldView<
+        super::super::__buffa::view::AgentSenderView<'a>,
+    >,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for MessageView<'a> {
@@ -27624,6 +27631,27 @@ impl<'a> ::buffa::MessageView<'a> for MessageView<'a> {
                     }
                 }
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __sub_ctx = ctx.descend()?;
+                let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                match view.sender.as_mut() {
+                    Some(existing) => {
+                        ::buffa::MessageView::merge_into_view(existing, sub, __sub_ctx)?
+                    }
+                    None => {
+                        view.sender = ::buffa::MessageFieldView::set(
+                            <super::super::__buffa::view::AgentSenderView as ::buffa::MessageView>::decode_view_ctx(
+                                sub,
+                                __sub_ctx,
+                            )?,
+                        );
+                    }
+                }
+            }
             3u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -27681,6 +27709,15 @@ impl<'a> ::buffa::MessageView<'a> for MessageView<'a> {
                 }
                 None => ::buffa::MessageField::none(),
             },
+            sender: match self.sender.as_option() {
+                Some(v) => {
+                    ::buffa::MessageField::<
+                        super::super::AgentSender,
+                        ::buffa::Inline<super::super::AgentSender>,
+                    >::some(v.to_owned_from_source(__buffa_src)?)
+                }
+                None => ::buffa::MessageField::none(),
+            },
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -27718,6 +27755,14 @@ impl<'a> ::buffa::ViewEncode<'a> for MessageView<'a> {
         if self.browser_activity.is_set() {
             let __slot = __cache.reserve();
             let inner_size = self.browser_activity.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.sender.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.sender.compute_size(__cache);
             __cache.set(__slot, inner_size);
             size
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
@@ -27765,6 +27810,14 @@ impl<'a> ::buffa::ViewEncode<'a> for MessageView<'a> {
             );
             self.browser_activity.write_to(__cache, buf);
         }
+        if self.sender.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.sender.write_to(__cache, buf);
+        }
         self.__buffa_unknown_fields.write_to(buf);
     }
 }
@@ -27802,6 +27855,11 @@ impl<'__a> ::serde::Serialize for MessageView<'__a> {
             if let ::core::option::Option::Some(__v) = self.browser_activity.as_option()
             {
                 __map.serialize_entry("browserActivity", __v)?;
+            }
+        }
+        {
+            if let ::core::option::Option::Some(__v) = self.sender.as_option() {
+                __map.serialize_entry("sender", __v)?;
             }
         }
         __map.end()
@@ -27927,6 +27985,16 @@ impl MessageOwnedView {
     > {
         &self.0.reborrow().browser_activity
     }
+    /// For ORIGIN_AGENT: who sent it and as what, read from the header that
+    /// leads `text` (`sender.header`).
+    ///
+    /// Field 6: `sender`
+    #[must_use]
+    pub fn sender(
+        &self,
+    ) -> &::buffa::MessageFieldView<super::super::__buffa::view::AgentSenderView<'_>> {
+        &self.0.reborrow().sender
+    }
 }
 impl ::core::convert::From<::buffa::OwnedView<MessageView<'static>>>
 for MessageOwnedView {
@@ -27951,6 +28019,414 @@ impl ::buffa::HasMessageView for super::super::Message {
     type ViewHandle = MessageOwnedView;
 }
 impl ::serde::Serialize for MessageOwnedView {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        ::serde::Serialize::serialize(&self.0, __s)
+    }
+}
+/// The sender of a message from another agent or session.
+#[derive(Clone, Debug, Default)]
+pub struct AgentSenderView<'a> {
+    /// Who sent it: an agent's name (of this session, or of another session
+    /// that has an id), a handoff's session title, or `AGENT@OWNER` for a
+    /// source without a session id (an external client, a schedule).
+    ///
+    /// Field 1: `name`
+    pub name: &'a str,
+    /// Field 2: `kind`
+    pub kind: ::buffa::EnumValue<super::super::agent_sender::Kind>,
+    /// A request's id (an agent request's number, a session request's receipt
+    /// id); for a reply, the first request it answers, when it names one.
+    ///
+    /// Field 3: `request`
+    pub request: &'a str,
+    /// The sending session's id, when it came from another session.
+    ///
+    /// Field 4: `session`
+    pub session: &'a str,
+    /// The header as the receiver read it, with the line break after it when a
+    /// body follows: the exact prefix of `Message.text`, which keeps it so a
+    /// reader that does not know `sender` still reads the message as before. A
+    /// reader that shows the sender leaves it out.
+    ///
+    /// Field 5: `header`
+    pub header: &'a str,
+    /// From another session (or an external client or schedule, which have no
+    /// session id), not an agent of this one.
+    ///
+    /// Field 6: `remote`
+    pub remote: bool,
+    pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+}
+impl<'a> ::buffa::MessageView<'a> for AgentSenderView<'a> {
+    type Owned = super::super::AgentSender;
+    fn decode_view(buf: &'a [u8]) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        let __limit = ::core::cell::Cell::new(::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT);
+        let __elem = ::core::cell::Cell::new(::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT);
+        <Self as ::buffa::MessageView>::decode_view_ctx(
+            buf,
+            ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                .with_element_memory(&__elem),
+        )
+    }
+    fn decode_view_with_ctx(
+        buf: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+    }
+    #[inline]
+    fn merge_view_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        cur: &'a [u8],
+        before_tag: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+        let _ = ctx;
+        #[allow(unused_variables)]
+        let view = self;
+        let mut cur = cur;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.name = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.kind = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(&mut cur)?,
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.request = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.session = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.header = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.remote = ::buffa::types::decode_bool(&mut cur)?;
+            }
+            _ => {
+                ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                let span_len = before_tag.len() - cur.len();
+                view.__buffa_unknown_fields.push_record(before_tag, span_len, ctx)?;
+            }
+        }
+        ::core::result::Result::Ok(cur)
+    }
+    fn to_owned_message(
+        &self,
+    ) -> ::core::result::Result<super::super::AgentSender, ::buffa::DecodeError> {
+        self.to_owned_from_source(None)
+    }
+    #[allow(clippy::useless_conversion, clippy::needless_update)]
+    fn to_owned_from_source(
+        &self,
+        __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+    ) -> ::core::result::Result<super::super::AgentSender, ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::alloc::string::ToString as _;
+        let _ = __buffa_src;
+        ::core::result::Result::Ok(super::super::AgentSender {
+            name: self.name.to_string(),
+            kind: self.kind,
+            request: self.request.to_string(),
+            session: self.session.to_string(),
+            header: self.header.to_string(),
+            remote: self.remote,
+            __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
+            ..::core::default::Default::default()
+        })
+    }
+}
+impl<'a> ::buffa::ViewEncode<'a> for AgentSenderView<'a> {
+    #[allow(clippy::needless_borrow, clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        {
+            let val = self.kind.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.request.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.request) as u64;
+        }
+        if !self.session.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.session) as u64;
+        }
+        if !self.header.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.header) as u64;
+        }
+        if self.remote {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    #[allow(clippy::needless_borrow)]
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.name, buf);
+        }
+        {
+            let val = self.kind.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        if !self.request.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.request, buf);
+        }
+        if !self.session.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.session, buf);
+        }
+        if !self.header.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.header, buf);
+        }
+        if self.remote {
+            ::buffa::types::put_bool_field(6u32, self.remote, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+}
+/// Serializes this view as protobuf JSON.
+///
+/// Implicit-presence fields with default values are omitted, `required`
+/// fields are always emitted, explicit-presence (`optional`) fields are
+/// emitted only when set, bytes fields are base64-encoded, and enum
+/// values are their proto name strings.
+///
+/// This impl uses `serialize_map(None)` because the number of emitted
+/// fields depends on default-omission rules; serializers that require
+/// known map lengths (e.g. `bincode`) will return a runtime error.
+/// Use the owned message type for those formats.
+impl<'__a> ::serde::Serialize for AgentSenderView<'__a> {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        use ::serde::ser::SerializeMap as _;
+        let mut __map = __s.serialize_map(::core::option::Option::None)?;
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.name) {
+            __map.serialize_entry("name", self.name)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_default_enum_value(&self.kind) {
+            __map.serialize_entry("kind", &self.kind)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.request) {
+            __map.serialize_entry("request", self.request)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.session) {
+            __map.serialize_entry("session", self.session)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.header) {
+            __map.serialize_entry("header", self.header)?;
+        }
+        if self.remote {
+            __map.serialize_entry("remote", &self.remote)?;
+        }
+        __map.end()
+    }
+}
+impl<'a> ::buffa::MessageName for AgentSenderView<'a> {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "AgentSender";
+    const FULL_NAME: &'static str = "bruh.web.v1.AgentSender";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.AgentSender";
+}
+::buffa::impl_default_view_instance!(AgentSenderView);
+::buffa::impl_view_reborrow!(AgentSenderView);
+/** Self-contained, `'static` owned view of a `AgentSender` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`AgentSenderView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`AgentSenderView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+#[derive(Clone, Debug)]
+pub struct AgentSenderOwnedView(::buffa::OwnedView<AgentSenderView<'static>>);
+impl AgentSenderOwnedView {
+    /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+    ///
+    /// The view borrows directly from the buffer's data; the buffer is
+    /// retained inside the returned handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+    /// protobuf data.
+    pub fn decode(
+        bytes: ::buffa::bytes::Bytes,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            AgentSenderOwnedView(::buffa::OwnedView::decode(bytes)?),
+        )
+    }
+    /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+    /// max message size).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+    /// exceeds the configured limits.
+    pub fn decode_with_options(
+        bytes: ::buffa::bytes::Bytes,
+        opts: &::buffa::DecodeOptions,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            AgentSenderOwnedView(::buffa::OwnedView::decode_with_options(bytes, opts)?),
+        )
+    }
+    /// Build from an owned message via an encode → decode round-trip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+    /// message's encoded size exceeds the 2 GiB protobuf limit, or
+    /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+    /// somehow invalid (should not happen for well-formed messages).
+    pub fn from_owned(
+        msg: &super::super::AgentSender,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            AgentSenderOwnedView(::buffa::OwnedView::from_owned(msg)?),
+        )
+    }
+    /// Borrow the full [`AgentSenderView`] with its lifetime tied to `&self`.
+    #[must_use]
+    pub fn view(&self) -> &AgentSenderView<'_> {
+        self.0.reborrow()
+    }
+    /// Convert to the owned message type.
+    ///
+    /// Infallible: this type's constructors wire-decode their
+    /// buffer, and a view produced by wire decoding always
+    /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+    /// whose contract also governs handles converted from a raw
+    /// [`::buffa::OwnedView`].
+    #[must_use]
+    pub fn to_owned_message(&self) -> super::super::AgentSender {
+        self.0.to_owned_message()
+    }
+    /// The underlying bytes buffer.
+    #[must_use]
+    pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+        self.0.bytes()
+    }
+    /// Consume the handle, returning the underlying bytes buffer.
+    #[must_use]
+    pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+        self.0.into_bytes()
+    }
+    /// Who sent it: an agent's name (of this session, or of another session
+    /// that has an id), a handoff's session title, or `AGENT@OWNER` for a
+    /// source without a session id (an external client, a schedule).
+    ///
+    /// Field 1: `name`
+    #[must_use]
+    pub fn name(&self) -> &'_ str {
+        self.0.reborrow().name
+    }
+    /// Field 2: `kind`
+    #[must_use]
+    pub fn kind(&self) -> ::buffa::EnumValue<super::super::agent_sender::Kind> {
+        self.0.reborrow().kind
+    }
+    /// A request's id (an agent request's number, a session request's receipt
+    /// id); for a reply, the first request it answers, when it names one.
+    ///
+    /// Field 3: `request`
+    #[must_use]
+    pub fn request(&self) -> &'_ str {
+        self.0.reborrow().request
+    }
+    /// The sending session's id, when it came from another session.
+    ///
+    /// Field 4: `session`
+    #[must_use]
+    pub fn session(&self) -> &'_ str {
+        self.0.reborrow().session
+    }
+    /// The header as the receiver read it, with the line break after it when a
+    /// body follows: the exact prefix of `Message.text`, which keeps it so a
+    /// reader that does not know `sender` still reads the message as before. A
+    /// reader that shows the sender leaves it out.
+    ///
+    /// Field 5: `header`
+    #[must_use]
+    pub fn header(&self) -> &'_ str {
+        self.0.reborrow().header
+    }
+    /// From another session (or an external client or schedule, which have no
+    /// session id), not an agent of this one.
+    ///
+    /// Field 6: `remote`
+    #[must_use]
+    pub fn remote(&self) -> bool {
+        self.0.reborrow().remote
+    }
+}
+impl ::core::convert::From<::buffa::OwnedView<AgentSenderView<'static>>>
+for AgentSenderOwnedView {
+    fn from(inner: ::buffa::OwnedView<AgentSenderView<'static>>) -> Self {
+        AgentSenderOwnedView(inner)
+    }
+}
+impl ::core::convert::From<AgentSenderOwnedView>
+for ::buffa::OwnedView<AgentSenderView<'static>> {
+    fn from(wrapper: AgentSenderOwnedView) -> Self {
+        wrapper.0
+    }
+}
+impl ::core::convert::AsRef<::buffa::OwnedView<AgentSenderView<'static>>>
+for AgentSenderOwnedView {
+    fn as_ref(&self) -> &::buffa::OwnedView<AgentSenderView<'static>> {
+        &self.0
+    }
+}
+impl ::buffa::HasMessageView for super::super::AgentSender {
+    type View<'a> = AgentSenderView<'a>;
+    type ViewHandle = AgentSenderOwnedView;
+}
+impl ::serde::Serialize for AgentSenderOwnedView {
     fn serialize<__S: ::serde::Serializer>(
         &self,
         __s: __S,
