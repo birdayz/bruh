@@ -638,7 +638,7 @@ fn a_compacted_load_does_not_decorate_a_later_result_reusing_its_id() {
         result("refused", true),
         SessionRecord::Item(Item::assistant("refused")),
     ];
-    fixture.agent.resume(records).unwrap();
+    fixture.agent.resume(records.clone()).unwrap();
     let restored: Vec<_> = fixture
         .agent
         .items()
@@ -653,34 +653,45 @@ fn a_compacted_load_does_not_decorate_a_later_result_reusing_its_id() {
         })
         .collect();
     assert_eq!(restored, [("refused", false)]);
-}
-
-/// A script handed off to the background reports no more nested progress
-/// under its call ID, which a later call may reuse; before that it does.
-#[test]
-fn nested_progress_stops_at_the_handoff() {
-    for (handoff, reported) in [(Duration::from_secs(60), true), (Duration::ZERO, false)] {
-        let (tx, mut events) = event::channel();
-        let collected = Collected {
-            progress: Some((
-                "outer".into(),
-                tx,
-                Some(tokio::time::Instant::now() + handoff),
-            )),
-            trace: vec![crate::tool::ExecutionCall {
-                name: "read".into(),
-                arguments: "{}".into(),
-                result: String::new(),
-                is_error: false,
-                computer: None,
-                elapsed_ms: None,
-                images: 0,
-            }],
-            ..Collected::default()
-        };
-        collected.report(0, crate::event::NestedState::Started);
-        assert_eq!(events.try_recv().is_ok(), reported, "{handoff:?}");
-    }
+    // A compactor that keeps an earlier refusal and drops the later load
+    // with its ID: the refusal still finds its own record, with no card.
+    let mut fixture = self::fixture(false, None, false, false, false);
+    let kept = |records: &[SessionRecord], at: usize| match &records[at] {
+        SessionRecord::Item(item) => item.clone(),
+        _ => unreachable!(),
+    };
+    let mut selective = vec![
+        SessionRecord::Item(Item::user("load")),
+        call(),
+        result("refused", true),
+        SessionRecord::Item(Item::assistant("refused")),
+        SessionRecord::Item(Item::user("again")),
+        call(),
+        result("loaded", false),
+        records[3].clone(),
+        SessionRecord::Item(Item::assistant("loaded")),
+    ];
+    selective.push(SessionRecord::Compacted(vec![
+        Item::user("summary"),
+        kept(&selective, 1),
+        kept(&selective, 2),
+        Item::user("later"),
+    ]));
+    fixture.agent.resume(selective).unwrap();
+    let restored: Vec<_> = fixture
+        .agent
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult {
+                output,
+                presentation,
+                ..
+            } => Some((output.as_str(), presentation.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restored, [("refused", false)]);
 }
 
 /// Loads are kept in the order the script made the calls, not the order the

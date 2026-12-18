@@ -428,6 +428,8 @@ async fn model_load_is_atomic_and_context_follows_the_complete_tool_exchange() {
         trace.presentation.as_ref(),
         Some(&ToolPresentation::Skills(shown.clone()))
     );
+    // Written as the result's own, never left to a legacy reading.
+    assert_eq!(trace.standalone, Some(false));
     let [load] = shown.loads.as_slice() else {
         panic!("{shown:?}")
     };

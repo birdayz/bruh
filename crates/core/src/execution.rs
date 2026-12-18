@@ -275,11 +275,11 @@ struct Collected {
     trace: Vec<crate::tool::ExecutionCall>,
     trace_bytes: usize,
     omitted: OmittedCalls,
-    /// The outer call ID, where its itemized calls are reported live, and
-    /// when it is handed off to the background, if it is: from then its
-    /// call has a receipt, and a later call may reuse the ID, so it reports
-    /// nothing more live (its audit and result still have it all).
-    progress: Option<(String, crate::event::EventTx, Option<tokio::time::Instant>)>,
+    /// The outer call ID and where its itemized calls are reported live,
+    /// until it is handed off to the background: from then its call has a
+    /// receipt and a later call may reuse the ID, so it reports nothing more
+    /// live (its audit and result still have it all).
+    progress: Option<(String, crate::event::EventTx)>,
     /// Schedule changes, at most [`crate::tool::MAX_SCHEDULE_CHANGES`].
     schedules: Kept<crate::tool::ScheduleChange>,
     /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
@@ -456,12 +456,9 @@ impl Collected {
 
 impl Collected {
     fn report(&self, index: usize, state: crate::event::NestedState) {
-        let (Some((id, tx, handoff)), Some(call)) = (&self.progress, self.trace.get(index)) else {
+        let (Some((id, tx)), Some(call)) = (&self.progress, self.trace.get(index)) else {
             return;
         };
-        if handoff.is_some_and(|at| tokio::time::Instant::now() >= at) {
-            return;
-        }
         let _ = tx.send(crate::event::Event::NestedCall {
             id: id.clone(),
             index,
@@ -701,15 +698,7 @@ impl Invocation {
                 },
                 collected: Arc::new(Mutex::new(Collected {
                     progress: (!background)
-                        .then(|| {
-                            self.progress.clone().map(|tx| {
-                                (
-                                    self.call_id.clone(),
-                                    tx,
-                                    yield_after.map(|after| started + after),
-                                )
-                            })
-                        })
+                        .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
                         .flatten(),
                     ..Collected::default()
                 })),
@@ -717,8 +706,11 @@ impl Invocation {
                 changes: Mutex::default(),
                 scope: std::sync::OnceLock::new(),
             });
+            // Progress stops under the lock that reports it, before the
+            // receipt exists: nothing reaches a later call reusing the ID.
+            let quiet = host.clone();
             // The whole execution, not each host await, owns the detachable task.
-            return ToolOut::coordinate(started, background, yield_after, async move {
+            let mut out = ToolOut::coordinate(started, background, yield_after, async move {
                 // Cancelled unless it finishes: dropping this future is how a
                 // coordinator execution is cancelled.
                 let ending = handoffs::Ending::new(handoffs);
@@ -815,6 +807,12 @@ impl Invocation {
                 );
                 done
             });
+            if let ToolOut::Deferred(pending) = &mut out {
+                pending.handoff = Some(Box::new(move || {
+                    quiet.collected.lock().unwrap().progress = None;
+                }));
+            }
+            return out;
         }
         let ctx = ToolCtx {
             cwd: self.cwd.clone(),
@@ -1392,6 +1390,7 @@ impl Host for InvocationHost {
                     started,
                     maps,
                     yield_after: _,
+                    handoff: _,
                 } = pending;
                 // Host calls arrive on tasks that do not inherit the agent's
                 // journal: carry it into the operation this call becomes.

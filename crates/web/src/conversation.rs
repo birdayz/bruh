@@ -396,8 +396,8 @@ impl AgentView {
         status
     }
 
-    /// The ID an exchange with call ID `id` is shown with: the latest still
-    /// open, else the latest.
+    /// The ID the exchange running call ID `id` is shown with: the earliest
+    /// started live and still open, else the latest open, else the latest.
     fn shown(&self, id: &str) -> String {
         let exchanges = self
             .exchanges
@@ -406,10 +406,26 @@ impl AgentView {
             .unwrap_or_default();
         exchanges
             .iter()
-            .rev()
-            .find(|exchange| exchange.result.is_none())
+            .find(|exchange| exchange.call[Source::Live as usize] && exchange.result.is_none())
+            .or_else(|| {
+                exchanges
+                    .iter()
+                    .rev()
+                    .find(|exchange| exchange.result.is_none())
+            })
             .or(exchanges.last())
             .map_or_else(|| id.to_owned(), |exchange| exchange.shown.clone())
+    }
+
+    /// The turn ended: no live copy of any result is still coming, so none
+    /// can pair with an exchange it ended without (one an interruption
+    /// repaired), and a later call reusing the ID keeps its own.
+    fn retire_live(&mut self) {
+        for exchange in self.exchanges.values_mut().flatten() {
+            if exchange.call[Source::Live as usize] {
+                exchange.result_seen[Source::Live as usize] = true;
+            }
+        }
     }
 
     /// A new exchange for call ID `raw`, with a transcript ID no other has.
@@ -493,6 +509,11 @@ impl AgentView {
                     Some(index) => &mut self.exchanges.get_mut(&result.id).expect("found")[index],
                     None => self.exchange(&result.id.clone()),
                 };
+                // The durable item is authoritative over a live copy that
+                // reached its exchange first (same-ID calls finishing out of
+                // order): it replaces what the copy showed.
+                let authoritative =
+                    matches!(source, Source::Item) && !exchange.result_seen[Source::Item as usize];
                 exchange.result_seen[s] = true;
                 result.id = exchange.shown.clone();
                 let Some(index) = exchange.result else {
@@ -510,7 +531,8 @@ impl AgentView {
                 let Some(Kind::ToolResult(old)) = &previous.kind else {
                     return (entry, false);
                 };
-                if result.images.is_empty()
+                if !authoritative
+                    && result.images.is_empty()
                     && result.output_kind == old.output_kind
                     && result.metadata_json == old.metadata_json
                     && (result.presentation_json.is_none()
@@ -655,13 +677,18 @@ impl AgentView {
                     }))),
                     ..Default::default()
                 };
-                if let Some(entry) = self.settle_from(call, Source::Live) {
+                let (entry, changed) = self.place(call, Source::Live);
+                let shown = match &entry.kind {
+                    Some(Kind::ToolCall(call)) => call.id.clone(),
+                    _ => id.clone(),
+                };
+                if changed {
                     changes.push(Change::Entry(Box::new(entry)));
                 }
                 self.status.activity = pb::Call {
                     tool: name.clone(),
                     args: args.clone(),
-                    id: Some(self.shown(id)),
+                    id: Some(shown),
                     of: Some(u32::try_from(*of).unwrap_or(u32::MAX)),
                     ..Default::default()
                 }
@@ -703,6 +730,7 @@ impl AgentView {
                 self.status.phase = self::phase(*phase).into();
                 if *phase == Phase::Idle {
                     self.status.activity = Default::default();
+                    self.retire_live();
                 }
                 status = true;
             }
@@ -1276,9 +1304,34 @@ mod execution_tests {
             audit("s", false),
         ];
         assert_eq!(saved_presentations(&returned).len(), 1);
-        // Nor does an unmarked audit after ordinary JSON.
-        let ordinary = vec![result("s"), unmarked(audit("s", false))];
-        assert_eq!(saved_presentations(&ordinary).len(), 1);
+        // Nor does an unmarked audit after ordinary JSON with a future_id.
+        let SessionRecord::Item(Item::ToolResult { output, .. }) = &returned[0] else {
+            unreachable!()
+        };
+        let ordinary = |output: String| {
+            vec![
+                SessionRecord::Item(Item::ToolResult {
+                    id: "s".into(),
+                    output,
+                    is_error: false,
+                    elapsed: None,
+                    presentation: None,
+                    output_kind: Default::default(),
+                    metadata: Default::default(),
+                    synthetic: None,
+                    images: Vec::new(),
+                }),
+                unmarked(audit("s", false)),
+            ]
+        };
+        let json = serde_json::json!({"future_id": "ticket", "hint": "show it"}).to_string();
+        assert_eq!(saved_presentations(&ordinary(json)).len(), 1);
+        // An automatic handoff's receipt, worded differently, takes none.
+        let mut handoff: serde_json::Value = serde_json::from_str(output).unwrap();
+        handoff["reason"] =
+            "still running after 120s, so it was moved to the background rather than stopped"
+                .into();
+        assert!(saved_presentations(&ordinary(handoff.to_string())).is_empty());
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),
@@ -1581,6 +1634,96 @@ mod execution_tests {
             live.fold(&Event::Item(result("c", output)));
         }
         assert_eq!(shown(&live), ["c", "c#2", "c a", "c#2 b"]);
+        // Same-ID calls finishing out of order: their durable items, in
+        // order, correct what the live copies showed.
+        let mut reversed = AgentView::new("root");
+        reversed.fold(&Event::Item(call("c")));
+        reversed.fold(&Event::Item(call("c")));
+        for _ in 0..2 {
+            reversed.fold(&Event::ToolStart {
+                id: "c".into(),
+                name: "sleep".into(),
+                args: "{}".into(),
+                of: 2,
+            });
+        }
+        for output in ["b", "a"] {
+            reversed.fold(&Event::ToolEnd {
+                id: "c".into(),
+                output: output.into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+            });
+        }
+        for output in ["a", "b"] {
+            reversed.fold(&Event::Item(result("c", output)));
+        }
+        assert_eq!(shown(&reversed), shown(&replayed));
+        // A call stopped without a live result, then a later call reusing its
+        // ID: the later one's live result is its own.
+        let mut stopped = AgentView::new("root");
+        stopped.fold(&Event::Item(call("c")));
+        stopped.fold(&Event::ToolStart {
+            id: "c".into(),
+            name: "skills".into(),
+            args: "{}".into(),
+            of: 1,
+        });
+        stopped.fold(&Event::Item(result("c", "stopped")));
+        stopped.fold(&Event::Phase(Phase::Idle));
+        stopped.fold(&Event::Item(call("c")));
+        stopped.fold(&Event::ToolStart {
+            id: "c".into(),
+            name: "skills".into(),
+            args: "{}".into(),
+            of: 1,
+        });
+        stopped.fold(&Event::Item(result("c", "loaded")));
+        stopped.fold(&Event::ToolEnd {
+            id: "c".into(),
+            output: "loaded".into(),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            elapsed: None,
+            is_error: false,
+            presentation: None,
+        });
+        assert_eq!(shown(&stopped), ["c", "c stopped", "c#2", "c#2 loaded"]);
+        // Two queued scripts with one ID: the first running one's activity
+        // and progress are its own, not the queued one's.
+        let mut queued = AgentView::new("root");
+        queued.fold(&Event::Item(call("c")));
+        queued.fold(&Event::Item(call("c")));
+        queued.fold(&Event::ToolStart {
+            id: "c".into(),
+            name: "script".into(),
+            args: "{}".into(),
+            of: 1,
+        });
+        let activity = queued
+            .status
+            .activity
+            .as_option()
+            .and_then(|activity| activity.id.clone());
+        assert_eq!(activity.as_deref(), Some("c"));
+        let progress: Vec<_> = queued
+            .fold(&Event::NestedCall {
+                id: "c".into(),
+                index: 0,
+                name: "read".into(),
+                args: "{}".into(),
+                state: bruh_core::event::NestedState::Started,
+            })
+            .into_iter()
+            .filter_map(|change| match change {
+                Change::NestedCall(nested) => Some(nested.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(progress, ["c"]);
         // Nested progress and an interruption's repair name the open exchange.
         let mut view = AgentView::with_history("root", [call("c"), result("c", "done"), call("c")]);
         let changes = view.fold(&Event::NestedCall {
@@ -2806,6 +2949,7 @@ impl Conversation {
                         }
                         interrupted.push(entry);
                     }
+                    root.retire_live();
                     // Whatever streamed and never settled is not coming.
                     root.text.clear();
                     root.reasoning.clear();

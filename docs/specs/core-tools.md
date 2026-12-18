@@ -107,7 +107,8 @@ the same commit, marked `standalone: false`; every other execution record (a
 nested call's settlement, an audit flushed at a boundary, a background
 script's final one) is marked `standalone: true` and is no result's, even when
 it happens to follow one. Each result is paired with its own journal record by
-occurrence, never by call ID, in core and in a frontend alike, so a call ID
+occurrence, never by call ID, in core and in a frontend alike (after a
+compaction, from the end and only with a record of the same result), so a call ID
 reused in a later turn is a separate exchange with only its own presentation,
 and a background script's final audit decorates neither its receipt nor
 anything else (its collection carries its own). Journals from before the mark
@@ -116,7 +117,9 @@ receipt, which has no audit of its own. A script handed off to the background
 reports no more nested progress under its call ID. The web transcript gives
 each exchange its own transcript ID: the call's for the first, `<id>#<n>` for
 the n-th reusing it, skipping any ID already given; results pair with calls in
-order, as core pairs them, so every client keys each exchange separately. There are four
+order, as core pairs them, a durable result replacing what its live copy
+showed, and live copies pair only within their turn, so every client keys each
+exchange separately. Activity and nested progress name the exchange running. There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
 kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
 commands](#shell-commands)); a *code execution* (`script`; see

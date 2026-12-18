@@ -119,14 +119,22 @@ pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTr
 }
 
 /// Whether a result is a background task's receipt, as the task registry
-/// words one: a `future_id`, a background `reason` and the hint that it is
-/// not the result. Asked only of journals from before `standalone`.
+/// words one: a `future_id`, the hint that it is not the result, and a
+/// reason saying it went to the background, explicitly or after its
+/// foreground wait. Asked only of journals from before `standalone`.
 fn is_task_receipt(output: &str) -> bool {
     output.trim_start().starts_with('{')
         && output.contains("future_id")
         && serde_json::from_str::<serde_json::Value>(output).is_ok_and(|receipt| {
             receipt.get("future_id").is_some()
-                && receipt.get("reason").and_then(serde_json::Value::as_str) == Some("background")
+                && receipt
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|reason| {
+                        reason == "background"
+                            || (reason.starts_with("still running after")
+                                && reason.ends_with("moved to the background rather than stopped"))
+                    })
                 && receipt
                     .get("hint")
                     .and_then(serde_json::Value::as_str)
@@ -137,7 +145,9 @@ fn is_task_receipt(output: &str) -> bool {
 /// Pairs the results in `items`, a history replayed from `records`, with
 /// the journal records they came from: for each result in `items`, in order,
 /// the index of its record. Results are paired per call ID from the end, as
-/// history after a compaction keeps the latest; one with no record is `None`.
+/// history after a compaction keeps the latest, each with a record of the
+/// same result (output, error, origin): one a compactor kept while dropping a
+/// later one with its ID still finds its own. One with none is `None`.
 pub fn result_records(items: &[crate::Item], records: &[SessionRecord]) -> Vec<Option<usize>> {
     let mut journaled: std::collections::HashMap<&str, Vec<usize>> = Default::default();
     for (at, record) in records.iter().enumerate() {
@@ -145,14 +155,39 @@ pub fn result_records(items: &[crate::Item], records: &[SessionRecord]) -> Vec<O
             journaled.entry(id.as_str()).or_default().push(at);
         }
     }
+    let same = |item: &crate::Item, at: usize| match (item, &records[at]) {
+        (
+            crate::Item::ToolResult {
+                output,
+                is_error,
+                synthetic,
+                ..
+            },
+            SessionRecord::Item(crate::Item::ToolResult {
+                output: journaled,
+                is_error: journaled_error,
+                synthetic: journaled_synthetic,
+                ..
+            }),
+        ) => output == journaled && is_error == journaled_error && synthetic == journaled_synthetic,
+        _ => false,
+    };
     let mut paired: Vec<Option<usize>> = items
         .iter()
         .rev()
         .filter_map(|item| match item {
-            crate::Item::ToolResult { id, .. } => Some(id.as_str()),
+            crate::Item::ToolResult { id, .. } => Some((item, id.as_str())),
             _ => None,
         })
-        .map(|id| journaled.get_mut(id).and_then(Vec::pop))
+        .map(|(item, id)| {
+            let journaled = journaled.get_mut(id)?;
+            while let Some(at) = journaled.pop() {
+                if same(item, at) {
+                    return Some(at);
+                }
+            }
+            None
+        })
         .collect();
     paired.reverse();
     paired
