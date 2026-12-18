@@ -936,6 +936,120 @@ async fn a_prebuilt_report_is_bounded_before_it_is_journaled() {
     assert_eq!(ended, std::slice::from_ref(&audit.presentation));
 }
 
+/// A tool whose declared output its result breaks: the facts it proposed are
+/// refused, and so is the load they would have made.
+struct Integer;
+#[async_trait]
+impl Tool for Integer {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({"type": "integer"}))
+    }
+}
+
+#[test]
+fn invalid_output_drops_the_load_its_refused_facts_proposed() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Integer), spec("integer"))
+        .unwrap();
+    let load = crate::tool::SkillLoad {
+        id: "/skills/native/SKILL.md".into(),
+        name: "native".into(),
+        description: String::new(),
+        directory: "/skills/native".into(),
+        revision: "0".repeat(64),
+        bytes: 3,
+        instructions: "abc".into(),
+    };
+    let done = Done {
+        records: vec![PluginRecord::new("fixture", 1, json!("abc"))],
+        ..Done::ok("not an integer")
+    }
+    .with_skills(vec![load.clone()], 1);
+    let done = validate_done(done, &registry.snapshot(), "integer");
+    assert!(done.is_error && done.records.is_empty());
+    assert!(done.skills().is_empty() && done.skills_omitted() == 0);
+    // A coordinator's result proposes no facts: its settled loads stay.
+    let done = validate_done(
+        Done::ok("not an integer").with_skills(vec![load], 0),
+        &registry.snapshot(),
+        "integer",
+    );
+    assert!(done.is_error);
+    assert_eq!(done.skills().len(), 1);
+}
+
+/// A tool without a renderer that sets its own skills card: it is journaled
+/// with its result, since nothing could rebuild it, and reopened shows it.
+struct Card;
+#[async_trait]
+impl Tool for Card {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        let mut done = Done::ok("loaded");
+        done.presentation = Some(crate::tool::ToolPresentation::Skills(
+            crate::tool::SkillsPresentation {
+                loads: vec![crate::tool::SkillLoad {
+                    id: "/skills/card/SKILL.md".into(),
+                    name: "card".into(),
+                    description: String::new(),
+                    directory: "/skills/card".into(),
+                    revision: "0".repeat(64),
+                    bytes: 3,
+                    instructions: "abc".into(),
+                }],
+            },
+        ));
+        ToolOut::Done(done)
+    }
+}
+
+#[tokio::test]
+async fn a_prebuilt_skills_card_is_kept_on_resume() {
+    let mut fixture = fixture(false, None, false, false, false);
+    fixture
+        .registry
+        .register(Arc::new(Card), spec("card"))
+        .unwrap();
+    fixture
+        .model
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![Item::ToolCall {
+            id: "k".into(),
+            name: "card".into(),
+            args: "{}".into(),
+            opaque: None,
+        }]);
+    let (tx, _) = event::channel();
+    fixture.agent.run("load it", &tx).await.unwrap();
+    let records: Vec<SessionRecord> = fixture
+        .agent
+        .records()
+        .iter()
+        .map(|record| match record {
+            SessionRecord::Item(item) => SessionRecord::Item(
+                serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap(),
+            ),
+            other => other.clone(),
+        })
+        .collect();
+    let mut reopened = self::fixture(false, None, false, false, false);
+    reopened.agent.resume(records).unwrap();
+    let shown = reopened.agent.items().iter().find_map(|item| match item {
+        Item::ToolResult {
+            id,
+            presentation: Some(crate::tool::ToolPresentation::Skills(skills)),
+            ..
+        } if id == "k" => Some(skills.loads[0].name.clone()),
+        _ => None,
+    });
+    assert_eq!(shown.as_deref(), Some("card"));
+}
+
 /// Loads are kept in the order the script made the calls, not the order the
 /// agent accepted them: a first load accepted after sixteen later ones still
 /// displaces the last of those.

@@ -133,16 +133,34 @@ impl ToolPresentation {
                 if let Some(value) = execution.value.as_mut() {
                     bound_value(value);
                 }
-                clip_to(&mut execution.source, PRESENTATION_SOURCE_BYTES);
+                fit_json(&mut execution.source, PRESENTATION_SOURCE_BYTES);
                 if let Some(error) = execution.error.as_mut() {
-                    clip_to(error, PRESENTATION_VALUE_BYTES);
+                    fit_json(error, PRESENTATION_VALUE_BYTES);
                 }
+                // Each line costs its JSON, at least its quotes and comma, so
+                // empty lines are charged too.
                 let mut logs = PRESENTATION_LOG_BYTES;
                 execution.logs.retain_mut(|line| {
-                    clip_to(line, logs);
-                    logs -= line.len();
-                    !line.is_empty() || logs > 0
+                    if logs <= 3 {
+                        return false;
+                    }
+                    fit_json(line, logs - 1);
+                    logs -= json_len(line) + 1;
+                    true
                 });
+                // A report a tool built itself has the host's trace limits.
+                if execution.calls.len() > PRESENTATION_CALLS {
+                    let extra = execution.calls.split_off(PRESENTATION_CALLS);
+                    execution.omitted.calls = execution.omitted.calls.saturating_add(extra.len());
+                    execution.omitted.failed = execution
+                        .omitted
+                        .failed
+                        .saturating_add(extra.iter().filter(|call| call.is_error).count());
+                }
+                for call in &mut execution.calls {
+                    fit_json(&mut call.arguments, PRESENTATION_CALL_BYTES);
+                    fit_json(&mut call.result, PRESENTATION_CALL_BYTES);
+                }
                 for change in &mut execution.schedules {
                     clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
                     clip_to(&mut change.message, 8 * 1024);
@@ -172,26 +190,61 @@ pub const PRESENTATION_VALUE_DEPTH: usize = 64;
 pub const PRESENTATION_VALUE_BYTES: usize = 32 * 1024;
 /// A code execution's source, at most.
 pub const PRESENTATION_SOURCE_BYTES: usize = 256 * 1024;
-/// A code execution's log lines together, at most; later ones are clipped
-/// and then dropped.
+/// A code execution's log lines together, as JSON, at most; later ones are
+/// clipped and then dropped.
 pub const PRESENTATION_LOG_BYTES: usize = 128 * 1024;
+/// Calls a code execution lists at most, as the host itemizes them; later
+/// ones are counted.
+pub const PRESENTATION_CALLS: usize = 128;
+/// A listed call's arguments and its result each, as JSON, at most.
+pub const PRESENTATION_CALL_BYTES: usize = 4096;
 
-/// Within [`PRESENTATION_VALUE_DEPTH`] and [`PRESENTATION_VALUE_BYTES`]. Text
-/// stays text, clipped, so bounding twice changes nothing.
+/// How many bytes `text` takes as a JSON string, quotes and escapes included.
+fn json_len(text: &str) -> usize {
+    2 + text
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if (c as u32) < 0x20 => 6,
+            c => c.len_utf8(),
+        })
+        .sum::<usize>()
+}
+
+/// Clips `text` so it takes at most `max` bytes as a JSON string. Clipping
+/// what fits changes nothing, so bounding twice is bounding once.
+fn fit_json(text: &mut String, max: usize) {
+    if json_len(text) <= max {
+        return;
+    }
+    let mut used = 2;
+    let mut end = 0;
+    for (at, c) in text.char_indices() {
+        let cost = json_len(&c.to_string()) - 2;
+        if used + cost > max {
+            break;
+        }
+        used += cost;
+        end = at + c.len_utf8();
+    }
+    text.truncate(end);
+}
+
+/// Within [`PRESENTATION_VALUE_DEPTH`] and [`PRESENTATION_VALUE_BYTES`] as
+/// JSON. Text stays text, clipped, so bounding twice changes nothing.
 fn bound_value(value: &mut serde_json::Value) {
     if let serde_json::Value::String(text) = value {
-        clip_to(text, PRESENTATION_VALUE_BYTES);
+        fit_json(text, PRESENTATION_VALUE_BYTES);
         return;
     }
     bound_depth(value);
     if let serde_json::Value::String(text) = value {
-        clip_to(text, PRESENTATION_VALUE_BYTES);
+        fit_json(text, PRESENTATION_VALUE_BYTES);
         return;
     }
-    let text = value.to_string();
+    let mut text = value.to_string();
     if text.len() > PRESENTATION_VALUE_BYTES {
-        let mut text = text;
-        clip_to(&mut text, PRESENTATION_VALUE_BYTES);
+        fit_json(&mut text, PRESENTATION_VALUE_BYTES);
         *value = serde_json::Value::String(text);
     }
 }
@@ -206,7 +259,7 @@ fn bound_depth(value: &mut serde_json::Value) {
     }
     if depth(value) > PRESENTATION_VALUE_DEPTH {
         let mut text = value.to_string();
-        clip_to(&mut text, PRESENTATION_LINE_BYTES);
+        fit_json(&mut text, PRESENTATION_LINE_BYTES);
         *value = serde_json::Value::String(text);
     }
 }
@@ -399,22 +452,40 @@ pub struct Diff {
     pub path: Option<String>,
 }
 
+impl PresentationLine {
+    /// The summary that stands for `count` lines a diff no longer shows.
+    pub fn omitted(count: usize) -> Self {
+        PresentationLine {
+            kind: PresentationKind::Summary,
+            text: format!("… {count} more lines"),
+            line: None,
+        }
+    }
+
+    /// How many lines this summary stands for, if it is one exactly as
+    /// [`Self::omitted`] makes it.
+    fn omitted_count(&self) -> Option<usize> {
+        let count = self
+            .text
+            .strip_prefix("… ")?
+            .strip_suffix(" more lines")?
+            .parse::<usize>()
+            .ok()?;
+        (self.kind == PresentationKind::Summary
+            && self.line.is_none()
+            && *self == Self::omitted(count))
+        .then_some(count)
+    }
+}
+
 impl Diff {
     fn bound(&mut self, budget: &mut usize) {
         // A summary an earlier pass left is counted, not bounded as content:
         // bounding again keeps what it said was omitted.
-        let earlier = match self.lines.last() {
-            Some(PresentationLine {
-                kind: PresentationKind::Summary,
-                text,
-                line: None,
-            }) => text
-                .strip_prefix("… ")
-                .and_then(|rest| rest.strip_suffix(" more lines"))
-                .and_then(|count| count.parse::<usize>().ok()),
-            _ => None,
-        };
-        let earlier = earlier.map(|count| (count, self.lines.pop().expect("a summary")));
+        let earlier = self.lines.last().and_then(PresentationLine::omitted_count);
+        if earlier.is_some() {
+            self.lines.pop();
+        }
         let mut kept = 0;
         for line in &mut self.lines {
             if line.text.len() > PRESENTATION_LINE_BYTES {
@@ -430,16 +501,10 @@ impl Diff {
             *budget -= line.text.len();
             kept += 1;
         }
-        if kept < self.lines.len() {
-            let omitted = self.lines.len() - kept + earlier.map_or(0, |(count, _)| count);
-            self.lines.truncate(kept);
-            self.lines.push(PresentationLine {
-                kind: PresentationKind::Summary,
-                text: format!("… {omitted} more lines"),
-                line: None,
-            });
-        } else if let Some((_, summary)) = earlier {
-            self.lines.push(summary);
+        let omitted = (self.lines.len() - kept).saturating_add(earlier.unwrap_or(0));
+        self.lines.truncate(kept);
+        if omitted > 0 {
+            self.lines.push(PresentationLine::omitted(omitted));
         }
     }
 }
@@ -2755,6 +2820,41 @@ mod tests {
         assert!(serde_json::to_string(&bounded).unwrap().len() < 2 * PRESENTATION_DIFF_BYTES);
         // Bounding again (a frontend restoring it) keeps what was omitted.
         assert_eq!(bounded.clone().bounded(), bounded);
+        // A diff that already summarized lines and loses more to the shared
+        // budget counts both.
+        let mut summarized = added("x".repeat(2000), 3);
+        summarized.lines.push(PresentationLine::omitted(7));
+        let execution = CodeExecution {
+            language: "typescript".into(),
+            source: String::new(),
+            value: None,
+            logs: Vec::new(),
+            error: None,
+            calls: Vec::new(),
+            omitted: OmittedCalls::default(),
+            files: vec![added("é".repeat(600), 440), summarized],
+            commits: Vec::new(),
+            pushes: Vec::new(),
+            tests: Vec::new(),
+            schedules: Vec::new(),
+            schedules_omitted: 0,
+            skills: Vec::new(),
+            skills_omitted: 0,
+        };
+        let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
+        let ToolPresentation::CodeExecution(combined) = &bounded else {
+            panic!("not an execution");
+        };
+        let last = combined.files.last().unwrap();
+        assert_eq!(last.lines, [PresentationLine::omitted(10)]);
+        assert_eq!(bounded.clone().bounded(), bounded);
+        // A summary not as `omitted` writes it is content, clipped as any.
+        let odd = PresentationLine {
+            kind: PresentationKind::Summary,
+            text: format!("… {}1 more lines", "0".repeat(5000)),
+            line: None,
+        };
+        assert_eq!(odd.omitted_count(), None);
     }
 
     #[test]

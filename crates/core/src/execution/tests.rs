@@ -2781,13 +2781,74 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
     let crate::tool::ToolPresentation::CodeExecution(large) = report.clone() else {
         unreachable!()
     };
+    let value = serde_json::to_string(&large.value).unwrap().len();
     assert!(
-        matches!(&large.value, Some(Value::String(text)) if text.len() == crate::tool::PRESENTATION_VALUE_BYTES)
+        matches!(&large.value, Some(Value::String(_)))
+            && value <= crate::tool::PRESENTATION_VALUE_BYTES
+            && value + 8 > crate::tool::PRESENTATION_VALUE_BYTES
     );
-    assert_eq!(large.source.len(), crate::tool::PRESENTATION_SOURCE_BYTES);
     assert_eq!(
-        large.logs.iter().map(String::len).sum::<usize>(),
-        crate::tool::PRESENTATION_LOG_BYTES
+        large.source.len(),
+        crate::tool::PRESENTATION_SOURCE_BYTES - 2
+    );
+    assert!(
+        serde_json::to_string(&large.logs).unwrap().len()
+            <= crate::tool::PRESENTATION_LOG_BYTES + 1
     );
     assert_eq!(report.clone().bounded(), report);
+    // Each kind of field, measured as the JSON a journal line holds.
+    let mut wide = execution.clone();
+    let object: serde_json::Map<String, Value> = (0..2000)
+        .map(|i| (format!("k{i}"), json!("v".repeat(20))))
+        .collect();
+    wide.value = Some(Value::Object(object));
+    wide.error = Some("\u{0}".repeat(40_000));
+    wide.logs = vec!["first".into(), "second ".repeat(30_000), "third".into()];
+    wide.logs
+        .extend(std::iter::repeat_n(String::new(), 100_000));
+    wide.calls = (0..200)
+        .map(|i| crate::tool::ExecutionCall {
+            name: "read".into(),
+            arguments: "a".repeat(10_000),
+            result: format!("{i}"),
+            is_error: i % 2 == 0,
+            computer: None,
+            elapsed_ms: None,
+            images: 0,
+        })
+        .collect();
+    let report = crate::tool::ToolPresentation::CodeExecution(wide).bounded();
+    let crate::tool::ToolPresentation::CodeExecution(wide) = report.clone() else {
+        unreachable!()
+    };
+    assert!(
+        serde_json::to_string(&wide.value).unwrap().len() <= crate::tool::PRESENTATION_VALUE_BYTES
+    );
+    assert!(matches!(&wide.value, Some(Value::String(text)) if text.starts_with("{\"k0\"")));
+    assert!(
+        serde_json::to_string(&wide.error).unwrap().len() <= crate::tool::PRESENTATION_VALUE_BYTES
+    );
+    assert_eq!(wide.logs[0], "first");
+    assert!(wide.logs[1].starts_with("second "));
+    assert!(
+        serde_json::to_string(&wide.logs).unwrap().len() <= crate::tool::PRESENTATION_LOG_BYTES + 1
+    );
+    assert_eq!(wide.calls.len(), crate::tool::PRESENTATION_CALLS);
+    assert_eq!(wide.omitted.calls, 72);
+    assert_eq!(wide.omitted.failed, 36);
+    assert!(
+        wide.calls
+            .iter()
+            .all(|call| call.arguments.len() < crate::tool::PRESENTATION_CALL_BYTES)
+    );
+    assert_eq!(report.clone().bounded(), report);
+    // A structured value just within the limit stays structured.
+    let mut fits = execution.clone();
+    fits.value = Some(json!(["v".repeat(1000)]));
+    let crate::tool::ToolPresentation::CodeExecution(fits) =
+        crate::tool::ToolPresentation::CodeExecution(fits).bounded()
+    else {
+        unreachable!()
+    };
+    assert!(matches!(fits.value, Some(Value::Array(_))));
 }

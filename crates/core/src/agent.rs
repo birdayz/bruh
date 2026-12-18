@@ -2041,10 +2041,13 @@ impl Agent {
                     || !out.pushes().is_empty()
                     || !out.tests().is_empty()
                     || !out.skills().is_empty()
-                    || matches!(
-                        out.presentation,
-                        Some(crate::tool::ToolPresentation::CodeExecution(_))
-                    );
+                    || match &out.presentation {
+                        Some(crate::tool::ToolPresentation::CodeExecution(_)) => true,
+                        Some(crate::tool::ToolPresentation::Skills(skills)) => {
+                            !skills.loads.is_empty()
+                        }
+                        _ => false,
+                    };
                 let trace = std::mem::take(&mut out.execution_trace);
                 let omitted = std::mem::take(&mut out.execution_omitted);
                 let facts = std::mem::take(&mut out.records);

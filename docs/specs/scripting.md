@@ -1042,7 +1042,8 @@ detected non-edit calls above a single shared panel; a call's tab shows the
 images that call attached, and the `script` tab shows them all. A collapsed
 script shows the first nonblank line of an uncaught error, or `Script failed`
 for a whitespace-only diagnostic. `Show error` opens the script tab with the
-original diagnostic available to read and copy. The terminal shows eight call rows.
+diagnostic available to read and copy, its first 32 KiB as the report keeps it
+(`PRESENTATION_VALUE_BYTES`); the result text has the model's copy. The terminal shows eight call rows.
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.

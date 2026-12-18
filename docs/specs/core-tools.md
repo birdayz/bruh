@@ -116,8 +116,11 @@ foreground script's unmarked report flushed at a later boundary (before its
 ID's next result) is still its result's. A code execution's value nested
 deeper than `PRESENTATION_VALUE_DEPTH` or larger than
 `PRESENTATION_VALUE_BYTES` is kept as clipped text, so a journal line stays
-readable; its source, error and logs have byte bounds too, and loads past
-the limit are counted. A presentation a tool sets without a renderer is
+readable; its source, error, logs (each line charged as JSON) and listed calls
+(at most `PRESENTATION_CALLS`, the rest counted as omitted) have JSON byte
+bounds too, and loads past the limit are counted. A presentation that sets
+its own skills card, with no renderer to rebuild it, is journaled with its
+result. A presentation a tool sets without a renderer is
 bounded once, as a rendered one is, before it is shown or journaled.
 Bounding is idempotent: restored presentations are bounded again, keeping a
 diff's omitted-line count. A call ID reused

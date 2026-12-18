@@ -123,11 +123,7 @@ fn text_diff(old: &str, new: &str) -> Diff {
     if diff.lines.len() > LINES {
         let omitted = diff.lines.len() - LINES;
         diff.lines.truncate(LINES);
-        diff.lines.push(PresentationLine {
-            kind: PresentationKind::Summary,
-            text: format!("… {omitted} more lines"),
-            line: None,
-        });
+        diff.lines.push(PresentationLine::omitted(omitted));
     }
     diff
 }
