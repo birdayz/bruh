@@ -65,6 +65,9 @@ pub(crate) struct Rule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     pub blocking: Severity,
+    /// A higher blocking severity for a lens's findings, by the lens part of their rule ids
+    /// (`tests` for `tests/claim`).
+    pub lens_blocking: BTreeMap<String, Severity>,
     pub combine_core_below_lines: i64,
     /// Legacy configuration, parsed for compatibility but never used to split reviewers.
     pub chunk_lines: i64,
@@ -89,6 +92,7 @@ impl Default for Config {
         // cost a tenth of a review and refuted almost nothing that was false.
         Config {
             blocking: Severity::Medium,
+            lens_blocking: BTreeMap::new(),
             combine_core_below_lines: 0,
             chunk_lines: 3000,
             chunk_lines_configured: false,
@@ -390,6 +394,20 @@ pub(crate) fn load_config(repo_root: &Path) -> Result<Config> {
                     }
                     "replicas" => cfg.replicas = n,
                     _ => cfg.combine_core_below_lines = n,
+                }
+            }
+            "lens_blocking" => {
+                for entry in string_list(&meta, k).map_err(|e| format!("{p}: {e}"))? {
+                    let Some((lens, sev)) = entry.split_once(['=', ':']) else {
+                        return Err(format!(
+                            "{p}: lens_blocking: {} must be <lens>=<severity>",
+                            quote(&entry)
+                        )
+                        .into());
+                    };
+                    let sev = Severity::parse(sev.trim())
+                        .map_err(|e| format!("{p}: lens_blocking: {e}"))?;
+                    cfg.lens_blocking.insert(lens.trim().to_string(), sev);
                 }
             }
             "disable" => cfg.disable = string_list(&meta, k).map_err(|e| format!("{p}: {e}"))?,

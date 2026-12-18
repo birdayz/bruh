@@ -1,4 +1,9 @@
 blocking: medium
+# Tests and maintainability findings block only when high: a missing test for the
+# change's main claim, not every edge or wording.
+lens_blocking:
+  - tests=high
+  - maintainability=high
 ignore:
   - "Cargo.lock"
   # Vite's build of crates/web/ui/src, embedded in the binary; review the source.

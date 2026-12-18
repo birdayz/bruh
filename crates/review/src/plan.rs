@@ -313,6 +313,11 @@ fn init(o: &PlanOptions, root: &Path, out: &Path, replicas: i64) -> Result<Run> 
         target,
         intent,
         blocking: cfg.blocking.name().to_string(),
+        lens_blocking: cfg
+            .lens_blocking
+            .iter()
+            .map(|(l, s)| (l.clone(), s.name().to_string()))
+            .collect(),
         verify_from: cfg.verify_from.name().to_string(),
         started: gofmt::rfc3339(gofmt::now().0),
         ..Run::default()

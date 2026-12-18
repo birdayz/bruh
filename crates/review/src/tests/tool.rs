@@ -300,6 +300,7 @@ fn disable_every_rule_of_a_lens() {
     let cfg = Config {
         disable: [
             "intent/claim",
+            "intent/proportion",
             "intent/project-rules",
             "intent/docs",
             "tests/vacuity",
@@ -601,6 +602,53 @@ fn verify_from_defaults_to_blocking() {
         cfg.verify_from == cfg.blocking && cfg.blocking == Severity::Medium,
         "no config: {cfg:?}"
     );
+}
+
+#[test]
+fn a_lens_can_block_from_a_higher_severity() {
+    let repo = empty_dir();
+    write(
+        repo.path(),
+        ".bruh/review/config.yaml",
+        "blocking: medium\nlens_blocking:\n  - tests=high\n  - maintainability: high\n",
+    );
+    let cfg = load_config(repo.path()).unwrap();
+    assert_eq!(cfg.lens_blocking.get("tests"), Some(&Severity::High));
+    assert_eq!(
+        cfg.lens_blocking.get("maintainability"),
+        Some(&Severity::High)
+    );
+    write(
+        repo.path(),
+        ".bruh/review/config.yaml",
+        "lens_blocking: [tests]\n",
+    );
+    assert!(load_config(repo.path()).is_err());
+
+    let finding = |id: &str, rule: &str, severity: &str| crate::model::Finding {
+        id: id.into(),
+        rule: rule.into(),
+        severity: severity.into(),
+        status: "confirmed".into(),
+        ..Default::default()
+    };
+    let mut rep = crate::model::Report {
+        blocking: "medium".into(),
+        lens_blocking: [("tests".to_string(), "high".to_string())].into(),
+        findings: vec![
+            finding("F1", "tests/claim", "medium"),
+            finding("F2", "correctness/logic", "medium"),
+        ],
+        ..Default::default()
+    };
+    crate::decide(&mut rep);
+    assert_eq!(rep.verdict, "NAK");
+    assert_eq!(rep.reasons.len(), 1, "{:?}", rep.reasons);
+    assert!(rep.reasons[0].starts_with("F2 "), "{:?}", rep.reasons);
+    rep.findings.pop();
+    crate::decide(&mut rep);
+    assert_eq!(rep.verdict, "ACK", "{:?}", rep.reasons);
+    assert!(render(&rep).contains("Blocking severity: medium (tests: high)."));
 }
 
 #[test]

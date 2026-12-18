@@ -22,6 +22,17 @@ does not do something significant the description hides.
 Verify: quote the claim and show the code or test that contradicts or fails to support it.
 Not a finding: claims about follow-up work the description marks as not done.
 
+### intent/proportion — Machinery out of proportion to the intent
+Severity: medium
+Check: weigh the change as a whole against what it is for. A new concept (a layer, state
+machine, protocol, persisted marker or format, cross-cutting mechanism), or a large share of
+the diff, that serves edge cases the intent does not need, or whose cost to every later
+change outweighs its gain, is one finding here, naming the machinery and the smaller change
+that would meet the intent (often: document the edge case as a limitation). Report it once
+for the whole change; do not also report each edge case inside that machinery.
+Verify: name the machinery, its size, and what the intent needs instead.
+Not a finding: machinery the intent itself calls for, or that an existing pattern requires.
+
 ### intent/project-rules — The repository's own rules
 Severity: medium
 Check: read the repository's instruction files (`AGENTS.md`, `CLAUDE.md`, and the files

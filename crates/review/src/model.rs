@@ -144,6 +144,9 @@ pub struct Run {
     pub target: Target,
     pub intent: String,
     pub blocking: String,
+    /// Per lens, a blocking severity that replaces `blocking` for its findings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lens_blocking: BTreeMap<String, String>,
     /// The lowest severity the verifier checks; empty means every finding.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub verify_from: String,
@@ -291,6 +294,9 @@ pub struct Report {
     pub intent: String,
     pub verdict: String,
     pub blocking: String,
+    /// Per lens, a blocking severity that replaces `blocking` for its findings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lens_blocking: BTreeMap<String, String>,
     #[serde(deserialize_with = "nullable")]
     pub reasons: Vec<String>,
     #[serde(deserialize_with = "nullable")]

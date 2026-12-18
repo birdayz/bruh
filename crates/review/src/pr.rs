@@ -506,7 +506,11 @@ pub(crate) fn render_summary(e: &Ending) -> String {
     let open = e.open.len() + e.outside.len();
     b += &format!("`{}` · {open} open findings", short(e.head));
     if let Some(rep) = e.report {
-        b += &format!(" · blocking severity: {}", rep.blocking);
+        b += &format!(
+            " · blocking severity: {}{}",
+            rep.blocking,
+            crate::report::lens_blocking_note(&rep.lens_blocking)
+        );
     }
     b += "\n\n";
     for n in &e.notes {
