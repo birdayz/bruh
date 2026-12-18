@@ -1,0 +1,25 @@
+{
+  "id": "call",
+  "output": "…",
+  "presentationJson": "{\"kind\":\"code_execution\",\"language\":\"typescript\",\"source\":\"await skills.load('ui-copy')\",\"logs\":[],\"error\":null,\"calls\":[],\"skills_omitted\":1}",
+  "effects": [
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.SkillLoad",
+      "id": "/home/demo/.bruh/skills/ui-copy/SKILL.md",
+      "name": "ui-copy",
+      "directory": "/home/demo/.bruh/skills/ui-copy",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 5,
+      "instructions": "short"
+    },
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.SkillLoad",
+      "id": "/home/demo/.bruh/skills/browser/SKILL.md",
+      "name": "browser",
+      "directory": "/home/demo/.bruh/skills/browser",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 2,
+      "instructions": "ä"
+    }
+  ]
+}

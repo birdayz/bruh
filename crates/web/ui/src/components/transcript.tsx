@@ -254,9 +254,11 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       </div>
     );
     // Skills it loaded.
-    const skills = block.skills && block.skills.length > 0 && (
+    const moreSkills = block.skillsOmitted ?? 0;
+    const skills = ((block.skills && block.skills.length > 0) || moreSkills > 0) && (
       <div className="tool-skills">
-        {block.skills.map((skill, index) => <SkillCard key={`${index}/${skill.id}`} skill={skill} />)}
+        {block.skills?.map((skill, index) => <SkillCard key={`${index}/${skill.id}`} skill={skill} />)}
+        {moreSkills > 0 && <p className="effect-card-more">{moreSkills} more skill load{moreSkills === 1 ? "" : "s"} not shown</p>}
       </div>
     );
     // Test runs it reported, the same way.

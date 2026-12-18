@@ -74,7 +74,8 @@ pub struct SkillLoad {
     /// Its source: the SKILL.md path that identifies it.
     pub id: String,
     pub name: String,
-    /// What it says it is for, from its front matter.
+    /// What it is for, as the catalog resolved it: its front matter's, else
+    /// its first paragraph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Where its relative resources resolve.
@@ -143,9 +144,13 @@ impl ToolPresentation {
     }
 }
 
-/// Each load keeps its name, paths and description within
-/// [`PRESENTATION_LINE_BYTES`] and its instructions within
-/// [`SKILL_INSTRUCTION_BYTES`]; `bytes` stays whole.
+/// What the skills plugin admits for a source path, directory and name; a
+/// presentation keeps them whole within it, so a source stays its identity.
+pub const SKILL_METADATA_BYTES: usize = 4096;
+
+/// Each load keeps its source, directory, name and description within
+/// [`SKILL_METADATA_BYTES`] (the plugin's own bounds) and its instructions
+/// within [`SKILL_INSTRUCTION_BYTES`]; `bytes` stays whole.
 fn bound_skills(loads: &mut Vec<SkillLoad>) {
     loads.truncate(MAX_SKILL_LOADS);
     for load in loads {
@@ -155,7 +160,7 @@ fn bound_skills(loads: &mut Vec<SkillLoad>) {
             &mut load.directory,
             &mut load.description,
         ] {
-            clip_to(field, PRESENTATION_LINE_BYTES);
+            clip_to(field, SKILL_METADATA_BYTES);
         }
         clip_to(&mut load.instructions, SKILL_INSTRUCTION_BYTES);
     }
@@ -266,9 +271,13 @@ pub struct CodeExecution {
     /// Successful schedule changes after the listed ones: made, not shown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub schedules_omitted: usize,
-    /// Skills its nested calls loaded, in the order their calls were made.
+    /// Skills its nested calls loaded, in the order their calls reached the
+    /// host (the audit's order), at most [`MAX_SKILL_LOADS`]: the earliest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<SkillLoad>,
+    /// Loads after the listed ones: made, not shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skills_omitted: usize,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -681,6 +690,7 @@ pub(crate) struct Effects {
     pub(crate) schedules: Vec<ScheduleChange>,
     pub(crate) schedules_omitted: usize,
     pub(crate) skills: Vec<SkillLoad>,
+    pub(crate) skills_omitted: usize,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1187,21 +1197,31 @@ impl Done {
         self.effects.as_deref().map_or(&[], |e| &e.skills)
     }
 
-    /// The same result, carrying the skills it loaded (at most
-    /// [`MAX_SKILL_LOADS`]).
-    pub fn with_skills(mut self, mut skills: Vec<SkillLoad>) -> Self {
+    /// Skill loads made after the listed ones, counted.
+    pub fn skills_omitted(&self) -> usize {
+        self.effects.as_deref().map_or(0, |e| e.skills_omitted)
+    }
+
+    /// The same result, carrying the skills it loaded: the first
+    /// [`MAX_SKILL_LOADS`] listed, the rest (with `omitted` more) counted.
+    pub fn with_skills(mut self, mut skills: Vec<SkillLoad>, omitted: usize) -> Self {
+        let over = skills.len().saturating_sub(MAX_SKILL_LOADS);
         skills.truncate(MAX_SKILL_LOADS);
-        self.effects_mut().skills = skills;
+        let effects = self.effects_mut();
+        effects.skills = skills;
+        effects.skills_omitted = omitted + over;
         self.tidy_effects();
         self
     }
 
-    /// Takes the skill loads out, leaving the result without them.
-    pub(crate) fn take_skills(&mut self) -> Vec<SkillLoad> {
-        let skills = self
-            .effects
-            .as_deref_mut()
-            .map(|e| std::mem::take(&mut e.skills));
+    /// Takes the skill loads out, and the count of those not listed.
+    pub(crate) fn take_skills(&mut self) -> (Vec<SkillLoad>, usize) {
+        let skills = self.effects.as_deref_mut().map(|e| {
+            (
+                std::mem::take(&mut e.skills),
+                std::mem::take(&mut e.skills_omitted),
+            )
+        });
         self.tidy_effects();
         skills.unwrap_or_default()
     }
@@ -1254,6 +1274,7 @@ impl Done {
                 && e.schedules.is_empty()
                 && e.schedules_omitted == 0
                 && e.skills.is_empty()
+                && e.skills_omitted == 0
         }) {
             self.effects = None;
         }
@@ -2538,6 +2559,7 @@ mod tests {
             schedules: Vec::new(),
             schedules_omitted: 0,
             skills: Vec::new(),
+            skills_omitted: 0,
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -2623,6 +2645,7 @@ mod tests {
             schedules: Vec::new(),
             schedules_omitted: 0,
             skills: Vec::new(),
+            skills_omitted: 0,
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

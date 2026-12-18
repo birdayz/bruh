@@ -58,6 +58,8 @@ export type CodeExecution = {
   files?: FileDiff[];
   /** Schedule changes made after the ones in its effects: counted, not shown. */
   schedules_omitted?: number;
+  /** Skill loads made after the ones in its effects: counted, not shown. */
+  skills_omitted?: number;
 };
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
@@ -149,6 +151,8 @@ export type Effects = {
   skills?: SkillLoad[];
   /** Schedule changes after the listed ones: counted, not shown. */
   schedulesOmitted?: number;
+  /** Skill loads after the listed ones: counted, not shown. */
+  skillsOmitted?: number;
 };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
@@ -230,7 +234,7 @@ function isFileDiff(value: unknown): value is FileDiff {
 export function parsePresentation(text?: string): CodeExecution | undefined {
   try {
     const p = JSON.parse(text ?? "");
-    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && (p.schedules_omitted == null || (Number.isSafeInteger(p.schedules_omitted) && p.schedules_omitted >= 0))) return p;
+    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && [p.schedules_omitted, p.skills_omitted].every((n) => n == null || (Number.isSafeInteger(n) && n >= 0))) return p;
   } catch { /* Unknown presentation retains the ordinary tool output. */ }
   return undefined;
 }
@@ -499,6 +503,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
               commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined,
               ...effectsOf(e.value.effects),
               schedulesOmitted: presentation?.schedules_omitted || undefined,
+              skillsOmitted: presentation?.skills_omitted || undefined,
             } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,

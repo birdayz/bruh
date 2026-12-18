@@ -17,6 +17,8 @@ const MAX_RECORDS: usize = 128;
 /// guest code, including the plugin owner attached by the native wrapper.
 #[derive(Clone)]
 pub(super) struct NativeTrace {
+    /// The call's place in the audit's order.
+    pub(super) ordinal: u64,
     pub(super) audit: AuditQueue,
     pub(super) generation: u64,
     pub(super) call_id: String,
@@ -127,7 +129,16 @@ impl NativeTrace {
             return Done::err(error);
         }
         match accepted.await {
-            Ok(Ok(())) => done,
+            // Kept here, in the agent-owned completion: an observer dropped
+            // after acceptance (a script that timed out) cannot lose what the
+            // conversation now holds.
+            Ok(Ok(())) => {
+                self.collected
+                    .lock()
+                    .unwrap()
+                    .keep_effects(self.ordinal, &mut done);
+                done
+            }
             Ok(Err(error)) => Done::err(error),
             Err(_) => Done::err("native fact settlement was not acknowledged"),
         }

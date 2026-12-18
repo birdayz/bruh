@@ -12,7 +12,7 @@ use bruh_core::{
     provider::{Provider, Request, Response},
     session::{Meta, SessionRecord, SessionWriter},
     session_store::SessionStore,
-    tool::{Async, Concurrency, ExposurePolicy, Tool, ToolCtx, ToolDef, ToolOut},
+    tool::{Async, Concurrency, ExposurePolicy, Tool, ToolCtx, ToolDef, ToolOut, ToolPresentation},
 };
 use bruh_script::TypeScriptTool;
 use serde_json::{Value, json};
@@ -207,6 +207,25 @@ fn assert_skill_fact(records: &[SessionRecord]) {
     assert_eq!(facts[0].payload["snapshot"]["body"], INSTRUCTIONS);
     assert!(records.iter().any(|record| matches!(record, SessionRecord::Execution(trace) if trace.call_id == "real-script" && trace.calls.iter().any(|call| call.name == "skills" && call.arguments.contains("load") && !call.is_error))));
 }
+/// The real script result shows the one load, as the fact recorded it, in the
+/// execution record kept with it; the instructions shown are the fact's.
+fn assert_skill_shown(records: &[SessionRecord]) {
+    let shown = records.iter().rev().find_map(|record| match record {
+        SessionRecord::Execution(trace) if trace.call_id == "real-script" => {
+            trace.presentation.clone()
+        }
+        _ => None,
+    });
+    let Some(ToolPresentation::CodeExecution(execution)) = shown else {
+        panic!("{shown:?}")
+    };
+    let loads: Vec<_> = execution
+        .skills
+        .iter()
+        .map(|load| (load.name.as_str(), load.instructions.as_str(), load.bytes))
+        .collect();
+    assert_eq!(loads, [("real-ts-skill", INSTRUCTIONS, INSTRUCTIONS.len())]);
+}
 fn assert_atomic_skill_fact(batches: &Batches) {
     let batches = batches.lock().unwrap();
     let accepted: Vec<_> = batches
@@ -281,6 +300,7 @@ async fn real_typescript_skill_load_survives_outer_failure_compaction_and_both_s
         .unwrap();
         assert!(source.items().iter().any(|item| matches!(item, Item::ToolResult { id, is_error:true, output, .. } if id == "real-script" && output.contains("outer-after-real-load"))), "{:?}", source.items());
         assert_atomic_skill_fact(&batches);
+        assert_skill_shown(source.records());
         let next = model.requests.lock().unwrap()[2].clone();
         assert_generated_context(&source, &next);
         let result = next
@@ -316,6 +336,8 @@ async fn real_typescript_skill_load_survives_outer_failure_compaction_and_both_s
         std::fs::remove_file(file).unwrap();
         let loaded = store.load(&path).unwrap();
         assert_skill_fact(&loaded.records);
+        // Still shown after the file is gone and the store is reopened.
+        assert_skill_shown(&loaded.records);
         assert!(
             loaded
                 .records

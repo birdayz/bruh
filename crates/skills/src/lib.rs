@@ -723,7 +723,7 @@ impl Tool for SkillsTool {
                         "Skill {} is loaded for this chat.",
                         skill.snapshot.name
                     ))
-                    .with_skills(vec![skill.load()]);
+                    .with_skills(vec![skill.load()], 0);
                     done.records.push(skill.snapshot.record(&self.owner)?);
                     Ok(done)
                 }

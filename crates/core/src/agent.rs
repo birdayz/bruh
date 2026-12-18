@@ -2005,6 +2005,10 @@ impl Agent {
                     .collect();
 
                 while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
+                    // A result proposing plugin facts is not yet what the
+                    // conversation holds: they may be refused below. Its
+                    // presentation (a skill it loaded) waits for the
+                    // committed result.
                     let _ = tx.send(Event::ToolEnd {
                         id: group[i].id.clone(),
                         output: out.text.clone(),
@@ -2012,7 +2016,11 @@ impl Agent {
                         metadata: Box::new(out.metadata.clone()),
                         elapsed: out.elapsed,
                         is_error: out.is_error,
-                        presentation: out.presentation.clone(),
+                        presentation: out
+                            .records
+                            .is_empty()
+                            .then(|| out.presentation.clone())
+                            .flatten(),
                     });
                     done[i] = Some(out);
                 }

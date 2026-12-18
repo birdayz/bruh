@@ -9,6 +9,7 @@ import { blocksOf, effectsRegistry, packEffect } from "@/lib/chat";
 import { TranscriptBlock } from "./transcript";
 // A ToolResult in proto3 JSON, as the host writes it (crates/web's effects tests).
 import wire from "./skill-result.json";
+import scriptWire from "./skill-script-result.json";
 
 let root: Root;
 let el: HTMLDivElement;
@@ -43,7 +44,7 @@ it("shows the skills tool's load from the host's wire form: name, revision, size
   expect(card.querySelector(".skill-card-description")?.textContent).toBe("Review a change with reviewers that apply the repository's rules.");
   expect(card.querySelector(".skill-card-source")?.textContent).toBe("source /home/demo/.bruh/skills/code-review/SKILL.md");
   expect(card.querySelector(".skill-card-instructions")?.textContent).toBe("# Code review\n\nRun the review from the script tool.");
-  // 9000 bytes retained, 46 shown.
+  // 9000 bytes retained, 51 shown.
   expect(card.querySelector(".skill-card-more")?.textContent).toBe("8.7 KB more retained, not shown");
 });
 
@@ -64,7 +65,32 @@ it("shows each skill a script loaded, home as ~, and no count when all is shown"
     ["Skill loaded", "ä", "aaaaaaa", "2 B", "~/.bruh/skills/ä"],
   ]);
   await act(async () => cards[1].querySelector<HTMLElement>(".skill-card-header")!.click());
-  // "ä" is two bytes: all of it is shown.
+  // Open: its source and all of its instructions ("ä" is two bytes).
+  expect(cards[1].querySelector(".skill-card-instructions")?.textContent).toBe("ä");
+  expect(cards[1].querySelector(".skill-card-source")?.textContent).toBe("source /home/ada/.bruh/skills/ä/SKILL.md");
   expect(cards[1].querySelector(".skill-card-more")).toBeNull();
   expect(cards[1].querySelector(".skill-card-description")).toBeNull();
+});
+
+it("shows a script's loads from the host's wire form, in order, and counts the rest", async () => {
+  const result = fromJson(ToolResultSchema, scriptWire as unknown as JsonValue, { registry: effectsRegistry });
+  await render([
+    create(EntrySchema, { kind: { case: "toolCall", value: { id: "call", name: "script", args: JSON.stringify({ source: "await skills.load('ui-copy')" }) } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: result } }),
+  ]);
+  expect([...el.querySelectorAll(".tool-skills .skill-card-name")].map((n) => n.textContent)).toEqual(["ui-copy", "browser"]);
+  expect(el.querySelector(".tool-skills .effect-card-more")?.textContent).toBe("1 more skill load not shown");
+});
+
+it("a result repeated with only images keeps its cards; one with other effects replaces them", async () => {
+  const { CommitSchema } = await import("@/gen/bruh/web/v1/effects_pb");
+  const call = create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "skills", args: "{}" } } });
+  const result = (effects: ReturnType<typeof packEffect>[], images: { mediaType: string; data: string }[] = []) =>
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", output: "", effects, images, presentationJson: JSON.stringify({ kind: "skills" }) } } });
+  const load = packEffect(create(SkillLoadSchema, { id: "/s/a/SKILL.md", name: "a", directory: "/s/a", revision: "b".repeat(64), size: 1, instructions: "x" }));
+  const [kept] = blocksOf([call, result([load]), result([], [{ mediaType: "image/png", data: "aGVsbG8=" }])], 0).blocks;
+  expect(kept.skills?.map((s) => s.name)).toEqual(["a"]);
+  const commit = packEffect(create(CommitSchema, { hash: "abc", subject: "x", author: "a" }));
+  const [replaced] = blocksOf([call, result([load]), result([commit])], 0).blocks;
+  expect(replaced.skills).toBeUndefined();
 });
