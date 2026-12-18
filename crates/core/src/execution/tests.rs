@@ -2689,6 +2689,25 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
         unreachable!()
     };
     assert_eq!(direct.loads[0].instructions.len(), 1 + 4095 * 2);
+    // A value nested deeper than a journal line can hold is kept as text.
+    let deep: Value =
+        serde_json::from_str(&format!("{}0{}", "[".repeat(124), "]".repeat(124))).unwrap();
+    let mut nested: crate::tool::CodeExecution = serde_json::from_value(json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    nested.value = Some(deep);
+    let crate::tool::ToolPresentation::CodeExecution(nested) =
+        crate::tool::ToolPresentation::CodeExecution(Box::new(nested)).bounded()
+    else {
+        unreachable!()
+    };
+    let Some(Value::String(text)) = &nested.value else {
+        panic!("{:?}", nested.value)
+    };
+    assert!(text.starts_with("[[[["));
+    let record = serde_json::to_vec(&json!({"batch": [{"record": {"presentation": crate::tool::ToolPresentation::CodeExecution(nested.clone())}}]})).unwrap();
+    assert!(serde_json::from_slice::<Value>(&record).is_ok());
     // A journaled presentation over the load limit keeps its first loads.
     let loads: Vec<_> = (0..18).map(|i| load(i.to_string(), "x".into())).collect();
     let first: Vec<String> = (0..16).map(|i| i.to_string()).collect();

@@ -691,12 +691,11 @@ impl Tool for Plain {
 }
 impl crate::tool::ToolRenderer for Plain {
     fn render(&self, _: &Value, _: &Done) -> Option<crate::tool::ToolPresentation> {
-        let mut execution: crate::tool::CodeExecution = serde_json::from_value(json!({
+        let execution: crate::tool::CodeExecution = serde_json::from_value(json!({
             "language": "typescript", "source": "console.log('hi'); return 42;",
             "logs": ["hi"], "error": null, "calls": [], "value": 42,
         }))
         .unwrap();
-        execution.logs = vec!["hi".into()];
         Some(crate::tool::ToolPresentation::CodeExecution(Box::new(
             execution,
         )))
@@ -733,6 +732,23 @@ async fn a_script_without_host_calls_keeps_its_report_on_resume() {
         .expect("the result");
     let audit = crate::session::result_audit(&records, at).expect("journaled with its result");
     assert_eq!(audit.standalone, Some(false));
+    // As a journal reads back: a result keeps no presentation on disk.
+    let records: Vec<SessionRecord> = records
+        .iter()
+        .map(|record| match record {
+            SessionRecord::Item(item) => SessionRecord::Item(
+                serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap(),
+            ),
+            other => other.clone(),
+        })
+        .collect();
+    assert!(!records.iter().any(|r| matches!(
+        r,
+        SessionRecord::Item(Item::ToolResult {
+            presentation: Some(_),
+            ..
+        })
+    )));
     let mut reopened = self::fixture(false, None, false, false, false);
     reopened.agent.resume(records).unwrap();
     let shown = reopened.agent.items().iter().find_map(|item| match item {
@@ -743,6 +759,59 @@ async fn a_script_without_host_calls_keeps_its_report_on_resume() {
         _ => None,
     });
     assert_eq!(shown, Some((vec!["hi".to_owned()], Some(json!(42)))));
+}
+
+/// A journal from before the standalone mark: a foreground script that made
+/// no host calls had its report flushed at the next boundary, after the other
+/// calls of its response. It is still that result's; a receipt's is not.
+#[test]
+fn a_legacy_script_report_flushed_later_is_its_results() {
+    let report: crate::tool::ToolPresentation = serde_json::from_value(json!({
+        "kind": "code_execution", "language": "typescript", "source": "return 42;",
+        "logs": ["hi"], "error": null, "calls": [], "value": 42,
+    }))
+    .unwrap();
+    let result = |id: &str, output: &str| {
+        SessionRecord::Item(Item::ToolResult {
+            id: id.into(),
+            output: output.into(),
+            is_error: false,
+            elapsed: None,
+            presentation: None,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images: Vec::new(),
+        })
+    };
+    let unmarked = |id: &str| {
+        SessionRecord::Execution(crate::session::ExecutionTrace {
+            call_id: id.into(),
+            calls: Vec::new(),
+            omitted: Default::default(),
+            presentation: Some(report.clone()),
+            standalone: None,
+        })
+    };
+    let receipt = json!({
+        "future_id": "0b6e:1", "status": "running", "reason": "background",
+        "hint": "This is not the result.",
+    })
+    .to_string();
+    let records = vec![
+        result("a", "hi\n42"),
+        result("b", "read"),
+        unmarked("a"),
+        result("bg", &receipt),
+        result("c", "read"),
+        unmarked("bg"),
+    ];
+    let shown = |at| {
+        crate::session::result_audit(&records, at).and_then(|audit| audit.presentation.clone())
+    };
+    assert_eq!(shown(0), Some(report.clone()));
+    assert_eq!(shown(1), None);
+    assert_eq!(shown(3), None);
 }
 
 /// Loads are kept in the order the script made the calls, not the order the

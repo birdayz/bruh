@@ -111,7 +111,11 @@ its place, not by searching for its call ID, in core and in a frontend alike
 (after a compaction, per call ID from the end), so a background script's final
 audit decorates neither its receipt nor anything else (its collection carries
 its own). Journals from before the mark are read by adjacency, except after a
-result worded as a task registry receipt, which has no audit of its own.
+result worded as a task registry receipt, which has no audit of its own; a
+foreground script's unmarked report flushed at a later boundary (before its
+ID's next result) is still its result's. A code execution's value nested
+deeper than `PRESENTATION_VALUE_DEPTH` is kept as clipped text, so a journal
+line stays readable.
 Restored presentations are bounded as core bounds them. A call ID reused
 within one conversation is not told apart beyond that: frontends key a
 transcript's exchanges by call ID (docs/TODO.md). There are four

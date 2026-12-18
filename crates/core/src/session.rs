@@ -103,20 +103,54 @@ pub struct ExecutionTrace {
 /// record after a result the task registry worded as a receipt is not taken:
 /// a receipt has no audit of its own (what the work did is its collection's).
 pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTrace> {
-    let SessionRecord::Item(crate::Item::ToolResult { id, output, .. }) = records.get(at)? else {
+    let SessionRecord::Item(crate::Item::ToolResult {
+        id,
+        output,
+        synthetic,
+        ..
+    }) = records.get(at)?
+    else {
         return None;
     };
-    let SessionRecord::Execution(trace) = records.get(at + 1)? else {
-        return None;
-    };
-    if trace.call_id != *id {
+    if let Some(SessionRecord::Execution(trace)) = records.get(at + 1)
+        && trace.call_id == *id
+    {
+        return match trace.standalone {
+            Some(standalone) => (!standalone).then_some(trace),
+            None => (!is_task_receipt(output)).then_some(trace),
+        };
+    }
+    // Writers before the mark left a foreground script that made no host
+    // calls to report at the next boundary, after any other calls of its
+    // response: its unmarked report, before its ID's next result. Never a
+    // receipt's or a repair's, and never a marked record's.
+    if is_task_receipt(output) || synthetic.is_some() {
         return None;
     }
-    match trace.standalone {
-        Some(standalone) => (!standalone).then_some(trace),
-        None => (!is_task_receipt(output)).then_some(trace),
-    }
+    records[at + 1..]
+        .iter()
+        .take(LEGACY_REPORT_SCAN)
+        .take_while(|record| {
+            !matches!(record, SessionRecord::Item(crate::Item::ToolResult { id: next, .. }) if next == id)
+        })
+        .find_map(|record| match record {
+            SessionRecord::Execution(trace)
+                if trace.call_id == *id
+                    && trace.standalone.is_none()
+                    && matches!(
+                        trace.presentation,
+                        Some(crate::tool::ToolPresentation::CodeExecution(_))
+                    ) =>
+            {
+                Some(trace)
+            }
+            _ => None,
+        })
 }
+
+/// How far past a result a journal from before the mark is searched for its
+/// script's report.
+const LEGACY_REPORT_SCAN: usize = 256;
 
 /// Whether a result is a background task's receipt, as the task registry
 /// words one: a `future_id`, the hint that it is not the result, and a

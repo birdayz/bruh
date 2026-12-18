@@ -125,6 +125,9 @@ impl ToolPresentation {
                 bound_commits(&mut execution.commits);
                 bound_pushes(&mut execution.pushes);
                 bound_skills(&mut execution.skills);
+                if let Some(value) = execution.value.as_mut() {
+                    bound_depth(value);
+                }
                 for change in &mut execution.schedules {
                     clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
                     clip_to(&mut change.message, 8 * 1024);
@@ -141,6 +144,26 @@ impl ToolPresentation {
             ToolPresentation::Skills(skills) => bound_skills(&mut skills.loads),
         }
         self
+    }
+}
+
+/// How deep a code execution's value nests at most. A journal line wraps it
+/// in its own objects (a batch, the record, the presentation) and readers
+/// refuse JSON nested past 128, so a deeper value is kept as clipped text.
+pub const PRESENTATION_VALUE_DEPTH: usize = 64;
+
+fn bound_depth(value: &mut serde_json::Value) {
+    fn depth(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+            serde_json::Value::Object(fields) => 1 + fields.values().map(depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    if depth(value) > PRESENTATION_VALUE_DEPTH {
+        let mut text = value.to_string();
+        clip_to(&mut text, PRESENTATION_LINE_BYTES);
+        *value = serde_json::Value::String(text);
     }
 }
 
