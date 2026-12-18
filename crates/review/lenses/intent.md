@@ -8,7 +8,11 @@ Procedure, before applying the rules:
 2. Read the repository's instruction files (`AGENTS.md`, `CLAUDE.md`, and every file they
    point to for code, comments, tests, validation and documentation) in the reviewed
    version. List each rule that could apply to this kind of change, quoting it.
-3. Go through the diff hunk by hunk and check each hunk against every listed rule, and
+3. List every mechanism the change adds (a type, state, protocol, marker, pass, cache,
+   pairing or recovery scheme), with roughly how many lines it takes, and the claim of the
+   intent that needs it. A mechanism no claim needs, or one that only serves a rare edge
+   case of a claim, goes to intent/proportion.
+4. Go through the diff hunk by hunk and check each hunk against every listed rule, and
    each claim against the diff. Rules about comment length and style, test placement,
    validation lanes, compatibility records and trackers count; they are easy to skip and
    reviewers in this project enforce them.
