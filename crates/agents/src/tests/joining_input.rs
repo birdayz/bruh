@@ -223,7 +223,7 @@ async fn joining_requests_deliver_the_continuing_final_once_to_each_requester() 
     s.settled().await;
     assert_eq!(
         s.session.root.inbox().pending_users(),
-        [format!("[reply from helper]\n{CONTINUED}")]
+        [format!("[reply from helper to #2]\n{CONTINUED}")]
     );
     assert_eq!(
         s.session
@@ -316,8 +316,8 @@ async fn a_descendant_reply_joins_the_running_turn_before_its_final_delivery() {
     else {
         panic!("the descendant receives a request");
     };
-    let reply = "[reply from digger]\nFound the missing detail.";
-    s.continuing(reply).await;
+    let reply = format!("[reply from digger to #{digger_id}]\nFound the missing detail.");
+    s.continuing(&reply).await;
     s.provider.open("helper");
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(10), first)
@@ -336,7 +336,7 @@ async fn a_descendant_reply_joins_the_running_turn_before_its_final_delivery() {
         [
             format!("[request #{first_id} from root]\nfirst"),
             CANDIDATE.into(),
-            reply.into(),
+            reply,
             CONTINUED.into(),
         ]
     );

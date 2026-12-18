@@ -44,6 +44,10 @@ struct State {
     next: u64,
     values: BTreeMap<u64, Handoff>,
     holds: Vec<Box<dyn Release>>,
+    /// Tickets whose value is remembered when taken, for the execution to
+    /// present (an awaited message's answer): what it came to, bounded, once
+    /// taken.
+    watched: BTreeMap<u64, Option<crate::tool::MessageOutcome>>,
     /// Finished or cancelled: nothing more is taken or accepted.
     ended: bool,
 }
@@ -102,10 +106,30 @@ impl Handoffs {
         match value.as_mut().poll(cx) {
             Poll::Ready(result) => {
                 state.values.remove(&ticket);
+                if let Some(seen) = state.watched.get_mut(&ticket) {
+                    *seen = Some(crate::tool::MessageOutcome::of(&result));
+                }
                 Poll::Ready(Some(result))
             }
             Poll::Pending => Poll::Pending,
         }
+    }
+
+    /// Remember what `ticket`'s value comes to when it is taken.
+    pub fn watch(&self, ticket: u64) {
+        self.0.lock().unwrap().watched.entry(ticket).or_insert(None);
+    }
+
+    /// Forget `ticket`'s value, taken or not.
+    pub fn unwatch(&self, ticket: u64) {
+        self.0.lock().unwrap().watched.remove(&ticket);
+    }
+
+    /// What a watched ticket's value came to, if the execution took it. The
+    /// watch ends with this, taken or not: a value taken later is not
+    /// remembered. Readable after the execution has ended.
+    pub fn take_outcome(&self, ticket: u64) -> Option<crate::tool::MessageOutcome> {
+        self.0.lock().unwrap().watched.remove(&ticket).flatten()
     }
 
     /// The execution finished: drop every value not taken and release every hold.

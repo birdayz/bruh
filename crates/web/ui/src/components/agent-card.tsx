@@ -8,16 +8,19 @@ export function AgentCard({
   spawn,
   color,
   creator,
+  anchor,
 }: {
   spawn: AgentSpawn;
   color?: string;
   creator?: { model: string; effort?: string };
+  /** Its id in the page, where a reply to its task links. */
+  anchor?: string;
 }) {
   const inherited = !spawn.provider && !spawn.model;
   const model = inherited ? creator?.model : spawn.model;
   const effort = spawn.effort || (inherited ? creator?.effort : undefined);
   return (
-    <Agent className="agent-card" data-failed={spawn.failed || undefined} style={color ? { borderLeftColor: color } : undefined}>
+    <Agent id={anchor} className="agent-card" data-failed={spawn.failed || undefined} style={color ? { borderLeftColor: color } : undefined}>
       <AgentHeader
         name={spawn.name}
         color={color}

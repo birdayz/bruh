@@ -2036,7 +2036,8 @@ impl Agent {
                 let unrebuildable = !out.commits().is_empty()
                     || !out.pushes().is_empty()
                     || !out.tests().is_empty()
-                    || !out.skills().is_empty();
+                    || !out.skills().is_empty()
+                    || !out.messages().is_empty();
                 let trace = std::mem::take(&mut out.execution_trace);
                 let omitted = std::mem::take(&mut out.execution_omitted);
                 let facts = std::mem::take(&mut out.records);

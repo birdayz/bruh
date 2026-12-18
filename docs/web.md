@@ -128,6 +128,10 @@ still frames over the same HTTP connection instead.
   HTTPS address (for example through `tailscale serve`), not `http://host:7777`.
 - Responses stream as tokens arrive; Markdown, tables and code render incrementally.
 - Expand **Reasoning** or a tool card to see reasoning and tool results.
+- What a script sent to another agent or session is a card under the call: to
+  whom, request or note, and whether it was answered or failed; open it for the
+  message and the answer. A reply from an agent says which request it answers;
+  **to #N** scrolls to that request's card when it is on the page.
 - **Stop** (the Send button while a response runs and nothing is typed) cancels
   the response and interrupts tools. It cannot undo side effects. Type something
   (or attach, record browser steps or dictate) and the button sends it into the
@@ -368,7 +372,8 @@ host. To try it directly, start at [Home](http://127.0.0.1:5387/).
 Use [a new chat](http://127.0.0.1:5387/c/new),
 [a conversation with code](http://127.0.0.1:5387/c/chat0),
 [a long thread with a diff](http://127.0.0.1:5387/c/long),
-[multiple agents](http://127.0.0.1:5387/c/agents) or
+[multiple agents](http://127.0.0.1:5387/c/agents),
+[messages between agents and sessions](http://127.0.0.1:5387/c/messages) or
 [many projects](http://127.0.0.1:5387/?many) to check different layouts.
 Try switching between projects with the sidebar expanded, then narrow the
 window to phone width and check both themes. Reload to reset the sample data.

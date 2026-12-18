@@ -91,7 +91,7 @@ impl bruh_core::Provider for Clarification {
                     messages(req.items, "[note from helper]"),
                     [format!("[note from helper]\n{QUESTION}")]
                 );
-                assert!(messages(req.items, "[reply from helper]").is_empty());
+                assert!(messages(req.items, "[reply").is_empty());
                 vec![
                     tool_call(
                         "decision",
@@ -119,8 +119,8 @@ impl bruh_core::Provider for Clarification {
             }
             (false, 5) => {
                 assert_eq!(
-                    messages(req.items, "[reply from helper]"),
-                    [format!("[reply from helper]\n{CHILD_REPLY}")]
+                    messages(req.items, "[reply"),
+                    [format!("[reply from helper to #1, #2, #3]\n{CHILD_REPLY}")]
                 );
                 vec![Item::assistant("Finished.")]
             }
@@ -176,7 +176,7 @@ async fn clarification() {
         wake(&s.root.inbox()).await;
         s.root.run_pending(&tx).await.unwrap();
     }
-    assert_eq!(messages(s.root.items(), "[reply from helper]").len(), 1);
+    assert_eq!(messages(s.root.items(), "[reply").len(), 1);
     assert!(!s.root.run_pending(&tx).await.unwrap());
     let entry = s.agents.entry("helper").unwrap();
     assert_eq!(entry.turns, 1);
@@ -205,7 +205,7 @@ async fn stress_clarification_handshakes_across_threads() {
 #[test]
 fn agent_prompt_explains_idle_resumption_and_upward_synthesis() {
     let prompt = preamble("helper", ROOT);
-    assert!(prompt.contains("[reply from X]` is a result, not a request to answer X"));
+    assert!(prompt.contains("[reply from X]`) is a result, not a request to answer X"));
     assert!(prompt.contains("end your turn after delegating"));
     assert!(
         prompt.contains(
@@ -332,7 +332,7 @@ async fn stopping_as_soon_as_running_is_visible_never_loses_the_signal() {
         .expect("stop signal lost");
         assert_eq!(
             s.root.inbox().pending_users(),
-            ["[reply from helper]\nhelper was stopped"]
+            ["[reply from helper to #1]\nhelper was stopped"]
         );
         s.agents.delete(None, "helper").unwrap();
     }

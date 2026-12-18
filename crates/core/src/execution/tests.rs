@@ -2302,15 +2302,13 @@ impl Host for Scheduling {
         }]
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
-        self.call_with_effects(name, args)
-            .await
-            .map(|(value, _)| value)
+        self.call_with_effects(name, args).await.0
     }
     async fn call_with_effects(
         &self,
         _: &str,
         args: Value,
-    ) -> Result<(Value, Vec<HostEffect>), String> {
+    ) -> (Result<Value, String>, Vec<HostEffect>) {
         let name = args["name"].as_str().unwrap().to_owned();
         self.entered.send(name.clone()).unwrap();
         if name == "hold" {
@@ -2326,7 +2324,7 @@ impl Host for Scheduling {
                 }))
             })
             .collect();
-        Ok((json!(null), changes))
+        (Ok(json!(null)), changes)
     }
 }
 
@@ -2542,11 +2540,11 @@ async fn an_invalid_host_value_keeps_no_effect() {
             &self,
             _: &str,
             _: Value,
-        ) -> Result<(Value, Vec<HostEffect>), String> {
-            Ok((
-                json!("not an integer"),
+        ) -> (Result<Value, String>, Vec<HostEffect>) {
+            (
+                Ok(json!("not an integer")),
                 vec![HostEffect::Schedule(schedule_change("lost"))],
-            ))
+            )
         }
     }
     let registry = Registry::new();
@@ -2689,4 +2687,556 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
         unreachable!()
     };
     assert_eq!(direct.loads[0].instructions.len(), 1 + 4095 * 2);
+}
+
+/// A tool that sends the message it is given, as `agents.send` and
+/// `agents.ask` do; an awaited one hands its answer (`answer`, or a failure
+/// for `fail`) to the execution. `hold` waits for `release` first.
+#[derive(Default)]
+struct Says {
+    release: Arc<tokio::sync::Notify>,
+}
+#[async_trait]
+impl Tool for Says {
+    async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
+        let body = args["body"].as_str().unwrap().to_owned();
+        if body == "hold" {
+            self.release.notified().await;
+        }
+        let to = crate::tool::MessageTarget::Agent("helper".into());
+        let mut sent = crate::tool::MessageSent::new(
+            to,
+            crate::tool::MessageKind::Request,
+            body.clone(),
+            &body,
+        );
+        if body == "many" {
+            let many = (0..18)
+                .map(|i| {
+                    crate::tool::MessageSent::new(
+                        crate::tool::MessageTarget::Agent("helper".into()),
+                        crate::tool::MessageKind::Note,
+                        String::new(),
+                        &format!("n{i:02}"),
+                    )
+                })
+                .collect();
+            return ToolOut::Done(Done::json(Value::Null).with_messages(many, 0));
+        }
+        let mut ticket = Value::Null;
+        if let Some(answer) = args["answer"].as_str() {
+            let answer = answer.to_owned();
+            let handoffs = Handoffs::current().expect("inside an execution");
+            let handoff: Handoff = Box::pin(async move {
+                if answer == "fail" {
+                    Err("helper was stopped".to_owned())
+                } else {
+                    Ok(Value::String(answer))
+                }
+            });
+            let put = handoffs.put(handoff).ok().unwrap();
+            sent = sent.awaited(None);
+            sent.handoff = Some(put);
+            ticket = json!(put);
+        }
+        ToolOut::Done(Done::json(ticket).with_messages(vec![sent], 0))
+    }
+}
+
+/// Messages keep the audit's order, at most sixteen are held and the rest
+/// counted; an awaited one says what its handoff came to if the script took
+/// it, and only a kept one's answer is remembered.
+#[tokio::test]
+async fn messages_keep_call_order_and_say_what_an_awaited_one_came_to() {
+    let registry = Registry::new();
+    registry
+        .register(
+            Arc::new(Says::default()),
+            ToolDef {
+                name: "say".into(),
+                description: "say".into(),
+                parameters: json!({"type":"object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Parallel,
+            },
+        )
+        .unwrap();
+    let handoffs = Handoffs::new();
+    let mut invocation = invocation(&registry);
+    invocation.handoffs = Some(handoffs.clone());
+    let host = host(invocation);
+    host.collected.lock().unwrap().handoffs = Some(handoffs.clone());
+    let mut tickets = Vec::new();
+    for i in 0..18 {
+        let answer = match i {
+            0 => json!("all green"),
+            1 => json!("fail"),
+            2 | 17 => json!("unseen"),
+            _ => Value::Null,
+        };
+        let value = host
+            .call("say", json!({"body": format!("m{i:02}"), "answer": answer}))
+            .await
+            .unwrap();
+        tickets.push(value.as_u64());
+    }
+    // The script awaits the first two and the last; the third it never does.
+    for ticket in [tickets[0], tickets[1], tickets[17]] {
+        let ticket = ticket.unwrap();
+        std::future::poll_fn(|cx| handoffs.poll(ticket, cx))
+            .await
+            .unwrap()
+            .ok();
+    }
+    handoffs.finish();
+    assert_eq!(
+        handoffs.take_outcome(tickets[17].unwrap()),
+        None,
+        "not kept, not remembered"
+    );
+    let (kept, omitted) = host.collected.lock().unwrap().take_messages();
+    let bodies: Vec<_> = kept.iter().map(|m| m.body.as_str()).collect();
+    let expected: Vec<_> = (0..16).map(|i| format!("m{i:02}")).collect();
+    assert_eq!(bodies, expected);
+    assert_eq!(omitted, 2);
+    use crate::tool::MessageOutcome;
+    assert_eq!(
+        kept[0].outcome,
+        Some(MessageOutcome::Answer {
+            text: "all green".into(),
+            bytes: 9
+        })
+    );
+    assert_eq!(
+        kept[1].outcome,
+        Some(MessageOutcome::Failure("helper was stopped".into()))
+    );
+    assert!(kept[2].awaited && kept[2].outcome.is_none());
+    assert!(!kept[3].awaited);
+    assert!(kept.iter().all(|m| m.handoff.is_none()));
+    let done = Done::ok("").with_messages(kept, omitted);
+    assert_eq!((done.messages().len(), done.messages_omitted()), (16, 2));
+}
+
+/// A message and its answer keep 8 KiB each, cut on a character boundary, and
+/// their whole sizes; a presentation keeps sixteen.
+#[test]
+fn messages_are_bounded_in_a_result_and_a_presentation() {
+    use crate::tool::{MessageKind, MessageOutcome, MessageSent, MessageTarget};
+    let long = format!("x{}", "ä".repeat(6000));
+    let sent = MessageSent::new(
+        MessageTarget::Session {
+            id: "s0123456789ab".into(),
+            title: "Docs".into(),
+        },
+        MessageKind::Request,
+        "r1".into(),
+        &long,
+    )
+    .awaited(Some(MessageOutcome::answer(&long)));
+    assert_eq!(sent.body, format!("x{}", "ä".repeat(4095)));
+    assert_eq!(sent.bytes, long.len());
+    assert_eq!(
+        sent.outcome,
+        Some(MessageOutcome::Answer {
+            text: sent.body.clone(),
+            bytes: long.len()
+        })
+    );
+    let done = Done::ok("").with_messages(vec![sent.clone(); 18], 1);
+    assert_eq!((done.messages().len(), done.messages_omitted()), (16, 3));
+    let execution: crate::tool::CodeExecution = serde_json::from_value(json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    let mut unbounded = sent;
+    unbounded.body = long.clone();
+    unbounded.outcome = Some(MessageOutcome::Failure(long.clone()));
+    execution.messages = vec![unbounded; 20];
+    execution.messages_omitted = 3;
+    let crate::tool::ToolPresentation::CodeExecution(bounded) =
+        crate::tool::ToolPresentation::CodeExecution(execution).bounded()
+    else {
+        unreachable!()
+    };
+    assert_eq!(bounded.messages.len(), 16);
+    assert_eq!(
+        bounded.messages_omitted,
+        3 + 4,
+        "the four dropped are counted"
+    );
+    assert_eq!(bounded.messages[0].body.len(), 1 + 4095 * 2);
+    // A failure cut short says how much is missing, within the bound.
+    let Some(MessageOutcome::Failure(reason)) = &bounded.messages[0].outcome else {
+        panic!("a failure")
+    };
+    assert!(reason.len() <= 8 * 1024, "{}", reason.len());
+    assert!(reason.starts_with("xää"));
+    let kept = reason.split("\n… ").next().unwrap().len();
+    assert!(
+        reason.ends_with(&format!("\n… {} more bytes", long.len() - kept)),
+        "{reason}"
+    );
+    // Bounding again changes nothing.
+    let again = crate::tool::ToolPresentation::CodeExecution(bounded.clone()).bounded();
+    assert_eq!(
+        again,
+        crate::tool::ToolPresentation::CodeExecution(bounded.clone())
+    );
+    // A message's handoff ticket is not part of it: never serialized with it.
+    let mut ticketed = bounded.messages[0].clone();
+    ticketed.handoff = Some(7);
+    let json = serde_json::to_value(&ticketed).unwrap();
+    assert!(json.get("handoff").is_none(), "{json}");
+    let back: MessageSent = serde_json::from_value(json).unwrap();
+    assert_eq!(back.handoff, None);
+}
+
+/// The audit's order decides which messages are kept, not the order calls
+/// settle in: a message whose call reached the host first but settled last
+/// displaces a later one, whose taken answer is then forgotten.
+#[tokio::test]
+async fn a_message_settling_late_displaces_a_later_one_and_its_answer() {
+    let registry = Registry::new();
+    let says = Arc::new(Says::default());
+    let release = says.release.clone();
+    registry
+        .register(
+            says,
+            ToolDef {
+                name: "say".into(),
+                description: "say".into(),
+                parameters: json!({"type":"object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Parallel,
+            },
+        )
+        .unwrap();
+    let handoffs = Handoffs::new();
+    let mut invocation = invocation(&registry);
+    invocation.handoffs = Some(handoffs.clone());
+    let host = Arc::new(host(invocation));
+    host.collected.lock().unwrap().handoffs = Some(handoffs.clone());
+    tokio::time::timeout(SETTLE, async {
+        let held = tokio::spawn({
+            let host = host.clone();
+            async move { host.call("say", json!({"body": "hold"})).await }
+        });
+        while host.collected.lock().unwrap().trace.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let mut last = None;
+        for i in 1..=16 {
+            let value = host
+                .call("say", json!({"body": format!("m{i:02}"), "answer": "late"}))
+                .await
+                .unwrap();
+            last = value.as_u64();
+        }
+        // The script takes the last one's answer while it is still kept.
+        let last = last.unwrap();
+        std::future::poll_fn(|cx| handoffs.poll(last, cx))
+            .await
+            .unwrap()
+            .unwrap();
+        release.notify_one();
+        held.await.unwrap().unwrap();
+        handoffs.finish();
+        assert_eq!(handoffs.take_outcome(last), None, "displaced, so forgotten");
+    })
+    .await
+    .expect("the calls settle");
+    let (kept, omitted) = host.collected.lock().unwrap().take_messages();
+    let bodies: Vec<_> = kept.iter().map(|m| m.body.as_str()).collect();
+    let mut expected = vec!["hold".to_owned()];
+    expected.extend((1..16).map(|i| format!("m{i:02}")));
+    assert_eq!(bodies, expected);
+    assert_eq!(omitted, 1);
+    assert!(kept.iter().all(|m| m.outcome.is_none()));
+}
+
+/// What a watched ticket is remembered as is bounded when it is taken, not
+/// when the execution ends.
+#[test]
+fn a_watched_answer_is_kept_bounded() {
+    let handoffs = Handoffs::new();
+    let long = "a".repeat(900 * 1024);
+    let value = Value::String(long.clone());
+    let ticket = handoffs
+        .put(Box::pin(async move { Ok(value) }))
+        .ok()
+        .unwrap();
+    handoffs.watch(ticket);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(handoffs.poll(ticket, &mut cx).is_ready());
+    let Some(crate::tool::MessageOutcome::Answer { text, bytes }) = handoffs.take_outcome(ticket)
+    else {
+        panic!("an answer")
+    };
+    assert_eq!((text.len(), bytes), (8 * 1024, long.len()));
+    assert!(
+        text.capacity() <= 8 * 1024,
+        "only what is kept is allocated"
+    );
+    assert_eq!(handoffs.take_outcome(ticket), None, "read once");
+}
+
+/// A host for a script's session messages: `note` is sent, `answered` is
+/// sent and answered, `fails` is sent and its wait fails, `forever` is sent
+/// and its wait never ends.
+struct Sessions {
+    waiting: tokio::sync::mpsc::UnboundedSender<()>,
+}
+#[async_trait]
+impl Host for Sessions {
+    fn operations(&self) -> Vec<Operation> {
+        vec![Operation {
+            name: "sessions.ask".into(),
+            description: "test".into(),
+            input_schema: json!({"type":"object"}),
+            output_schema: None,
+            mcp: None,
+        }]
+    }
+    async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+        unreachable!("called through call_with_effects")
+    }
+    async fn call_with_effects(
+        &self,
+        _: &str,
+        args: Value,
+    ) -> (Result<Value, String>, Vec<HostEffect>) {
+        use crate::tool::{MessageKind, MessageOutcome, MessageSent, MessageTarget};
+        let body = args["body"].as_str().unwrap();
+        let note = body.starts_with("note");
+        let sent = MessageSent::new(
+            MessageTarget::Session {
+                id: "s0123456789ab".into(),
+                title: "Docs".into(),
+            },
+            if note {
+                MessageKind::Note
+            } else {
+                MessageKind::Request
+            },
+            if note {
+                String::new()
+            } else {
+                format!("r-{body}")
+            },
+            body,
+        );
+        if note {
+            return (
+                Ok(json!({"status":"queued"})),
+                vec![HostEffect::Message(sent)],
+            );
+        }
+        match body {
+            "forever" => {
+                let _ = self.waiting.send(());
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
+            "answered" => {
+                let answered = sent.awaited(Some(MessageOutcome::answer("yes")));
+                (Ok(json!("yes")), vec![HostEffect::Message(answered)])
+            }
+            _ => {
+                let failed = sent.awaited(Some(MessageOutcome::failure("owner lost")));
+                (Err("owner lost".into()), vec![HostEffect::Message(failed)])
+            }
+        }
+    }
+}
+
+/// A script over [`Sessions`]: `notes` notes, then (with `asks`) an answered
+/// ask, a failed one, and one it ends while it still waits, ending as `end`
+/// says (`ok`, or an error as a timeout ends it).
+struct SessionScript(tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>);
+#[async_trait]
+impl Coordinator for SessionScript {
+    async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        for i in 0..args["notes"].as_u64().unwrap_or(0) {
+            host.call("sessions.ask", json!({"body": format!("note{i:02}")}))
+                .await?;
+        }
+        if args["asks"] == true {
+            host.call("sessions.ask", json!({"body": "answered"}))
+                .await?;
+            let failed = host.call("sessions.ask", json!({"body": "fails"})).await;
+            assert_eq!(failed.unwrap_err(), "owner lost");
+            let waiting = tokio::spawn({
+                let host = host.clone();
+                async move { host.call("sessions.ask", json!({"body": "forever"})).await }
+            });
+            self.0.lock().await.recv().await.unwrap();
+            // The script ends: what it still awaited is dropped with it.
+            waiting.abort();
+        }
+        match args["end"].as_str() {
+            Some("timeout") => Err("wall time limit exceeded".into()),
+            _ => Ok(json!("done")),
+        }
+    }
+}
+#[async_trait]
+impl Tool for SessionScript {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        panic!("coordinator bypassed host")
+    }
+}
+
+fn session_invocation(registry: &Registry) -> Invocation {
+    let (waiting, waits) = tokio::sync::mpsc::unbounded_channel();
+    registry
+        .register(
+            Arc::new(SessionScript(tokio::sync::Mutex::new(waits))),
+            ToolDef {
+                name: "script".into(),
+                description: "script".into(),
+                parameters: json!({"type":"object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Parallel,
+            },
+        )
+        .unwrap();
+    let mut invocation = invocation(registry);
+    let extension: Arc<dyn Host> = Arc::new(Sessions { waiting });
+    invocation.extension_operations = extension.operations();
+    invocation.extension = Some(extension);
+    invocation
+}
+
+/// A script that sends a note, has an ask answered and one fail, and ends
+/// while another ask still waits: its result shows the settled ones in call
+/// order, the failed one with why, whether it returned or a timeout ended it.
+/// The one left waiting never settled, so it shows no card (a known limit:
+/// the call's audit entry stays uncertain).
+#[tokio::test]
+async fn a_scripts_result_shows_session_messages_whatever_became_of_them() {
+    for end in ["ok", "timeout"] {
+        let registry = Registry::new();
+        let invocation = session_invocation(&registry);
+        let args = json!({"notes": 1, "asks": true, "end": end}).to_string();
+        let done = tokio::time::timeout(
+            SETTLE,
+            finish(invocation.admit("script", &args, false).await),
+        )
+        .await
+        .expect("the script ends");
+        assert_eq!(done.is_error, end == "timeout", "{}", done.text);
+        use crate::tool::{MessageKind, MessageOutcome};
+        let seen: Vec<_> = done
+            .messages()
+            .iter()
+            .map(|m| (m.kind, m.request.as_str(), m.awaited, m.outcome.clone()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (MessageKind::Note, "", false, None),
+                (
+                    MessageKind::Request,
+                    "r-answered",
+                    true,
+                    Some(MessageOutcome::answer("yes"))
+                ),
+                (
+                    MessageKind::Request,
+                    "r-fails",
+                    true,
+                    Some(MessageOutcome::failure("owner lost"))
+                ),
+            ],
+            "{end}"
+        );
+        assert_eq!(done.messages_omitted(), 0);
+        assert!(done.execution_trace()[3].result.starts_with("[uncertain:"));
+    }
+}
+
+/// A script that sends more than a result holds: the first sixteen by call
+/// order, the rest counted.
+#[tokio::test]
+async fn a_scripts_result_counts_the_messages_it_does_not_list() {
+    let registry = Registry::new();
+    let invocation = session_invocation(&registry);
+    let done = finish(
+        invocation
+            .admit("script", &json!({"notes": 18}).to_string(), false)
+            .await,
+    )
+    .await;
+    let bodies: Vec<_> = done.messages().iter().map(|m| m.body.clone()).collect();
+    assert_eq!(
+        bodies,
+        (0..16).map(|i| format!("note{i:02}")).collect::<Vec<_>>()
+    );
+    assert_eq!(done.messages_omitted(), 2);
+}
+
+/// A nested call that sends more than it lists: its count reaches the
+/// execution with the messages it listed.
+#[tokio::test]
+async fn a_calls_own_count_of_messages_reaches_the_execution() {
+    let registry = Registry::new();
+    registry
+        .register(
+            Arc::new(Says::default()),
+            ToolDef {
+                name: "say".into(),
+                description: "say".into(),
+                parameters: json!({"type":"object"}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Parallel,
+            },
+        )
+        .unwrap();
+    let host = host(invocation(&registry));
+    host.call("say", json!({"body": "many"})).await.unwrap();
+    let (kept, omitted) = host.collected.lock().unwrap().take_messages();
+    let bodies: Vec<_> = kept.iter().map(|m| m.body.clone()).collect();
+    assert_eq!(
+        bodies,
+        (0..16).map(|i| format!("n{i:02}")).collect::<Vec<_>>()
+    );
+    assert_eq!(omitted, 2);
+}
+
+/// A settled call's audit entry, as it is published, says how many images it
+/// returned, so an execution cancelled right after keeps the right count.
+#[tokio::test]
+async fn a_settled_calls_published_audit_counts_its_images() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Pictures), definition("picture"))
+        .unwrap();
+    let invocation = invocation(&registry);
+    let audit = invocation.audit.clone();
+    let generation = invocation.generation;
+    let host = host(invocation);
+    host.call("picture", json!({"value": 1})).await.unwrap();
+    let records = audit.drain(generation);
+    let crate::session::SessionRecord::Execution(trace) = records.last().unwrap() else {
+        panic!("{records:?}")
+    };
+    assert_eq!(trace.calls[0].images, 1);
+}
+
+struct Pictures;
+#[async_trait]
+impl Tool for Pictures {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        let mut done = Done::ok("drawn");
+        done.images.push(crate::item::Image {
+            media_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        });
+        ToolOut::Done(done)
+    }
 }

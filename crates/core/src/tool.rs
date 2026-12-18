@@ -89,6 +89,161 @@ pub struct SkillLoad {
     pub instructions: String,
 }
 
+/// Messages one result carries at most.
+pub const MAX_MESSAGES: usize = 16;
+
+/// Text one sent message, and one answer to it, carries for a frontend; the
+/// rest is counted. The receiver got all of it.
+pub const MESSAGE_TEXT_BYTES: usize = 8 * 1024;
+
+/// A message a call sent to another agent of the session or to another session
+/// (docs/specs/agents.md, docs/specs/session-messaging.md), as the receiver's
+/// inbox accepted it, and for a call that awaited it, what came back.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MessageSent {
+    pub to: MessageTarget,
+    pub kind: MessageKind,
+    /// The request's id: an agent request's number (`3` for request #3), a
+    /// session request's receipt id; empty for a note.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    /// What was sent, at most [`MESSAGE_TEXT_BYTES`] of it.
+    pub body: String,
+    /// The body's full size in bytes.
+    pub bytes: usize,
+    /// Whether the call awaited the answer (`agents.ask`, `sessions.ask`).
+    /// Unawaited, an agent's answer reaches the sender's inbox as a reply; a
+    /// session's is read with `sessions.wait` and the request's id.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaited: bool,
+    /// What an awaited request came to, when its execution saw it end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<MessageOutcome>,
+    /// The execution's handoff ticket an awaited answer comes through, until
+    /// the execution reads the outcome from it. Not part of the message: never
+    /// serialized with it.
+    #[serde(skip)]
+    pub handoff: Option<u64>,
+}
+
+/// Where a message went.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageTarget {
+    /// An agent of this session, by name.
+    Agent(String),
+    /// Another session this one may message, by its `sessions` id, with the
+    /// last title the catalog listed it with (empty when it had none or none
+    /// was at hand).
+    Session {
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    /// Owes a reply.
+    Request,
+    /// Expects none.
+    Note,
+}
+
+/// What an awaited request came to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageOutcome {
+    /// The answer, at most [`MESSAGE_TEXT_BYTES`] of it, and its full size.
+    Answer { text: String, bytes: usize },
+    /// Why there is none: the turn failed or stopped, or the receiver went away.
+    Failure(String),
+}
+
+/// At most `max` bytes of `text`, cut on a character boundary, allocating
+/// only what is kept.
+fn prefix(text: &str, max: usize) -> String {
+    text[..text.floor_char_boundary(max)].to_owned()
+}
+
+impl MessageSent {
+    /// A message as sent: its body kept within [`MESSAGE_TEXT_BYTES`], its
+    /// size whole.
+    pub fn new(to: MessageTarget, kind: MessageKind, request: String, body: &str) -> Self {
+        Self {
+            to,
+            kind,
+            request,
+            body: prefix(body, MESSAGE_TEXT_BYTES),
+            bytes: body.len(),
+            awaited: false,
+            outcome: None,
+            handoff: None,
+        }
+    }
+
+    /// The same message, awaited by its call, which saw `outcome` (if it saw
+    /// one yet).
+    pub fn awaited(mut self, outcome: Option<MessageOutcome>) -> Self {
+        self.awaited = true;
+        self.outcome = outcome;
+        self
+    }
+
+    fn bound(&mut self) {
+        match &mut self.to {
+            MessageTarget::Agent(name) => clip_to(name, PRESENTATION_LINE_BYTES),
+            MessageTarget::Session { id, title } => {
+                clip_to(id, PRESENTATION_LINE_BYTES);
+                clip_to(title, PRESENTATION_LINE_BYTES);
+            }
+        }
+        clip_to(&mut self.request, PRESENTATION_LINE_BYTES);
+        clip_to(&mut self.body, MESSAGE_TEXT_BYTES);
+        match &mut self.outcome {
+            Some(MessageOutcome::Answer { text, .. }) => clip_to(text, MESSAGE_TEXT_BYTES),
+            Some(MessageOutcome::Failure(reason)) if reason.len() > MESSAGE_TEXT_BYTES => {
+                self.outcome = Some(MessageOutcome::failure(reason));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl MessageOutcome {
+    /// An answer kept within [`MESSAGE_TEXT_BYTES`], its size whole.
+    pub fn answer(text: &str) -> Self {
+        MessageOutcome::Answer {
+            text: prefix(text, MESSAGE_TEXT_BYTES),
+            bytes: text.len(),
+        }
+    }
+
+    /// A failure kept within [`MESSAGE_TEXT_BYTES`]; one cut short says how
+    /// much is missing.
+    pub fn failure(reason: &str) -> Self {
+        if reason.len() <= MESSAGE_TEXT_BYTES {
+            return MessageOutcome::Failure(reason.to_owned());
+        }
+        let note = |more: usize| format!("\n… {more} more bytes");
+        let room = MESSAGE_TEXT_BYTES - note(reason.len()).len();
+        let mut kept = prefix(reason, room);
+        kept.push_str(&note(reason.len() - kept.len()));
+        MessageOutcome::Failure(kept)
+    }
+
+    /// What a handed-over value came to: a string answer as it is, any other
+    /// value as JSON, an error as the failure.
+    pub fn of(value: &Result<serde_json::Value, String>) -> Self {
+        match value {
+            Ok(serde_json::Value::String(text)) => Self::answer(text),
+            Ok(value) => Self::answer(&value.to_string()),
+            Err(reason) => Self::failure(reason),
+        }
+    }
+}
+
 /// A diff line longer than this is clipped where it is shown.
 pub const PRESENTATION_LINE_BYTES: usize = 1024;
 /// Diff text one presentation carries at most, over all its files. Every
@@ -125,6 +280,12 @@ impl ToolPresentation {
                 bound_commits(&mut execution.commits);
                 bound_pushes(&mut execution.pushes);
                 bound_skills(&mut execution.skills);
+                let over = execution.messages.len().saturating_sub(MAX_MESSAGES);
+                execution.messages.truncate(MAX_MESSAGES);
+                execution.messages_omitted += over;
+                for message in &mut execution.messages {
+                    message.bound();
+                }
                 for change in &mut execution.schedules {
                     clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
                     clip_to(&mut change.message, 8 * 1024);
@@ -279,6 +440,13 @@ pub struct CodeExecution {
     /// Loads after the listed ones: made, not shown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skills_omitted: usize,
+    /// Messages its nested calls sent, in the order their calls reached the
+    /// host (the audit's order), at most [`MAX_MESSAGES`]: the earliest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<MessageSent>,
+    /// Messages sent after the listed ones: sent, not shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub messages_omitted: usize,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -692,6 +860,8 @@ pub(crate) struct Effects {
     pub(crate) schedules_omitted: usize,
     pub(crate) skills: Vec<SkillLoad>,
     pub(crate) skills_omitted: usize,
+    pub(crate) messages: Vec<MessageSent>,
+    pub(crate) messages_omitted: usize,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1227,6 +1397,40 @@ impl Done {
         skills.unwrap_or_default()
     }
 
+    /// Messages the call sent.
+    pub fn messages(&self) -> &[MessageSent] {
+        self.effects.as_deref().map_or(&[], |e| &e.messages)
+    }
+
+    /// Messages sent after the listed ones, counted.
+    pub fn messages_omitted(&self) -> usize {
+        self.effects.as_deref().map_or(0, |e| e.messages_omitted)
+    }
+
+    /// The same result, carrying the messages it sent: the first
+    /// [`MAX_MESSAGES`] listed, the rest (with `omitted` more) counted.
+    pub fn with_messages(mut self, mut messages: Vec<MessageSent>, omitted: usize) -> Self {
+        let over = messages.len().saturating_sub(MAX_MESSAGES);
+        messages.truncate(MAX_MESSAGES);
+        let effects = self.effects_mut();
+        effects.messages = messages;
+        effects.messages_omitted = omitted + over;
+        self.tidy_effects();
+        self
+    }
+
+    /// Takes the messages out, and the count of those not listed.
+    pub(crate) fn take_messages(&mut self) -> (Vec<MessageSent>, usize) {
+        let messages = self.effects.as_deref_mut().map(|e| {
+            (
+                std::mem::take(&mut e.messages),
+                std::mem::take(&mut e.messages_omitted),
+            )
+        });
+        self.tidy_effects();
+        messages.unwrap_or_default()
+    }
+
     /// Project schedules the call created, changed or deleted.
     pub fn schedules(&self) -> &[ScheduleChange] {
         self.effects.as_deref().map_or(&[], |e| &e.schedules)
@@ -1276,6 +1480,8 @@ impl Done {
                 && e.schedules_omitted == 0
                 && e.skills.is_empty()
                 && e.skills_omitted == 0
+                && e.messages.is_empty()
+                && e.messages_omitted == 0
         }) {
             self.effects = None;
         }
@@ -2561,6 +2767,8 @@ mod tests {
             schedules_omitted: 0,
             skills: Vec::new(),
             skills_omitted: 0,
+            messages: Vec::new(),
+            messages_omitted: 0,
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -2647,6 +2855,8 @@ mod tests {
             schedules_omitted: 0,
             skills: Vec::new(),
             skills_omitted: 0,
+            messages: Vec::new(),
+            messages_omitted: 0,
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

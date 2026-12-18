@@ -75,7 +75,10 @@ async fn child_failure_report_reaches_humans_but_not_creator_reply_or_next_reque
     idle(&s.agents).await;
     let replies = s.root.inbox().pending_users();
     assert_eq!(replies.len(), 1);
-    assert!(replies[0].starts_with("[reply from helper]\nhelper failed:"));
+    assert!(
+        replies[0].starts_with("[reply from helper to #1, #2]\nhelper failed:"),
+        "{replies:?}"
+    );
     assert!(replies[0].contains(SUMMARY));
     assert!(!replies[0].contains(SECRET));
     let entry = s.agents.entry("helper").unwrap();

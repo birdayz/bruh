@@ -1300,9 +1300,13 @@ impl Agents {
         let mut delivered = BTreeSet::new();
         {
             let table = self.shared.table.lock().unwrap();
-            for (_, from) in &accepted {
-                if !delivered.contains(from) && reply_to_one(&table, name, from, &text) {
-                    delivered.insert(from.clone());
+            let mut requesters: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+            for (id, from) in &accepted {
+                requesters.entry(from).or_default().push(*id);
+            }
+            for (from, ids) in requesters {
+                if reply_to_one(&table, name, from, &ids, &text) {
+                    delivered.insert(from.to_owned());
                 }
             }
         }
@@ -2379,7 +2383,7 @@ fn entry(slot: &Slot) -> Entry {
 /// An awaited request resolves its [`Answer`] instead, unless that was let go;
 /// every other requester gets one inbox reply.
 fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&str, &str>) {
-    let mut requesters = BTreeSet::new();
+    let mut requesters: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     for mut request in requests {
         if request
             .waiter
@@ -2388,28 +2392,39 @@ fn reply_to(table: &Table, name: &str, requests: Vec<Request>, outcome: Result<&
         {
             continue;
         }
-        requesters.insert(request.from);
+        requesters.entry(request.from).or_default().push(request.id);
     }
     let text = match outcome {
         Ok(text) | Err(text) => text,
     };
-    reply_to_names(table, name, requesters, text);
-}
-
-fn reply_to_names(table: &Table, name: &str, requesters: BTreeSet<String>, text: &str) {
-    for requester in requesters {
-        reply_to_one(table, name, &requester, text);
+    for (requester, ids) in requesters {
+        reply_to_one(table, name, &requester, &ids, text);
     }
 }
 
-/// One reply into `requester`'s inbox; whether it has one to go to.
-fn reply_to_one(table: &Table, name: &str, requester: &str, text: &str) -> bool {
+/// A reply's header: `[reply from NAME to #3]`, naming the requests it
+/// answers (`#3, #4` for several), or `[reply from NAME]` for one that
+/// answers none (a descendant's result passed uphill).
+pub fn reply_header(name: &str, ids: &[u64]) -> String {
+    if ids.is_empty() {
+        return format!("[reply from {name}]");
+    }
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let ids: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+    format!("[reply from {name} to {}]", ids.join(", "))
+}
+
+/// One reply into `requester`'s inbox, answering its requests `ids`; whether
+/// it has one to go to.
+fn reply_to_one(table: &Table, name: &str, requester: &str, ids: &[u64], text: &str) -> bool {
     let Some(inbox) = inbox_of(table, requester) else {
         return false;
     };
     deliver(
         &inbox,
-        format!("[reply from {name}]\n{text}"),
+        format!("{}\n{text}", reply_header(name, ids)),
         (requester == ROOT).then_some(table.root_generation),
         true,
         None,
@@ -2684,7 +2699,8 @@ fn preamble(name: &str, parent: &str) -> String {
          is delivered to X as that answer, so end with what X needs, complete and \
          self-contained; X has not seen your tool calls. Multiple requests from X consumed \
          in one turn receive one final reply. `[note from X]` needs no answer. \
-         `[reply from X]` is a result, not a request to answer X. You may end your turn after \
+         `[reply from X to #N]` (or `[reply from X]`) is a result, not a request to answer X. \
+         You may end your turn after \
          delegating; a descendant's reply wakes you to continue. Synthesize its result: if \
          that turn has no requesters, your final message goes to your creator, not back to \
          the replying descendant. A message without a header is the user typing to you \
@@ -2786,10 +2802,7 @@ impl TurnReply {
                     self.ids.insert(id);
                     self.final_text = None;
                 }
-                if let Some(source) = text
-                    .strip_prefix("[reply from ")
-                    .and_then(|text| text.split_once("]\n").map(|(source, _)| source))
-                {
+                if let Some(source) = reply_source(text) {
                     self.sources.insert(source.to_string());
                     self.final_text = None;
                 }
@@ -2835,6 +2848,50 @@ fn history(items: &[Item]) -> u32 {
             )
         })
         .count() as u32
+}
+
+/// `X` from a `[reply from X to #N]` or `[reply from X]` header.
+fn reply_source(text: &str) -> Option<&str> {
+    let (header, _) = text.split_once('\n')?;
+    parse_reply_header(header).map(|reply| reply.from)
+}
+
+/// A reply's header line, as [`reply_header`] writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyHeader<'a> {
+    /// The agent that replied.
+    pub from: &'a str,
+    /// The receiver's requests it answers, in order; none for a result passed
+    /// uphill.
+    pub requests: Vec<u64>,
+}
+
+/// `[reply from NAME to #3, #4]` or `[reply from NAME]`, the whole first line,
+/// NAME an agent's name; anything else is not a reply's header. The runtime and
+/// the Rust frontends read the format with this (the browser, reading a host
+/// that does not type its senders, has its own).
+pub fn parse_reply_header(line: &str) -> Option<ReplyHeader<'_>> {
+    let rest = line
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .strip_prefix("reply from ")?;
+    // Agent names have no spaces: what follows ` to #` is the request list.
+    let (requests, from) = match rest.split_once(" to #") {
+        None => (Vec::new(), rest),
+        Some((from, ids)) => {
+            let ids = ids
+                .split(", #")
+                .map(|id| {
+                    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| id.parse().ok())
+                        .flatten()
+                })
+                .collect::<Option<Vec<u64>>>()?;
+            (ids, from)
+        }
+    };
+    let agent = from == ROOT || validate_name(from).is_ok();
+    agent.then_some(ReplyHeader { from, requests })
 }
 
 /// `N` from a `[request #N from X]` header.
@@ -3314,7 +3371,7 @@ async fn drive(
             {
                 // A descendant's reply resumes an idle delegation chain. Send
                 // only uphill; notes/human turns do not acquire reply ownership.
-                reply_to_names(&table, &name, BTreeSet::from([parent]), text);
+                reply_to_one(&table, &name, &parent, &[], text);
             } else {
                 reply_to(&table, &name, answer, outcome);
             }

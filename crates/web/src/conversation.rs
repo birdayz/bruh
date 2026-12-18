@@ -1005,6 +1005,8 @@ mod execution_tests {
             schedules_omitted: 0,
             skills: Vec::new(),
             skills_omitted: 0,
+            messages: Vec::new(),
+            messages_omitted: 0,
         }));
         let mut view = AgentView::new("root");
         view.fold(&Event::ToolEnd {
@@ -1242,6 +1244,12 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
             } else {
                 (text, None)
             };
+            // Another agent's or session's: who sent it, as what. The text
+            // keeps its header for readers that do not know `sender`.
+            let sender = match (role, origin) {
+                (Role::User, Some(MessageOrigin::Agent)) => crate::sender::sender(&text),
+                _ => None,
+            };
             Kind::Message(Box::new(pb::Message {
                 role: match role {
                     Role::User => pb::message::Role::ROLE_USER,
@@ -1274,6 +1282,7 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
                         ..Default::default()
                     })
                     .into(),
+                sender: sender.into(),
                 ..Default::default()
             }))
         }

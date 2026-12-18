@@ -59,7 +59,10 @@ async fn child_reply_wakes_idle_root_once_without_task_notifications() {
     let root = entries(&seen, "root");
     let replies: Vec<_> = root
         .iter()
-        .filter(|e| e["message"]["text"] == "[reply from helper]\nunique child result")
+        .filter(|e| {
+            e["message"]["text"] == "[reply from helper to #1]\nunique child result"
+                && e["message"]["sender"]["header"] == "[reply from helper to #1]\n"
+        })
         .collect();
     assert_eq!(replies.len(), 1, "{seen:#?}");
     assert_eq!(replies[0]["message"]["origin"], "ORIGIN_AGENT");

@@ -316,3 +316,55 @@ message SkillLoad {
   // more there is.
   string instructions = 7;
 }
+
+// A message a call sent to another agent of the session or to another
+// session (docs/specs/agents.md, docs/specs/session-messaging.md), as the
+// receiver's inbox accepted it.
+message MessageSent {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Owes a reply: an agent's comes back to the sender's inbox or to the
+    // call that awaited it; a session's is read by its id (`sessions.wait`)
+    // or by the call that awaited it.
+    KIND_REQUEST = 1;
+    // Expects none.
+    KIND_NOTE = 2;
+  }
+  // Another session the sender may message.
+  message Session {
+    // Its `sessions` id.
+    string id = 1;
+    // The last title the catalog listed it with; empty when it had none or
+    // none was at hand.
+    string title = 2;
+  }
+  oneof to {
+    // An agent of this session, by name.
+    string agent = 1;
+    Session session = 2;
+  }
+  Kind kind = 3;
+  // The request's id (`3` for an agent's request #3, a session request's
+  // receipt id); empty for a note.
+  string request = 4;
+  // What was sent, at most 8 KiB of it.
+  string body = 5;
+  // Its full size in bytes.
+  uint32 size = 6;
+  // Whether the call awaited the answer (`agents.ask`, `sessions.ask`).
+  // Unawaited, an agent's answer reaches the sender's inbox as a reply; a
+  // session's is read with `sessions.wait`.
+  bool awaited = 7;
+  // What an awaited request came to, when the call saw it end; neither when
+  // its script ended first.
+  oneof outcome {
+    // The answer: the final message of the turn that took the request, at
+    // most 8 KiB of it.
+    string answer = 8;
+    // Why there is none: the turn failed or stopped, or the receiver went
+    // away. At most 8 KiB; one cut short ends saying how much is missing.
+    string failure = 9;
+  }
+  // The answer's full size in bytes.
+  uint32 answer_size = 10;
+}

@@ -100,7 +100,7 @@ async fn a_suspended_child_continues_after_restart_and_replies_once() {
     until("the reply is recorded", || fold(&entry).owed.is_empty()).await;
     assert_eq!(
         second.root.pending_users(),
-        ["[reply from worker]\nall done"]
+        ["[reply from worker to #1]\nall done"]
     );
     let after = fold(&entry);
     assert!(!after.working);
@@ -147,7 +147,7 @@ async fn a_child_that_finished_but_owes_its_reply_delivers_it_on_restore() {
     until("the reply is recorded", || fold(&entry).owed.is_empty()).await;
     assert_eq!(
         first.root.pending_users(),
-        ["[reply from worker]\nthe answer"]
+        ["[reply from worker to #1]\nthe answer"]
     );
     first.agents.suspend(Duration::from_secs(5)).await;
 
@@ -172,7 +172,7 @@ async fn a_child_that_finished_but_owes_its_reply_delivers_it_on_restore() {
     assert_eq!(restored, ["worker"], "{failed:?}");
     assert_eq!(
         second.root.pending_users(),
-        ["[reply from worker]\nthe answer"],
+        ["[reply from worker to #1]\nthe answer"],
         "the last final response is delivered again"
     );
     assert!(fold_at(&path).owed.is_empty(), "and recorded");
@@ -207,7 +207,7 @@ async fn stopping_an_agent_still_answers_its_requester_and_records_it() {
     .await;
     assert_eq!(
         s.root.pending_users(),
-        ["[reply from worker]\nworker was stopped"]
+        ["[reply from worker to #1]\nworker was stopped"]
     );
     until("the reply is recorded", || fold(&entry).owed.is_empty()).await;
     assert_eq!(
@@ -238,6 +238,6 @@ async fn deleting_an_agent_still_answers_its_requester() {
     s.agents.delete(None, "worker").unwrap();
     assert_eq!(
         s.root.pending_users(),
-        ["[reply from worker]\nworker was deleted"]
+        ["[reply from worker to #1]\nworker was deleted"]
     );
 }

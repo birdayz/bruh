@@ -11,6 +11,8 @@ struct Messenger {
     text: Arc<Mutex<String>>,
     held: Arc<AtomicBool>,
     release: Arc<Notify>,
+    /// The error the next wait fails with, after its request was sent.
+    wait_error: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for Messenger {
@@ -22,6 +24,7 @@ impl Default for Messenger {
             text: Arc::new(Mutex::new("final reply".into())),
             held: Arc::new(AtomicBool::new(false)),
             release: Arc::new(Notify::new()),
+            wait_error: Arc::default(),
         }
     }
 }
@@ -58,6 +61,9 @@ impl SessionMessenger for Messenger {
     }
 
     async fn wait(&self, request_id: &str) -> Result<Outcome, String> {
+        if let Some(error) = self.wait_error.lock().unwrap().take() {
+            return Err(error);
+        }
         if !self.valid.load(Ordering::SeqCst) {
             return Err("source session changed".into());
         }
@@ -384,4 +390,159 @@ async fn native_typescript_messaging_uses_the_declared_async_operations() {
     assert_eq!(execution.value["note"]["kind"], "note");
     assert_eq!(execution.value["reply"]["text"], "final reply");
     assert_eq!(execution.value["answer"]["text"], "final reply");
+}
+
+/// What a send or an ask did shows as the message it sent: to the session by
+/// its id and the title the catalog listed it with; a note as queued, a
+/// request with its receipt's id, and an ask with the answer or why there is
+/// none, even when the call fails.
+#[tokio::test]
+async fn sends_and_asks_report_the_message_they_sent() {
+    use bruh_core::tool::{MessageKind, MessageOutcome, MessageTarget};
+    let messenger = Arc::new(Messenger::default());
+    let h = messaging_host(messenger.clone());
+    let id = target(&h).await;
+    let to = MessageTarget::Session {
+        id: id.as_str().unwrap().into(),
+        title: "session 1".into(),
+    };
+    let sent = |effects: Vec<HostEffect>| match effects.as_slice() {
+        [HostEffect::Message(sent)] => sent.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let (note, effects) = h
+        .call_with_effects("sessions.send", json!({"id":id,"message":"note"}))
+        .await;
+    note.unwrap();
+    let note = sent(effects);
+    assert_eq!(
+        (
+            &note.to,
+            note.kind,
+            note.request.as_str(),
+            note.body.as_str()
+        ),
+        (&to, MessageKind::Note, "", "note")
+    );
+    assert!(!note.awaited && note.outcome.is_none());
+
+    let (answer, effects) = h
+        .call_with_effects("sessions.ask", json!({"id":id,"message":"question?"}))
+        .await;
+    assert_eq!(answer.unwrap()["text"], "final reply");
+    let asked = sent(effects);
+    assert_eq!(
+        (
+            asked.kind,
+            asked.request.as_str(),
+            asked.bytes,
+            asked.awaited
+        ),
+        (MessageKind::Request, "request-1", 9, true)
+    );
+    assert_eq!(asked.outcome, Some(MessageOutcome::answer("final reply")));
+
+    *messenger.status.lock().unwrap() = OutcomeStatus::Failed;
+    let (failed, effects) = h
+        .call_with_effects("sessions.ask", json!({"id":id,"message":"again?"}))
+        .await;
+    let error = failed.unwrap_err();
+    assert_eq!(sent(effects).outcome, Some(MessageOutcome::Failure(error)));
+
+    // Stopped with nothing said: the request and how it ended, no more.
+    *messenger.status.lock().unwrap() = OutcomeStatus::Stopped;
+    *messenger.text.lock().unwrap() = String::new();
+    let (stopped, effects) = h
+        .call_with_effects("sessions.ask", json!({"id":id,"message":"quiet?"}))
+        .await;
+    assert_eq!(stopped.unwrap_err(), "session request request-1 stopped");
+    assert_eq!(
+        sent(effects).outcome,
+        Some(MessageOutcome::Failure(
+            "session request request-1 stopped".into()
+        ))
+    );
+
+    // The wait itself fails after the request was sent: still shown, with why.
+    *messenger.wait_error.lock().unwrap() = Some("owner lost; outcome uncertain".into());
+    let (lost, effects) = h
+        .call_with_effects("sessions.ask", json!({"id":id,"message":"lost?"}))
+        .await;
+    assert_eq!(lost.unwrap_err(), "owner lost; outcome uncertain");
+    let lost = sent(effects);
+    assert_eq!(
+        (lost.request.as_str(), lost.body.as_str(), lost.awaited),
+        ("request-1", "lost?", true)
+    );
+    assert_eq!(
+        lost.outcome,
+        Some(MessageOutcome::Failure(
+            "owner lost; outcome uncertain".into()
+        ))
+    );
+
+    // An id from an earlier execution, looked up cold: the title comes with it.
+    let cold = messaging_host(messenger.clone());
+    let (note, effects) = cold
+        .call_with_effects("sessions.send", json!({"id":id,"message":"cold"}))
+        .await;
+    note.unwrap();
+    assert_eq!(sent(effects).to, to);
+
+    // Refused before anything was sent: nothing to show.
+    let (refused, effects) = h
+        .call_with_effects(
+            "sessions.send",
+            json!({"id":"s000000000000","message":"no"}),
+        )
+        .await;
+    assert!(refused.is_err());
+    assert!(effects.is_empty());
+}
+
+/// A long answer and a long failure: the model's text is bounded on its own,
+/// the card keeps 8 KiB with the whole size, or says how much is missing.
+#[tokio::test]
+async fn long_outcomes_keep_their_size_on_the_card() {
+    use bruh_core::tool::MessageOutcome;
+    let messenger = Arc::new(Messenger::default());
+    let h = messaging_host(messenger.clone());
+    let id = target(&h).await;
+    let long = "ä".repeat(40_000);
+    *messenger.text.lock().unwrap() = long.clone();
+    let (answer, effects) = h
+        .call_with_effects("sessions.ask", json!({"id":id,"message":"long?"}))
+        .await;
+    assert_eq!(answer.unwrap()["truncated"], true);
+    let [HostEffect::Message(sent)] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let Some(MessageOutcome::Answer { text, bytes }) = &sent.outcome else {
+        panic!("{:?}", sent.outcome)
+    };
+    assert_eq!((text.len(), *bytes), (8 * 1024, long.len()));
+    *messenger.status.lock().unwrap() = OutcomeStatus::Failed;
+    let (failed, effects) = h
+        .call_with_effects("sessions.ask", json!({"id":id,"message":"long fail?"}))
+        .await;
+    assert!(
+        failed
+            .unwrap_err()
+            .starts_with("session request request-1 failed\n")
+    );
+    let [HostEffect::Message(sent)] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    let Some(MessageOutcome::Failure(reason)) = &sent.outcome else {
+        panic!("{:?}", sent.outcome)
+    };
+    let full = format!("session request request-1 failed\n{long}");
+    assert!(reason.len() <= 8 * 1024);
+    let kept = reason.split("\n… ").next().unwrap().len();
+    assert!(
+        reason.ends_with(&format!("\n… {} more bytes", full.len() - kept)),
+        "{}",
+        &reason[reason.len() - 40..]
+    );
 }

@@ -176,7 +176,7 @@ tasks and plugin catalogs alongside the transcript. The browser need not draw
 every field the terminal uses. Existing JSON tool argument, presentation and
 result-metadata payloads do not turn this into a core serde transport. What a
 call did beyond its text (its commits, pushes, merges, test runs, schedule
-changes and skill loads) is typed:
+changes, skill loads and messages sent) is typed:
 each is a message of `proto/bruh/web/v1/effects.proto` in
 `ToolResult.effects`, a `google.protobuf.Any`, and the presentation JSON beside
 them does not repeat them (nor does a `TaskUpdate`'s). The set of kinds is open:
@@ -604,6 +604,27 @@ one's conversation; what is typed there goes to that
 agent's queue as the human's input (`Send` with `agent`), and Stop stops that
 agent's turn. Human input to any agent unpauses agents paused for want of it.
 Deleting an agent deletes those it created; the root cannot be deleted.
+
+A message from another agent or session arrives typed: `Message.sender` names
+the sender, its kind (request, note, reply, handoff), the request's id (for a
+reply, the first request it answers), whether it came from another session (or
+an external client or schedule), the sending session's id when it has one, and
+the header as written. `Message.text` still starts with that header, so a
+reader that does not know `sender` (an older browser or terminal) shows the
+message as before; one that shows the sender leaves exactly `sender.header`
+out. The server reads the headers of
+[agents](agents.md#requests-notes-and-replies) and
+[session messaging](session-messaging.md#notes-and-explicit-requests); the
+browser falls back to reading them itself from an older host. A script's
+`MessageSent` effects are cards under its call: to whom, as what, a one-line
+preview and its status (queued, answered, failed), opening to the message and
+any answer. A reply links to the card of the request it answers, sent to that
+agent with that number (a script's message, or an agent's start with its task):
+the latest such card before the reply, else the first after it (a background
+script's cards come with its collection, which can follow the reply). A reply
+whose request has no card on the loaded page (an earlier page, a direct
+`agents` send) names the request as text. An incoming session request shows
+its id, which only its sender can wait on.
 On phones and touch screens the agent list starts collapsed to leave room for
 messages. The heading still shows counts of running, paused and failed agents.
 

@@ -1,5 +1,5 @@
 import { cloneElement, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Copy, Download, FileText, Globe, MapPin } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Download, FileText, Globe, MapPin, MessagesSquare } from "lucide-react";
 import {
   Message,
   MessageContent,
@@ -15,6 +15,7 @@ import { CommitCard, PushLine } from "./commit-card";
 import { MergeCard } from "./merge-card";
 import { ScheduleCard } from "./schedule-card";
 import { SkillCard } from "./skill-card";
+import { MessageCard } from "./message-card";
 import { Merge_Outcome } from "@/gen/bruh/web/v1/effects_pb";
 import { TestResultsCard } from "./test-results-card";
 import { AgentCard } from "./agent-card";
@@ -27,7 +28,7 @@ import { widgetResult, type WidgetSpec } from "@/lib/widget";
 import { ToolHeading } from "./tool-heading";
 import { copyText } from "@/lib/clipboard";
 import { formatDuration, toolSummary } from "@/lib/tool-summary";
-import { agentSpawns, type Attachment, type Block, type BrowserActivity } from "@/lib/chat";
+import { agentSpawns, sentAnchor, spawnAnchor, type Attachment, type Block, type BrowserActivity } from "@/lib/chat";
 import { OutputKind } from "@/gen/bruh/web/v1/web_pb";
 
 function CopyButton({ text }: { text: string }) {
@@ -182,6 +183,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   creatorModel = "",
   creatorEffort = "",
   pushed,
+  requestTarget,
 }: {
   block: Block;
   onPreview: (file: Attachment) => void;
@@ -194,6 +196,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   creatorEffort?: string;
   /** Where each of its commits was pushed, one line per commit (`pushedLines`). */
   pushed?: string;
+  /** For a reply, where the card of the request it answers is (`requestTargets`). */
+  requestTarget?: string;
 }) {
   const identity = <Identity speaker={speaker} />;
   if (block.kind === "tool") {
@@ -240,7 +244,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     const spawns = agentSpawns(block);
     const agents = spawns.length > 0 && (
       <div className="tool-agents">
-        {spawns.map((spawn, index) => <AgentCard key={`${spawn.name}\u0000${index}`} spawn={spawn} color={colorOf(spawn.name)} creator={{ model: creatorModel, effort: creatorEffort }} />)}
+        {spawns.map((spawn, index) => <AgentCard key={`${spawn.name}\u0000${index}`} spawn={spawn} color={colorOf(spawn.name)} creator={{ model: creatorModel, effort: creatorEffort }} anchor={spawn.request ? spawnAnchor(block.key, index) : undefined} />)}
       </div>
     );
     // Schedules it created, changed or deleted; any past the limit, counted.
@@ -259,6 +263,16 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       <div className="tool-skills">
         {block.skills?.map((skill, index) => <SkillCard key={`${index}/${skill.id}`} skill={skill} />)}
         {moreSkills > 0 && <p className="effect-card-more">{moreSkills} more skill load{moreSkills === 1 ? "" : "s"} not shown</p>}
+      </div>
+    );
+    // Messages it sent.
+    const moreMessages = block.messagesOmitted ?? 0;
+    const messages = ((block.messages && block.messages.length > 0) || moreMessages > 0) && (
+      <div className="tool-messages">
+        {block.messages?.map((message, index) => (
+          <MessageCard key={index} message={message} color={message.to.case === "agent" ? colorOf(message.to.value) : undefined} anchor={sentAnchor(block.key, index)} />
+        ))}
+        {moreMessages > 0 && <p className="effect-card-more">{moreMessages} more message{moreMessages === 1 ? "" : "s"} not shown</p>}
       </div>
     );
     // Test runs it reported, the same way.
@@ -311,6 +325,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           {commits}
           {schedules}
           {skills}
+          {messages}
           {tests}
         </div>
       );
@@ -373,6 +388,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {commits}
         {schedules}
         {skills}
+        {messages}
         {tests}
       </div>
     );
@@ -395,6 +411,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         block={block}
         color={colorOf(block.sender.name)}
         onPreview={onPreview}
+        requestTarget={requestTarget}
       />
     );
   if (block.origin === "runtime" || block.origin === "compaction")
@@ -516,20 +533,26 @@ function AgentMessage({
   block,
   color,
   onPreview,
+  requestTarget,
 }: {
   block: Block;
   color: string;
   onPreview: (file: Attachment) => void;
+  requestTarget?: string;
 }) {
   const sender = block.sender!;
+  const remote = sender.remote || !!sender.session;
   return (
     <div
       className="agent-message"
-      style={{ "--agent-color": color } as React.CSSProperties}
+      data-remote={remote || undefined}
+      style={remote ? undefined : ({ "--agent-color": color } as React.CSSProperties)}
     >
       <div className="agent-message-heading">
-        <i className="agent-dot" />
+        {remote ? <MessagesSquare size={13} aria-label="Session" /> : <i className="agent-dot" />}
         <strong>{sender.name}</strong>
+        {sender.session && <code className="agent-message-session" title={`session ${sender.session}`}>{sender.session.slice(0, 8)}</code>}
+        {sender.request && <code className="agent-message-request" title="The sender's request id">{sender.request}</code>}
         <span className={`agent-badge ${sender.kind}`}>
           {sender.kind === "request"
             ? `REQUEST${sender.number !== undefined ? ` #${sender.number}` : ""}`
@@ -539,6 +562,19 @@ function AgentMessage({
                 ? "REPLY"
                 : "NOTE"}
         </span>
+        {sender.answers && (requestTarget ? (
+          <button
+            type="button"
+            className="agent-message-answers"
+            title="Show the request"
+            onClick={() => document.getElementById(requestTarget)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+          >
+            to #{sender.answers}
+          </button>
+        ) : (
+          // Its card is not on this page (or there is none): said, not linked.
+          <span className="agent-message-answers" title="The request is not shown here">to #{sender.answers}</span>
+        ))}
         <CopyButton text={block.text} />
       </div>
       {!!block.attachments?.length && (

@@ -16,6 +16,16 @@ This extends [agent messaging](agents.md), [input](input.md) and [agent scheduli
 - Empty final output remains empty/no-reply according to the request outcome; commentary is never promoted to a final answer. Core uses the provider's neutral final-message classification, not provider-specific opaque fields.
 - Detaching a journal writer settles and withdraws queued session messages under the outgoing identity before clearing its path. Reattaching or directly replacing a writer establishes a fresh recipient generation; outgoing messages cannot carry over. A failed interruption repair reports failure with a model-safe diagnostic and any committed partial output, never a clean stopped outcome.
 
+The recipient reads a message as `[session note #ID from AGENT@OWNER (sID)]` or
+`[session request #ID from AGENT@OWNER (sID)]`, then the body: the receipt's id,
+the sending agent, the sending owner's incarnation and, when the sender has a
+journal, its session id as `sessions` names it, so the recipient can read it or
+answer with `sessions.send`. A source without a journal (an external client, a
+schedule) has no id; its `AGENT@OWNER` names it. A switch's handoff is
+`[session handoff from TITLE (sID)]`. Frontends may read these headers to show
+who sent a message ([web](web.md#agents)); the text, not a side channel, is what
+the model reads.
+
 External input does not impersonate the user. It must not increment human-turn accounting, invoke colon/plugin commands, bypass a human pause or acquire human-only tool authority. The source is fixed by the application grant, not a sender name supplied by the model. CLI messages have explicit external provenance.
 
 ## Interfaces
@@ -56,6 +66,21 @@ const reply = await sessions.ask({ id: target.id, message: "What remains blocked
 Native targets use authorized opaque catalog handles, not arbitrary paths supplied by the model. A catalog read grant does not imply message authority. Waiting is limited to receipts authorized for the issuing source; a guessed receipt ID grants no access. External CLI sends validate local input and resolve a live recipient before persisting a random per-receipt bearer in the owner-only `.messaging/external/` credential store before admission. Definitive local refusals, including offline discovery, create no credential or ledger lock. Once the send RPC starts, its credential is retained even if the acknowledgement fails, because admission may be uncertain. `bruh session wait <request-id>` loads that credential for reconnecting waits; the bearer is never printed or included in receipts. Native requests have no external credential and cannot be read through the generic CLI/external wait path, even after the native source is revoked. Missing or mismatched credentials are refused before outcome recovery or owner-loss synthesis. External messages retain explicit non-human provenance; a receipt bearer is not human input authority. Model-facing receipts/results do not expose host journal paths or private diagnostics. Native methods are async typed operations generated from their declared schemas, not shell commands or handwritten RPC requests inside a script.
 
 Awaiting a remote request follows ordinary foreground tool semantics: the caller's current model step waits for the correlated result, even when notes, requests, human input or other runtime feedback are queued. Use an explicitly backgrounded script when the caller must remain free for independent work or clarification. The recipient runs independently and accepts input at its own safe boundaries. Only explicit background execution returns a task receipt; queued input never releases the caller's foreground wait. A send never waits for an answer unless the caller explicitly asks or waits.
+
+## What a call sent
+
+A script's `sessions.send` and `sessions.ask` report what they sent as a
+`MessageSent` host effect (`Host::call_with_effects`), kept in the execution's
+presentation like an agent message ([agents](agents.md#messages-a-script-sent)):
+the target session's id and the title the catalog listed it with when the host has
+it at hand (from `sessions.search` or an id lookup; empty otherwise), the kind the
+receipt confirmed, the receipt's id for a request, and the body. An ask also
+carries the answer, or the reason there is none when its request failed, stopped,
+was interrupted or its wait failed; the call's error still reports that failure.
+A send refused before admission reports nothing. Limits: a message is recorded
+when its call settles, so an ask still waiting when its script ends (a timeout)
+or is cancelled has no card; its call stays uncertain in the audit, and a
+cancelled script has no presentation at all.
 
 ## Shared core boundary
 

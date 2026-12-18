@@ -22675,6 +22675,15 @@ pub struct Message {
         BrowserActivity,
         ::buffa::Inline<BrowserActivity>,
     >,
+    /// For ORIGIN_AGENT: who sent it and as what, read from the header that
+    /// leads `text` (`sender.header`).
+    ///
+    /// Field 6: `sender`
+    #[serde(
+        rename = "sender",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub sender: ::buffa::MessageField<AgentSender, ::buffa::Inline<AgentSender>>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -22687,6 +22696,7 @@ impl ::core::fmt::Debug for Message {
             .field("attachments", &self.attachments)
             .field("origin", &self.origin)
             .field("browser_activity", &self.browser_activity)
+            .field("sender", &self.sender)
             .finish()
     }
 }
@@ -22748,6 +22758,14 @@ impl ::buffa::Message for Message {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.sender.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.sender.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -22788,6 +22806,14 @@ impl ::buffa::Message for Message {
                 buf,
             );
             self.browser_activity.write_to(__cache, buf);
+        }
+        if self.sender.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.sender.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -22848,6 +22874,17 @@ impl ::buffa::Message for Message {
                     ctx,
                 )?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.sender.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -22861,6 +22898,7 @@ impl ::buffa::Message for Message {
         self.attachments.clear();
         self.origin = ::buffa::EnumValue::from(0);
         self.browser_activity = ::buffa::MessageField::none();
+        self.sender = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -23049,8 +23087,10 @@ pub mod message {
         ORIGIN_RUNTIME = 1i32,
         /// A summary written by compaction.
         ORIGIN_COMPACTION = 2i32,
-        /// A message from another agent: `[request #N from X]`, `[note from X]`,
-        /// or `[reply from X]` leads the text.
+        /// A message from another agent or session. The host's header leads the
+        /// text (`[request #N from X]`, `[note from X]`, `[reply from X to #N]`,
+        /// `[session note #ID from A@OWNER (sID)]`, …); `sender` says what it
+        /// means when the host read it, and readers parse the text only without it.
         ORIGIN_AGENT = 3i32,
     }
     impl Origin {
@@ -23198,6 +23238,433 @@ pub mod message {
                 Self::ORIGIN_RUNTIME,
                 Self::ORIGIN_COMPACTION,
                 Self::ORIGIN_AGENT,
+            ]
+        }
+    }
+}
+/// The sender of a message from another agent or session.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct AgentSender {
+    /// Who sent it: an agent's name (of this session, or of another session
+    /// that has an id), a handoff's session title, or `AGENT@OWNER` for a
+    /// source without a session id (an external client, a schedule).
+    ///
+    /// Field 1: `name`
+    #[serde(
+        rename = "name",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub name: ::buffa::alloc::string::String,
+    /// Field 2: `kind`
+    #[serde(
+        rename = "kind",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub kind: ::buffa::EnumValue<agent_sender::Kind>,
+    /// A request's id (an agent request's number, a session request's receipt
+    /// id); for a reply, the first request it answers, when it names one.
+    ///
+    /// Field 3: `request`
+    #[serde(
+        rename = "request",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub request: ::buffa::alloc::string::String,
+    /// The sending session's id, when it came from another session.
+    ///
+    /// Field 4: `session`
+    #[serde(
+        rename = "session",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub session: ::buffa::alloc::string::String,
+    /// The header as the receiver read it, with the line break after it when a
+    /// body follows: the exact prefix of `Message.text`, which keeps it so a
+    /// reader that does not know `sender` still reads the message as before. A
+    /// reader that shows the sender leaves it out.
+    ///
+    /// Field 5: `header`
+    #[serde(
+        rename = "header",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub header: ::buffa::alloc::string::String,
+    /// From another session (or an external client or schedule, which have no
+    /// session id), not an agent of this one.
+    ///
+    /// Field 6: `remote`
+    #[serde(
+        rename = "remote",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub remote: bool,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for AgentSender {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("AgentSender")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("request", &self.request)
+            .field("session", &self.session)
+            .field("header", &self.header)
+            .field("remote", &self.remote)
+            .finish()
+    }
+}
+impl AgentSender {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.AgentSender";
+}
+::buffa::impl_default_instance!(AgentSender);
+impl ::buffa::MessageName for AgentSender {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "AgentSender";
+    const FULL_NAME: &'static str = "bruh.web.v1.AgentSender";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.AgentSender";
+}
+impl ::buffa::Message for AgentSender {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        {
+            let val = self.kind.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.request.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.request) as u64;
+        }
+        if !self.session.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.session) as u64;
+        }
+        if !self.header.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.header) as u64;
+        }
+        if self.remote {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.name, buf);
+        }
+        {
+            let val = self.kind.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        if !self.request.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.request, buf);
+        }
+        if !self.session.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.session, buf);
+        }
+        if !self.header.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.header, buf);
+        }
+        if self.remote {
+            ::buffa::types::put_bool_field(6u32, self.remote, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.name, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.kind = ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?);
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.request, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.session, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.header, buf)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.remote = ::buffa::types::decode_bool(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.name.clear();
+        self.kind = ::buffa::EnumValue::from(0);
+        self.request.clear();
+        self.session.clear();
+        self.header.clear();
+        self.remote = false;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for AgentSender {
+    const PROTO_FQN: &'static str = "bruh.web.v1.AgentSender";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for AgentSender {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __AGENT_SENDER_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.AgentSender",
+    to_json: ::buffa::type_registry::any_to_json::<AgentSender>,
+    from_json: ::buffa::type_registry::any_from_json::<AgentSender>,
+    is_wkt: false,
+};
+pub mod agent_sender {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Kind {
+        KIND_UNSPECIFIED = 0i32,
+        KIND_REQUEST = 1i32,
+        KIND_NOTE = 2i32,
+        KIND_REPLY = 3i32,
+        KIND_HANDOFF = 4i32,
+    }
+    impl Kind {
+        ///Idiomatic alias for [`Self::KIND_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::KIND_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::KIND_REQUEST`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Request: Self = Self::KIND_REQUEST;
+        ///Idiomatic alias for [`Self::KIND_NOTE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Note: Self = Self::KIND_NOTE;
+        ///Idiomatic alias for [`Self::KIND_REPLY`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Reply: Self = Self::KIND_REPLY;
+        ///Idiomatic alias for [`Self::KIND_HANDOFF`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Handoff: Self = Self::KIND_HANDOFF;
+    }
+    impl ::core::default::Default for Kind {
+        fn default() -> Self {
+            Self::KIND_UNSPECIFIED
+        }
+    }
+    impl ::serde::Serialize for Kind {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            s.serialize_str(::buffa::Enumeration::proto_name(self))
+        }
+    }
+    impl<'de> ::serde::Deserialize<'de> for Kind {
+        fn deserialize<D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            struct _V;
+            impl ::serde::de::Visitor<'_> for _V {
+                type Value = Kind;
+                fn expecting(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.write_str(
+                        concat!("a string, integer, or null for ", stringify!(Kind)),
+                    )
+                }
+                fn visit_str<E: ::serde::de::Error>(
+                    self,
+                    v: &str,
+                ) -> ::core::result::Result<Kind, E> {
+                    <Kind as ::buffa::Enumeration>::from_proto_name(v)
+                        .ok_or_else(|| { ::serde::de::Error::unknown_variant(v, &[]) })
+                }
+                fn visit_i64<E: ::serde::de::Error>(
+                    self,
+                    v: i64,
+                ) -> ::core::result::Result<Kind, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Kind as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_u64<E: ::serde::de::Error>(
+                    self,
+                    v: u64,
+                ) -> ::core::result::Result<Kind, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Kind as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_unit<E: ::serde::de::Error>(
+                    self,
+                ) -> ::core::result::Result<Kind, E> {
+                    ::core::result::Result::Ok(::core::default::Default::default())
+                }
+            }
+            d.deserialize_any(_V)
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Kind {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    impl ::buffa::Enumeration for Kind {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::KIND_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::KIND_REQUEST),
+                2i32 => ::core::option::Option::Some(Self::KIND_NOTE),
+                3i32 => ::core::option::Option::Some(Self::KIND_REPLY),
+                4i32 => ::core::option::Option::Some(Self::KIND_HANDOFF),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::KIND_UNSPECIFIED => "KIND_UNSPECIFIED",
+                Self::KIND_REQUEST => "KIND_REQUEST",
+                Self::KIND_NOTE => "KIND_NOTE",
+                Self::KIND_REPLY => "KIND_REPLY",
+                Self::KIND_HANDOFF => "KIND_HANDOFF",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "KIND_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::KIND_UNSPECIFIED)
+                }
+                "KIND_REQUEST" => ::core::option::Option::Some(Self::KIND_REQUEST),
+                "KIND_NOTE" => ::core::option::Option::Some(Self::KIND_NOTE),
+                "KIND_REPLY" => ::core::option::Option::Some(Self::KIND_REPLY),
+                "KIND_HANDOFF" => ::core::option::Option::Some(Self::KIND_HANDOFF),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::KIND_UNSPECIFIED,
+                Self::KIND_REQUEST,
+                Self::KIND_NOTE,
+                Self::KIND_REPLY,
+                Self::KIND_HANDOFF,
             ]
         }
     }

@@ -126,7 +126,7 @@ async fn requests_nobody_awaits_in_the_same_turn_still_get_one_inbox_reply() {
     s.agents.send(ROOT, "helper", "plain again").unwrap();
     assert_eq!(answer(awaited).await.unwrap(), "both done");
     idle(&s.agents).await;
-    assert_eq!(replies(&s), ["[reply from helper]\nboth done"]);
+    assert_eq!(replies(&s), ["[reply from helper to #2, #3]\nboth done"]);
 }
 
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn a_released_answer_reaches_the_inbox_once_whether_it_came_before_or_afte
         }
         assert_eq!(
             replies(&s),
-            ["[reply from helper]\nlate answer"],
+            ["[reply from helper to #1]\nlate answer"],
             "arrived first: {arrived_first}"
         );
     }

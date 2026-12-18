@@ -89,11 +89,19 @@ fn finite_frontends_drain_agent_replies_before_exiting() {
             text.push('\n');
         }
         let _ = success(&child.wait_with_output().unwrap());
-        assert_eq!(text.matches("[reply from helper]").count(), 1, "{text}");
+        assert_eq!(
+            text.matches("[reply from helper to #1]").count(),
+            1,
+            "{text}"
+        );
         assert_eq!(text.matches("unique child final").count(), 1, "{text}");
         assert!(!text.contains("> [reply"), "not a human message: {text}");
-        assert!(text.find("root parked").unwrap() < text.find("[reply from helper]").unwrap());
-        assert!(text.find("[reply from helper]").unwrap() < text.find("root resumed").unwrap());
+        assert!(
+            text.find("root parked").unwrap() < text.find("[reply from helper to #1]").unwrap()
+        );
+        assert!(
+            text.find("[reply from helper to #1]").unwrap() < text.find("root resumed").unwrap()
+        );
         assert!(!text.contains("Background task notification"), "{text}");
     }
 }
@@ -157,8 +165,8 @@ fn a_silent_answer_to_a_reply_keeps_a_one_shot_draining() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let fast = text.find("[reply from fast]").expect(&text);
-    let slow = text.find("[reply from slow]").expect(&text);
+    let fast = reply_at(&text, "fast").expect(&text);
+    let slow = reply_at(&text, "slow").expect(&text);
     assert!(fast < slow, "{text}");
     assert!(slow < text.find("root synthesis").expect(&text), "{text}");
     assert!(!text.contains("no reply;"), "{text}");
@@ -368,4 +376,23 @@ fn an_unused_browser_does_not_run_profile_maintenance_in_a_plain_sessionless_run
         }
         assert!(!root.join("state.sqlite").exists());
     }
+}
+
+/// Where `text` shows a reply from `name` answering one numbered request:
+/// concurrent spawns are numbered in whichever order they reached the table.
+fn reply_at(text: &str, name: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let header = line.trim_end();
+        if let Some(id) = header
+            .strip_prefix(&format!("[reply from {name} to #"))
+            .and_then(|rest| rest.strip_suffix(']'))
+            && !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
 }

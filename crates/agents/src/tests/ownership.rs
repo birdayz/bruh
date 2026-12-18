@@ -210,7 +210,7 @@ async fn a_blank_final_answers_no_reply_not_earlier_commentary() {
     run.settled(1).await;
     assert_eq!(
         run.root.inbox().pending_users(),
-        ["[reply from helper]\n(no reply)"]
+        ["[reply from helper to #1]\n(no reply)"]
     );
 }
 
@@ -230,9 +230,9 @@ async fn a_failed_turn_answers_and_withdraws_requests_it_never_read() {
         // Give a wrongly retained request time to start a second turn.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let expected = if stop {
-            "[reply from helper]\nhelper was stopped"
+            "[reply from helper to #1, #2]\nhelper was stopped"
         } else {
-            "[reply from helper]\nhelper failed: first request failed"
+            "[reply from helper to #1, #2]\nhelper failed: first request failed"
         };
         assert_eq!(run.root.inbox().pending_users(), [expected]);
         assert_eq!(run.probe.calls.load(Ordering::SeqCst), 1);
@@ -260,8 +260,8 @@ async fn requests_arriving_after_a_finished_turn_still_run_and_are_answered() {
     assert_eq!(
         run.root.inbox().pending_users(),
         [
-            "[reply from helper]\nanswer 0",
-            "[reply from helper]\nanswer 1"
+            "[reply from helper to #1]\nanswer 0",
+            "[reply from helper to #2]\nanswer 1"
         ]
     );
 }
@@ -291,8 +291,14 @@ async fn a_poisoned_journal_pauses_instead_of_retrying_queued_input() {
     assert_eq!(run.probe.calls.load(Ordering::SeqCst), 1);
     let replies = run.root.inbox().pending_users();
     assert_eq!(replies.len(), 2, "{replies:?}");
-    assert!(replies[0].starts_with("[reply from helper]\nhelper failed: "));
-    assert!(replies[1].starts_with("[reply from helper]\nhelper paused after a failure: "));
+    assert!(
+        replies[0].starts_with("[reply from helper to #1]\nhelper failed: "),
+        "{replies:?}"
+    );
+    assert!(
+        replies[1].starts_with("[reply from helper to #2]\nhelper paused after a failure: "),
+        "{replies:?}"
+    );
     assert!(entry.waiting.is_empty());
     assert!(!run.queued());
     // The human speaking lets it try again on new input: it pauses again
@@ -394,7 +400,7 @@ async fn a_failure_reports_the_work_done_before_it() {
     assert_eq!(
         run.root.inbox().pending_users(),
         [
-            "[reply from helper]\nhelper failed: second call failed\n\nIts last message before that:\nhalfway there"
+            "[reply from helper to #1]\nhelper failed: second call failed\n\nIts last message before that:\nhalfway there"
         ]
     );
 }

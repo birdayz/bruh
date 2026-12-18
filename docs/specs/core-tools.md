@@ -99,7 +99,7 @@ authoritative answer sent to the model. Presentation is derived from the durable
 request and response both when the tool finishes and when a session resumes, so
 it adds no second copy of large edit or write bodies to JSONL. A presentation
 its call and result cannot rebuild (a script's execution, a command's commits or
-the tests it ran, a skill a call loaded) is the exception: it is journaled in the
+the tests it ran, a skill a call loaded, a message a script sent) is the exception: it is journaled in the
 call's execution record and restored from there, by core on resume and by a
 frontend replaying a journal (a child's, or one whose history compaction
 shortened), which takes the record written right after a result as that
@@ -117,6 +117,11 @@ carries terminal colours or escape codes. A call whose result proposes plugin fa
 ends as the refusal and is never shown as loaded.
 Frontends choose how they look and fall back to the literal, bounded tool output
 when no presentation exists.
+
+A script's presentation also carries what its nested calls sent to other agents
+and sessions (`messages`, [agents § Messages a script sent](agents.md#messages-a-script-sent)):
+at most 16 in the audit's order, the rest counted, each body and answer at most
+8 KiB with its full size kept.
 
 A presentation is bounded however much its tool wrote: a diff line is clipped at
 1 KiB with `…`, and one presentation carries at most 256 KiB of diff text over

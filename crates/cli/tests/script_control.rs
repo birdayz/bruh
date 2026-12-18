@@ -322,7 +322,7 @@ async fn unawaited_spawn_acknowledges_before_reply_and_reply_wakes_idle_root_aft
         .expect("idle root resumed after reply");
     assert!(idle < reply && reply < awake, "{messages:?}");
     assert!(
-        messages[reply].contains("[reply from worker]"),
+        messages[reply].contains("[reply from worker to #1]"),
         "{}",
         messages[reply]
     );
@@ -341,7 +341,7 @@ async fn unawaited_spawn_acknowledges_before_reply_and_reply_wakes_idle_root_aft
 }
 
 #[tokio::test]
-async fn a_script_awaits_an_agents_answer_which_never_reaches_the_root_journal() {
+async fn a_script_awaits_an_agents_answer_which_is_journaled_with_it_not_as_a_reply() {
     let home = tempfile::tempdir().unwrap();
     let fixture = json!({"steps":[
         script("control-1", r#"
@@ -364,7 +364,16 @@ async fn a_script_awaits_an_agents_answer_which_never_reaches_the_root_journal()
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Message { text, .. } if text.contains("[reply from worker]") => Some(text),
+            // Any reply from the worker, whatever requests it names.
+            Item::Message { text, .. }
+                if text
+                    .lines()
+                    .next()
+                    .and_then(bruh_agents::parse_reply_header)
+                    .is_some_and(|reply| reply.from == "worker") =>
+            {
+                Some(text)
+            }
             _ => None,
         })
         .collect();
@@ -380,4 +389,32 @@ async fn a_script_awaits_an_agents_answer_which_never_reaches_the_root_journal()
     let names: Vec<_> = trace.calls.iter().map(|call| call.name.as_str()).collect();
     assert_eq!(names, ["agents.spawn", "agents.ask"]);
     assert!(trace.calls.iter().all(|call| !call.is_error));
+    // The journal keeps what the ask sent and the answer the script took.
+    let Some(bruh_core::tool::ToolPresentation::CodeExecution(execution)) = &trace.presentation
+    else {
+        panic!("the execution record keeps the presentation: {trace:?}")
+    };
+    let sent: Vec<_> = execution
+        .messages
+        .iter()
+        .map(|m| {
+            (
+                m.to.clone(),
+                m.request.as_str(),
+                m.awaited,
+                m.outcome.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [(
+            bruh_core::tool::MessageTarget::Agent("worker".into()),
+            "2",
+            true,
+            Some(bruh_core::tool::MessageOutcome::answer(
+                "second-answer-sentinel"
+            )),
+        )]
+    );
 }

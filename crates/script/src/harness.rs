@@ -5,12 +5,13 @@ use bruh_core::{
     Item,
     action::Action,
     diagnostics::model_error,
-    execution::{Host, Operation, validation},
+    execution::{Host, HostEffect, Operation, validation},
     inbox::Inbox,
     messaging::{Kind, Outcome, OutcomeStatus, Receipt, SessionMessenger},
     provider::{ProviderId, Providers},
     session_store::{SessionCursor, SessionQuery, SessionStore},
     switching::{self, SessionSwitcher},
+    tool::{MessageKind, MessageOutcome, MessageSent, MessageTarget},
 };
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +25,8 @@ const MAX_HANDLES: usize = 4096;
 #[derive(Default)]
 struct Catalog {
     paths: BTreeMap<String, PathBuf>,
+    /// Session titles as the store listed them, for a message's card.
+    titles: BTreeMap<String, String>,
     cursors: BTreeMap<String, SessionCursor>,
     serial: usize,
 }
@@ -36,6 +39,19 @@ impl Catalog {
             return Err("catalog handle limit exceeded; start a new execution".into());
         }
         self.paths.insert(id.clone(), path.to_owned());
+        Ok(id)
+    }
+    /// [`Self::handle`], remembering the session's title.
+    fn handle_titled(
+        &mut self,
+        path: &std::path::Path,
+        title: Option<&str>,
+    ) -> Result<String, String> {
+        let id = self.handle(path)?;
+        match title.filter(|t| !t.trim().is_empty()) {
+            Some(title) => self.titles.insert(id.clone(), title.to_owned()),
+            None => self.titles.remove(&id),
+        };
         Ok(id)
     }
     fn token(&mut self) -> Result<String, String> {
@@ -99,38 +115,49 @@ impl HarnessHost {
             return Err(UNKNOWN.into());
         }
         let wanted = id.to_owned();
-        let found = tokio::task::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
-            let mut after = None;
-            for _ in 0..500 {
-                let page = store
-                    .list(&SessionQuery {
-                        project: None,
-                        after,
-                        limit: 200,
-                    })
-                    .map_err(|e| model_error(&e))?;
-                if let Some(info) = page
-                    .sessions
-                    .iter()
-                    .find(|i| switching::session_handle(&i.path) == wanted)
-                {
-                    return Ok(Some(info.path.clone()));
+        let found = tokio::task::spawn_blocking(
+            move || -> Result<Option<(PathBuf, Option<String>)>, String> {
+                let mut after = None;
+                for _ in 0..500 {
+                    let page = store
+                        .list(&SessionQuery {
+                            project: None,
+                            after,
+                            limit: 200,
+                        })
+                        .map_err(|e| model_error(&e))?;
+                    if let Some(info) = page
+                        .sessions
+                        .iter()
+                        .find(|i| switching::session_handle(&i.path) == wanted)
+                    {
+                        return Ok(Some((info.path.clone(), info.name.clone())));
+                    }
+                    match page.next {
+                        Some(next) => after = Some(next),
+                        None => break,
+                    }
                 }
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
-            Ok(None)
-        })
+                Ok(None)
+            },
+        )
         .await
         .map_err(|e| e.to_string())??;
-        let path = found.ok_or(UNKNOWN)?;
+        let (path, title) = found.ok_or(UNKNOWN)?;
         self.current()?;
-        self.catalog.lock().unwrap().handle(&path)?;
+        self.catalog
+            .lock()
+            .unwrap()
+            .handle_titled(&path, title.as_deref())?;
         Ok(path)
     }
-    async fn invoke(&self, name: &str, args: &Value) -> Result<Value, String> {
+    /// `invoke`, adding to `effects` what it did that a frontend shows.
+    async fn invoke(
+        &self,
+        name: &str,
+        args: &Value,
+        effects: &mut Vec<HostEffect>,
+    ) -> Result<Value, String> {
         match name {
             "models.list" | "models.search" => {
                 let query = args["query"].as_str().unwrap_or("").to_lowercase();
@@ -305,19 +332,47 @@ impl HarnessHost {
                     .messenger
                     .as_ref()
                     .ok_or("session messaging not granted")?;
-                let target = self
-                    .session_path(args["id"].as_str().expect("validated"))
-                    .await?;
+                let id = args["id"].as_str().expect("validated");
+                let target = self.session_path(id).await?;
                 let message = args["message"].as_str().expect("validated");
                 let request = name == "sessions.ask" || args["request"].as_bool().unwrap_or(false);
                 let receipt = messenger
                     .send(&target.to_string_lossy(), message, request)
                     .await?;
-                if name == "sessions.ask" {
-                    answer(messenger.wait(&receipt.request_id).await?)
-                } else {
-                    Ok(queue_receipt(receipt))
+                let title = self
+                    .catalog
+                    .lock()
+                    .unwrap()
+                    .titles
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default();
+                let (kind, request_id) = match receipt.kind {
+                    Kind::Request => (MessageKind::Request, receipt.request_id.clone()),
+                    Kind::Note => (MessageKind::Note, String::new()),
+                };
+                let sent = MessageSent::new(
+                    MessageTarget::Session {
+                        id: id.to_owned(),
+                        title,
+                    },
+                    kind,
+                    request_id,
+                    message,
+                );
+                if name != "sessions.ask" {
+                    effects.push(HostEffect::Message(sent));
+                    return Ok(queue_receipt(receipt));
                 }
+                let (result, outcome) = match messenger.wait(&receipt.request_id).await {
+                    Ok(outcome) => settled(outcome),
+                    Err(error) => {
+                        let seen = MessageOutcome::failure(&error);
+                        (Err(error), seen)
+                    }
+                };
+                effects.push(HostEffect::Message(sent.awaited(Some(outcome))));
+                result
             }
             "sessions.wait" => {
                 let messenger = self
@@ -372,7 +427,7 @@ impl HarnessHost {
                 let mut catalog = self.catalog.lock().unwrap();
                 let mut sessions = Vec::new();
                 for info in page.sessions {
-                    let id = catalog.handle(&info.path)?;
+                    let id = catalog.handle_titled(&info.path, info.name.as_deref())?;
                     let current = current_path
                         .as_deref()
                         .is_some_and(|cur| switching::same_file(cur, &info.path));
@@ -454,12 +509,33 @@ fn queue_receipt(receipt: Receipt) -> Value {
     json!({"requestId":receipt.request_id,"kind":kind,"status":"queued"})
 }
 fn answer(outcome: Outcome) -> Result<Value, String> {
+    settled(outcome).0
+}
+
+/// What a session request came to, for the model and for its message card,
+/// from one reading of its status: the model's text is bounded with
+/// `truncated`, the card's by [`MessageOutcome`] with the whole size.
+fn settled(outcome: Outcome) -> (Result<Value, String>, MessageOutcome) {
     let status = match outcome.status {
         OutcomeStatus::Completed => "completed",
         OutcomeStatus::Stopped => "stopped",
         OutcomeStatus::Failed => "failed",
         OutcomeStatus::Discarded => "discarded",
         OutcomeStatus::Interrupted => "interrupted",
+    };
+    let completed = outcome.status == OutcomeStatus::Completed;
+    let seen = if completed {
+        MessageOutcome::answer(&outcome.text)
+    } else if outcome.text.is_empty() {
+        MessageOutcome::failure(&format!(
+            "session request {} {status}",
+            outcome.receipt.request_id
+        ))
+    } else {
+        MessageOutcome::failure(&format!(
+            "session request {} {status}\n{}",
+            outcome.receipt.request_id, outcome.text
+        ))
     };
     let mut text = outcome.text;
     let truncated = text.len() > MAX_BYTES / 8;
@@ -470,19 +546,25 @@ fn answer(outcome: Outcome) -> Result<Value, String> {
         }
         text.truncate(end);
     }
-    if outcome.status != OutcomeStatus::Completed {
+    if !completed {
         let detail = if text.is_empty() {
             String::new()
         } else {
             format!("\n{text}")
         };
-        return Err(format!(
-            "session request {} {status}{detail}",
-            outcome.receipt.request_id
-        ));
+        return (
+            Err(format!(
+                "session request {} {status}{detail}",
+                outcome.receipt.request_id
+            )),
+            seen,
+        );
     }
-    Ok(
-        json!({"requestId":outcome.receipt.request_id,"status":status,"text":text,"truncated":truncated}),
+    (
+        Ok(
+            json!({"requestId":outcome.receipt.request_id,"status":status,"text":text,"truncated":truncated}),
+        ),
+        seen,
     )
 }
 
@@ -741,7 +823,7 @@ impl Host for HarnessHost {
             if self.store.is_some() {
                 ops.push(operation(
                     "sessions.send",
-                    "Queue a peer-session note, or an explicit request with request=true. Use an authorized id from sessions.search in this execution. Queue acceptance is not model delivery. Source identity is supplied by the live session grant. Does not resume offline sessions or execute colon commands.",
+                    "Queue a peer-session note, or an explicit request with request=true. Use an authorized session id: one sessions.search found (now or earlier), or the one a session message's header names. Queue acceptance is not model delivery. Source identity is supplied by the live session grant. Does not resume offline sessions or execute colon commands.",
                     object(json!({"id":string(),"message":{"type":"string","minLength":1,"maxLength":65536},"request":{"type":"boolean"}}), &["id", "message"]),
                     receipt,
                 ));
@@ -762,6 +844,26 @@ impl Host for HarnessHost {
         ops
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.call_with_effects(name, args).await.0
+    }
+    async fn call_with_effects(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> (Result<Value, String>, Vec<HostEffect>) {
+        let mut effects = Vec::new();
+        let result = self.checked(name, args, &mut effects).await;
+        (result, effects)
+    }
+}
+
+impl HarnessHost {
+    async fn checked(
+        &self,
+        name: &str,
+        args: Value,
+        effects: &mut Vec<HostEffect>,
+    ) -> Result<Value, String> {
         self.current()?;
         let op = self
             .operations()
@@ -769,7 +871,7 @@ impl Host for HarnessHost {
             .find(|op| op.name == name)
             .ok_or("unknown or unauthorized harness operation")?;
         validation::validate(&op.input_schema, &args)?;
-        let value = bounded(self.invoke(name, &args).await?)?;
+        let value = bounded(self.invoke(name, &args, effects).await?)?;
         self.current()?;
         validation::validate(op.output_schema.as_ref().expect("output contract"), &value)?;
         Ok(value)

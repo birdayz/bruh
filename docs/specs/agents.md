@@ -135,8 +135,12 @@ turn's buffered events before routing the answer. It must not wait for detached
 work to finish or for that work to drop a clone of the turn's event sender.
 
 A message that arrives while its target is mid-turn joins that turn. The turn's
-final message is delivered as `[reply from NAME]` **once per distinct requester**
-whose requests it consumed, regardless of how many follow-ups that requester sent.
+final message is delivered as `[reply from NAME to #N]` **once per distinct
+requester** whose requests it consumed, regardless of how many follow-ups that
+requester sent; the header names that requester's requests it answers, in order
+(`[reply from NAME to #3, #4]`), so a reader can link it to what was asked. A
+reply that answers no request of the receiver's (a descendant's result passed
+uphill, below) is headed `[reply from NAME]`.
 It enters the requester's inbox directly with agent origin. Replies are not
 requests and are never automatically answered back to the replying child. If a
 turn consumes a descendant's reply after its original request was already answered,
@@ -162,6 +166,25 @@ The table is owned by the frontend's `Agents` handle, not by the drivers and
 tools that reference it: when the last owning handle drops, every agent is
 stopped and dropped with its operations and processes, and `Agents::shutdown`
 does the same gracefully and admits no new agent ([lifecycle](lifecycle.md)).
+
+## Messages a script sent
+
+**implemented.** What a script's `agents.send` and `agents.ask` sent is a fact of
+its call, as a commit is (core-tools.md § Presentation): a `MessageSent` effect
+carried on the nested call's result and kept in the execution's presentation
+(`CodeExecution.messages`, in the audit's call order, at most 16, the rest counted
+in `messages_omitted`). Each names its receiver (the agent), its kind (request or
+note, as delivery decided), the request number, the body (at most 8 KiB, with its
+full size) and whether the call awaited the answer. An awaited request also says
+what came back if the script took it before it ended: the answer (at most 8 KiB,
+with its full size) or the reason there is none. The execution watches the
+handoff ticket of each request it keeps, remembers its outcome (bounded) when the
+script takes it, and reads it when it finishes; the ticket is not part of the
+message. A failure cut short ends saying how much is missing. An answer the
+script did not take goes to the inbox as a reply, and the request shows as
+queued. `agents.spawn` keeps its own card ([web](web.md#agents)), which a reply
+to its task links to. `sessions.send` and `sessions.ask` report the
+same effect through the host ([session messaging](session-messaging.md#what-a-call-sent)).
 
 ## Other sessions
 
@@ -235,7 +258,7 @@ answer contract; an unobserved waiting spawn releases its answer to the inbox.
   place. While its `Answer` is held and unresolved, the answer resolves it and is
   not queued to the requester's inbox. Dropping an unresolved `Answer` releases
   it: an answer that arrives afterwards — or arrived but was never taken — enters
-  the requester's inbox as an ordinary `[reply from NAME]`, as if nothing had
+  the requester's inbox as an ordinary `[reply from NAME to #N]`, as if nothing had
   awaited it. Arrival and release are serialized on the answer, so there is no
   window in which an answer reaches both places or neither. Requests of the same
   turn from the same requester that nobody awaits still get one inbox reply.
