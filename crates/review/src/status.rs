@@ -296,10 +296,11 @@ fn render_status(
         Some(r) if verified => {
             let count = |s: &str| r.findings.iter().filter(|f| f.status == s).count();
             b += &format!(
-                "{}Verify: {} confirmed, {} refuted, {} duplicates\n",
+                "{}Verify: {} confirmed, {} refuted, {} already on the base, {} duplicates\n",
                 check(true),
                 count("confirmed"),
                 count("refuted"),
+                count("preexisting"),
                 count("duplicate")
             );
         }

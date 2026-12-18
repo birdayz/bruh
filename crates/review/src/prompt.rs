@@ -40,14 +40,28 @@ const HOW_TO_REVIEW: &str =
 - Many defects are outside the changed lines: callers that relied on the old behaviour,
   and comments, tests and docs elsewhere that still describe it. Your scope is the change,
   not only its hunks; a finding may point at any file in the reviewed version.
-- Report problems the change introduces or depends on. A problem that existed before is a
-  finding only if the change makes it worse or relies on it.
+- Report only defects this change introduces: wrong in the reviewed version and not wrong
+  the same way at the base. Before you write a finding, look at the base (named under The change)
+  for the same failure. A defect is introduced when the change creates it, or makes an
+  existing one reachable from a path the change adds; a new instance in new code counts.
+  A limitation of an existing mechanism that the change merely uses is not introduced, nor is
+  an old defect in code the change touches or would be a natural place to fix. Those are not
+  findings, at any severity: do not ask a change to fix what it did not break. You may name
+  one in your summary in a sentence.
 - When a rule fires, sweep your whole scope for every other instance of it before you
   write the result: one finding per instance (or one naming every location, when they share
   a cause), all in this round. A later review should not find more of what this one saw.
 - Every finding needs evidence you actually read: file:line in the reviewed code, and in a
   reference when a rule names one. If you could not confirm something, say so in the body
   and lower the severity; do not guess.
+- Weigh every finding: how likely it is, what it costs when it happens, and what fixing it
+  costs. Report what a careful maintainer would want fixed before merging: real bugs on
+  paths people use, data loss, security holes, broken compatibility. Do not report
+  theoretical interleavings, unlikely input or polish whose fix outweighs the gain. A
+  finding whose only fix adds a new concept (a layer, state machine, protocol, persisted
+  marker or format, cross-cutting mechanism) for a marginal or rare benefit is low at most:
+  say the trade-off and suggest documenting the limitation instead.
+- Suggest the smallest fix that removes the failure. When no small fix exists, say so.
 - Severity is the rule's default unless the concrete impact is clearly higher or lower:
   blocker (data loss or corruption, persisted or wire incompatibility, security hole),
   high (wrong behaviour on a supported path, a race, a test that does not prove the main
@@ -100,6 +114,7 @@ pub(crate) fn reviewer_prompt(
     );
     b += &format!("- {}\n", reading_instructions(&run.target));
     b += "- Line numbers you report refer to the reviewed version of the file (the new side of the diff).\n";
+    b += &base_line(&run.target);
     if !run.intent.is_empty() {
         b += &format!(
             "\nWhat the change claims to do:\n\n{}\n",
@@ -176,6 +191,21 @@ pub(crate) fn reviewer_prompt(
         }
         if n == 0 {
             b += "- (none for this lens)\n";
+        }
+        let mut old = prev
+            .findings
+            .iter()
+            .filter(|f| {
+                f.status == "preexisting"
+                    && a.rules.contains(&f.rule)
+                    && owns_finding(run, a, &f.path)
+            })
+            .peekable();
+        if old.peek().is_some() {
+            b += "\nThe earlier review found these already on the base: not this change's, so do not report them again.\n\n";
+            for f in old {
+                b += &format!("- `{}` {}: {}\n", f.rule, f.location(), f.title);
+            }
         }
     }
 
@@ -329,6 +359,11 @@ const HOW_TO_VERIFY: &str = "## How to verify
   something else, a caller already handles it, a test covers it). When the facts hold,
   the finding is confirmed even if you would weigh it differently, for example because it
   follows an existing convention or seems minor; say so in the evidence instead.
+- **preexisting**: the defect is real, but the base already has it: the same failure, the
+  same trigger, in code or a mechanism the change did not introduce (see the base above;
+  check it before you confirm anything). Only defects the change introduces block it: a
+  new instance in new code, or an old one the change newly makes reachable, is
+  **confirmed**. Say in the evidence where the base shows it.
 - **duplicate**: the same defect as another finding in this list; set `duplicate_of`
   to that finding's id and give that one confirmed or refuted. Keep the more severe of the
   two, or the clearer one when they are equally severe: a finding can only be a duplicate of
@@ -357,6 +392,7 @@ pub(crate) fn verifier_prompt(
     b += &format!("- Target: {}.\n", run.target.describe());
     b += &format!("- The diff: `{}`\n", diff_command(&run.target, &[]));
     b += &format!("- {}\n", reading_instructions(&run.target));
+    b += &base_line(&run.target);
     if !run.intent.is_empty() {
         b += &format!(
             "\nWhat the change claims to do:\n\n{}\n",
@@ -395,8 +431,19 @@ pub(crate) fn verifier_prompt(
         tooling.launcher,
         shell_quote(&result)
     );
-    b += "Finally reply with one line: the result path and how many findings you confirmed and refuted.\n";
+    b += "Finally reply with one line: the result path and how many findings you confirmed, refuted and found already on the base.\n";
     b
+}
+
+/// Where the change started, for telling what it introduced from what was already there.
+fn base_line(t: &Target) -> String {
+    if t.base.is_empty() {
+        return String::new();
+    }
+    format!(
+        "- The base, before the change: `{b}`. Read a file there with `git show '{b}:<path>'` and search it with `git grep -n <pattern> {b}`.\n",
+        b = t.base
+    )
 }
 
 /// Quotes what the change claims. A long text is cut on a character boundary, and the

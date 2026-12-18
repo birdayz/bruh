@@ -193,3 +193,55 @@ fn verifier_prose_is_direct_without_rerating_dropping_or_truncating_findings() {
         "Concrete facts that confirm or refute the failure, with file:line."
     );
 }
+
+#[test]
+fn both_prompts_judge_findings_against_the_base() {
+    let (run, files) = fixture();
+    let reviewer = reviewer_prompt(
+        "/out",
+        &tooling(),
+        &run,
+        &run.reviewers[0],
+        &[],
+        None,
+        &files,
+    );
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reviewer = flat(&reviewer);
+    assert!(
+        reviewer.contains("The base, before the change: `abc123`"),
+        "{reviewer}"
+    );
+    assert!(
+        reviewer.contains("Report only defects this change introduces"),
+        "{reviewer}"
+    );
+    assert!(
+        reviewer.contains("do not ask a change to fix what it did not break"),
+        "{reviewer}"
+    );
+    let report = Report {
+        findings: vec![Finding {
+            id: "F1".into(),
+            severity: "high".into(),
+            rule: "correctness/logic".into(),
+            ..Finding::default()
+        }],
+        ..Report::default()
+    };
+    let verifier = flat(&verifier_prompt(
+        "/out",
+        &tooling(),
+        &run,
+        &report,
+        &["F1".into()],
+    ));
+    assert!(
+        verifier.contains("The base, before the change: `abc123`"),
+        "{verifier}"
+    );
+    assert!(
+        verifier.contains("**preexisting**: the defect is real, but the base already has it"),
+        "{verifier}"
+    );
+}

@@ -122,6 +122,19 @@ agent: the agents they start are its children, under the agents limits.
   `report`), not under `missing` or `skipped`; `report.md` and the PR summary say per lens
   how many files were carried and from which run and commit; and a thread on a carried
   file is not re-checked by this run, so it stays open.
+- **Introduced defects only.** Reviewer and verifier prompts name the base
+  (`git show '<base>:<path>'`). A reviewer reports only defects the change introduces: a new
+  instance in new code, or an old defect the change newly makes reachable. A limitation of a
+  mechanism the change merely uses, or an old defect in code it touches, is not a finding.
+  The verifier gives a real defect the base already has the status `preexisting`: it does
+  not block, `report.md` and the PR summary list it under "Already on the base", a re-review
+  tells reviewers not to report it again, and an open thread re-checked as above is resolved
+  with `Not introduced by this change: the verifier found it already on the base <short>.`
+- **Proportion.** Reviewers weigh likelihood and impact against what a fix costs. A finding
+  whose only fix adds a new concept (a layer, state machine, protocol, persisted marker or
+  format) for a marginal or rare gain is low at most; the suggested fix is the smallest one
+  that removes the failure. A change that itself adds such a concept without a proportionate
+  reason is a `maintainability/complexity` finding at medium. Security keeps its severity.
 - **Review prose.** Reviewer and verifier prompts ask for concise, direct criticism of
   the code, never the author: lead with the concrete failure, its trigger and impact;
   use short titles and compact summaries, evidence and actionable fixes. No praise,
@@ -182,6 +195,9 @@ finding list, and a review only for new inline findings. It hides nothing.
   - **still open** — reported again: left open, not posted again;
   - **not a defect** — reported again and refuted by the verifier, and re-checked as above:
     reply `Not a defect: the verifier refuted it on <short sha>.` (once) and resolve;
+  - **already on the base** — reported again and marked `preexisting` by the verifier, and
+    re-checked as above: reply `Not introduced by this change: the verifier found it
+    already on the base <short base>.` (once) and resolve;
   - **a person replied** — left alone whatever the run found: not resolved, replied to or
     edited;
   - **not re-checked** — left open.

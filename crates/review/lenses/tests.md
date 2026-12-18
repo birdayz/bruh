@@ -21,6 +21,7 @@ reproducing the exact shape that failed. Error paths and boundaries the change t
 covered, not only the happy path.
 Verify: name the behaviour and show that no test reaches it, or that the only test calls
 something else (a mock, a different function, a path the fix does not touch).
+A missing test for the change's main claim is high; for a secondary edge path, low.
 Not a finding: pure refactors with existing coverage of the behaviour; documentation,
 comments and build metadata; declarative configuration read only by a tool outside the
 repository (review lenses, editor or agent settings), where a test could only restate the
@@ -35,7 +36,8 @@ code's own constant instead of the literal the real system sends; tests that onl
 under conditions CI never meets.
 Verify: describe how the test would behave with the change reverted, from reading it.
 Not a finding: a test whose mutation check is already recorded in the change (for
-example, a commit or note showing it failed before the fix).
+example, a commit or note showing it failed before the fix); a test that some other,
+hypothetical wrong implementation would also pass: only reverting the change counts.
 
 ### tests/determinism — Flaky by construction
 Severity: medium

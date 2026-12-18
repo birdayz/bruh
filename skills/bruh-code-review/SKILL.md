@@ -48,6 +48,19 @@ threads. Only models may change; `execute` refuses a plan whose lenses, scopes o
 `review.runVerifier(...results)` merges `execute(plan, { verify: false })` results from
 several plans into one verified report; `review.post(result)` posts a result later.
 
+## Acting on a NAK
+
+When you fix findings and re-review, the review judges the change, and so do your fixes:
+
+- Fix each blocking finding with the smallest change that removes the failure.
+- Do not answer a finding with a new concept (a layer, state machine, protocol, persisted
+  marker or format). When only that would fix it, document the limitation (spec,
+  `docs/TODO.md`) and say so in the re-review's `intent`; reviewers weigh it as declared.
+- Findings the verifier marks `preexisting` are already on the base: they do not block and
+  are not this change's to fix. Note them in the TODO list if they matter.
+- If a re-review keeps finding new problems in code your earlier fixes added, the change is
+  growing: cut it back to its intent rather than adding more.
+
 ## Returning
 
 Return the verdict line (`bruh-code-review: ACK <sha>` or `NAK <sha>`), the blocking

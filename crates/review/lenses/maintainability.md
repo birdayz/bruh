@@ -45,7 +45,8 @@ semantics change: "deadline", "timeout", "expire"), and for citations of the cha
 and check it still holds. Comments inside the changed hunks count too: a comment the
 change edited can still be wrong about the code next to it.
 Verify: quote the comment and the code that contradicts it.
-Not a finding: wording preferences on accurate comments.
+Not a finding: wording preferences on accurate comments; an imprecise comment that misleads
+no caller.
 
 ### maintainability/scope — Changes unrelated to the intent
 Severity: low
@@ -66,6 +67,9 @@ Not a finding: naming taste.
 Severity: low
 Check: abstractions, interfaces, options or generic parameters with a single user;
 indirection that hides a simple operation; flags that switch between unrelated behaviours
-where two functions would be clearer.
-Verify: show the simpler form.
+where two functions would be clearer. A new architectural concept (a layer, state machine,
+protocol, persisted marker or format, cross-cutting mechanism) whose benefit is marginal or
+whose problem is rare, or that the stated intent does not justify, is medium: it costs every
+later change.
+Verify: show the simpler form, or what the concept costs against the gain it buys.
 Not a finding: structure required by an existing pattern the codebase uses consistently.
