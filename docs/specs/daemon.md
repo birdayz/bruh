@@ -412,9 +412,18 @@ with an accepted `sessions.switch` request, a server-owned switch job runs:
 - `RunMcpAction` authenticates, reconnects, cancels authorization for, enables
   or disables one of the daemon's MCP servers, named with the generation
   the client was shown, so it never applies to a server that has changed since.
-  Socket only: enabling and disabling edit the daemon's configuration. The
-  servers themselves arrive on `Watch` (the snapshot's `mcp`, then whole-list
-  updates); a conversation without an MCP runtime has none and refuses actions.
+  With a conversation it acts on that conversation's servers, which arrive on
+  `Watch` (the snapshot's `mcp`, then whole-list updates); a conversation
+  without an MCP runtime has none and refuses actions. Without one it acts on
+  the host's, which arrive on `WatchHost`. Browsers may call it: a signed-in
+  browser already directs agents that run commands on this host, so editing
+  its MCP configuration grants nothing new.
+- `SaveMcpServer`, `RemoveMcpServer` and `SaveMcpSettings` edit the
+  daemon's MCP configuration for the browser's home page: one server whole,
+  generation-checked like actions (a new server names none and must not exist
+  yet), or the section-wide settings. The configuration file is rewritten
+  under its lock, keeping the rest of the file and its comments; the live
+  reconciler applies the result like any other edit.
   The attached terminal's Ctrl-M shows them. An authorization page opens on the
   terminal's machine, where the human is: the one this terminal asked to
   authenticate once the daemon has its URL, or any current one on request.

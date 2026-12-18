@@ -568,29 +568,61 @@ impl CliFactory {
         let config = self.config.clone();
         let project = {
             let path = path.clone();
+            let config = config.clone();
             move |snapshot: &bruh_mcp::RuntimeSnapshot| -> Arc<[pb::McpServer]> {
-                crate::mcp_runtime_view(snapshot, &config.current().value, &path)
+                let current = config.current();
+                crate::mcp_runtime_view(snapshot, &current.value, &path)
                     .iter()
-                    .map(mcp_server_to_proto)
+                    .map(|entry| {
+                        let mut server = mcp_server_to_proto(entry);
+                        server.config = current
+                            .value
+                            .mcp
+                            .servers
+                            .get(&entry.id)
+                            .map(mcp_config_to_proto)
+                            .into();
+                        server
+                    })
                     .collect::<Vec<_>>()
                     .into()
             }
         };
+        // Options that reconnect nothing change the configuration but not
+        // the runtime, so both wake the projection.
         let mut changes = runtime.subscribe();
+        let mut edits = config.subscribe();
         let initial = project(&changes.borrow_and_update());
+        let initial_settings = mcp_settings_to_proto(&edits.borrow_and_update().value);
         let (tx, servers) = tokio::sync::watch::channel(initial);
+        let (settings_tx, settings) = tokio::sync::watch::channel(initial_settings);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = changes.changed() => if changed.is_err() { return },
+                    changed = edits.changed() => {
+                        if changed.is_err() { return }
+                        let next = mcp_settings_to_proto(&edits.borrow_and_update().value);
+                        settings_tx.send_if_modified(|shown| {
+                            let modified = *shown != next;
+                            *shown = next;
+                            modified
+                        });
+                    }
                     () = tx.closed() => return,
                 }
                 let snapshot = changes.borrow_and_update().clone();
-                tx.send_replace(project(&snapshot));
+                let next = project(&snapshot);
+                tx.send_if_modified(|shown| {
+                    let modified = **shown != *next;
+                    *shown = next;
+                    modified
+                });
             }
         });
         Arc::new(DaemonMcp {
             servers,
+            settings,
             control: crate::McpManagement { runtime, path },
         })
     }
@@ -980,6 +1012,7 @@ use bruh_web::proto::bruh::web::v1 as pb;
 
 struct DaemonMcp {
     servers: tokio::sync::watch::Receiver<Arc<[pb::McpServer]>>,
+    settings: tokio::sync::watch::Receiver<pb::McpSettings>,
     control: crate::McpManagement,
 }
 
@@ -1009,6 +1042,225 @@ impl bruh_web::McpServers for DaemonMcp {
         };
         self.control.action(id, generation, action)
     }
+
+    fn settings(&self) -> Option<tokio::sync::watch::Receiver<pb::McpSettings>> {
+        Some(self.settings.clone())
+    }
+
+    fn save(
+        &self,
+        id: String,
+        generation: Option<u64>,
+        config: Option<pb::McpServerConfig>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        let runtime = self.control.runtime.clone();
+        let path = self.control.path.clone();
+        Box::pin(async move {
+            if let Some(generation) = generation {
+                let snapshot = runtime.current();
+                if !snapshot
+                    .servers
+                    .iter()
+                    .any(|s| s.id == id && s.generation == generation)
+                {
+                    bail!("MCP server `{id}` changed since it was shown; look again");
+                }
+            }
+            tokio::task::spawn_blocking(move || {
+                let base = path.parent().map(std::path::Path::to_path_buf);
+                bruh_config::update_mcp_server(&path, &id, |current| {
+                    match (generation, current) {
+                        (None, Some(_)) => bail!("an MCP server named `{id}` already exists"),
+                        (Some(_), None) => bail!("MCP server `{id}` is no longer configured"),
+                        _ => {}
+                    }
+                    config
+                        .map(|config| mcp_config_from_proto(config, current, base.as_deref()))
+                        .transpose()
+                })
+            })
+            .await?
+        })
+    }
+
+    fn save_settings(
+        &self,
+        settings: pb::McpSettings,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        let path = self.control.path.clone();
+        Box::pin(async move {
+            let max_output_bytes = usize::try_from(settings.max_output_bytes)?;
+            let ttl = catalog_ttl_from_proto(settings.catalog_ttl.as_option())
+                .unwrap_or(bruh_config::DEFAULT_MCP_CATALOG_TTL);
+            tokio::task::spawn_blocking(move || {
+                bruh_config::save_mcp_settings(
+                    &path,
+                    max_output_bytes,
+                    ttl,
+                    settings.tools_mcp_only,
+                )
+            })
+            .await?
+        })
+    }
+}
+
+fn catalog_ttl_to_proto(ttl: bruh_config::CatalogTtl) -> pb::McpCatalogTtl {
+    match ttl {
+        bruh_config::CatalogTtl::Seconds(seconds) => pb::McpCatalogTtl {
+            seconds,
+            ..Default::default()
+        },
+        bruh_config::CatalogTtl::Never => pb::McpCatalogTtl {
+            never: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn catalog_ttl_from_proto(ttl: Option<&pb::McpCatalogTtl>) -> Option<bruh_config::CatalogTtl> {
+    ttl.map(|ttl| {
+        if ttl.never {
+            bruh_config::CatalogTtl::Never
+        } else {
+            bruh_config::CatalogTtl::Seconds(ttl.seconds)
+        }
+    })
+}
+
+fn mcp_settings_to_proto(config: &bruh_config::Config) -> pb::McpSettings {
+    pb::McpSettings {
+        max_output_bytes: config.mcp.max_output_bytes as u64,
+        catalog_ttl: Some(catalog_ttl_to_proto(config.mcp.catalog_ttl_seconds)).into(),
+        tools_mcp_only: config.featureflags.tools_mcp_only,
+        ..Default::default()
+    }
+}
+
+/// Names only: header and environment values often hold credentials.
+fn names(values: &std::collections::BTreeMap<String, String>) -> Vec<pb::McpVariable> {
+    values
+        .keys()
+        .map(|name| pb::McpVariable {
+            name: name.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn mcp_config_to_proto(server: &bruh_config::McpServer) -> pb::McpServerConfig {
+    use bruh_web::proto::bruh::web::v1::__buffa::oneof::mcp_server_config::Transport;
+    let transport = match (&server.stdio, &server.http) {
+        (Some(stdio), _) => Some(Transport::from(pb::McpStdioConfig {
+            command: stdio.command.clone(),
+            args: stdio.args.clone(),
+            cwd: stdio.cwd.as_ref().map(|cwd| cwd.display().to_string()),
+            env: names(&stdio.env),
+            ..Default::default()
+        })),
+        (None, Some(http)) => Some(Transport::from(pb::McpHttpConfig {
+            url: http.url.clone(),
+            headers: names(&http.headers),
+            transport: match http.transport {
+                bruh_config::HttpMcpTransport::Auto => {
+                    pb::McpHttpTransport::MCP_HTTP_TRANSPORT_UNSPECIFIED
+                }
+                bruh_config::HttpMcpTransport::StreamableHttp => {
+                    pb::McpHttpTransport::MCP_HTTP_TRANSPORT_STREAMABLE_HTTP
+                }
+                bruh_config::HttpMcpTransport::Sse => pb::McpHttpTransport::MCP_HTTP_TRANSPORT_SSE,
+            }
+            .into(),
+            allow_insecure_http: http.allow_insecure_http,
+            ..Default::default()
+        })),
+        (None, None) => None,
+    };
+    pb::McpServerConfig {
+        enabled: server.enabled,
+        catalog_ttl: server.catalog_ttl_seconds.map(catalog_ttl_to_proto).into(),
+        transport,
+        ..Default::default()
+    }
+}
+
+/// Values a client sent, with any it left out taken from `current` by name.
+fn merge_values(
+    sent: Vec<pb::McpVariable>,
+    current: Option<&std::collections::BTreeMap<String, String>>,
+    what: &str,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut values = std::collections::BTreeMap::new();
+    for variable in sent {
+        let value = match variable.value {
+            Some(value) => value,
+            None => current
+                .and_then(|current| current.get(&variable.name))
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("set a value for {what} `{}`", variable.name))?,
+        };
+        if values.insert(variable.name.clone(), value).is_some() {
+            bail!("{what} `{}` is given twice", variable.name);
+        }
+    }
+    Ok(values)
+}
+
+/// The configuration a client sent, as the file should hold it. A relative
+/// `cwd` sent back as the host resolved it stays relative.
+fn mcp_config_from_proto(
+    config: pb::McpServerConfig,
+    current: Option<&bruh_config::McpServer>,
+    base: Option<&std::path::Path>,
+) -> Result<bruh_config::McpServer> {
+    use bruh_web::proto::bruh::web::v1::__buffa::oneof::mcp_server_config::Transport;
+    let catalog_ttl_seconds = catalog_ttl_from_proto(config.catalog_ttl.as_option());
+    let (stdio, http) = match config.transport {
+        Some(Transport::Stdio(stdio)) => {
+            let old = current.and_then(|c| c.stdio.as_ref());
+            let cwd = stdio.cwd.filter(|cwd| !cwd.is_empty()).map(|sent| {
+                let sent = std::path::PathBuf::from(sent);
+                match (old.and_then(|o| o.cwd.as_ref()), base) {
+                    (Some(raw), Some(base)) if raw.is_relative() && base.join(raw) == sent => {
+                        raw.clone()
+                    }
+                    _ => sent,
+                }
+            });
+            let stdio = bruh_config::StdioMcpServer {
+                command: stdio.command,
+                args: stdio.args,
+                cwd,
+                env: merge_values(stdio.env, old.map(|o| &o.env), "environment variable")?,
+            };
+            (Some(stdio), None)
+        }
+        Some(Transport::Http(http)) => {
+            let old = current.and_then(|c| c.http.as_ref());
+            let http = bruh_config::HttpMcpServer {
+                url: http.url,
+                headers: merge_values(http.headers, old.map(|o| &o.headers), "header")?,
+                transport: match http.transport.as_known() {
+                    Some(pb::McpHttpTransport::MCP_HTTP_TRANSPORT_STREAMABLE_HTTP) => {
+                        bruh_config::HttpMcpTransport::StreamableHttp
+                    }
+                    Some(pb::McpHttpTransport::MCP_HTTP_TRANSPORT_SSE) => {
+                        bruh_config::HttpMcpTransport::Sse
+                    }
+                    _ => bruh_config::HttpMcpTransport::Auto,
+                },
+                allow_insecure_http: http.allow_insecure_http,
+            };
+            (None, Some(http))
+        }
+        None => bail!("an MCP server needs stdio or http"),
+    };
+    Ok(bruh_config::McpServer {
+        enabled: config.enabled,
+        catalog_ttl_seconds,
+        stdio,
+        http,
+    })
 }
 
 fn mcp_server_to_proto(entry: &bruh_tui::McpRuntimeEntry) -> pb::McpServer {
@@ -1239,3 +1491,83 @@ impl bruh_web::Resources for WebResources {
 mod host_mcp;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mcp_config_tests {
+    use super::*;
+    use bruh_web::proto::bruh::web::v1::__buffa::oneof::mcp_server_config::Transport;
+
+    fn configured() -> bruh_config::McpServer {
+        bruh_config::McpServer {
+            enabled: true,
+            catalog_ttl_seconds: Some(bruh_config::CatalogTtl::Seconds(60)),
+            stdio: Some(bruh_config::StdioMcpServer {
+                command: "files-mcp".into(),
+                args: vec!["--root".into()],
+                cwd: Some("srv".into()),
+                env: [("TOKEN".to_string(), "secret".to_string())].into(),
+            }),
+            http: None,
+        }
+    }
+
+    #[test]
+    fn values_never_leave_and_come_back_unchanged() {
+        let server = configured();
+        let shown = mcp_config_to_proto(&server);
+        let Some(Transport::Stdio(stdio)) = &shown.transport else {
+            panic!("stdio")
+        };
+        assert_eq!(stdio.env[0].name, "TOKEN");
+        assert_eq!(stdio.env[0].value, None, "the value is not shown");
+        assert_eq!(shown.catalog_ttl.as_option().unwrap().seconds, 60);
+
+        // The host shows the cwd it resolved; sent back unchanged, the
+        // file keeps the relative one, and the token keeps its value.
+        let base = std::path::Path::new("/home/me/.bruh");
+        let mut sent = shown.clone();
+        if let Some(Transport::Stdio(stdio)) = &mut sent.transport {
+            stdio.cwd = Some("/home/me/.bruh/srv".into());
+        }
+        let saved = mcp_config_from_proto(sent, Some(&server), Some(base)).unwrap();
+        assert_eq!(saved, server);
+
+        // A new name needs its value; a replaced value is taken.
+        let mut sent = shown.clone();
+        if let Some(Transport::Stdio(stdio)) = &mut sent.transport {
+            stdio.env.push(pb::McpVariable {
+                name: "NEW".into(),
+                ..Default::default()
+            });
+        }
+        let refused = mcp_config_from_proto(sent, Some(&server), Some(base)).unwrap_err();
+        assert!(refused.to_string().contains("`NEW`"), "{refused}");
+        let mut sent = shown;
+        if let Some(Transport::Stdio(stdio)) = &mut sent.transport {
+            stdio.env[0].value = Some("rotated".into());
+        }
+        let saved = mcp_config_from_proto(sent, Some(&server), Some(base)).unwrap();
+        assert_eq!(saved.stdio.unwrap().env["TOKEN"], "rotated");
+    }
+
+    #[test]
+    fn an_http_server_round_trips() {
+        let server = bruh_config::McpServer {
+            enabled: false,
+            catalog_ttl_seconds: None,
+            stdio: None,
+            http: Some(bruh_config::HttpMcpServer {
+                url: "http://box:3080/sse".into(),
+                headers: [("Authorization".to_string(), "Bearer x".to_string())].into(),
+                transport: bruh_config::HttpMcpTransport::Sse,
+                allow_insecure_http: true,
+            }),
+        };
+        let shown = mcp_config_to_proto(&server);
+        assert!(!shown.catalog_ttl.is_set());
+        assert_eq!(
+            mcp_config_from_proto(shown, Some(&server), None).unwrap(),
+            server
+        );
+    }
+}

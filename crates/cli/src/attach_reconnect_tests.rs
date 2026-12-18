@@ -180,6 +180,9 @@ impl BruhService for Fake {
         sync_vault(SyncVaultRequest) -> SyncVaultResponse,
         revoke_secret_lease(RevokeSecretLeaseRequest) -> RevokeSecretLeaseResponse,
         run_mcp_action(RunMcpActionRequest) -> RunMcpActionResponse,
+        save_mcp_server(SaveMcpServerRequest) -> SaveMcpServerResponse,
+        remove_mcp_server(RemoveMcpServerRequest) -> RemoveMcpServerResponse,
+        save_mcp_settings(SaveMcpSettingsRequest) -> SaveMcpSettingsResponse,
     }
 
     async fn create_conversation(
