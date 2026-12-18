@@ -351,11 +351,6 @@ impl Default for Collected {
 }
 
 impl Collected {
-    /// The kept schedule changes in call order, and how many were not kept.
-    fn take_schedules(&mut self) -> (Vec<crate::tool::ScheduleChange>, usize) {
-        self.schedules.take()
-    }
-
     /// Keeps what a settled call reported, by its place in the audit's order.
     fn keep_effects(&mut self, ordinal: u64, done: &mut Done) {
         let (schedules, schedules_omitted) = done.take_schedules();
@@ -710,7 +705,7 @@ impl Invocation {
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
                 }
-                let (schedules, schedules_omitted) = collected.take_schedules();
+                let (schedules, schedules_omitted) = collected.schedules.take();
                 let (skills, skills_omitted) = collected.skills.take();
                 done = done
                     .with_commits(commits)

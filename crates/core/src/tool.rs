@@ -74,8 +74,8 @@ pub struct SkillLoad {
     /// Its source: the SKILL.md path that identifies it.
     pub id: String,
     pub name: String,
-    /// What it is for, as the catalog resolved it: its front matter's, else
-    /// its first paragraph.
+    /// What it is for, as the catalog resolved it: its front matter's
+    /// description, else one derived from its body.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Where its relative resources resolve.
@@ -144,8 +144,9 @@ impl ToolPresentation {
     }
 }
 
-/// What the skills plugin admits for a source path, directory and name; a
-/// presentation keeps them whole within it, so a source stays its identity.
+/// The longest source path, directory and description the skills plugin
+/// admits (it checks with this); a presentation keeps them, and the shorter
+/// name, whole within it, so a source stays its identity.
 pub const SKILL_METADATA_BYTES: usize = 4096;
 
 /// Each load keeps its source, directory, name and description within

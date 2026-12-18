@@ -2006,22 +2006,19 @@ impl Agent {
 
                 while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
                     // A result proposing plugin facts is not yet what the
-                    // conversation holds: they may be refused below. Its
-                    // presentation (a skill it loaded) waits for the
-                    // committed result.
-                    let _ = tx.send(Event::ToolEnd {
-                        id: group[i].id.clone(),
-                        output: out.text.clone(),
-                        output_kind: out.output_kind,
-                        metadata: Box::new(out.metadata.clone()),
-                        elapsed: out.elapsed,
-                        is_error: out.is_error,
-                        presentation: out
-                            .records
-                            .is_empty()
-                            .then(|| out.presentation.clone())
-                            .flatten(),
-                    });
+                    // conversation holds: they may be refused below. It
+                    // ends once committed, as what was committed.
+                    if out.records.is_empty() {
+                        let _ = tx.send(Event::ToolEnd {
+                            id: group[i].id.clone(),
+                            output: out.text.clone(),
+                            output_kind: out.output_kind,
+                            metadata: Box::new(out.metadata.clone()),
+                            elapsed: out.elapsed,
+                            is_error: out.is_error,
+                            presentation: out.presentation.clone(),
+                        });
+                    }
                     done[i] = Some(out);
                 }
             }
@@ -2043,6 +2040,7 @@ impl Agent {
                 let omitted = std::mem::take(&mut out.execution_omitted);
                 let facts = std::mem::take(&mut out.records);
                 let owner = out.records_owner.take();
+                let deferred = !facts.is_empty();
                 let mut next = self.state.clone();
                 let at = next.tool_finished(c.id.clone(), out)?;
                 let mut records: Vec<_> = next.items()[at..]
@@ -2082,6 +2080,34 @@ impl Agent {
                     }
                 }
                 self.commit_state(next, &records, tx)?;
+                if deferred {
+                    // The end of a call whose facts waited: what was committed,
+                    // a refusal included, and never what was only proposed.
+                    let committed = records.iter().find_map(|record| match record {
+                        SessionRecord::Item(Item::ToolResult {
+                            id,
+                            output,
+                            output_kind,
+                            metadata,
+                            elapsed,
+                            is_error,
+                            presentation,
+                            ..
+                        }) if *id == c.id => Some(Event::ToolEnd {
+                            id: id.clone(),
+                            output: output.clone(),
+                            output_kind: *output_kind,
+                            metadata: Box::new(metadata.clone()),
+                            elapsed: *elapsed,
+                            is_error: *is_error,
+                            presentation: presentation.clone(),
+                        }),
+                        _ => None,
+                    });
+                    if let Some(end) = committed {
+                        let _ = tx.send(end);
+                    }
+                }
                 if records
                     .iter()
                     .any(|record| matches!(record, SessionRecord::Execution(_)))

@@ -115,8 +115,18 @@ impl NativeTrace {
             Ok(value) => super::excerpt(&value.to_string(), 4096),
             Err(error) => return Done::err(error),
         };
+        // What the call did goes with its facts and is kept by the agent when
+        // it accepts them, before replying: a caller dropped after that (a
+        // script that timed out) cannot lose what the conversation now holds.
+        let mut effects = Done::default();
+        let (skills, skills_omitted) = done.take_skills();
+        let (schedules, schedules_omitted) = done.take_schedules();
+        effects = effects
+            .with_skills(skills, skills_omitted)
+            .with_schedules(schedules, schedules_omitted);
         let (reply, accepted) = oneshot::channel();
         let settlement = FactSettlement {
+            effects,
             owner,
             records,
             bytes,
@@ -129,16 +139,7 @@ impl NativeTrace {
             return Done::err(error);
         }
         match accepted.await {
-            // Kept here, in the agent-owned completion: an observer dropped
-            // after acceptance (a script that timed out) cannot lose what the
-            // conversation now holds.
-            Ok(Ok(())) => {
-                self.collected
-                    .lock()
-                    .unwrap()
-                    .keep_effects(self.ordinal, &mut done);
-                done
-            }
+            Ok(Ok(())) => done,
             Ok(Err(error)) => Done::err(error),
             Err(_) => Done::err("native fact settlement was not acknowledged"),
         }
@@ -147,6 +148,8 @@ impl NativeTrace {
 
 /// Once queued this belongs to the agent, not the interpreter or its receiver.
 pub(crate) struct FactSettlement {
+    /// What the call did, kept once its facts are accepted.
+    effects: Done,
     owner: String,
     records: Vec<PluginRecord>,
     pub(crate) bytes: usize,
@@ -171,9 +174,16 @@ impl FactSettlement {
         Ok(records)
     }
 
-    pub(crate) fn finish(self, outcome: Result<(), String>) {
+    pub(crate) fn finish(mut self, outcome: Result<(), String>) {
         match &outcome {
-            Ok(()) => self.trace.settle(&self.result, false, self.computer),
+            Ok(()) => {
+                self.trace
+                    .collected
+                    .lock()
+                    .unwrap()
+                    .keep_effects(self.trace.ordinal, &mut self.effects);
+                self.trace.settle(&self.result, false, self.computer)
+            }
             Err(error) => self.trace.settle(error, true, self.computer),
         }
         let _ = self.reply.send(outcome);

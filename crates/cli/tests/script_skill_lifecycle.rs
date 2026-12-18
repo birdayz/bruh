@@ -508,3 +508,60 @@ async fn cancelling_the_real_typescript_execution_keeps_a_submitted_skill_load()
         "resume replayed the interpreter"
     );
 }
+
+/// The real script lists its first sixteen loads in the order it made them
+/// and counts the rest, in the presentation journaled with its result.
+#[tokio::test]
+async fn real_typescript_lists_sixteen_loads_and_counts_the_rest() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("skills");
+    for i in 1..=18 {
+        let file = root.join(format!("s{i:02}/SKILL.md"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            format!("---\nname: s{i:02}\ndescription: Skill {i}.\n---\nBody {i}.\n"),
+        )
+        .unwrap();
+    }
+    let model = Arc::new(Model::default());
+    model.steps.lock().unwrap().push_back(vec![Item::ToolCall {
+        id: "real-script".into(),
+        name: "script".into(),
+        args: json!({"source": "import { tools } from 'bruh';\nfor (let i = 1; i <= 18; i++) await tools.call('skills', {action: 'load', skill: 's' + String(i).padStart(2, '0')});\nreturn 'ok';"}).to_string(),
+        opaque: None,
+    }]);
+    let mut agent = agent(model, &root, Registry::new());
+    let (tx, _) = event::channel();
+    tokio::time::timeout(Duration::from_secs(20), agent.run("load them all", &tx))
+        .await
+        .expect("the script settles")
+        .unwrap();
+    let facts = agent
+        .records()
+        .iter()
+        .filter(|record| matches!(record, SessionRecord::Plugin(fact) if fact.plugin == "skills"))
+        .count();
+    assert_eq!(facts, 18, "every load is retained");
+    let shown = agent
+        .records()
+        .iter()
+        .rev()
+        .find_map(|record| match record {
+            SessionRecord::Execution(trace) if trace.call_id == "real-script" => {
+                trace.presentation.clone()
+            }
+            _ => None,
+        });
+    let Some(ToolPresentation::CodeExecution(execution)) = shown else {
+        panic!("{shown:?}")
+    };
+    let names: Vec<_> = execution
+        .skills
+        .iter()
+        .map(|load| load.name.as_str())
+        .collect();
+    let expected: Vec<String> = (1..=16).map(|i| format!("s{i:02}")).collect();
+    assert_eq!(names, expected);
+    assert_eq!(execution.skills_omitted, 2);
+}

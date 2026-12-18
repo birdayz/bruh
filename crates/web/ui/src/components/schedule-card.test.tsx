@@ -252,9 +252,11 @@ it("a result repeated with only images keeps its schedules and count; one with o
   expect(replaced.commits?.map((c) => c.hash)).toEqual(["abc"]);
 });
 
-it("reads a count of changes not shown only when it is a whole, safe, non-negative number", async () => {
+it("reads a count of changes or loads not shown only when it is a whole, safe, non-negative number", async () => {
   const { parsePresentation } = await import("@/lib/chat");
   const valid = { kind: "code_execution", language: "typescript", source: "", logs: [], calls: [] };
-  for (const count of [0, 4]) expect(parsePresentation(JSON.stringify({ ...valid, schedules_omitted: count }))?.schedules_omitted).toBe(count);
-  for (const count of [-1, 1.5, 2 ** 60, "1"]) expect(parsePresentation(JSON.stringify({ ...valid, schedules_omitted: count }))).toBeUndefined();
+  for (const field of ["schedules_omitted", "skills_omitted"] as const) {
+    for (const count of [0, 4]) expect(parsePresentation(JSON.stringify({ ...valid, [field]: count }))?.[field]).toBe(count);
+    for (const count of [-1, 1.5, 2 ** 60, "1"]) expect(parsePresentation(JSON.stringify({ ...valid, [field]: count })), `${field} ${count}`).toBeUndefined();
+  }
 });

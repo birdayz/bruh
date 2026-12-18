@@ -6136,7 +6136,8 @@ pub struct SkillLoadView<'a> {
     pub id: &'a str,
     /// Field 2: `name`
     pub name: &'a str,
-    /// What it says it is for, from its front matter.
+    /// What it is for, as the catalog resolved it: its front matter's
+    /// description, else one derived from its body.
     ///
     /// Field 3: `description`
     pub description: &'a str,
@@ -6477,7 +6478,8 @@ impl SkillLoadOwnedView {
     pub fn name(&self) -> &'_ str {
         self.0.reborrow().name
     }
-    /// What it says it is for, from its front matter.
+    /// What it is for, as the catalog resolved it: its front matter's
+    /// description, else one derived from its body.
     ///
     /// Field 3: `description`
     #[must_use]

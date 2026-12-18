@@ -82,6 +82,21 @@ it("shows a script's loads from the host's wire form, in order, and counts the r
   expect(el.querySelector(".tool-skills .effect-card-more")?.textContent).toBe("1 more skill load not shown");
 });
 
+it("a counted result repeated with only images keeps its count; one with other effects drops it", async () => {
+  const counted = fromJson(ToolResultSchema, scriptWire as unknown as JsonValue, { registry: effectsRegistry });
+  const call = create(EntrySchema, { kind: { case: "toolCall", value: { id: "call", name: "script", args: "{}" } } });
+  const images = create(EntrySchema, { kind: { case: "toolResult", value: { id: "call", output: "", images: [{ mediaType: "image/png", data: "aGVsbG8=" }] } } });
+  const [kept] = blocksOf([call, create(EntrySchema, { kind: { case: "toolResult", value: counted } }), images], 0).blocks;
+  expect(kept.skillsOmitted).toBe(1);
+  const { CommitSchema } = await import("@/gen/bruh/web/v1/effects_pb");
+  const commit = create(EntrySchema, { kind: { case: "toolResult", value: { id: "call", output: "", presentationJson: JSON.stringify({ kind: "code_execution", language: "typescript", source: "", logs: [], calls: [] }),
+    effects: [packEffect(create(CommitSchema, { hash: "abc", subject: "x", author: "a" }))] } } });
+  const [replaced] = blocksOf([call, create(EntrySchema, { kind: { case: "toolResult", value: counted } }), commit], 0).blocks;
+  expect(replaced.skillsOmitted).toBeUndefined();
+  await act(async () => root.render(<TranscriptBlock block={replaced} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
+  expect(el.querySelector(".tool-skills")).toBeNull();
+});
+
 it("a result repeated with only images keeps its cards; one with other effects replaces them", async () => {
   const { CommitSchema } = await import("@/gen/bruh/web/v1/effects_pb");
   const call = create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "skills", args: "{}" } } });

@@ -199,8 +199,10 @@ impl AgentView {
         let saved = saved_presentations(records);
         Self::with_past(
             name,
-            records.iter().filter_map(|record| {
-                Past::of(record, |item| presented(item, &saved, &HashMap::new()))
+            records.iter().enumerate().filter_map(|(at, record)| {
+                Past::of(record, |item| {
+                    presented(item, saved.get(&at), &HashMap::new())
+                })
             }),
         )
     }
@@ -1095,17 +1097,65 @@ mod execution_tests {
         let saved = saved_presentations(&records);
         let rebuilt_shown = ToolPresentation::Skills(Default::default());
         let rebuilt = HashMap::from([("load", &rebuilt_shown)]);
-        let Item::ToolResult { presentation, .. } = presented(
-            match &records[0] {
-                SessionRecord::Item(item) => item,
-                _ => unreachable!(),
-            },
-            &saved,
-            &rebuilt,
-        ) else {
+        let SessionRecord::Item(first) = &records[0] else {
+            unreachable!()
+        };
+        let Item::ToolResult { presentation, .. } = presented(first, saved.get(&0), &rebuilt)
+        else {
             unreachable!()
         };
         assert_eq!(presentation, Some(rebuilt_shown));
+        // A reused call ID: each result shows only what was written with it.
+        let reused = vec![
+            result("c"),
+            SessionRecord::Item(Item::user("next turn")),
+            result("c"),
+            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+                call_id: "c".into(),
+                ..match &records[1] {
+                    SessionRecord::Execution(trace) => trace.clone(),
+                    _ => unreachable!(),
+                }
+            }),
+        ];
+        let mut keys: Vec<_> = saved_presentations(&reused).into_keys().collect();
+        keys.sort();
+        assert_eq!(keys, [2]);
+        // A background script's later audit is not its receipt's.
+        let background = vec![
+            result("bg"),
+            SessionRecord::Item(Item::user("meanwhile")),
+            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+                call_id: "bg".into(),
+                calls: Vec::new(),
+                omitted: Default::default(),
+                presentation: Some(ToolPresentation::Skills(Default::default())),
+            }),
+        ];
+        assert!(saved_presentations(&background).is_empty());
+        // A journaled presentation is bounded as core bounds a restored one.
+        let oversized = vec![
+            result("big"),
+            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+                call_id: "big".into(),
+                calls: Vec::new(),
+                omitted: Default::default(),
+                presentation: Some(ToolPresentation::Diff(bruh_core::tool::Diff {
+                    added: 1,
+                    removed: 0,
+                    lines: vec![bruh_core::tool::PresentationLine {
+                        kind: bruh_core::tool::PresentationKind::Added,
+                        text: "x".repeat(700_000),
+                        line: Some(1),
+                    }],
+                    path: None,
+                })),
+            }),
+        ];
+        let Some(ToolPresentation::Diff(diff)) = saved_presentations(&oversized).remove(&0) else {
+            panic!("no diff")
+        };
+        assert!(diff.lines[0].text.len() <= bruh_core::tool::PRESENTATION_LINE_BYTES);
     }
 
     /// Effects reach the settled entry typed; an authoritative item without a
@@ -1284,27 +1334,34 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
     }
 }
 
-/// The presentation journaled with each result (an execution record's), by
-/// call ID; the last record for a call is its final one.
+/// The presentation journaled with each result, by the result's place in
+/// `records`: the execution record the agent writes right after it, in the
+/// same commit. A later record for the same call ID (a background script's
+/// final audit, or a call ID reused in another turn) belongs to another
+/// result and is not this one's. Bounded as core bounds a restored one.
 fn saved_presentations(
     records: &[SessionRecord],
-) -> HashMap<&str, &bruh_core::tool::ToolPresentation> {
-    records
-        .iter()
-        .filter_map(|record| match record {
-            SessionRecord::Execution(trace) => {
-                Some((trace.call_id.as_str(), trace.presentation.as_ref()?))
-            }
-            _ => None,
-        })
-        .collect()
+) -> HashMap<usize, bruh_core::tool::ToolPresentation> {
+    let mut saved = HashMap::new();
+    for (at, record) in records.iter().enumerate() {
+        let SessionRecord::Item(Item::ToolResult { id, .. }) = record else {
+            continue;
+        };
+        if let Some(SessionRecord::Execution(trace)) = records.get(at + 1)
+            && trace.call_id == *id
+            && let Some(presentation) = &trace.presentation
+        {
+            saved.insert(at, presentation.clone().bounded());
+        }
+    }
+    saved
 }
 
-/// `item`, a result given the presentation `rebuilt` or `saved` holds for
-/// it when it carries none of its own.
+/// `item`, a result given the presentation `rebuilt` holds for its ID, else
+/// the one `saved` with it, when it carries none of its own.
 fn presented(
     item: &Item,
-    saved: &HashMap<&str, &bruh_core::tool::ToolPresentation>,
+    saved: Option<&bruh_core::tool::ToolPresentation>,
     rebuilt: &HashMap<&str, &bruh_core::tool::ToolPresentation>,
 ) -> Item {
     let mut item = item.clone();
@@ -1312,9 +1369,9 @@ fn presented(
         id, presentation, ..
     } = &mut item
         && presentation.is_none()
-        && let Some(p) = rebuilt.get(id.as_str()).or_else(|| saved.get(id.as_str()))
+        && let Some(p) = rebuilt.get(id.as_str()).copied().or(saved)
     {
-        *presentation = Some((*p).clone());
+        *presentation = Some(p.clone());
     }
     item
 }
@@ -1783,9 +1840,9 @@ impl Conversation {
         let saved = saved_presentations(&records);
         let mut root = AgentView::with_past(
             bruh_agents::ROOT,
-            records
-                .iter()
-                .filter_map(|record| Past::of(record, |item| presented(item, &saved, &rebuilt))),
+            records.iter().enumerate().filter_map(|(at, record)| {
+                Past::of(record, |item| presented(item, saved.get(&at), &rebuilt))
+            }),
         );
         root.cost = session.agent.cost();
         root.measured = session.agent.last_input_tokens().is_some();

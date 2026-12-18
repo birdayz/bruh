@@ -1,7 +1,8 @@
-// What a tool call did beyond its text, read from the world after it ran:
-// the commits a command made, the remote branches it pushed, the merges it
-// ran, the tests it reported, the project schedules it changed, the skills it
-// loaded.
+// What a tool call did beyond its text: the commits a command made, the
+// remote branches it pushed, the merges it ran and the tests it reported, read
+// from the world after it ran; the project schedules it changed, as the
+// scheduler stored them; and the skills it loaded, as the snapshot the
+// conversation retains (docs/specs/plugins.md § Skills reference plugin).
 //
 // Each travels in `ToolResult.effects` as a `google.protobuf.Any`, so the set
 // of kinds is open: a client shows the kinds it knows and skips the rest, and
@@ -1160,7 +1161,8 @@ export type SkillLoad = Message<"bruh.web.v1.SkillLoad"> & {
   name: string;
 
   /**
-   * What it says it is for, from its front matter.
+   * What it is for, as the catalog resolved it: its front matter's
+   * description, else one derived from its body.
    *
    * @generated from field: string description = 3;
    */

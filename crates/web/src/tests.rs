@@ -1513,6 +1513,85 @@ async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_t
     server.close().await;
 }
 
+/// A result compaction has taken out of the agent's history still shows the
+/// presentation journaled with it (a skill it loaded) when reopened.
+#[tokio::test]
+async fn a_compacted_results_card_returns_on_reopen() {
+    use bruh_core::Item;
+    use bruh_core::session::{ExecutionTrace, Meta, SessionRecord};
+    use bruh_core::tool::{SkillLoad, SkillsPresentation, ToolPresentation};
+
+    let (dir, server, _) = fixture(json!([]));
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut writer = server
+        .store
+        .create(
+            &server.path(&id).unwrap(),
+            &Meta {
+                provider: ProviderId::default_instance("mock"),
+                model: "mock-1".into(),
+                cwd: dir.path().display().to_string(),
+            },
+        )
+        .unwrap();
+    let load = SkillLoad {
+        id: "/skills/one/SKILL.md".into(),
+        name: "one".into(),
+        description: String::new(),
+        directory: "/skills/one".into(),
+        revision: "0".repeat(64),
+        bytes: 3,
+        instructions: "abc".into(),
+    };
+    writer
+        .append_records(&[
+            SessionRecord::Item(Item::user("use one")),
+            SessionRecord::Item(Item::ToolCall {
+                id: "load".into(),
+                name: "skills".into(),
+                args: json!({"action": "load", "skill": "one"}).to_string(),
+                opaque: None,
+            }),
+            SessionRecord::Item(Item::ToolResult {
+                id: "load".into(),
+                output: "Skill one is loaded for this chat.".into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+                synthetic: None,
+                images: Vec::new(),
+            }),
+            SessionRecord::Execution(ExecutionTrace {
+                call_id: "load".into(),
+                calls: Vec::new(),
+                omitted: Default::default(),
+                presentation: Some(ToolPresentation::Skills(SkillsPresentation {
+                    loads: vec![load],
+                })),
+            }),
+            SessionRecord::Item(Item::assistant("loaded")),
+            SessionRecord::Compacted(vec![Item::user("summary")]),
+        ])
+        .unwrap();
+    drop(writer);
+    let mut tab = watch(&server, &id).await;
+    let snapshot = next(&mut tab).await;
+    let result = snapshot["snapshot"]["agents"][0]["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| entry.get("toolResult"))
+        .expect("the compacted result is still in the transcript");
+    assert_eq!(
+        result["effects"][0]["@type"], "type.googleapis.com/bruh.web.v1.SkillLoad",
+        "{result}"
+    );
+    assert_eq!(result["effects"][0]["name"], "one");
+    server.close().await;
+}
+
 /// A browser reads Watch as proto3 JSON: an effect arrives as an `Any` named
 /// by type with its fields inline, not as bytes it could not decode.
 #[tokio::test]

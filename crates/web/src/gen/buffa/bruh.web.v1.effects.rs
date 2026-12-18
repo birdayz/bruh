@@ -6141,7 +6141,8 @@ pub struct SkillLoad {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub name: ::buffa::alloc::string::String,
-    /// What it says it is for, from its front matter.
+    /// What it is for, as the catalog resolved it: its front matter's
+    /// description, else one derived from its body.
     ///
     /// Field 3: `description`
     #[serde(

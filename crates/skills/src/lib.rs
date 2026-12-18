@@ -13,8 +13,8 @@ use bruh_core::plugin::{
 };
 use bruh_core::session::SessionRecord;
 use bruh_core::tool::{
-    Async, Concurrency, Done, SkillLoad, SkillsPresentation, Tool, ToolCtx, ToolDef, ToolOut,
-    ToolPresentation, ToolRenderer, ToolSet,
+    Async, Concurrency, Done, SKILL_METADATA_BYTES, SkillLoad, SkillsPresentation, Tool, ToolCtx,
+    ToolDef, ToolOut, ToolPresentation, ToolRenderer, ToolSet,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -87,14 +87,17 @@ struct Snapshot {
 impl Snapshot {
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.id.is_empty() && self.id.len() <= 4096,
+            !self.id.is_empty() && self.id.len() <= SKILL_METADATA_BYTES,
             "invalid skill source identifier"
         );
         ensure!(
             !self.name.trim().is_empty() && self.name.len() <= 256,
             "invalid skill name"
         );
-        ensure!(self.directory.len() <= 4096, "skill directory is too long");
+        ensure!(
+            self.directory.len() <= SKILL_METADATA_BYTES,
+            "skill directory is too long"
+        );
         ensure!(
             self.body.len() <= MAX_DOCUMENT,
             "skill document exceeds {MAX_DOCUMENT} bytes"
@@ -580,7 +583,7 @@ fn parse(path: &Path) -> Result<Skill> {
     .trim()
     .to_owned();
     ensure!(
-        !description.is_empty() && description.len() <= 4096,
+        !description.is_empty() && description.len() <= SKILL_METADATA_BYTES,
         "invalid skill description"
     );
     let flag = |name: &str, default: bool| -> Result<bool> {

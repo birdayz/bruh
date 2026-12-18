@@ -386,8 +386,26 @@ async fn model_load_is_atomic_and_context_follows_the_complete_tool_exchange() {
     let discovered = catalog(root.path());
     let expected = discovered.resolve("one", true).unwrap().snapshot.clone();
     let mut a = agent(provider.clone(), discovered);
-    let (tx, _) = event::channel();
+    let (tx, mut events) = event::channel();
     a.run("use one", &tx).await.unwrap();
+    // The call ends once, as committed: accepted, with its load.
+    let mut ended = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            id,
+            is_error,
+            presentation,
+            ..
+        } = event
+            && id == "load"
+        {
+            ended.push((
+                is_error,
+                matches!(presentation, Some(ToolPresentation::Skills(_))),
+            ));
+        }
+    }
+    assert_eq!(ended, [(false, true)]);
     let records = a.records();
     let at = records
         .iter()
@@ -603,26 +621,27 @@ async fn rejected_load_is_data_and_does_not_replace_accepted_context() {
         1
     );
     assert!(a.items().iter().any(|i| matches!(i, Item::ToolResult { is_error: true, output, .. } if output.contains("context exceeds"))));
-    // Nothing shown live says it was loaded: the finished call carries no
-    // load until it is accepted, and the result it settles as has none.
+    // Nothing shown live says it was loaded: the call ends once, as the
+    // committed refusal, with no load on it.
     let mut ended = Vec::new();
     while let Ok(event) = events.try_recv() {
-        match event {
-            bruh_core::Event::ToolEnd {
-                id, presentation, ..
-            } if id == "over" => ended.push(presentation),
-            bruh_core::Event::Item(Item::ToolResult {
-                id,
-                presentation,
+        if let bruh_core::Event::ToolEnd {
+            id,
+            output,
+            is_error,
+            presentation,
+            ..
+        } = event
+            && id == "over"
+        {
+            ended.push((
                 is_error,
-                ..
-            }) if id == "over" => {
-                assert!(is_error && presentation.is_none());
-            }
-            _ => {}
+                output.contains("context exceeds"),
+                presentation.is_none(),
+            ));
         }
     }
-    assert_eq!(ended, [None]);
+    assert_eq!(ended, [(true, true, true)]);
     assert!(
         a.context_items()
             .unwrap()
@@ -1027,8 +1046,9 @@ async fn missing_relative_extra_roots_are_watched_under_the_configured_working_d
 }
 
 /// A long skill loaded by the tool shows its first instructions, on a
-/// character boundary, with the whole size, the full source, the SHA-256 of
-/// the whole document and its whole description; the fact keeps it all.
+/// character boundary, with their whole size, its full source, the SHA-256 of
+/// its whole instruction body, and the catalog's whole description; the fact
+/// retains the whole body.
 #[tokio::test]
 async fn a_long_skill_shows_its_first_instructions_and_keeps_them_all() {
     let root = tempfile::tempdir().unwrap();

@@ -89,6 +89,16 @@ struct Facts {
 #[async_trait]
 impl Tool for Facts {
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        // What the facts retain, as a skill load says it.
+        let load = crate::tool::SkillLoad {
+            id: "/skills/native/SKILL.md".into(),
+            name: "native".into(),
+            description: String::new(),
+            directory: "/skills/native".into(),
+            revision: "0".repeat(64),
+            bytes: 28,
+            instructions: "retained native instructions".into(),
+        };
         let done = Done {
             records: vec![PluginRecord::new(
                 self.owner,
@@ -96,7 +106,8 @@ impl Tool for Facts {
                 json!("retained native instructions"),
             )],
             ..Done::ok("native receipt")
-        };
+        }
+        .with_skills(vec![load], 0);
         if self.deferred {
             ToolOut::foreground(async move { done })
         } else {
@@ -307,6 +318,35 @@ async fn cancelled_native_observer_cannot_discard_submitted_facts() {
         |item| matches!(item, Item::Message { text, .. } if text == "retained native instructions")
     ));
     assert!(fixture.agent.items().is_empty());
+}
+
+/// What accepted facts did is kept by the agent's acceptance, not by the
+/// caller waiting for it: a caller dropped after acceptance (a script that
+/// timed out) still leaves the load for the script's result. A refusal
+/// leaves nothing.
+#[tokio::test]
+async fn an_accepted_load_is_kept_though_its_caller_is_gone() {
+    for reject in [false, true] {
+        let mut fixture = fixture(false, None, reject, false, false);
+        let host = Arc::new(host(native_invocation(&fixture)));
+        let inbox = fixture.agent.inbox();
+        let worker = tokio::spawn({
+            let host = host.clone();
+            async move { host.call("facts", json!({})).await }
+        });
+        submitted(&inbox).await;
+        worker.abort();
+        let _ = worker.await;
+        let _ = fixture.agent.interrupt("the script timed out");
+        let (kept, omitted) = host.collected.lock().unwrap().skills.take();
+        let names: Vec<_> = kept.iter().map(|load| load.name.as_str()).collect();
+        let expected: &[&str] = if reject { &[] } else { &["native"] };
+        assert_eq!(
+            (names.as_slice(), omitted),
+            (expected, 0),
+            "reject: {reject}"
+        );
+    }
 }
 
 #[tokio::test]

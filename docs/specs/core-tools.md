@@ -101,15 +101,18 @@ it adds no second copy of large edit or write bodies to JSONL. A presentation
 its call and result cannot rebuild (a script's execution, a command's commits or
 the tests it ran, a skill a call loaded) is the exception: it is journaled in the
 call's execution record and restored from there, by core on resume and by a
-frontend replaying a journal whose history compaction shortened. There are four
+frontend replaying a journal (a child's, or one whose history compaction
+shortened), which takes the record written right after a result as that
+result's, so a reused call ID or a background script's later audit is not
+attached to another result, and bounds it as core does. There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
 kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
 commands](#shell-commands)); a *code execution* (`script`; see
 [scripting](scripting.md)); and *skills* (the `skills` tool's loads; see
 [plugins § Skills reference plugin](plugins.md#skills-reference-plugin)). None
-carries terminal colours or escape codes. A result that proposes plugin facts is
-shown live without its presentation until the facts are accepted, so a refused
-load is never shown as loaded.
+carries terminal colours or escape codes. A call whose result proposes plugin facts ends
+(`ToolEnd`) only once they are committed, as what was committed: a refused load
+ends as the refusal and is never shown as loaded.
 Frontends choose how they look and fall back to the literal, bounded tool output
 when no presentation exists.
 

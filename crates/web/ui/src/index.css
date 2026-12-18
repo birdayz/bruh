@@ -2907,7 +2907,7 @@ button.history-heading:hover {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-/* Skill loads: the schedule card's layout (shared below), a teal tone, and
+/* Skill loads: the schedule card's layout (shared above), a teal tone, and
    the instructions inside. */
 .skill-card {
   --tone: #0f8a7a;

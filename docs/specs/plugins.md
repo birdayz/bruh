@@ -399,8 +399,9 @@ description, the SHA-256 revision of the instructions, their whole size, and the
 first 8 KiB of them for a frontend; the fact keeps them all. Source, directory,
 name and description are kept whole within the plugin's own bounds. A script
 lists its first 16 loads by the order its calls reached the host and counts
-the rest (`skills_omitted`); a load is kept once its fact is accepted, even if
-the script then times out. A refused load shows nothing. A list adds none,
+the rest (`skills_omitted`); the agent keeps a load as it accepts its fact,
+so a script that times out afterwards still shows it. A refused load shows
+nothing, live or replayed. A list adds none,
 and nor does a `:skill` command, which is not a tool call. The load is journaled
 with its result, since the call cannot rebuild it on resume. The web shows each
 load as a card under the call ([web § Protocol](web.md#protocol) carries it as a
