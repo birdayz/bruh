@@ -145,6 +145,8 @@ impl SessionWriter for RecordingWriter {
 
 struct SkillScript {
     commits: Option<Commits>,
+    /// Presents what its calls loaded, as the script tool does.
+    presents: bool,
 }
 #[async_trait]
 impl Coordinator for SkillScript {
@@ -178,9 +180,26 @@ impl Coordinator for SkillScript {
         Ok(json!(results))
     }
 }
+/// As the script tool does: its presentation carries what its calls loaded.
+impl ToolRenderer for SkillScript {
+    fn render(&self, _: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
+        if !self.presents {
+            return None;
+        }
+        let mut execution: bruh_core::tool::CodeExecution = serde_json::from_value(json!({
+            "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+        }))
+        .unwrap();
+        execution.skills = done.skills().to_vec();
+        Some(ToolPresentation::CodeExecution(Box::new(execution)))
+    }
+}
 #[async_trait]
 impl Tool for SkillScript {
     fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    fn renderer(&self) -> Option<&dyn ToolRenderer> {
         Some(self)
     }
     async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> ToolOut {
@@ -188,10 +207,11 @@ impl Tool for SkillScript {
     }
 }
 fn nested_agent(provider: Arc<Script>, catalog: Catalog, commits: Option<Commits>) -> Agent {
+    let presents = commits.is_some();
     let registry = Registry::new();
     registry
         .register(
-            Arc::new(SkillScript { commits }),
+            Arc::new(SkillScript { commits, presents }),
             ToolDef {
                 name: "script".into(),
                 description: "Call skills through an owned execution.".into(),
@@ -383,7 +403,9 @@ async fn model_load_is_atomic_and_context_follows_the_complete_tool_exchange() {
             args: json!({"action":"load","skill":"one"}).to_string(),
             opaque: None,
         }]);
-    let mut a = agent(provider.clone(), catalog(root.path()));
+    let discovered = catalog(root.path());
+    let expected = discovered.resolve("one", true).unwrap().snapshot.clone();
+    let mut a = agent(provider.clone(), discovered);
     let (tx, _) = event::channel();
     a.run("use one", &tx).await.unwrap();
     let records = a.records();
@@ -391,13 +413,42 @@ async fn model_load_is_atomic_and_context_follows_the_complete_tool_exchange() {
         .iter()
         .position(|r| matches!(r, SessionRecord::Plugin(_)))
         .unwrap();
-    assert!(matches!(
-        &records[at - 1],
+    // The load is shown as what the conversation retains, and kept with the
+    // result: it cannot be rebuilt from the call on resume.
+    let [
         SessionRecord::Item(Item::ToolResult {
             is_error: false,
+            presentation: Some(ToolPresentation::Skills(shown)),
             ..
-        })
-    ));
+        }),
+        SessionRecord::Execution(trace),
+    ] = &records[at - 2..at]
+    else {
+        panic!("{:?}", &records[at - 2..at]);
+    };
+    assert_eq!(
+        trace.presentation.as_ref(),
+        Some(&ToolPresentation::Skills(shown.clone()))
+    );
+    let [load] = shown.loads.as_slice() else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(
+        (
+            load.id.as_str(),
+            load.name.as_str(),
+            load.description.as_str()
+        ),
+        (expected.id.as_str(), "one", "Helps test the plugin.")
+    );
+    assert_eq!(
+        (load.directory.as_str(), load.revision.as_str()),
+        (expected.directory.as_str(), expected.revision.as_str())
+    );
+    assert_eq!(
+        (load.bytes, load.instructions.as_str()),
+        (expected.body.len(), "SECRET SKILL BODY")
+    );
     let requests = provider.requests.lock().unwrap();
     let request = &requests[1];
     assert!(bruh_core::encode::encode(request).is_unchanged());
@@ -469,6 +520,27 @@ async fn script_only_load_commits_its_trace_and_facts_before_outer_failure_and_n
         json!("Skill one is loaded for this chat.").to_string()
     );
     assert!(!trace.calls.iter().any(|call| call.result.contains(body)));
+    // The script shows the one load it made (the list loaded nothing), in
+    // the record kept with its result.
+    let shown = a
+        .records()
+        .into_iter()
+        .rev()
+        .find_map(|record| match record {
+            SessionRecord::Execution(trace) if trace.call_id == "nested-load" => {
+                trace.presentation.clone()
+            }
+            _ => None,
+        });
+    let Some(ToolPresentation::CodeExecution(execution)) = &shown else {
+        panic!("{shown:?}")
+    };
+    let loads: Vec<_> = execution
+        .skills
+        .iter()
+        .map(|load| (load.id.as_str(), load.instructions.as_str()))
+        .collect();
+    assert_eq!(loads, [(expected.id.as_str(), body)]);
     assert_eq!(fact.plugin, "skills");
     let SkillEvent::Loaded { snapshot } = serde_json::from_value(fact.payload.clone()).unwrap()
     else {
@@ -973,4 +1045,19 @@ async fn missing_relative_extra_roots_are_watched_under_the_configured_working_d
     assert_eq!(table.rows[0].cells[2], "extra/skills/one/SKILL.md");
     std::fs::remove_file(path).unwrap();
     wait_for_table(&a.commands(), |table| table.rows.is_empty()).await;
+}
+
+/// A load keeps its first instructions for a frontend, on a character
+/// boundary, and the whole size; the conversation retains the whole document.
+#[test]
+fn a_long_skill_shows_its_first_instructions_and_its_whole_size() {
+    let root = tempfile::tempdir().unwrap();
+    let body = format!("x{}", "ä".repeat(6000));
+    document(root.path(), "long", "long", "", &body);
+    let discovered = catalog(root.path());
+    let skill = discovered.resolve("long", true).unwrap();
+    let load = skill.load();
+    assert_eq!(load.bytes, body.len());
+    assert_eq!(load.instructions, format!("x{}", "ä".repeat(4095)));
+    assert_eq!(skill.snapshot.body, body);
 }

@@ -141,6 +141,14 @@ it("shows every schedule action under the scripts that made them", async () => {
   expect(standups[0].message.split("\n")).toHaveLength(2);
 });
 
+it("shows a direct skill load and a script's two", async () => {
+  const client = await open();
+  const { effectsOf } = await import("@/lib/chat");
+  const loads = (await snapshot(client, "skills")).agents[0].transcript.flatMap((entry) =>
+    entry.kind.case === "toolResult" ? [effectsOf(entry.kind.value.effects).skills?.map((s) => s.name) ?? []] : []);
+  expect(loads).toEqual([["code-review"], ["ui-copy", "browser"]]);
+});
+
 it("remembers where a conversation started and which model was picked", async () => {
   const client = await open();
   const { id } = await client.createConversation({ cwd: "/home/demo/projects/japan-trip" });

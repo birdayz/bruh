@@ -391,6 +391,19 @@ Changed files publish a new immutable tool binding for subsequent model requests
 and wake command views. Requests already in flight keep their old advertised
 instructions. Loaded session instructions are never overwritten by file changes.
 
+A load by the `skills` tool, direct or from a script, adds a skill load to its
+result (`SkillLoad`, in a `skills` presentation or a script's
+`CodeExecution::skills`): the snapshot the conversation now retains, as the
+`loaded` fact records it. It names the skill, its source and directory, its
+description, the SHA-256 revision of the instructions, their whole size, and the
+first 8 KiB of them for a frontend; the fact keeps them all. A list adds none,
+and nor does a `:skill` command, which is not a tool call. The load is journaled
+with its result, since the call cannot rebuild it on resume. The web shows each
+load as a card under the call ([web § Protocol](web.md#protocol) carries it as a
+`SkillLoad` effect): "Skill loaded", the name, the short revision, the size and
+the directory in one row; open, the description, the source and the
+instructions, with how much more is retained than shown.
+
 Ctrl-K opens a table using the same frontend furniture as Ctrl-M. It shows skill
 names, availability/load status, descriptions and paths, with a detail page for
 unclipped text. Paths inside the working directory are relative; other home paths

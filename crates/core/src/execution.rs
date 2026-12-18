@@ -656,19 +656,22 @@ impl Invocation {
                 let mut commits = Vec::new();
                 let mut pushes = Vec::new();
                 let mut tests = Vec::new();
+                let mut skills = Vec::new();
                 for (_, child) in &mut collected.done {
                     done.images.append(&mut child.images);
                     done.metadata.notes.append(&mut child.metadata.notes);
                     commits.extend(child.take_commits());
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
+                    skills.extend(child.take_skills());
                 }
                 let (schedules, schedules_omitted) = collected.take_schedules();
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
                     .with_tests(tests)
-                    .with_schedules(schedules, schedules_omitted);
+                    .with_schedules(schedules, schedules_omitted)
+                    .with_skills(skills);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -1393,6 +1396,7 @@ impl Host for InvocationHost {
             || !done.commits().is_empty()
             || !done.pushes().is_empty()
             || !done.tests().is_empty()
+            || !done.skills().is_empty()
         {
             done.text.clear();
             done.output_kind = crate::tool::OutputKind::Text;

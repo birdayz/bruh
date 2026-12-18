@@ -2,11 +2,11 @@ import { parsePanel, type PanelDoc } from "./side-panel";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type Push, type Schedule, type TestReport,
+  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type Push, type Schedule, type SkillLoad, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, Push, Schedule, TestReport };
+export type { Commit, Merge, Push, Schedule, SkillLoad, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -123,8 +123,9 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport | Schedule): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.SkillLoad": return anyPack(SkillLoadSchema, message);
     case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
     case "bruh.web.v1.Commit": return anyPack(CommitSchema, message);
     case "bruh.web.v1.Push": return anyPack(PushSchema, message);
@@ -144,6 +145,8 @@ export type Effects = {
   tests?: TestReport[];
   /** Project schedules it created, changed or deleted. */
   schedules?: Schedule[];
+  /** Skills it loaded into the conversation. */
+  skills?: SkillLoad[];
   /** Schedule changes after the listed ones: counted, not shown. */
   schedulesOmitted?: number;
 };
@@ -160,6 +163,7 @@ export function effectsOf(effects: readonly Any[]): Effects {
       else if (anyIs(any, PushSchema)) (out.pushes ??= []).push(anyUnpack(any, PushSchema)!);
       else if (anyIs(any, MergeSchema)) (out.merges ??= []).push(anyUnpack(any, MergeSchema)!);
       else if (anyIs(any, ScheduleSchema)) (out.schedules ??= []).push(anyUnpack(any, ScheduleSchema)!);
+      else if (anyIs(any, SkillLoadSchema)) (out.skills ??= []).push(anyUnpack(any, SkillLoadSchema)!);
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
     } catch { /* One that does not decode is not shown. */ }
   }
@@ -492,7 +496,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
             ...(e.value.effects.length ? {
-              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined,
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined,
               ...effectsOf(e.value.effects),
               schedulesOmitted: presentation?.schedules_omitted || undefined,
             } : {}),

@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/agents` and `/c/panel`
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/agents` and `/c/panel`
  * (prototype: the right-hand panel with a tree of agents and what they publish). Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
@@ -24,7 +24,7 @@ import {
   CommitFile_Status as FileStatus, CommitSchema, MergeConflict_Resolution as Resolution, MergeSchema, Merge_Outcome as Outcome,
   Merge_Via as Via, PushSchema, TestReportSchema, TestReport_Runner as Runner,
   ScheduleSchema, Schedule_Action as ScheduleAction, Schedule_Field as ScheduleField, Schedule_State as ScheduleState,
-  Schedule_Target_Kind as TargetKind,
+  Schedule_Target_Kind as TargetKind, SkillLoadSchema,
 } from "@/gen/bruh/web/v1/effects_pb";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
@@ -86,7 +86,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", agents: "Polish the settings panel", panel: "Ship release 0.14" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", agents: "Polish the settings panel", panel: "Ship release 0.14" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -498,6 +498,50 @@ await schedule.delete({ id: "a1" });`, [
   bot("The standup summary runs again on weekday mornings."),
 ];
 
+// The skills page: a direct load, then a script that loads two.
+const skillFx = (init: MessageInitShape<typeof SkillLoadSchema>) => packEffect(create(SkillLoadSchema, init));
+const reviewSkill = `# Code review
+
+The harness runs the review; you call it from the \`script\` tool. It plans
+reviewers, starts and awaits them, verifies their findings, computes the
+verdict and posts.
+
+## One call
+
+Run with \`background: true\`, so your turn is free.
+
+\`\`\`ts
+return await review.execute({ target: "pr:123" }, { post: true });
+\`\`\`
+`;
+const skillLoad = (name: string, description: string, instructions: string, size: number, seed: string) => ({
+  id: `/home/demo/.bruh/skills/${name}/SKILL.md`, name, description,
+  directory: `/home/demo/.bruh/skills/${name}`, revision: hex(seed) + hex(seed + "!").slice(0, 24), size, instructions,
+});
+const skillTurn: Entry[] = [
+  user("Review the open pull request."),
+  call("k1", "skills", { action: "load", skill: "code-review" }),
+  { kind: { case: "toolResult", value: {
+    id: "k1", elapsedMs: 12n, output: "Skill code-review is loaded for this chat.",
+    presentationJson: JSON.stringify({ kind: "skills" }),
+    effects: [skillFx(skillLoad("code-review", "Review a code change with reviewers that apply core and repository rules.", reviewSkill, 9_412, "review"))],
+  } } },
+  bot("The review skill is loaded. Starting the review."),
+  user("Also tidy the copy on the settings screen and check it in the browser."),
+  call("k2", "script", { source: `await skills.load("ui-copy");
+await skills.load("browser");` }),
+  { kind: { case: "toolResult", value: {
+    id: "k2", elapsedMs: 30n, output: "null",
+    presentationJson: JSON.stringify({ kind: "code_execution", language: "typescript", source: `await skills.load("ui-copy");
+await skills.load("browser");`, logs: [], calls: [] }),
+    effects: [
+      skillFx(skillLoad("ui-copy", "Write, review, and improve UI copy so a product feels precise and consistent.", "# UI copy\n\nSay what the control does, in the user's words.", 3_180, "copy")),
+      skillFx(skillLoad("browser", "Drive Firefox: read pages as text, click, type and take screenshots.", "# Browser\n\nRead the page before you click.", 1_204, "browser")),
+    ],
+  } } },
+  bot("Both skills are loaded."),
+];
+
 // The agents page: a busy root with three sub-agents and background tasks.
 const crew = [
   { name: "visuals", model: "aurora-2-lite", request: "Tidy spacing in the sidebar and check both themes.", said: "Spacing and contrast are updated in both themes." },
@@ -742,7 +786,7 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents" || id === "panel";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : turn;
   if (id === "panel") startPanelSim();
   const team = id === "panel" ? squad.map((m) => ({
     status: memberStatus(m),

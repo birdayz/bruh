@@ -12,7 +12,10 @@ use bruh_core::plugin::{
     SessionPlugin,
 };
 use bruh_core::session::SessionRecord;
-use bruh_core::tool::{Async, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
+use bruh_core::tool::{
+    Async, Concurrency, Done, SkillLoad, SkillsPresentation, Tool, ToolCtx, ToolDef, ToolOut,
+    ToolPresentation, ToolRenderer, ToolSet,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -120,6 +123,25 @@ impl Snapshot {
                 snapshot: self.clone(),
             })?,
         ))
+    }
+}
+
+impl Skill {
+    /// What loading it retains, as a frontend shows it.
+    fn load(&self) -> SkillLoad {
+        let snapshot = &self.snapshot;
+        let mut instructions = snapshot.body.clone();
+        let cut = instructions.floor_char_boundary(bruh_core::tool::SKILL_INSTRUCTION_BYTES);
+        instructions.truncate(cut);
+        SkillLoad {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            description: self.description.clone(),
+            directory: snapshot.directory.clone(),
+            revision: snapshot.revision.clone(),
+            bytes: snapshot.body.len(),
+            instructions,
+        }
     }
 }
 
@@ -670,6 +692,10 @@ impl Tool for SkillsTool {
         bruh_core::tool::Effect::Idempotent
     }
 
+    fn renderer(&self) -> Option<&dyn ToolRenderer> {
+        Some(self)
+    }
+
     async fn run(&self, args: serde_json::Value, _: &ToolCtx) -> ToolOut {
         let result = (|| -> Result<Done> {
             match args
@@ -696,7 +722,8 @@ impl Tool for SkillsTool {
                     let mut done = Done::ok(format!(
                         "Skill {} is loaded for this chat.",
                         skill.snapshot.name
-                    ));
+                    ))
+                    .with_skills(vec![skill.load()]);
                     done.records.push(skill.snapshot.record(&self.owner)?);
                     Ok(done)
                 }
@@ -707,6 +734,17 @@ impl Tool for SkillsTool {
             Ok(done) => ToolOut::Done(done),
             Err(error) => ToolOut::err(bruh_core::diagnostics::model_error(&error)),
         }
+    }
+}
+
+/// A load is shown as what it retained; a list, or a failure, as its text.
+impl ToolRenderer for SkillsTool {
+    fn render(&self, _: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
+        (!done.skills().is_empty()).then(|| {
+            ToolPresentation::Skills(SkillsPresentation {
+                loads: done.skills().to_vec(),
+            })
+        })
     }
 }
 

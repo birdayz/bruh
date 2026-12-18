@@ -1,5 +1,5 @@
 //! A tool result's effects on the wire: what the call did beyond its text
-//! (commits, pushes, test runs, schedule changes), each a message of
+//! (commits, pushes, test runs, schedule changes, skill loads), each a message of
 //! `proto/bruh/web/v1/effects.proto`
 //! packed in a `google.protobuf.Any`.
 //!
@@ -11,8 +11,8 @@
 
 use bruh_core::tool::{
     Commit, CommitFile, CommitFileStatus, Push, ScheduleAction, ScheduleChange, ScheduleField,
-    SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming, TestCounts, TestFailure,
-    TestReport, TestRunner, TestSuite, TestUnit, ToolPresentation,
+    SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming, SkillLoad, TestCounts,
+    TestFailure, TestReport, TestRunner, TestSuite, TestUnit, ToolPresentation,
 };
 use buffa::{Message, MessageName};
 use buffa_types::google::protobuf::Any;
@@ -49,12 +49,18 @@ pub fn presentation_to_proto(
         return (None, Vec::new());
     };
     let mut rest = presentation.clone();
-    let schedules = match &mut rest {
-        ToolPresentation::CodeExecution(execution) => std::mem::take(&mut execution.schedules),
-        _ => Vec::new(),
+    let (schedules, skills) = match &mut rest {
+        ToolPresentation::CodeExecution(execution) => (
+            std::mem::take(&mut execution.schedules),
+            std::mem::take(&mut execution.skills),
+        ),
+        ToolPresentation::Skills(skills) => (Vec::new(), std::mem::take(&mut skills.loads)),
+        _ => (Vec::new(), Vec::new()),
     };
     let (commits, pushes, tests) = match &mut rest {
-        ToolPresentation::Diff(_) => (Vec::new(), Vec::new(), Vec::new()),
+        ToolPresentation::Diff(_) | ToolPresentation::Skills(_) => {
+            (Vec::new(), Vec::new(), Vec::new())
+        }
         ToolPresentation::Command(command) => (
             std::mem::take(&mut command.commits),
             std::mem::take(&mut command.pushes),
@@ -71,6 +77,7 @@ pub fn presentation_to_proto(
     effects.extend(pushes.iter().map(|p| pack(&push_to_proto(p))));
     effects.extend(tests.iter().map(|t| pack(&test_report_to_proto(t))));
     effects.extend(schedules.iter().map(|s| pack(&schedule_to_proto(s))));
+    effects.extend(skills.iter().map(|s| pack(&skill_to_proto(s))));
     (serde_json::to_string(&rest).ok(), effects)
 }
 
@@ -80,7 +87,7 @@ pub fn presentation_to_proto(
 pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<ToolPresentation> {
     let mut presentation: ToolPresentation = serde_json::from_str(json?).ok()?;
     let (mut commits, mut pushes, mut reports) = (Vec::new(), Vec::new(), Vec::new());
-    let mut schedules = Vec::new();
+    let (mut schedules, mut skills) = (Vec::new(), Vec::new());
     for any in effects {
         if let Some(commit) = unpack::<pb::Commit>(any) {
             commits.push(commit_from_proto(&commit));
@@ -90,6 +97,8 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             reports.extend(test_report_from_proto(&report));
         } else if let Some(schedule) = unpack::<pb::Schedule>(any) {
             schedules.extend(schedule_from_proto(&schedule));
+        } else if let Some(skill) = unpack::<pb::SkillLoad>(any) {
+            skills.push(skill_from_proto(&skill));
         }
     }
     match &mut presentation {
@@ -106,7 +115,9 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             execution.pushes.extend(pushes);
             execution.tests.extend(reports);
             execution.schedules.extend(schedules);
+            execution.skills.extend(skills);
         }
+        ToolPresentation::Skills(presentation) => presentation.loads.extend(skills),
     }
     Some(presentation)
 }
@@ -505,4 +516,29 @@ pub fn schedule_from_proto(schedule: &pb::Schedule) -> Option<ScheduleChange> {
             .collect(),
         previous,
     })
+}
+
+pub fn skill_to_proto(load: &SkillLoad) -> pb::SkillLoad {
+    pb::SkillLoad {
+        id: load.id.clone(),
+        name: load.name.clone(),
+        description: load.description.clone(),
+        directory: load.directory.clone(),
+        revision: load.revision.clone(),
+        size: count(load.bytes),
+        instructions: load.instructions.clone(),
+        ..Default::default()
+    }
+}
+
+pub fn skill_from_proto(load: &pb::SkillLoad) -> SkillLoad {
+    SkillLoad {
+        id: load.id.clone(),
+        name: load.name.clone(),
+        description: load.description.clone(),
+        directory: load.directory.clone(),
+        revision: load.revision.clone(),
+        bytes: load.size as usize,
+        instructions: load.instructions.clone(),
+    }
 }

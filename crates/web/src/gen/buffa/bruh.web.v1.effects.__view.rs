@@ -6126,3 +6126,421 @@ pub mod schedule {
         }
     }
 }
+/// A skill a call loaded: the snapshot the conversation now retains as
+/// context, as the skills plugin recorded it.
+#[derive(Clone, Debug, Default)]
+pub struct SkillLoadView<'a> {
+    /// Its source: the SKILL.md path that identifies it.
+    ///
+    /// Field 1: `id`
+    pub id: &'a str,
+    /// Field 2: `name`
+    pub name: &'a str,
+    /// What it says it is for, from its front matter.
+    ///
+    /// Field 3: `description`
+    pub description: &'a str,
+    /// Where its relative resources resolve.
+    ///
+    /// Field 4: `directory`
+    pub directory: &'a str,
+    /// SHA-256 of the instructions retained, hex.
+    ///
+    /// Field 5: `revision`
+    pub revision: &'a str,
+    /// The instructions' full size in bytes.
+    ///
+    /// Field 6: `size`
+    pub size: u32,
+    /// The instructions retained, at most 8 KiB of them; `size` says how much
+    /// more there is.
+    ///
+    /// Field 7: `instructions`
+    pub instructions: &'a str,
+    pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+}
+impl<'a> ::buffa::MessageView<'a> for SkillLoadView<'a> {
+    type Owned = super::super::SkillLoad;
+    fn decode_view(buf: &'a [u8]) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        let __limit = ::core::cell::Cell::new(::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT);
+        let __elem = ::core::cell::Cell::new(::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT);
+        <Self as ::buffa::MessageView>::decode_view_ctx(
+            buf,
+            ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                .with_element_memory(&__elem),
+        )
+    }
+    fn decode_view_with_ctx(
+        buf: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+    }
+    #[inline]
+    fn merge_view_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        cur: &'a [u8],
+        before_tag: &'a [u8],
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+        let _ = ctx;
+        #[allow(unused_variables)]
+        let view = self;
+        let mut cur = cur;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.id = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.name = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.description = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.directory = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.revision = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.size = ::buffa::types::decode_uint32(&mut cur)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.instructions = ::buffa::types::borrow_str(&mut cur)?;
+            }
+            _ => {
+                ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                let span_len = before_tag.len() - cur.len();
+                view.__buffa_unknown_fields.push_record(before_tag, span_len, ctx)?;
+            }
+        }
+        ::core::result::Result::Ok(cur)
+    }
+    fn to_owned_message(
+        &self,
+    ) -> ::core::result::Result<super::super::SkillLoad, ::buffa::DecodeError> {
+        self.to_owned_from_source(None)
+    }
+    #[allow(clippy::useless_conversion, clippy::needless_update)]
+    fn to_owned_from_source(
+        &self,
+        __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+    ) -> ::core::result::Result<super::super::SkillLoad, ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::alloc::string::ToString as _;
+        let _ = __buffa_src;
+        ::core::result::Result::Ok(super::super::SkillLoad {
+            id: self.id.to_string(),
+            name: self.name.to_string(),
+            description: self.description.to_string(),
+            directory: self.directory.to_string(),
+            revision: self.revision.to_string(),
+            size: self.size,
+            instructions: self.instructions.to_string(),
+            __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
+            ..::core::default::Default::default()
+        })
+    }
+}
+impl<'a> ::buffa::ViewEncode<'a> for SkillLoadView<'a> {
+    #[allow(clippy::needless_borrow, clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.id) as u64;
+        }
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        if !self.description.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.description) as u64;
+        }
+        if !self.directory.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.directory) as u64;
+        }
+        if !self.revision.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.revision) as u64;
+        }
+        if self.size != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.size) as u64;
+        }
+        if !self.instructions.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.instructions) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    #[allow(clippy::needless_borrow)]
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.id, buf);
+        }
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.name, buf);
+        }
+        if !self.description.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.description, buf);
+        }
+        if !self.directory.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.directory, buf);
+        }
+        if !self.revision.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.revision, buf);
+        }
+        if self.size != 0u32 {
+            ::buffa::types::put_uint32_field(6u32, self.size, buf);
+        }
+        if !self.instructions.is_empty() {
+            ::buffa::types::put_string_field(7u32, &self.instructions, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+}
+/// Serializes this view as protobuf JSON.
+///
+/// Implicit-presence fields with default values are omitted, `required`
+/// fields are always emitted, explicit-presence (`optional`) fields are
+/// emitted only when set, bytes fields are base64-encoded, and enum
+/// values are their proto name strings.
+///
+/// This impl uses `serialize_map(None)` because the number of emitted
+/// fields depends on default-omission rules; serializers that require
+/// known map lengths (e.g. `bincode`) will return a runtime error.
+/// Use the owned message type for those formats.
+impl<'__a> ::serde::Serialize for SkillLoadView<'__a> {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        use ::serde::ser::SerializeMap as _;
+        let mut __map = __s.serialize_map(::core::option::Option::None)?;
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.id) {
+            __map.serialize_entry("id", self.id)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.name) {
+            __map.serialize_entry("name", self.name)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.description) {
+            __map.serialize_entry("description", self.description)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.directory) {
+            __map.serialize_entry("directory", self.directory)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.revision) {
+            __map.serialize_entry("revision", self.revision)?;
+        }
+        if !::buffa::json_helpers::skip_if::is_zero_u32(&self.size) {
+            __map
+                .serialize_entry("size", &::buffa::json_helpers::ProtoJson(&self.size))?;
+        }
+        if !::buffa::json_helpers::skip_if::is_empty_str(self.instructions) {
+            __map.serialize_entry("instructions", self.instructions)?;
+        }
+        __map.end()
+    }
+}
+impl<'a> ::buffa::MessageName for SkillLoadView<'a> {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "SkillLoad";
+    const FULL_NAME: &'static str = "bruh.web.v1.SkillLoad";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.SkillLoad";
+}
+::buffa::impl_default_view_instance!(SkillLoadView);
+::buffa::impl_view_reborrow!(SkillLoadView);
+/** Self-contained, `'static` owned view of a `SkillLoad` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`SkillLoadView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`SkillLoadView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+#[derive(Clone, Debug)]
+pub struct SkillLoadOwnedView(::buffa::OwnedView<SkillLoadView<'static>>);
+impl SkillLoadOwnedView {
+    /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+    ///
+    /// The view borrows directly from the buffer's data; the buffer is
+    /// retained inside the returned handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+    /// protobuf data.
+    pub fn decode(
+        bytes: ::buffa::bytes::Bytes,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            SkillLoadOwnedView(::buffa::OwnedView::decode(bytes)?),
+        )
+    }
+    /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+    /// max message size).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+    /// exceeds the configured limits.
+    pub fn decode_with_options(
+        bytes: ::buffa::bytes::Bytes,
+        opts: &::buffa::DecodeOptions,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            SkillLoadOwnedView(::buffa::OwnedView::decode_with_options(bytes, opts)?),
+        )
+    }
+    /// Build from an owned message via an encode → decode round-trip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+    /// message's encoded size exceeds the 2 GiB protobuf limit, or
+    /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+    /// somehow invalid (should not happen for well-formed messages).
+    pub fn from_owned(
+        msg: &super::super::SkillLoad,
+    ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+        ::core::result::Result::Ok(
+            SkillLoadOwnedView(::buffa::OwnedView::from_owned(msg)?),
+        )
+    }
+    /// Borrow the full [`SkillLoadView`] with its lifetime tied to `&self`.
+    #[must_use]
+    pub fn view(&self) -> &SkillLoadView<'_> {
+        self.0.reborrow()
+    }
+    /// Convert to the owned message type.
+    ///
+    /// Infallible: this type's constructors wire-decode their
+    /// buffer, and a view produced by wire decoding always
+    /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+    /// whose contract also governs handles converted from a raw
+    /// [`::buffa::OwnedView`].
+    #[must_use]
+    pub fn to_owned_message(&self) -> super::super::SkillLoad {
+        self.0.to_owned_message()
+    }
+    /// The underlying bytes buffer.
+    #[must_use]
+    pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+        self.0.bytes()
+    }
+    /// Consume the handle, returning the underlying bytes buffer.
+    #[must_use]
+    pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+        self.0.into_bytes()
+    }
+    /// Its source: the SKILL.md path that identifies it.
+    ///
+    /// Field 1: `id`
+    #[must_use]
+    pub fn id(&self) -> &'_ str {
+        self.0.reborrow().id
+    }
+    /// Field 2: `name`
+    #[must_use]
+    pub fn name(&self) -> &'_ str {
+        self.0.reborrow().name
+    }
+    /// What it says it is for, from its front matter.
+    ///
+    /// Field 3: `description`
+    #[must_use]
+    pub fn description(&self) -> &'_ str {
+        self.0.reborrow().description
+    }
+    /// Where its relative resources resolve.
+    ///
+    /// Field 4: `directory`
+    #[must_use]
+    pub fn directory(&self) -> &'_ str {
+        self.0.reborrow().directory
+    }
+    /// SHA-256 of the instructions retained, hex.
+    ///
+    /// Field 5: `revision`
+    #[must_use]
+    pub fn revision(&self) -> &'_ str {
+        self.0.reborrow().revision
+    }
+    /// The instructions' full size in bytes.
+    ///
+    /// Field 6: `size`
+    #[must_use]
+    pub fn size(&self) -> u32 {
+        self.0.reborrow().size
+    }
+    /// The instructions retained, at most 8 KiB of them; `size` says how much
+    /// more there is.
+    ///
+    /// Field 7: `instructions`
+    #[must_use]
+    pub fn instructions(&self) -> &'_ str {
+        self.0.reborrow().instructions
+    }
+}
+impl ::core::convert::From<::buffa::OwnedView<SkillLoadView<'static>>>
+for SkillLoadOwnedView {
+    fn from(inner: ::buffa::OwnedView<SkillLoadView<'static>>) -> Self {
+        SkillLoadOwnedView(inner)
+    }
+}
+impl ::core::convert::From<SkillLoadOwnedView>
+for ::buffa::OwnedView<SkillLoadView<'static>> {
+    fn from(wrapper: SkillLoadOwnedView) -> Self {
+        wrapper.0
+    }
+}
+impl ::core::convert::AsRef<::buffa::OwnedView<SkillLoadView<'static>>>
+for SkillLoadOwnedView {
+    fn as_ref(&self) -> &::buffa::OwnedView<SkillLoadView<'static>> {
+        &self.0
+    }
+}
+impl ::buffa::HasMessageView for super::super::SkillLoad {
+    type View<'a> = SkillLoadView<'a>;
+    type ViewHandle = SkillLoadOwnedView;
+}
+impl ::serde::Serialize for SkillLoadOwnedView {
+    fn serialize<__S: ::serde::Serializer>(
+        &self,
+        __s: __S,
+    ) -> ::core::result::Result<__S::Ok, __S::Error> {
+        ::serde::Serialize::serialize(&self.0, __s)
+    }
+}

@@ -50,6 +50,7 @@ their resolutions, a stopped merge open on its conflicts, see
 TestResults, see [§ Test results](core-tools.md#test-results); each project
 schedule a script created, changed or deleted, see
 [project schedules § What a call shows](project-schedules.md#what-a-call-shows);
+each skill a call loaded, see [plugins § Skills reference plugin](plugins.md#skills-reference-plugin);
 and each agent an
 `agents` create call or a script's `agents.spawn` tried to start, AI Elements' Agent:
 name in its colour, provider and model, effort, computer and directory,
@@ -174,8 +175,8 @@ supply typed usage/timing, numbered turns, action outcomes, inbox/delivery state
 tasks and plugin catalogs alongside the transcript. The browser need not draw
 every field the terminal uses. Existing JSON tool argument, presentation and
 result-metadata payloads do not turn this into a core serde transport. What a
-call did beyond its text (its commits, pushes, merges, test runs and schedule
-changes) is typed:
+call did beyond its text (its commits, pushes, merges, test runs, schedule
+changes and skill loads) is typed:
 each is a message of `proto/bruh/web/v1/effects.proto` in
 `ToolResult.effects`, a `google.protobuf.Any`, and the presentation JSON beside
 them does not repeat them (nor does a `TaskUpdate`'s). The set of kinds is open:

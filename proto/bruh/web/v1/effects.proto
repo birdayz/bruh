@@ -1,6 +1,7 @@
 // What a tool call did beyond its text, read from the world after it ran:
 // the commits a command made, the remote branches it pushed, the merges it
-// ran, the tests it reported, the project schedules it changed.
+// ran, the tests it reported, the project schedules it changed, the skills it
+// loaded.
 //
 // Each travels in `ToolResult.effects` as a `google.protobuf.Any`, so the set
 // of kinds is open: a client shows the kinds it knows and skips the rest, and
@@ -293,4 +294,23 @@ message Schedule {
     Target target = 4;
     string message = 5;
   }
+}
+
+// A skill a call loaded: the snapshot the conversation now retains as
+// context, as the skills plugin recorded it.
+message SkillLoad {
+  // Its source: the SKILL.md path that identifies it.
+  string id = 1;
+  string name = 2;
+  // What it says it is for, from its front matter.
+  string description = 3;
+  // Where its relative resources resolve.
+  string directory = 4;
+  // SHA-256 of the instructions retained, hex.
+  string revision = 5;
+  // The instructions' full size in bytes.
+  uint32 size = 6;
+  // The instructions retained, at most 8 KiB of them; `size` says how much
+  // more there is.
+  string instructions = 7;
 }

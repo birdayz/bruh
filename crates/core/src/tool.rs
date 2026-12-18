@@ -48,6 +48,44 @@ pub enum ToolPresentation {
     Command(Command),
     /// Source code and its execution report, independent of engine or language.
     CodeExecution(Box<CodeExecution>),
+    /// Skills a call loaded into the conversation, as the `skills` tool does.
+    Skills(SkillsPresentation),
+}
+
+/// The skills one call loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillsPresentation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loads: Vec<SkillLoad>,
+}
+
+/// Skill loads one result carries at most.
+pub const MAX_SKILL_LOADS: usize = 16;
+
+/// Instruction text one skill load carries for a frontend; the rest is
+/// counted. The conversation itself retains the whole document.
+pub const SKILL_INSTRUCTION_BYTES: usize = 8 * 1024;
+
+/// A skill a call loaded: the snapshot the conversation now retains as
+/// context, as the skills plugin recorded it (docs/specs/plugins.md § Skills
+/// reference plugin).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillLoad {
+    /// Its source: the SKILL.md path that identifies it.
+    pub id: String,
+    pub name: String,
+    /// What it says it is for, from its front matter.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Where its relative resources resolve.
+    pub directory: String,
+    /// SHA-256 of the instructions retained, hex.
+    pub revision: String,
+    /// The instructions' full size in bytes.
+    pub bytes: usize,
+    /// The instructions retained, at most [`SKILL_INSTRUCTION_BYTES`] of them;
+    /// `bytes` says how much more there is.
+    pub instructions: String,
 }
 
 /// A diff line longer than this is clipped where it is shown.
@@ -66,7 +104,9 @@ impl ToolPresentation {
     pub fn diff(&self) -> Option<&Diff> {
         match self {
             ToolPresentation::Diff(diff) => Some(diff),
-            ToolPresentation::Command(_) | ToolPresentation::CodeExecution(_) => None,
+            ToolPresentation::Command(_)
+            | ToolPresentation::CodeExecution(_)
+            | ToolPresentation::Skills(_) => None,
         }
     }
 
@@ -83,6 +123,7 @@ impl ToolPresentation {
                 }
                 bound_commits(&mut execution.commits);
                 bound_pushes(&mut execution.pushes);
+                bound_skills(&mut execution.skills);
                 for change in &mut execution.schedules {
                     clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
                     clip_to(&mut change.message, 8 * 1024);
@@ -96,8 +137,27 @@ impl ToolPresentation {
                 bound_commits(&mut command.commits);
                 bound_pushes(&mut command.pushes);
             }
+            ToolPresentation::Skills(skills) => bound_skills(&mut skills.loads),
         }
         self
+    }
+}
+
+/// Each load keeps its name, paths and description within
+/// [`PRESENTATION_LINE_BYTES`] and its instructions within
+/// [`SKILL_INSTRUCTION_BYTES`]; `bytes` stays whole.
+fn bound_skills(loads: &mut Vec<SkillLoad>) {
+    loads.truncate(MAX_SKILL_LOADS);
+    for load in loads {
+        for field in [
+            &mut load.id,
+            &mut load.name,
+            &mut load.directory,
+            &mut load.description,
+        ] {
+            clip_to(field, PRESENTATION_LINE_BYTES);
+        }
+        clip_to(&mut load.instructions, SKILL_INSTRUCTION_BYTES);
     }
 }
 
@@ -206,6 +266,9 @@ pub struct CodeExecution {
     /// Successful schedule changes after the listed ones: made, not shown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub schedules_omitted: usize,
+    /// Skills its nested calls loaded, in the order their calls were made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillLoad>,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -617,6 +680,7 @@ pub(crate) struct Effects {
     pub(crate) tests: Vec<TestReport>,
     pub(crate) schedules: Vec<ScheduleChange>,
     pub(crate) schedules_omitted: usize,
+    pub(crate) skills: Vec<SkillLoad>,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1118,6 +1182,30 @@ impl Done {
         commits.unwrap_or_default()
     }
 
+    /// Skills the call loaded.
+    pub fn skills(&self) -> &[SkillLoad] {
+        self.effects.as_deref().map_or(&[], |e| &e.skills)
+    }
+
+    /// The same result, carrying the skills it loaded (at most
+    /// [`MAX_SKILL_LOADS`]).
+    pub fn with_skills(mut self, mut skills: Vec<SkillLoad>) -> Self {
+        skills.truncate(MAX_SKILL_LOADS);
+        self.effects_mut().skills = skills;
+        self.tidy_effects();
+        self
+    }
+
+    /// Takes the skill loads out, leaving the result without them.
+    pub(crate) fn take_skills(&mut self) -> Vec<SkillLoad> {
+        let skills = self
+            .effects
+            .as_deref_mut()
+            .map(|e| std::mem::take(&mut e.skills));
+        self.tidy_effects();
+        skills.unwrap_or_default()
+    }
+
     /// Project schedules the call created, changed or deleted.
     pub fn schedules(&self) -> &[ScheduleChange] {
         self.effects.as_deref().map_or(&[], |e| &e.schedules)
@@ -1165,6 +1253,7 @@ impl Done {
                 && e.tests.is_empty()
                 && e.schedules.is_empty()
                 && e.schedules_omitted == 0
+                && e.skills.is_empty()
         }) {
             self.effects = None;
         }
@@ -2448,6 +2537,7 @@ mod tests {
             tests: Vec::new(),
             schedules: Vec::new(),
             schedules_omitted: 0,
+            skills: Vec::new(),
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -2532,6 +2622,7 @@ mod tests {
             tests: Vec::new(),
             schedules: Vec::new(),
             schedules_omitted: 0,
+            skills: Vec::new(),
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {
