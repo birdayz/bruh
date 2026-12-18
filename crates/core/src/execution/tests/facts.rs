@@ -588,17 +588,19 @@ async fn a_load_after_the_result_is_final_is_refused() {
 /// no result left to decorate; the one kept after it shows only its own.
 #[test]
 fn a_compacted_history_pairs_each_result_with_its_own_record() {
-    let load = crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
-        loads: vec![crate::tool::SkillLoad {
-            id: "/a/foo/SKILL.md".into(),
-            name: "foo".into(),
-            description: String::new(),
-            directory: "/a/foo".into(),
-            revision: "0".repeat(64),
-            bytes: 3,
-            instructions: "abc".into(),
-        }],
-    });
+    let load = |source: &str| {
+        crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
+            loads: vec![crate::tool::SkillLoad {
+                id: format!("{source}/SKILL.md"),
+                name: "foo".into(),
+                description: String::new(),
+                directory: source.into(),
+                revision: "0".repeat(64),
+                bytes: 3,
+                instructions: "abc".into(),
+            }],
+        })
+    };
     let call = |id: &str| Item::ToolCall {
         id: id.into(),
         name: "unregistered".into(),
@@ -621,7 +623,7 @@ fn a_compacted_history_pairs_each_result_with_its_own_record() {
             call_id: id.into(),
             calls: Vec::new(),
             omitted: Default::default(),
-            presentation: Some(load.clone()),
+            presentation: Some(load(&format!("/{id}/foo"))),
             standalone: Some(false),
         })
     };
@@ -663,8 +665,84 @@ fn a_compacted_history_pairs_each_result_with_its_own_record() {
         .collect();
     assert_eq!(
         restored,
-        [("loaded b", Some(load.clone())), ("listed", None)]
+        [("loaded b", Some(load("/b/foo"))), ("listed", None)]
     );
+}
+
+/// Ends at once with a value and a log, as a script with no host calls.
+struct Plain;
+#[async_trait]
+impl Coordinator for Plain {
+    async fn execute(&self, _: Value, _: Arc<dyn Host>) -> Result<Value, String> {
+        Ok(json!(42))
+    }
+}
+#[async_trait]
+impl Tool for Plain {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+    fn renderer(&self) -> Option<&dyn crate::tool::ToolRenderer> {
+        Some(self)
+    }
+}
+impl crate::tool::ToolRenderer for Plain {
+    fn render(&self, _: &Value, _: &Done) -> Option<crate::tool::ToolPresentation> {
+        let mut execution: crate::tool::CodeExecution = serde_json::from_value(json!({
+            "language": "typescript", "source": "console.log('hi'); return 42;",
+            "logs": ["hi"], "error": null, "calls": [], "value": 42,
+        }))
+        .unwrap();
+        execution.logs = vec!["hi".into()];
+        Some(crate::tool::ToolPresentation::CodeExecution(Box::new(
+            execution,
+        )))
+    }
+}
+
+/// A script that made no host calls still has its report (logs, value)
+/// journaled with its result, and reopened shows it.
+#[tokio::test]
+async fn a_script_without_host_calls_keeps_its_report_on_resume() {
+    let mut fixture = fixture(false, None, false, false, false);
+    let mut plain = spec("plain");
+    plain.asyncness = Async::Sometimes;
+    fixture.registry.register(Arc::new(Plain), plain).unwrap();
+    fixture
+        .model
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![Item::ToolCall {
+            id: "plain".into(),
+            name: "plain".into(),
+            args: "{}".into(),
+            opaque: None,
+        }]);
+    let (tx, _) = event::channel();
+    fixture.agent.run("run it", &tx).await.unwrap();
+    let records = fixture.agent.records().to_vec();
+    let at = records
+        .iter()
+        .position(
+            |r| matches!(r, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "plain"),
+        )
+        .expect("the result");
+    let audit = crate::session::result_audit(&records, at).expect("journaled with its result");
+    assert_eq!(audit.standalone, Some(false));
+    let mut reopened = self::fixture(false, None, false, false, false);
+    reopened.agent.resume(records).unwrap();
+    let shown = reopened.agent.items().iter().find_map(|item| match item {
+        Item::ToolResult {
+            presentation: Some(crate::tool::ToolPresentation::CodeExecution(execution)),
+            ..
+        } => Some((execution.logs.clone(), execution.value.clone())),
+        _ => None,
+    });
+    assert_eq!(shown, Some((vec!["hi".to_owned()], Some(json!(42)))));
 }
 
 /// Loads are kept in the order the script made the calls, not the order the

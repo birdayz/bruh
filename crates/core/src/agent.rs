@@ -1066,10 +1066,12 @@ impl Agent {
         }
     }
 
-    /// Each result gets what was journaled with it: the audit written in its
-    /// own commit, found by the result's place in the journal, not by its call
-    /// ID. A later exchange reusing the ID, or a background script's final
-    /// audit after its receipt, is another result's or none.
+    /// Each result gets what was journaled with it. Two steps: the result's
+    /// own journal record ([`result_records`](crate::session::result_records),
+    /// per call ID from the end, which is all a compaction leaves to go by),
+    /// then the audit written right after that record in its commit
+    /// ([`result_audit`](crate::session::result_audit)), never a standalone
+    /// one such as a background script's final audit after its receipt.
     fn restore_tool_presentations(&self, items: &mut [Item], records: &[SessionRecord]) {
         let journaled = crate::session::result_records(items, records);
         let mut results = journaled.into_iter();
@@ -2031,10 +2033,16 @@ impl Agent {
                 // A presentation built from what the call did (the commits
                 // it made, the tests it ran) cannot be rebuilt from its call
                 // and result on resume, so it is kept, as a script's is.
+                // A code execution's report (its logs, its value) is built
+                // from what ran, not from the model text it leaves.
                 let unrebuildable = !out.commits().is_empty()
                     || !out.pushes().is_empty()
                     || !out.tests().is_empty()
-                    || !out.skills().is_empty();
+                    || !out.skills().is_empty()
+                    || matches!(
+                        out.presentation,
+                        Some(crate::tool::ToolPresentation::CodeExecution(_))
+                    );
                 let trace = std::mem::take(&mut out.execution_trace);
                 let omitted = std::mem::take(&mut out.execution_omitted);
                 let facts = std::mem::take(&mut out.records);

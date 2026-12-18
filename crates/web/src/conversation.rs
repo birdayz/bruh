@@ -1180,6 +1180,20 @@ mod execution_tests {
             "still running after 120s, so it was moved to the background rather than stopped"
                 .into();
         assert!(saved_presentations(&ordinary(handoff.to_string())).is_empty());
+        // Earlier registries worded the hint differently, for both reasons.
+        for reason in [
+            "background",
+            "still running after 120s, so it was moved to the background rather than stopped",
+        ] {
+            handoff["reason"] = reason.into();
+            handoff["hint"] =
+                "No polling is needed. Use `tasks collect 0b6e:1` only to wait for the result now."
+                    .into();
+            assert!(
+                saved_presentations(&ordinary(handoff.to_string())).is_empty(),
+                "{reason}"
+            );
+        }
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),
@@ -1265,22 +1279,23 @@ mod execution_tests {
                 result("collect", "collected"),
                 audit("collect", "collected", false),
             ]);
-            // Each result's effects, by the skill names they carry.
+            // Each result's effects, decoded: the names of the skills loaded.
             let cards = |view: &AgentView| -> Vec<(String, Vec<String>)> {
                 view.transcript
                     .iter()
                     .filter_map(|entry| match &entry.kind {
-                        Some(Kind::ToolResult(result)) => {
-                            let effects = format!("{:?}", result.effects);
-                            Some((
-                                result.id.clone(),
-                                ["final", "collected"]
-                                    .into_iter()
-                                    .filter(|name| effects.contains(&format!("/s/{name}/")))
-                                    .map(str::to_owned)
-                                    .collect(),
-                            ))
-                        }
+                        Some(Kind::ToolResult(result)) => Some((
+                            result.id.clone(),
+                            result
+                                .effects
+                                .iter()
+                                .map(|any| {
+                                    crate::effects::unpack::<pb::SkillLoad>(any)
+                                        .expect("a skill load")
+                                        .name
+                                })
+                                .collect(),
+                        )),
                         _ => None,
                     })
                     .collect()
@@ -1521,8 +1536,9 @@ fn saved_presentations(
 }
 
 /// What the agent rebuilt on resume for each result still in its history, by
-/// the index in `records` of the result it came from: paired by occurrence, so
-/// an exchange reusing an earlier one's call ID keeps its own.
+/// the index in `records` of the result it came from, as
+/// [`bruh_core::session::result_records`] pairs them (per call ID from the
+/// end; a reused call ID is not otherwise told apart).
 fn rebuilt_presentations<'a>(
     items: &'a [Item],
     records: &[SessionRecord],

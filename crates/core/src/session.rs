@@ -138,7 +138,11 @@ fn is_task_receipt(output: &str) -> bool {
                 && receipt
                     .get("hint")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(|hint| hint.starts_with("This is not the result"))
+                    // Earlier registries began it "No polling is needed."
+                    .is_some_and(|hint| {
+                        hint.starts_with("This is not the result")
+                            || hint.starts_with("No polling is needed.")
+                    })
         })
 }
 
