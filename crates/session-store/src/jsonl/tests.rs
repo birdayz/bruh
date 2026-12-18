@@ -229,67 +229,6 @@ fn both_backends_reject_semantically_corrupt_typed_results() {
     }
 }
 
-/// A script result batched with its report reopens though its value nested
-/// as deep as a script may return: the report is bounded before it is
-/// journaled, and both readers accept the line.
-#[test]
-fn a_deep_script_value_batched_with_its_result_reopens() {
-    use bruh_core::session::{ExecutionTrace, SessionRecord};
-    use bruh_core::tool::{CodeExecution, ToolPresentation};
-
-    for sqlite in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
-        let store: Box<dyn SessionStore> = if sqlite {
-            Box::new(LocalStore::new(dir.path()).unwrap())
-        } else {
-            Box::new(JsonlStore::new(dir.path()).unwrap())
-        };
-        let path = dir.path().join("sessions/deep.jsonl");
-        let mut execution: CodeExecution = serde_json::from_value(serde_json::json!({
-            "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
-        }))
-        .unwrap();
-        execution.value = Some(
-            serde_json::from_str(&format!("{}0{}", "[".repeat(124), "]".repeat(124))).unwrap(),
-        );
-        let report = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
-        let records = vec![
-            SessionRecord::Item(Item::ToolCall {
-                id: "deep".into(),
-                name: "script".into(),
-                args: "{}".into(),
-                opaque: None,
-            }),
-            SessionRecord::Item(Item::ToolResult {
-                id: "deep".into(),
-                output: "[]".into(),
-                output_kind: Default::default(),
-                metadata: Default::default(),
-                elapsed: None,
-                is_error: false,
-                presentation: None,
-                synthetic: None,
-                images: Vec::new(),
-            }),
-            SessionRecord::Execution(ExecutionTrace {
-                call_id: "deep".into(),
-                calls: Vec::new(),
-                omitted: Default::default(),
-                presentation: Some(report),
-                standalone: Some(false),
-            }),
-        ];
-        let mut writer = store.create(&path, &meta("project")).unwrap();
-        writer.append_records(&records[..1]).unwrap();
-        // One batch: the result and its report, as the agent commits them.
-        writer.append_records(&records[1..]).unwrap();
-        writer.sync().unwrap();
-        drop(writer);
-        let (_, loaded) = store.open_and_load(&path).unwrap();
-        assert_eq!(loaded.records, records, "sqlite: {sqlite}");
-    }
-}
-
 #[test]
 fn execution_audit_round_trips_both_backends_without_entering_conversation() {
     use bruh_core::session::{ExecutionTrace, SessionRecord};
@@ -370,8 +309,6 @@ fn execution_audit_round_trips_both_backends_without_entering_conversation() {
                 calls: 3,
                 failed: 1,
             },
-            // An audit journaled on its own keeps saying so.
-            standalone: Some(true),
         });
         let typed = Item::ToolResult {
             id: "outer".into(),

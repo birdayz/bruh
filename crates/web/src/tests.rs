@@ -1513,129 +1513,6 @@ async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_t
     server.close().await;
 }
 
-/// Reopened, each result shows only what was journaled with it: a refused
-/// load shows nothing, and a background script's final audit (journaled on
-/// its own, right after its receipt) shows nowhere: the collection shows the
-/// audit journaled with it.
-#[tokio::test]
-async fn reopened_exchanges_keep_only_their_own_cards() {
-    use bruh_core::Item;
-    use bruh_core::session::{ExecutionTrace, Meta, SessionRecord};
-    use bruh_core::tool::{SkillLoad, SkillsPresentation, ToolPresentation};
-
-    let (dir, server, _) = fixture(json!([]));
-    let id = uuid::Uuid::new_v4().to_string();
-    let mut writer = server
-        .store
-        .create(
-            &server.path(&id).unwrap(),
-            &Meta {
-                provider: ProviderId::default_instance("mock"),
-                model: "mock-1".into(),
-                cwd: dir.path().display().to_string(),
-            },
-        )
-        .unwrap();
-    let shown = ToolPresentation::Skills(SkillsPresentation {
-        loads: vec![SkillLoad {
-            id: "/skills/one/SKILL.md".into(),
-            name: "one".into(),
-            description: String::new(),
-            directory: "/skills/one".into(),
-            revision: "0".repeat(64),
-            bytes: 3,
-            instructions: "abc".into(),
-        }],
-    });
-    let call = |id: &str, name: &str| {
-        SessionRecord::Item(Item::ToolCall {
-            id: id.into(),
-            name: name.into(),
-            args: "{}".into(),
-            opaque: None,
-        })
-    };
-    let result = |id: &str, output: &str, is_error: bool| {
-        SessionRecord::Item(Item::ToolResult {
-            id: id.into(),
-            output: output.into(),
-            output_kind: Default::default(),
-            metadata: Default::default(),
-            elapsed: None,
-            is_error,
-            presentation: None,
-            synthetic: None,
-            images: Vec::new(),
-        })
-    };
-    let audit = |id: &str, standalone: bool| {
-        SessionRecord::Execution(ExecutionTrace {
-            call_id: id.into(),
-            calls: Vec::new(),
-            omitted: Default::default(),
-            presentation: Some(shown.clone()),
-            standalone: Some(standalone),
-        })
-    };
-    writer
-        .append_records(&[
-            SessionRecord::Item(Item::user("load one")),
-            call("r", "skills"),
-            result("r", "plugin load rejected: context exceeds", true),
-            SessionRecord::Item(Item::assistant("too big")),
-            SessionRecord::Item(Item::user("try again")),
-            call("c", "skills"),
-            result("c", "Skill one is loaded for this chat.", false),
-            audit("c", false),
-            SessionRecord::Item(Item::assistant("loaded")),
-            SessionRecord::Item(Item::user("in the background")),
-            call("bg", "script"),
-            result("bg", "receipt", false),
-            audit("bg", true),
-            SessionRecord::Item(Item::assistant("started")),
-            SessionRecord::Item(Item::user("collect it")),
-            call("collect", "tasks"),
-            result("collect", "collected", false),
-            audit("collect", false),
-            SessionRecord::Item(Item::assistant("done")),
-        ])
-        .unwrap();
-    drop(writer);
-    let mut tab = watch(&server, &id).await;
-    let snapshot = next(&mut tab).await;
-    let exchanges: Vec<(String, String, usize)> = snapshot["snapshot"]["agents"][0]["transcript"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| {
-            if let Some(call) = entry.get("toolCall") {
-                return Some(("call".into(), call["id"].as_str()?.into(), 0));
-            }
-            let result = entry.get("toolResult")?;
-            Some((
-                result["id"].as_str()?.into(),
-                result["output"].as_str()?.into(),
-                result["effects"].as_array().map_or(0, Vec::len),
-            ))
-        })
-        .collect();
-    let expected: Vec<(String, String, usize)> = [
-        ("call", "r", 0),
-        ("r", "plugin load rejected: context exceeds", 0),
-        ("call", "c", 0),
-        ("c", "Skill one is loaded for this chat.", 1),
-        ("call", "bg", 0),
-        ("bg", "receipt", 0),
-        ("call", "collect", 0),
-        ("collect", "collected", 1),
-    ]
-    .into_iter()
-    .map(|(a, b, n)| (a.into(), b.into(), n))
-    .collect();
-    assert_eq!(exchanges, expected);
-    server.close().await;
-}
-
 /// A result compaction has taken out of the agent's history still shows the
 /// presentation journaled with it (a skill it loaded) when reopened.
 #[tokio::test]
@@ -1693,7 +1570,6 @@ async fn a_compacted_results_card_returns_on_reopen() {
                 presentation: Some(ToolPresentation::Skills(SkillsPresentation {
                     loads: vec![load],
                 })),
-                standalone: Some(false),
             }),
             SessionRecord::Item(Item::assistant("loaded")),
             SessionRecord::Compacted(vec![Item::user("summary")]),
@@ -1746,7 +1622,6 @@ async fn a_json_watch_carries_a_results_effects_inline_and_named_by_type() {
         calls: Vec::new(),
         omitted: Default::default(),
         presentation: Some(presentation),
-        standalone: Some(false),
     });
     for item in [
         Item::user("commit it"),

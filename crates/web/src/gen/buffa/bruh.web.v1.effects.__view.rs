@@ -6137,7 +6137,7 @@ pub struct SkillLoadView<'a> {
     /// Field 2: `name`
     pub name: &'a str,
     /// What it is for, as the catalog resolved it: its front matter's
-    /// description, else its body's first paragraph, else "Instructions from <name>".
+    /// description, else one derived from its body.
     ///
     /// Field 3: `description`
     pub description: &'a str,
@@ -6479,7 +6479,7 @@ impl SkillLoadOwnedView {
         self.0.reborrow().name
     }
     /// What it is for, as the catalog resolved it: its front matter's
-    /// description, else its body's first paragraph, else "Instructions from <name>".
+    /// description, else one derived from its body.
     ///
     /// Field 3: `description`
     #[must_use]

@@ -127,7 +127,7 @@ fn pack<M: Message + MessageName>(message: &M) -> Any {
 }
 
 /// The message, when `any` holds one of that type and it decodes.
-pub(crate) fn unpack<M: Message + MessageName>(any: &Any) -> Option<M> {
+fn unpack<M: Message + MessageName>(any: &Any) -> Option<M> {
     any.unpack_if::<M>(M::TYPE_URL).ok().flatten()
 }
 

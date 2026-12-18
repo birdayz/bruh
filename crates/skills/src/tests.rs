@@ -428,8 +428,6 @@ async fn model_load_is_atomic_and_context_follows_the_complete_tool_exchange() {
         trace.presentation.as_ref(),
         Some(&ToolPresentation::Skills(shown.clone()))
     );
-    // Written as the result's own, never left to a legacy reading.
-    assert_eq!(trace.standalone, Some(false));
     let [load] = shown.loads.as_slice() else {
         panic!("{shown:?}")
     };
@@ -624,191 +622,32 @@ async fn rejected_load_is_data_and_does_not_replace_accepted_context() {
     );
     assert!(a.items().iter().any(|i| matches!(i, Item::ToolResult { is_error: true, output, .. } if output.contains("context exceeds"))));
     // Nothing shown live says it was loaded: the call ends once, as the
-    // committed refusal, with no load on it, and its authoritative item is
-    // that refusal too.
+    // committed refusal, with no load on it.
     let mut ended = Vec::new();
-    let mut items = Vec::new();
     while let Ok(event) = events.try_recv() {
-        match event {
-            bruh_core::Event::ToolEnd {
-                id,
-                output,
-                is_error,
-                presentation,
-                ..
-            } if id == "over" => ended.push((
-                is_error,
-                output.contains("context exceeds"),
-                presentation.is_none(),
-            )),
-            bruh_core::Event::Item(Item::ToolResult {
-                id,
-                output,
-                is_error,
-                presentation,
-                ..
-            }) if id == "over" => items.push((
+        if let bruh_core::Event::ToolEnd {
+            id,
+            output,
+            is_error,
+            presentation,
+            ..
+        } = event
+            && id == "over"
+        {
+            ended.push((
                 is_error,
                 output.contains("context exceeds"),
                 presentation.is_none(),
-            )),
-            _ => {}
+            ));
         }
     }
     assert_eq!(ended, [(true, true, true)]);
-    assert_eq!(items, [(true, true, true)]);
-    // Nor does the journal keep one for it, so reopening shows none.
-    assert!(
-        !a.records()
-            .iter()
-            .any(|r| matches!(r, SessionRecord::Execution(trace) if trace.call_id == "over"))
-    );
-    let mut reopened = agent(provider.clone(), catalog(root.path()));
-    reopened.resume(a.records().to_vec()).unwrap();
-    let restored: Vec<_> = reopened
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            Item::ToolResult {
-                id,
-                is_error,
-                presentation,
-                ..
-            } if id == "over" => Some((*is_error, presentation.is_none())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(restored, [(true, true)]);
     assert!(
         a.context_items()
             .unwrap()
             .iter()
             .any(|i| text(i).contains(&"a".repeat(40_000)))
     );
-}
-
-/// A direct list and a load of an unknown skill load nothing: their results
-/// stay plain text, with no card, live or committed.
-#[tokio::test]
-async fn a_direct_list_or_unknown_skill_has_no_card() {
-    let root = tempfile::tempdir().unwrap();
-    document(root.path(), "one", "one", "", "SECRET SKILL BODY");
-    let provider = Arc::new(Script::default());
-    provider.steps.lock().unwrap().push_back(vec![
-        Item::ToolCall {
-            id: "list".into(),
-            name: "skills".into(),
-            args: json!({"action":"list"}).to_string(),
-            opaque: None,
-        },
-        Item::ToolCall {
-            id: "missing".into(),
-            name: "skills".into(),
-            args: json!({"action":"load","skill":"nowhere"}).to_string(),
-            opaque: None,
-        },
-    ]);
-    let mut a = agent(provider, catalog(root.path()));
-    let (tx, mut events) = event::channel();
-    a.run("look", &tx).await.unwrap();
-    let mut ended = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        if let bruh_core::Event::ToolEnd {
-            id,
-            is_error,
-            presentation,
-            ..
-        } = event
-        {
-            ended.push((id, is_error, presentation.is_none()));
-        }
-    }
-    ended.sort();
-    assert_eq!(
-        ended,
-        [("list".into(), false, true), ("missing".into(), true, true)]
-    );
-    let committed: Vec<_> = a
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            Item::ToolResult {
-                id,
-                output,
-                is_error,
-                presentation,
-                ..
-            } => Some((
-                id.as_str(),
-                *is_error,
-                presentation.is_none(),
-                output.clone(),
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(committed.len(), 2);
-    assert!(committed[0].0 == "list" && !committed[0].1 && committed[0].2);
-    assert!(committed[0].3.contains("one"), "{}", committed[0].3);
-    assert!(committed[1].0 == "missing" && committed[1].1 && committed[1].2);
-}
-
-/// A direct load whose result and facts fail to append never ends as a
-/// success: its end waits for the commit, which did not happen.
-#[tokio::test]
-async fn a_failed_append_never_ends_a_load_as_loaded() {
-    struct FailingFacts;
-    impl SessionWriter for FailingFacts {
-        fn path(&self) -> &Path {
-            Path::new("failing.jsonl")
-        }
-        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
-            if records
-                .iter()
-                .any(|r| matches!(r, SessionRecord::Plugin(_)))
-            {
-                anyhow::bail!("the disk is full");
-            }
-            Ok(())
-        }
-        fn sync(&mut self) -> Result<()> {
-            Ok(())
-        }
-    }
-    let root = tempfile::tempdir().unwrap();
-    document(root.path(), "one", "one", "", "SECRET SKILL BODY");
-    let provider = Arc::new(Script::default());
-    provider
-        .steps
-        .lock()
-        .unwrap()
-        .push_back(vec![Item::ToolCall {
-            id: "load".into(),
-            name: "skills".into(),
-            args: json!({"action":"load","skill":"one"}).to_string(),
-            opaque: None,
-        }]);
-    let mut a = agent(provider, catalog(root.path())).with_session(Box::new(FailingFacts));
-    let (tx, mut events) = event::channel();
-    let error = a.run("use one", &tx).await.unwrap_err();
-    assert!(
-        format!("{error:#}").contains("the disk is full"),
-        "{error:#}"
-    );
-    while let Ok(event) = events.try_recv() {
-        if let bruh_core::Event::ToolEnd {
-            id,
-            is_error,
-            presentation,
-            ..
-        } = &event
-        {
-            assert!(
-                id != "load" || (*is_error && presentation.is_none()),
-                "{event:?}"
-            );
-        }
-    }
 }
 
 #[tokio::test]

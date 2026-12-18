@@ -102,30 +102,11 @@ its call and result cannot rebuild (a script's execution, a command's commits or
 the tests it ran, a skill a call loaded) is the exception: it is journaled in the
 call's execution record and restored from there, by core on resume and by a
 frontend replaying a journal (a child's, or one whose history compaction
-shortened). A result's record is the one the agent writes right after it, in
-the same commit, marked `standalone: false`; every other execution record (a
-nested call's settlement, an audit flushed at a boundary, a background
-script's final one) is marked `standalone: true` and is no result's, even when
-it happens to follow one. Each result is paired with its own journal record by
-its place, not by searching for its call ID, in core and in a frontend alike
-(after a compaction, per call ID from the end), so a background script's final
-audit decorates neither its receipt nor anything else (its collection carries
-its own). Journals from before the mark are read by adjacency, except after a
-result worded as a task registry receipt, which has no audit of its own; a
-foreground script's unmarked report flushed at a later boundary (before its
-ID's next result) is still its result's. A code execution's value nested
-deeper than `PRESENTATION_VALUE_DEPTH` or larger than
-`PRESENTATION_VALUE_BYTES` is kept as clipped text, so a journal line stays
-readable; its source, error, logs (each line charged as JSON) and listed calls
-(at most `PRESENTATION_CALLS`, the rest counted as omitted) have JSON byte
-bounds too, and loads past the limit are counted. A presentation that sets
-its own skills card, with no renderer to rebuild it, is journaled with its
-result. A presentation a tool sets without a renderer is
-bounded once, as a rendered one is, before it is shown or journaled.
-Bounding is idempotent: restored presentations are bounded again, keeping a
-diff's omitted-line count. A call ID reused
-within one conversation is not told apart beyond that: frontends key a
-transcript's exchanges by call ID (docs/TODO.md). There are four
+shortened), which takes the record written right after a result as that
+result's, and bounds it as core does. Known limitations (docs/TODO.md): core
+restores a presentation by call ID, so a call ID reused within a conversation,
+or a background script's final audit after its receipt, can put a card on
+another result of that ID; frontends also key exchanges by call ID. There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
 kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
 commands](#shell-commands)); a *code execution* (`script`; see

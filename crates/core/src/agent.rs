@@ -1066,17 +1066,7 @@ impl Agent {
         }
     }
 
-    /// Each result gets what was journaled with it. Two steps: the result's
-    /// own journal record ([`result_records`](crate::session::result_records),
-    /// per call ID from the end, which is all a compaction leaves to go by),
-    /// then that record's audit ([`result_audits`](crate::session::result_audits)):
-    /// the one written right after it in its commit, or an old journal's late
-    /// report; never a standalone one such as a background script's final
-    /// audit after its receipt.
     fn restore_tool_presentations(&self, items: &mut [Item], records: &[SessionRecord]) {
-        let journaled = crate::session::result_records(items, records);
-        let audits = crate::session::result_audits(records);
-        let mut results = journaled.into_iter();
         let mut pending: Vec<(String, String, String)> = Vec::new();
         for item in items.iter_mut() {
             match item {
@@ -1094,10 +1084,6 @@ impl Agent {
                     images,
                     ..
                 } => {
-                    let audit = results
-                        .next()
-                        .flatten()
-                        .and_then(|at| audits.get(&at).copied());
                     let Some(at) = pending.iter().position(|(call_id, ..)| call_id == id) else {
                         continue;
                     };
@@ -1105,7 +1091,12 @@ impl Agent {
                     if presentation.is_some() {
                         continue;
                     }
-                    if let Some(saved) = audit.and_then(|audit| audit.presentation.clone()) {
+                    if let Some(saved) = records.iter().rev().find_map(|record| match record {
+                        SessionRecord::Execution(trace) if trace.call_id == *id => {
+                            trace.presentation.clone()
+                        }
+                        _ => None,
+                    }) {
                         *presentation = Some(saved);
                         continue;
                     }
@@ -1122,8 +1113,15 @@ impl Agent {
                     } else {
                         continue;
                     };
-                    let (execution_trace, execution_omitted) = audit
-                        .map(|audit| (audit.calls.clone(), audit.omitted))
+                    let (execution_trace, execution_omitted) = records
+                        .iter()
+                        .rev()
+                        .find_map(|record| match record {
+                            SessionRecord::Execution(trace) if trace.call_id == *id => {
+                                Some((trace.calls.clone(), trace.omitted))
+                            }
+                            _ => None,
+                        })
                         .unwrap_or_default();
                     let done = Done {
                         text: output.clone(),
@@ -1965,9 +1963,8 @@ impl Agent {
                 });
             }
 
-            // Report each as it lands (one proposing plugin facts ends once
-            // they are committed, its durable Item before its ToolEnd), record
-            // them all in the order asked for. Those are different orders on purpose: a user watching
+            // Report each as it lands, record them all in the order asked
+            // for. Those are different orders on purpose: a user watching
             // wants the fast one now, and history that depended on which
             // call happened to win would not replay the same twice.
             let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
@@ -2035,19 +2032,10 @@ impl Agent {
                 // A presentation built from what the call did (the commits
                 // it made, the tests it ran) cannot be rebuilt from its call
                 // and result on resume, so it is kept, as a script's is.
-                // A code execution's report (its logs, its value) is built
-                // from what ran, not from the model text it leaves.
                 let unrebuildable = !out.commits().is_empty()
                     || !out.pushes().is_empty()
                     || !out.tests().is_empty()
-                    || !out.skills().is_empty()
-                    || match &out.presentation {
-                        Some(crate::tool::ToolPresentation::CodeExecution(_)) => true,
-                        Some(crate::tool::ToolPresentation::Skills(skills)) => {
-                            !skills.loads.is_empty()
-                        }
-                        _ => false,
-                    };
+                    || !out.skills().is_empty();
                 let trace = std::mem::take(&mut out.execution_trace);
                 let omitted = std::mem::take(&mut out.execution_omitted);
                 let facts = std::mem::take(&mut out.records);
@@ -2066,7 +2054,6 @@ impl Agent {
                         calls: trace,
                         omitted,
                         presentation: trace_presentation,
-                        standalone: Some(false),
                     }));
                 }
                 records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
@@ -7298,8 +7285,8 @@ mod tests {
         );
     }
 
-    /// A finished call that proposes no plugin facts must be reported when it
-    /// finishes, not when its neighbours do.
+    /// A finished call must be reported when it finishes, not when its
+    /// neighbours do.
     ///
     /// The first version of this collected the whole batch and then emitted
     /// every `ToolEnd` at once, so a user watching saw nothing until the

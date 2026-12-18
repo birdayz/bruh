@@ -211,7 +211,6 @@ impl AuditQueue {
                 calls: Vec::new(),
                 omitted: OmittedCalls::default(),
                 presentation: None,
-                standalone: Some(true),
             },
         );
         true
@@ -281,15 +280,6 @@ struct Collected {
     schedules: Kept<crate::tool::ScheduleChange>,
     /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
     skills: Kept<crate::tool::SkillLoad>,
-    /// Fact settlements submitted to the agent and not yet accepted or
-    /// refused. The coordinator finishes only when none is left, so a load the
-    /// agent accepts after the script ended (a timeout) still reaches its result.
-    settling: usize,
-    /// Set as the coordinator finishes: later fact submissions are refused,
-    /// since nothing would show what they did.
-    closed: bool,
-    /// Wakes the coordinator waiting on `settling`.
-    fence: Arc<tokio::sync::Notify>,
 }
 
 /// What calls reported, kept by the order the audit gave the calls: at most
@@ -356,25 +346,6 @@ impl Default for Collected {
             progress: None,
             schedules: Kept::new(crate::tool::MAX_SCHEDULE_CHANGES),
             skills: Kept::new(crate::tool::MAX_SKILL_LOADS),
-            settling: 0,
-            closed: false,
-            fence: Arc::new(tokio::sync::Notify::new()),
-        }
-    }
-}
-
-/// What one call did that its execution's result reports, with how many of
-/// each the call did not carry.
-pub(super) struct Effects {
-    schedules: (Vec<crate::tool::ScheduleChange>, usize),
-    skills: (Vec<crate::tool::SkillLoad>, usize),
-}
-
-impl Effects {
-    pub(super) fn take(done: &mut Done) -> Self {
-        Self {
-            schedules: done.take_schedules(),
-            skills: done.take_skills(),
         }
     }
 }
@@ -382,13 +353,9 @@ impl Effects {
 impl Collected {
     /// Keeps what a settled call reported, by its place in the audit's order.
     fn keep_effects(&mut self, ordinal: u64, done: &mut Done) {
-        self.keep(ordinal, Effects::take(done));
-    }
-
-    fn keep(&mut self, ordinal: u64, effects: Effects) {
-        let (schedules, schedules_omitted) = effects.schedules;
+        let (schedules, schedules_omitted) = done.take_schedules();
         self.schedules.keep(ordinal, schedules, schedules_omitted);
-        let (skills, skills_omitted) = effects.skills;
+        let (skills, skills_omitted) = done.take_skills();
         self.skills.keep(ordinal, skills, skills_omitted);
     }
 }
@@ -479,26 +446,6 @@ impl InvocationHost {
         }
     }
 
-    /// Wait until every fact settlement this execution submitted has been
-    /// accepted or refused, then refuse any later one. What an accepted
-    /// settlement did is in `collected` before it is counted as done.
-    async fn close_collection(&self) {
-        let fence = self.collected.lock().unwrap().fence.clone();
-        loop {
-            let notified = fence.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let mut collected = self.collected.lock().unwrap();
-                if collected.settling == 0 {
-                    collected.closed = true;
-                    return;
-                }
-            }
-            notified.await;
-        }
-    }
-
     fn publish_audit(
         &self,
         calls: &[crate::tool::ExecutionCall],
@@ -513,7 +460,6 @@ impl InvocationHost {
                 calls: calls.to_vec(),
                 omitted,
                 presentation,
-                standalone: Some(true),
             },
         );
     }
@@ -715,10 +661,6 @@ impl Invocation {
                     .execute(parsed.clone(), host.clone())
                     .await;
                 ending.finish();
-                // A script can end (a timeout) with a load submitted and not
-                // yet accepted. The agent owns that settlement; its result
-                // waits for the agent's answer rather than missing the load.
-                host.close_collection().await;
                 if result.is_err() {
                     host.invocation.inbox.cancel_switch_by_call(
                         host.invocation.generation,
@@ -1286,21 +1228,10 @@ fn validate_done(mut done: Done, catalog: &CatalogSnapshot, name: &str) -> Done 
         done.metadata.read = None;
         done.is_error = true;
         done.protocol_error = Some(error);
-        // What the refused facts would have loaded is not shown either. A
-        // coordinator's settled loads (it proposes no records) stay.
-        if !done.records.is_empty() {
-            let _ = done.take_skills();
-        }
         done.records.clear();
         done.records_owner = None;
         done.presentation = None;
     }
-    // A tool may set its own presentation, without a renderer: bounded
-    // here, once, as a renderer's is, before it is shown or journaled.
-    done.presentation = done
-        .presentation
-        .take()
-        .map(crate::tool::ToolPresentation::bounded);
     done
 }
 

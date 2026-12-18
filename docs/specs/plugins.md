@@ -367,8 +367,7 @@ Project `.claude/skills` is discovered by default from the working directory up 
 the repository root. Project `.bruh/skills` and `.agents/skills` remain opt-in;
 extra paths can be supplied explicitly. Discovery is bounded, deterministic, and
 canonical-path deduplicated. YAML frontmatter is optional: missing names use the
-containing folder's name, and missing descriptions use the first body paragraph
-(after any headings), or `Instructions from <name>` when the body has none.
+containing folder's name, and missing descriptions use the first body paragraph.
 Documents up to 64 KiB are discoverable; aggregate generated context admission
 still applies and never truncates loaded instructions. If strict YAML parsing
 fails, plain one-line `name`/`description` values can be quoted and parsed again
@@ -400,12 +399,11 @@ description, the SHA-256 revision of the instructions, their whole size, and the
 first 8 KiB of them for a frontend; the fact keeps them all. Source, directory,
 name and description are kept whole within the plugin's own bounds. A script
 lists its first 16 loads by the order its calls reached the host and counts
-the rest (`skills_omitted`); the agent keeps a load as it accepts its fact,
-with that call's success, under one lock, and a script's result waits for
-every settlement it submitted to be accepted or refused, so a script that times
-out with a load in flight still shows it (a submission after its result is
-final is refused). A refused load shows
-nothing, live or replayed. A list adds none,
+the rest (`skills_omitted`); the agent keeps a load as it accepts its fact.
+A refused load shows nothing, live or replayed. Known limitation
+(docs/TODO.md): a script whose result is built before the agent accepts a load
+it submitted (it timed out meanwhile) keeps the load in the conversation but
+may show no card for it. A list adds none,
 and nor does a `:skill` command, which is not a tool call. The load is journaled
 with its result, since the call cannot rebuild it on resume. The web shows each
 load as a card under the call ([web § Protocol](web.md#protocol) carries it as a

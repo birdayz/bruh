@@ -4825,10 +4825,9 @@ impl Ui {
                 self.flush_streaming()?;
                 // Asked per kind, because this item is one of a batch and the
                 // others have their own answer.
-                // Tool items go through the canonical transcript projector at
-                // ToolStart/ToolEnd. Their durable Item event (later, or for a
-                // result proposing plugin facts just before its ToolEnd) is
-                // not a repaint.
+                // Tool items already went through the canonical transcript
+                // projector at ToolStart/ToolEnd. Their later durable Item event
+                // is not a repaint.
                 let shown_live = matches!(item, Item::ToolCall { .. } | Item::ToolResult { .. });
                 if !shown_live && self.drawn.needs_print(&item) {
                     if item.is_human_input() {

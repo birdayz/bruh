@@ -567,7 +567,13 @@ fn parse(path: &Path) -> Result<Skill> {
     if fallback.is_empty() {
         fallback = format!("Instructions from {name}");
     }
-    fallback.truncate(fallback.floor_char_boundary(SKILL_METADATA_BYTES));
+    if fallback.len() > 4096 {
+        let mut end = 4096;
+        while !fallback.is_char_boundary(end) {
+            end -= 1;
+        }
+        fallback.truncate(end);
+    }
     let description = match field("description") {
         Some(value) => value
             .as_str()

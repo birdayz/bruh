@@ -6142,7 +6142,7 @@ pub struct SkillLoad {
     )]
     pub name: ::buffa::alloc::string::String,
     /// What it is for, as the catalog resolved it: its front matter's
-    /// description, else its body's first paragraph, else "Instructions from <name>".
+    /// description, else one derived from its body.
     ///
     /// Field 3: `description`
     #[serde(

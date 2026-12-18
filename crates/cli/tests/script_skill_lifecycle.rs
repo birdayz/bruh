@@ -207,24 +207,18 @@ fn assert_skill_fact(records: &[SessionRecord]) {
     assert_eq!(facts[0].payload["snapshot"]["body"], INSTRUCTIONS);
     assert!(records.iter().any(|record| matches!(record, SessionRecord::Execution(trace) if trace.call_id == "real-script" && trace.calls.iter().any(|call| call.name == "skills" && call.arguments.contains("load") && !call.is_error))));
 }
-/// The real script's presentation: the audit journaled with its result.
-fn script_execution(records: &[SessionRecord]) -> &bruh_core::tool::CodeExecution {
-    let shown = (0..records.len()).rev().find_map(|at| {
-        bruh_core::session::result_audit(records, at)
-            .filter(|trace| trace.call_id == "real-script")?
-            .presentation
-            .as_ref()
+/// The real script result shows the one load, as the fact recorded it, in the
+/// execution record kept with it; the instructions shown are the fact's.
+fn assert_skill_shown(records: &[SessionRecord]) {
+    let shown = records.iter().rev().find_map(|record| match record {
+        SessionRecord::Execution(trace) if trace.call_id == "real-script" => {
+            trace.presentation.clone()
+        }
+        _ => None,
     });
     let Some(ToolPresentation::CodeExecution(execution)) = shown else {
         panic!("{shown:?}")
     };
-    execution
-}
-
-/// The real script result shows the one load, as the fact recorded it, in the
-/// execution record kept with it; the instructions shown are the fact's.
-fn assert_skill_shown(records: &[SessionRecord]) {
-    let execution = script_execution(records);
     let loads: Vec<_> = execution
         .skills
         .iter()
@@ -549,7 +543,19 @@ async fn real_typescript_lists_sixteen_loads_and_counts_the_rest() {
         .filter(|record| matches!(record, SessionRecord::Plugin(fact) if fact.plugin == "skills"))
         .count();
     assert_eq!(facts, 18, "every load is retained");
-    let execution = script_execution(agent.records());
+    let shown = agent
+        .records()
+        .iter()
+        .rev()
+        .find_map(|record| match record {
+            SessionRecord::Execution(trace) if trace.call_id == "real-script" => {
+                trace.presentation.clone()
+            }
+            _ => None,
+        });
+    let Some(ToolPresentation::CodeExecution(execution)) = shown else {
+        panic!("{shown:?}")
+    };
     let names: Vec<_> = execution
         .skills
         .iter()

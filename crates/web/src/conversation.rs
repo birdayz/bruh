@@ -200,7 +200,9 @@ impl AgentView {
         Self::with_past(
             name,
             records.iter().enumerate().filter_map(|(at, record)| {
-                Past::of(record, |item| presented(item, saved.get(&at), None))
+                Past::of(record, |item| {
+                    presented(item, saved.get(&at), &HashMap::new())
+                })
             }),
         )
     }
@@ -372,10 +374,8 @@ impl AgentView {
         match &entry.kind {
             Some(Kind::ToolCall(call)) if !self.calls.insert(call.id.clone()) => return None,
             Some(Kind::ToolResult(result)) if !self.results.insert(result.id.clone()) => {
-                // A second copy of the exchange's result: ToolEnd then the
-                // Item that adds transient images or, for a result that
-                // proposed plugin facts, the Item then its ToolEnd. Enrich
-                // that exchange, never append a copy.
+                // ToolEnd settles promptly; the authoritative Item can then add
+                // transient images. Enrich that exchange, never append a copy.
                 let previous = self.transcript.iter_mut().find(|entry| {
                     matches!(
                         &entry.kind, Some(Kind::ToolResult(old)) if old.id == result.id
@@ -1073,16 +1073,16 @@ mod execution_tests {
                 images: Vec::new(),
             })
         };
-        let audit = |id: &str, standalone: bool| {
+        let records = vec![
+            result("load"),
             SessionRecord::Execution(bruh_core::session::ExecutionTrace {
-                call_id: id.into(),
+                call_id: "load".into(),
                 calls: Vec::new(),
                 omitted: Default::default(),
-                presentation: Some(shown.clone()),
-                standalone: Some(standalone),
-            })
-        };
-        let records = vec![result("load"), audit("load", false), result("plain")];
+                presentation: Some(shown),
+            }),
+            result("plain"),
+        ];
         let view = AgentView::with_records("child", &records);
         let effects: Vec<usize> = view
             .transcript
@@ -1096,132 +1096,43 @@ mod execution_tests {
         // The root's rebuilt presentation wins over the journaled one.
         let saved = saved_presentations(&records);
         let rebuilt_shown = ToolPresentation::Skills(Default::default());
+        let rebuilt = HashMap::from([("load", &rebuilt_shown)]);
         let SessionRecord::Item(first) = &records[0] else {
             unreachable!()
         };
-        let Item::ToolResult { presentation, .. } =
-            presented(first, saved.get(&0), Some(&rebuilt_shown))
+        let Item::ToolResult { presentation, .. } = presented(first, saved.get(&0), &rebuilt)
         else {
             unreachable!()
         };
         assert_eq!(presentation, Some(rebuilt_shown));
-        // A journal from before audits were marked standalone: a background
-        // script's final audit, unmarked, right after its receipt.
-        let receipt = SessionRecord::Item(Item::ToolResult {
-            id: "bg".into(),
-            output: serde_json::json!({
-                "future_id": "0b6e:1",
-                "status": "running",
-                "reason": "background",
-                "hint": "This is not the result.",
-            })
-            .to_string(),
-            is_error: false,
-            elapsed: None,
-            presentation: None,
-            output_kind: Default::default(),
-            metadata: Default::default(),
-            synthetic: None,
-            images: Vec::new(),
-        });
-        let unmarked = |record: SessionRecord| match record {
-            SessionRecord::Execution(mut trace) => {
-                trace.standalone = None;
-                SessionRecord::Execution(trace)
-            }
-            other => other,
-        };
-        let legacy = vec![receipt.clone(), unmarked(audit("bg", false))];
-        assert!(saved_presentations(&legacy).is_empty());
-        // A current script that returns receipt-like JSON keeps its own audit.
-        let SessionRecord::Item(Item::ToolResult { output, .. }) = &receipt else {
-            unreachable!()
-        };
-        let returned = vec![
-            SessionRecord::Item(Item::ToolResult {
-                id: "s".into(),
-                output: output.clone(),
-                is_error: false,
-                elapsed: None,
-                presentation: None,
-                output_kind: Default::default(),
-                metadata: Default::default(),
-                synthetic: None,
-                images: Vec::new(),
-            }),
-            audit("s", false),
-        ];
-        assert_eq!(saved_presentations(&returned).len(), 1);
-        // Nor does an unmarked audit after ordinary JSON with a future_id.
-        let SessionRecord::Item(Item::ToolResult { output, .. }) = &returned[0] else {
-            unreachable!()
-        };
-        let ordinary = |output: String| {
-            vec![
-                SessionRecord::Item(Item::ToolResult {
-                    id: "s".into(),
-                    output,
-                    is_error: false,
-                    elapsed: None,
-                    presentation: None,
-                    output_kind: Default::default(),
-                    metadata: Default::default(),
-                    synthetic: None,
-                    images: Vec::new(),
-                }),
-                unmarked(audit("s", false)),
-            ]
-        };
-        let json = serde_json::json!({"future_id": "ticket", "hint": "show it"}).to_string();
-        assert_eq!(saved_presentations(&ordinary(json)).len(), 1);
-        // An automatic handoff's receipt, worded differently, takes none.
-        let mut handoff: serde_json::Value = serde_json::from_str(output).unwrap();
-        handoff["reason"] =
-            "still running after 120s, so it was moved to the background rather than stopped"
-                .into();
-        assert!(saved_presentations(&ordinary(handoff.to_string())).is_empty());
-        // Earlier registries worded the hint differently, for both reasons.
-        for reason in [
-            "background",
-            "still running after 120s, so it was moved to the background rather than stopped",
-        ] {
-            handoff["reason"] = reason.into();
-            handoff["hint"] =
-                "No polling is needed. Use `tasks collect 0b6e:1` only to wait for the result now."
-                    .into();
-            assert!(
-                saved_presentations(&ordinary(handoff.to_string())).is_empty(),
-                "{reason}"
-            );
-        }
-        // An old journal's foreground script report, flushed after another
-        // call's result, is still its result's on replay.
-        let report: ToolPresentation = serde_json::from_value(serde_json::json!({
-            "kind": "code_execution", "language": "typescript", "source": "return 42;",
-            "logs": ["hi"], "error": null, "calls": [], "value": 42,
-        }))
-        .unwrap();
-        let late = vec![
-            result("a"),
-            result("b"),
+        // A reused call ID: each result shows only what was written with it.
+        let reused = vec![
+            result("c"),
+            SessionRecord::Item(Item::user("next turn")),
+            result("c"),
             SessionRecord::Execution(bruh_core::session::ExecutionTrace {
-                call_id: "a".into(),
+                call_id: "c".into(),
+                ..match &records[1] {
+                    SessionRecord::Execution(trace) => trace.clone(),
+                    _ => unreachable!(),
+                }
+            }),
+        ];
+        let mut keys: Vec<_> = saved_presentations(&reused).into_keys().collect();
+        keys.sort();
+        assert_eq!(keys, [2]);
+        // A background script's later audit is not its receipt's.
+        let background = vec![
+            result("bg"),
+            SessionRecord::Item(Item::user("meanwhile")),
+            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+                call_id: "bg".into(),
                 calls: Vec::new(),
                 omitted: Default::default(),
-                presentation: Some(report.clone()),
-                standalone: None,
+                presentation: Some(ToolPresentation::Skills(Default::default())),
             }),
         ];
-        let view = AgentView::with_records("child", &late);
-        let shown: Vec<_> = view
-            .transcript
-            .iter()
-            .filter_map(|entry| match &entry.kind {
-                Some(Kind::ToolResult(result)) => Some(result.presentation_json.is_some()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(shown, [true, false]);
+        assert!(saved_presentations(&background).is_empty());
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),
@@ -1239,133 +1150,12 @@ mod execution_tests {
                     }],
                     path: None,
                 })),
-                standalone: Some(false),
             }),
         ];
         let Some(ToolPresentation::Diff(diff)) = saved_presentations(&oversized).remove(&0) else {
             panic!("no diff")
         };
         assert!(diff.lines[0].text.len() <= bruh_core::tool::PRESENTATION_LINE_BYTES);
-    }
-
-    /// A background script's final audit (standalone, adjacent to its
-    /// receipt or not) decorates neither the receipt nor anything else; its
-    /// collection shows its own. As a child replays from records, and as the
-    /// root pairs what its agent rebuilt.
-    #[test]
-    fn a_background_scripts_audit_stays_off_its_receipt() {
-        let audit = |id: &str, name: &str, standalone: bool| {
-            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
-                call_id: id.into(),
-                calls: Vec::new(),
-                omitted: Default::default(),
-                presentation: Some(ToolPresentation::Skills(
-                    bruh_core::tool::SkillsPresentation {
-                        loads: vec![bruh_core::tool::SkillLoad {
-                            id: format!("/s/{name}/SKILL.md"),
-                            name: name.into(),
-                            description: String::new(),
-                            directory: format!("/s/{name}"),
-                            revision: "0".repeat(64),
-                            bytes: 3,
-                            instructions: "abc".into(),
-                        }],
-                    },
-                )),
-                standalone: Some(standalone),
-            })
-        };
-        let call = |id: &str, name: &str| {
-            SessionRecord::Item(Item::ToolCall {
-                id: id.into(),
-                name: name.into(),
-                args: "{}".into(),
-                opaque: None,
-            })
-        };
-        let result = |id: &str, output: &str| {
-            SessionRecord::Item(Item::ToolResult {
-                id: id.into(),
-                output: output.into(),
-                is_error: false,
-                elapsed: None,
-                presentation: None,
-                output_kind: Default::default(),
-                metadata: Default::default(),
-                synthetic: None,
-                images: Vec::new(),
-            })
-        };
-        for adjacent in [true, false] {
-            let mut records = vec![call("bg", "script"), result("bg", "receipt")];
-            if !adjacent {
-                records.push(SessionRecord::Item(Item::assistant("meanwhile")));
-            }
-            records.extend([
-                audit("bg", "final", true),
-                call("collect", "tasks"),
-                result("collect", "collected"),
-                audit("collect", "collected", false),
-            ]);
-            // Each result's effects, decoded: the names of the skills loaded.
-            let cards = |view: &AgentView| -> Vec<(String, Vec<String>)> {
-                view.transcript
-                    .iter()
-                    .filter_map(|entry| match &entry.kind {
-                        Some(Kind::ToolResult(result)) => Some((
-                            result.id.clone(),
-                            result
-                                .effects
-                                .iter()
-                                .map(|any| {
-                                    crate::effects::unpack::<pb::SkillLoad>(any)
-                                        .expect("a skill load")
-                                        .name
-                                })
-                                .collect(),
-                        )),
-                        _ => None,
-                    })
-                    .collect()
-            };
-            let expected = vec![
-                ("bg".to_owned(), Vec::new()),
-                ("collect".to_owned(), vec!["collected".to_owned()]),
-            ];
-            let child = AgentView::with_records("child", &records);
-            assert_eq!(cards(&child), expected, "adjacent: {adjacent}");
-            // The root: what its agent rebuilt, paired by occurrence.
-            let SessionRecord::Execution(collected) = &records[records.len() - 1] else {
-                unreachable!()
-            };
-            let history: Vec<Item> = records
-                .iter()
-                .filter_map(|record| match record {
-                    SessionRecord::Item(Item::ToolResult { id, .. }) if id == "collect" => {
-                        let SessionRecord::Item(mut item) = record.clone() else {
-                            unreachable!()
-                        };
-                        if let Item::ToolResult { presentation, .. } = &mut item {
-                            *presentation = collected.presentation.clone();
-                        }
-                        Some(item)
-                    }
-                    SessionRecord::Item(item) => Some(item.clone()),
-                    _ => None,
-                })
-                .collect();
-            let rebuilt = rebuilt_presentations(&history, &records);
-            let saved = saved_presentations(&records);
-            let root = AgentView::with_past(
-                "root",
-                records.iter().enumerate().filter_map(|(at, record)| {
-                    Past::of(record, |item| {
-                        presented(item, saved.get(&at), rebuilt.get(&at).copied())
-                    })
-                }),
-            );
-            assert_eq!(cards(&root), expected, "adjacent: {adjacent}");
-        }
     }
 
     /// Effects reach the settled entry typed; an authoritative item without a
@@ -1545,49 +1335,41 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
 }
 
 /// The presentation journaled with each result, by the result's place in
-/// `records` ([`bruh_core::session::result_audits`]): the execution record
-/// the agent writes right after it in the same commit, or an old journal's
-/// late script report; a standalone audit (a background script's final one)
-/// belongs to no result. Bounded as core bounds a restored one.
+/// `records`: the execution record the agent writes right after it, in the
+/// same commit. A later record for the same call ID (a background script's
+/// final audit, or a call ID reused in another turn) belongs to another
+/// result and is not this one's. Bounded as core bounds a restored one.
 fn saved_presentations(
     records: &[SessionRecord],
 ) -> HashMap<usize, bruh_core::tool::ToolPresentation> {
-    bruh_core::session::result_audits(records)
-        .into_iter()
-        .filter_map(|(at, audit)| Some((at, audit.presentation.clone()?.bounded())))
-        .collect()
+    let mut saved = HashMap::new();
+    for (at, record) in records.iter().enumerate() {
+        let SessionRecord::Item(Item::ToolResult { id, .. }) = record else {
+            continue;
+        };
+        if let Some(SessionRecord::Execution(trace)) = records.get(at + 1)
+            && trace.call_id == *id
+            && let Some(presentation) = &trace.presentation
+        {
+            saved.insert(at, presentation.clone().bounded());
+        }
+    }
+    saved
 }
 
-/// What the agent rebuilt on resume for each result still in its history, by
-/// the index in `records` of the result it came from, as
-/// [`bruh_core::session::result_records`] pairs them (per call ID from the
-/// end; a reused call ID is not otherwise told apart).
-fn rebuilt_presentations<'a>(
-    items: &'a [Item],
-    records: &[SessionRecord],
-) -> HashMap<usize, &'a bruh_core::tool::ToolPresentation> {
-    let results = items.iter().filter_map(|item| match item {
-        Item::ToolResult { presentation, .. } => Some(presentation.as_ref()),
-        _ => None,
-    });
-    bruh_core::session::result_records(items, records)
-        .into_iter()
-        .zip(results)
-        .filter_map(|(at, presentation)| Some((at?, presentation?)))
-        .collect()
-}
-
-/// `item`, a result given the presentation the agent `rebuilt` for it, else
+/// `item`, a result given the presentation `rebuilt` holds for its ID, else
 /// the one `saved` with it, when it carries none of its own.
 fn presented(
     item: &Item,
     saved: Option<&bruh_core::tool::ToolPresentation>,
-    rebuilt: Option<&bruh_core::tool::ToolPresentation>,
+    rebuilt: &HashMap<&str, &bruh_core::tool::ToolPresentation>,
 ) -> Item {
     let mut item = item.clone();
-    if let Item::ToolResult { presentation, .. } = &mut item
+    if let Item::ToolResult {
+        id, presentation, ..
+    } = &mut item
         && presentation.is_none()
-        && let Some(p) = rebuilt.or(saved)
+        && let Some(p) = rebuilt.get(id.as_str()).copied().or(saved)
     {
         *presentation = Some(p.clone());
     }
@@ -2042,14 +1824,24 @@ impl Conversation {
 
         // What the agent rebuilt on resume, else what was journaled for a
         // result compaction has since taken out of the agent's history.
-        let rebuilt = rebuilt_presentations(session.agent.items(), &records);
+        let rebuilt: HashMap<&str, &bruh_core::tool::ToolPresentation> = session
+            .agent
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                Item::ToolResult {
+                    id,
+                    presentation: Some(p),
+                    ..
+                } => Some((id.as_str(), p)),
+                _ => None,
+            })
+            .collect();
         let saved = saved_presentations(&records);
         let mut root = AgentView::with_past(
             bruh_agents::ROOT,
             records.iter().enumerate().filter_map(|(at, record)| {
-                Past::of(record, |item| {
-                    presented(item, saved.get(&at), rebuilt.get(&at).copied())
-                })
+                Past::of(record, |item| presented(item, saved.get(&at), &rebuilt))
             }),
         );
         root.cost = session.agent.cost();

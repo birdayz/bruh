@@ -1042,8 +1042,7 @@ detected non-edit calls above a single shared panel; a call's tab shows the
 images that call attached, and the `script` tab shows them all. A collapsed
 script shows the first nonblank line of an uncaught error, or `Script failed`
 for a whitespace-only diagnostic. `Show error` opens the script tab with the
-diagnostic available to read and copy, its first 32 KiB as the report keeps it
-(`PRESENTATION_VALUE_BYTES`); the result text has the model's copy. The terminal shows eight call rows.
+original diagnostic available to read and copy. The terminal shows eight call rows.
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.
@@ -1058,9 +1057,7 @@ clipped. The script result is a projection for the model; presentation must not
 hide admitted actions or imply that cancellation rolled them back.
 
 Core records execution audits separately from provider conversation items as
-`SessionRecord::Execution`, carrying the outer call ID. Which result a record
-belongs to is its place in the journal, not that ID: see [core tools §
-presentations](core-tools.md) for result audits, standalone ones and reused IDs. The first 128 admitted
+`SessionRecord::Execution`, keyed by the outer call ID. The first 128 admitted
 calls keep their order, name, outcome and duration; argument/result excerpts are explicitly
 clipped within a 64 KiB budget. Later calls are not itemized: the audit counts
 them and how many failed, and frontends add those counts to the totals they show,
