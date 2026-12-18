@@ -309,6 +309,8 @@ fn execution_audit_round_trips_both_backends_without_entering_conversation() {
                 calls: 3,
                 failed: 1,
             },
+            // An audit journaled on its own keeps saying so.
+            standalone: true,
         });
         let typed = Item::ToolResult {
             id: "outer".into(),

@@ -1,6 +1,6 @@
 //! Acknowledged, agent-owned settlement of immediate native plugin facts.
 
-use super::{AuditQueue, Collected, Traced};
+use super::{AuditQueue, Collected, Effects, Traced};
 use crate::plugin::PluginRecord;
 use crate::session::{ExecutionTrace, SessionRecord};
 use crate::tool::Done;
@@ -29,10 +29,21 @@ pub(super) struct NativeTrace {
 
 impl NativeTrace {
     pub(super) fn settle(&self, result: &str, is_error: bool, computer: Option<String>) {
+        let mut collected = self.collected.lock().unwrap();
+        self.settle_locked(&mut collected, result, is_error, computer);
+    }
+
+    /// [`Self::settle`] under a guard the caller already holds.
+    fn settle_locked(
+        &self,
+        collected: &mut Collected,
+        result: &str,
+        is_error: bool,
+        computer: Option<String>,
+    ) {
         if self.settled.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut collected = self.collected.lock().unwrap();
         collected.settle(self.traced, result, is_error, computer);
         // Counted ordinary calls update counts only, not a cloned trace.
         match self.traced {
@@ -55,6 +66,7 @@ impl NativeTrace {
                         calls: collected.trace.clone(),
                         omitted: collected.omitted,
                         presentation: None,
+                        standalone: true,
                     },
                 );
             }
@@ -77,6 +89,7 @@ impl NativeTrace {
             calls: proposed.trace,
             omitted: proposed.omitted,
             presentation: None,
+            standalone: true,
         }
     }
 
@@ -118,14 +131,19 @@ impl NativeTrace {
         // What the call did goes with its facts and is kept by the agent when
         // it accepts them, before replying: a caller dropped after that (a
         // script that timed out) cannot lose what the conversation now holds.
-        let mut effects = Done::default();
-        let (skills, skills_omitted) = done.take_skills();
-        let (schedules, schedules_omitted) = done.take_schedules();
-        effects = effects
-            .with_skills(skills, skills_omitted)
-            .with_schedules(schedules, schedules_omitted);
+        let effects = Effects::take(&mut done);
+        // Counted before submission, so the execution's result waits for it.
+        {
+            let mut collected = self.collected.lock().unwrap();
+            if collected.closed {
+                return Done::err("the execution ended before its facts were submitted");
+            }
+            collected.settling += 1;
+        }
+        let fence = Fence(self.collected.clone());
         let (reply, accepted) = oneshot::channel();
         let settlement = FactSettlement {
+            fence,
             effects,
             owner,
             records,
@@ -146,10 +164,27 @@ impl NativeTrace {
     }
 }
 
+/// One submitted settlement its execution's result waits for, released when
+/// the agent has answered it or dropped it unanswered.
+struct Fence(std::sync::Arc<Mutex<Collected>>);
+
+impl Drop for Fence {
+    fn drop(&mut self) {
+        let fence = {
+            let mut collected = self.0.lock().unwrap();
+            collected.settling -= 1;
+            collected.fence.clone()
+        };
+        fence.notify_waiters();
+    }
+}
+
 /// Once queued this belongs to the agent, not the interpreter or its receiver.
 pub(crate) struct FactSettlement {
+    /// Released after the outcome is in the collector.
+    fence: Fence,
     /// What the call did, kept once its facts are accepted.
-    effects: Done,
+    effects: Effects,
     owner: String,
     records: Vec<PluginRecord>,
     pub(crate) bytes: usize,
@@ -174,18 +209,23 @@ impl FactSettlement {
         Ok(records)
     }
 
-    pub(crate) fn finish(mut self, outcome: Result<(), String>) {
-        match &outcome {
-            Ok(()) => {
-                self.trace
-                    .collected
-                    .lock()
-                    .unwrap()
-                    .keep_effects(self.trace.ordinal, &mut self.effects);
-                self.trace.settle(&self.result, false, self.computer)
+    pub(crate) fn finish(self, outcome: Result<(), String>) {
+        // The load and its call's success are kept under one guard: the
+        // execution's result has both or, refused, neither.
+        {
+            let mut collected = self.trace.collected.lock().unwrap();
+            match &outcome {
+                Ok(()) => {
+                    collected.keep(self.trace.ordinal, self.effects);
+                    self.trace
+                        .settle_locked(&mut collected, &self.result, false, self.computer)
+                }
+                Err(error) => self
+                    .trace
+                    .settle_locked(&mut collected, error, true, self.computer),
             }
-            Err(error) => self.trace.settle(error, true, self.computer),
         }
+        drop(self.fence);
         let _ = self.reply.send(outcome);
     }
 }

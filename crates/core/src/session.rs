@@ -83,6 +83,64 @@ pub struct ExecutionTrace {
     /// its call and result alone cannot rebuild on resume; then `calls` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::tool::ToolPresentation>,
+    /// Journaled on its own, not with a result: a nested call's settlement,
+    /// or an execution's audit flushed at a boundary (a background script's
+    /// final one included). It belongs to no result's exchange, even when it
+    /// happens to follow one. A record journaled with its result (right
+    /// after it, in the same commit) has this unset; see [`result_audit`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standalone: bool,
+}
+
+/// The audit journaled with the result at `records[at]`: the execution record
+/// the agent writes right after it, in the same commit, for that call. Never a
+/// [`standalone`](ExecutionTrace::standalone) one, and never one for a later
+/// exchange that reuses its call ID.
+pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTrace> {
+    let SessionRecord::Item(crate::Item::ToolResult { id, .. }) = records.get(at)? else {
+        return None;
+    };
+    match records.get(at + 1)? {
+        SessionRecord::Execution(trace) if trace.call_id == *id && !trace.standalone => Some(trace),
+        _ => None,
+    }
+}
+
+/// Pairs the results in `items`, a history replayed from `records`, with
+/// the journal records they came from: for each result in `items`, in order,
+/// the index of its record. Results are paired per call ID from the end, as
+/// history after a compaction keeps the latest; one with no record is `None`.
+pub fn result_records(items: &[crate::Item], records: &[SessionRecord]) -> Vec<Option<usize>> {
+    use std::collections::HashMap;
+    let mut journaled: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, record) in records.iter().enumerate() {
+        if let SessionRecord::Item(crate::Item::ToolResult { id, .. }) = record {
+            journaled.entry(id.as_str()).or_default().push(at);
+        }
+    }
+    let mut remaining: HashMap<&str, usize> = HashMap::new();
+    for item in items {
+        if let crate::Item::ToolResult { id, .. } = item {
+            *remaining.entry(id.as_str()).or_default() += 1;
+        }
+    }
+    items
+        .iter()
+        .filter_map(|item| match item {
+            crate::Item::ToolResult { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .map(|id| {
+            let left = remaining.get_mut(id).expect("counted");
+            *left -= 1;
+            // This result is the `left`-th from the end among its ID's.
+            let journaled = journaled.get(id)?;
+            journaled
+                .len()
+                .checked_sub(*left + 1)
+                .map(|index| journaled[index])
+        })
+        .collect()
 }
 
 /// One measured provider round trip as journaled: the provider's counts, and

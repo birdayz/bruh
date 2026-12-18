@@ -135,8 +135,11 @@ struct AgentView {
     revision: u64,
     text: String,
     reasoning: String,
-    calls: HashSet<String>,
-    results: HashSet<String>,
+    /// The latest exchange for each call ID: `None` while its call is open,
+    /// then the transcript index of its result. A copy of that exchange (a
+    /// call's ToolStart and Item, a result's ToolEnd and Item) settles into
+    /// it; a call reusing the ID once it has a result is a new exchange.
+    exchanges: HashMap<String, Option<usize>>,
     /// Transcript indices of reasoning settled since the last main usage: the
     /// step whose thinking time that usage will carry.
     unthought: Vec<usize>,
@@ -177,8 +180,7 @@ impl AgentView {
             revision: 0,
             text: String::new(),
             reasoning: String::new(),
-            calls: HashSet::new(),
-            results: HashSet::new(),
+            exchanges: HashMap::new(),
             unthought: Vec::new(),
         }
     }
@@ -200,9 +202,7 @@ impl AgentView {
         Self::with_past(
             name,
             records.iter().enumerate().filter_map(|(at, record)| {
-                Past::of(record, |item| {
-                    presented(item, saved.get(&at), &HashMap::new())
-                })
+                Past::of(record, |item| presented(item, saved.get(&at), None))
             }),
         )
     }
@@ -372,15 +372,23 @@ impl AgentView {
     /// of its kind is now part of it.
     fn settle(&mut self, mut entry: pb::Entry) -> Option<pb::Entry> {
         match &entry.kind {
-            Some(Kind::ToolCall(call)) if !self.calls.insert(call.id.clone()) => return None,
-            Some(Kind::ToolResult(result)) if !self.results.insert(result.id.clone()) => {
-                // ToolEnd settles promptly; the authoritative Item can then add
-                // transient images. Enrich that exchange, never append a copy.
-                let previous = self.transcript.iter_mut().find(|entry| {
-                    matches!(
-                        &entry.kind, Some(Kind::ToolResult(old)) if old.id == result.id
-                    )
-                })?;
+            Some(Kind::ToolCall(call)) => {
+                if self.exchanges.get(&call.id) == Some(&None) {
+                    return None;
+                }
+                self.exchanges.insert(call.id.clone(), None);
+            }
+            Some(Kind::ToolResult(result))
+                if matches!(self.exchanges.get(&result.id), Some(Some(_))) =>
+            {
+                // A second copy of the latest exchange's result: ToolEnd then
+                // the Item that adds transient images or, for a result that
+                // proposed plugin facts, the Item then its ToolEnd. Enrich
+                // that exchange, never append a copy.
+                let Some(Some(index)) = self.exchanges.get(&result.id) else {
+                    return None;
+                };
+                let previous = self.transcript.get_mut(*index)?;
                 let Some(Kind::ToolResult(old)) = &previous.kind else {
                     return None;
                 };
@@ -422,6 +430,10 @@ impl AgentView {
                 if let Some(Kind::Reasoning(reasoning)) = &mut entry.kind {
                     reasoning.index = self.transcript.len() as u64;
                 }
+            }
+            Some(Kind::ToolResult(result)) => {
+                self.exchanges
+                    .insert(result.id.clone(), Some(self.transcript.len()));
             }
             _ => {}
         }
@@ -1073,16 +1085,16 @@ mod execution_tests {
                 images: Vec::new(),
             })
         };
-        let records = vec![
-            result("load"),
+        let audit = |id: &str, standalone: bool| {
             SessionRecord::Execution(bruh_core::session::ExecutionTrace {
-                call_id: "load".into(),
+                call_id: id.into(),
                 calls: Vec::new(),
                 omitted: Default::default(),
-                presentation: Some(shown),
-            }),
-            result("plain"),
-        ];
+                presentation: Some(shown.clone()),
+                standalone,
+            })
+        };
+        let records = vec![result("load"), audit("load", false), result("plain")];
         let view = AgentView::with_records("child", &records);
         let effects: Vec<usize> = view
             .transcript
@@ -1096,43 +1108,15 @@ mod execution_tests {
         // The root's rebuilt presentation wins over the journaled one.
         let saved = saved_presentations(&records);
         let rebuilt_shown = ToolPresentation::Skills(Default::default());
-        let rebuilt = HashMap::from([("load", &rebuilt_shown)]);
         let SessionRecord::Item(first) = &records[0] else {
             unreachable!()
         };
-        let Item::ToolResult { presentation, .. } = presented(first, saved.get(&0), &rebuilt)
+        let Item::ToolResult { presentation, .. } =
+            presented(first, saved.get(&0), Some(&rebuilt_shown))
         else {
             unreachable!()
         };
         assert_eq!(presentation, Some(rebuilt_shown));
-        // A reused call ID: each result shows only what was written with it.
-        let reused = vec![
-            result("c"),
-            SessionRecord::Item(Item::user("next turn")),
-            result("c"),
-            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
-                call_id: "c".into(),
-                ..match &records[1] {
-                    SessionRecord::Execution(trace) => trace.clone(),
-                    _ => unreachable!(),
-                }
-            }),
-        ];
-        let mut keys: Vec<_> = saved_presentations(&reused).into_keys().collect();
-        keys.sort();
-        assert_eq!(keys, [2]);
-        // A background script's later audit is not its receipt's.
-        let background = vec![
-            result("bg"),
-            SessionRecord::Item(Item::user("meanwhile")),
-            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
-                call_id: "bg".into(),
-                calls: Vec::new(),
-                omitted: Default::default(),
-                presentation: Some(ToolPresentation::Skills(Default::default())),
-            }),
-        ];
-        assert!(saved_presentations(&background).is_empty());
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),
@@ -1150,12 +1134,197 @@ mod execution_tests {
                     }],
                     path: None,
                 })),
+                standalone: false,
             }),
         ];
         let Some(ToolPresentation::Diff(diff)) = saved_presentations(&oversized).remove(&0) else {
             panic!("no diff")
         };
         assert!(diff.lines[0].text.len() <= bruh_core::tool::PRESENTATION_LINE_BYTES);
+    }
+
+    /// Each exchange replays as its own: a call ID reused in a later turn is
+    /// a second exchange with only its own card, and a background script's
+    /// final audit (standalone, adjacent to its receipt or not) decorates
+    /// neither the receipt nor anything else. As a child replays from records,
+    /// and as the root pairs what its agent rebuilt.
+    #[test]
+    fn replay_keeps_each_exchange_and_only_its_own_card() {
+        let shown = ToolPresentation::Skills(bruh_core::tool::SkillsPresentation {
+            loads: vec![bruh_core::tool::SkillLoad {
+                id: "/s/one/SKILL.md".into(),
+                name: "one".into(),
+                description: String::new(),
+                directory: "/s/one".into(),
+                revision: "0".repeat(64),
+                bytes: 3,
+                instructions: "abc".into(),
+            }],
+        });
+        let call = |id: &str, name: &str| Item::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            args: "{}".into(),
+            opaque: None,
+        };
+        let result = |id: &str, output: &str, is_error: bool| Item::ToolResult {
+            id: id.into(),
+            output: output.into(),
+            is_error,
+            elapsed: None,
+            presentation: None,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images: Vec::new(),
+        };
+        let audit = |id: &str, standalone: bool| {
+            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+                call_id: id.into(),
+                calls: Vec::new(),
+                omitted: Default::default(),
+                presentation: Some(shown.clone()),
+                standalone,
+            })
+        };
+        let item = |item: Item| SessionRecord::Item(item);
+        for adjacent in [true, false] {
+            let mut records = vec![
+                item(call("c", "skills")),
+                item(result("c", "context exceeds", true)),
+                item(Item::user("again")),
+                item(call("c", "skills")),
+                item(result("c", "Skill one is loaded", false)),
+                audit("c", false),
+                item(call("bg", "script")),
+                item(result("bg", "receipt", false)),
+            ];
+            if !adjacent {
+                records.push(item(Item::assistant("meanwhile")));
+            }
+            records.extend([
+                audit("bg", true),
+                item(call("collect", "tasks")),
+                item(result("collect", "collected", false)),
+                audit("collect", false),
+            ]);
+            let exchanges = |view: &AgentView| -> Vec<(String, String, usize)> {
+                view.transcript
+                    .iter()
+                    .filter_map(|entry| match &entry.kind {
+                        Some(Kind::ToolCall(call)) => Some(("call".into(), call.id.clone(), 0)),
+                        Some(Kind::ToolResult(result)) => Some((
+                            result.id.clone(),
+                            result.output.clone(),
+                            result.effects.len(),
+                        )),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let expected: Vec<(String, String, usize)> = [
+                ("call", "c", 0),
+                ("c", "context exceeds", 0),
+                ("call", "c", 0),
+                ("c", "Skill one is loaded", 1),
+                ("call", "bg", 0),
+                ("bg", "receipt", 0),
+                ("call", "collect", 0),
+                ("collect", "collected", 1),
+            ]
+            .into_iter()
+            .map(|(a, b, n)| (a.into(), b.into(), n))
+            .collect();
+            let child = AgentView::with_records("child", &records);
+            assert_eq!(exchanges(&child), expected, "adjacent: {adjacent}");
+            // The root: what its agent rebuilt, paired by occurrence.
+            let mut history: Vec<Item> = records
+                .iter()
+                .filter_map(|record| match record {
+                    SessionRecord::Item(item) => Some(item.clone()),
+                    _ => None,
+                })
+                .collect();
+            for item in history.iter_mut() {
+                if let Item::ToolResult {
+                    presentation,
+                    output,
+                    ..
+                } = item
+                    && ["Skill one is loaded", "collected"].contains(&output.as_str())
+                {
+                    *presentation = Some(shown.clone());
+                }
+            }
+            let rebuilt = rebuilt_presentations(&history, &records);
+            let mut keys: Vec<_> = rebuilt.keys().copied().collect();
+            keys.sort();
+            let collected = records.len() - 2;
+            assert_eq!(keys, [4, collected], "adjacent: {adjacent}");
+            let saved = saved_presentations(&records);
+            let root = AgentView::with_past(
+                "root",
+                records.iter().enumerate().filter_map(|(at, record)| {
+                    Past::of(record, |item| {
+                        presented(item, saved.get(&at), rebuilt.get(&at).copied())
+                    })
+                }),
+            );
+            assert_eq!(exchanges(&root), expected, "adjacent: {adjacent}");
+        }
+    }
+
+    /// A call reusing an ID streams as a new exchange once the earlier one has
+    /// its result; the copies of each exchange (ToolStart and Item, ToolEnd
+    /// and Item) still settle into it.
+    #[test]
+    fn a_reused_call_id_streams_as_a_new_exchange() {
+        let mut view = AgentView::new("root");
+        for output in ["first", "second"] {
+            let call = Item::ToolCall {
+                id: "c".into(),
+                name: "skills".into(),
+                args: "{}".into(),
+                opaque: None,
+            };
+            view.fold(&Event::Item(call));
+            view.fold(&Event::ToolStart {
+                id: "c".into(),
+                name: "skills".into(),
+                args: "{}".into(),
+                of: 1,
+            });
+            view.fold(&Event::ToolEnd {
+                id: "c".into(),
+                output: output.into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+            });
+            view.fold(&Event::Item(Item::ToolResult {
+                id: "c".into(),
+                output: output.into(),
+                is_error: false,
+                elapsed: None,
+                presentation: None,
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                synthetic: None,
+                images: Vec::new(),
+            }));
+        }
+        let kinds: Vec<_> = view
+            .transcript
+            .iter()
+            .map(|entry| match &entry.kind {
+                Some(Kind::ToolCall(_)) => "call".to_owned(),
+                Some(Kind::ToolResult(result)) => result.output.clone(),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(kinds, ["call", "first", "call", "second"]);
     }
 
     /// Effects reach the settled entry typed; an authoritative item without a
@@ -1342,34 +1511,45 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
 fn saved_presentations(
     records: &[SessionRecord],
 ) -> HashMap<usize, bruh_core::tool::ToolPresentation> {
-    let mut saved = HashMap::new();
-    for (at, record) in records.iter().enumerate() {
-        let SessionRecord::Item(Item::ToolResult { id, .. }) = record else {
-            continue;
-        };
-        if let Some(SessionRecord::Execution(trace)) = records.get(at + 1)
-            && trace.call_id == *id
-            && let Some(presentation) = &trace.presentation
-        {
-            saved.insert(at, presentation.clone().bounded());
-        }
-    }
-    saved
+    (0..records.len())
+        .filter_map(|at| {
+            let presentation = bruh_core::session::result_audit(records, at)?
+                .presentation
+                .clone()?;
+            Some((at, presentation.bounded()))
+        })
+        .collect()
 }
 
-/// `item`, a result given the presentation `rebuilt` holds for its ID, else
+/// What the agent rebuilt on resume for each result still in its history, by
+/// the index in `records` of the result it came from: paired by occurrence, so
+/// an exchange reusing an earlier one's call ID keeps its own.
+fn rebuilt_presentations<'a>(
+    items: &'a [Item],
+    records: &[SessionRecord],
+) -> HashMap<usize, &'a bruh_core::tool::ToolPresentation> {
+    let results = items.iter().filter_map(|item| match item {
+        Item::ToolResult { presentation, .. } => Some(presentation.as_ref()),
+        _ => None,
+    });
+    bruh_core::session::result_records(items, records)
+        .into_iter()
+        .zip(results)
+        .filter_map(|(at, presentation)| Some((at?, presentation?)))
+        .collect()
+}
+
+/// `item`, a result given the presentation the agent `rebuilt` for it, else
 /// the one `saved` with it, when it carries none of its own.
 fn presented(
     item: &Item,
     saved: Option<&bruh_core::tool::ToolPresentation>,
-    rebuilt: &HashMap<&str, &bruh_core::tool::ToolPresentation>,
+    rebuilt: Option<&bruh_core::tool::ToolPresentation>,
 ) -> Item {
     let mut item = item.clone();
-    if let Item::ToolResult {
-        id, presentation, ..
-    } = &mut item
+    if let Item::ToolResult { presentation, .. } = &mut item
         && presentation.is_none()
-        && let Some(p) = rebuilt.get(id.as_str()).copied().or(saved)
+        && let Some(p) = rebuilt.or(saved)
     {
         *presentation = Some(p.clone());
     }
@@ -1824,24 +2004,14 @@ impl Conversation {
 
         // What the agent rebuilt on resume, else what was journaled for a
         // result compaction has since taken out of the agent's history.
-        let rebuilt: HashMap<&str, &bruh_core::tool::ToolPresentation> = session
-            .agent
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                Item::ToolResult {
-                    id,
-                    presentation: Some(p),
-                    ..
-                } => Some((id.as_str(), p)),
-                _ => None,
-            })
-            .collect();
+        let rebuilt = rebuilt_presentations(session.agent.items(), &records);
         let saved = saved_presentations(&records);
         let mut root = AgentView::with_past(
             bruh_agents::ROOT,
             records.iter().enumerate().filter_map(|(at, record)| {
-                Past::of(record, |item| presented(item, saved.get(&at), &rebuilt))
+                Past::of(record, |item| {
+                    presented(item, saved.get(&at), rebuilt.get(&at).copied())
+                })
             }),
         );
         root.cost = session.agent.cost();

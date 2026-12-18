@@ -266,9 +266,20 @@ describe("tool timers", () => {
     expect(blocks(state)[0]).toMatchObject({ output: "", elapsed: 2100 });
     expect(blocks(state)[0].startedAt).toBeUndefined();
     expect(blocks(state)[1].startedAt).toBe(1500);
-    // A duplicate call or an enriched result cannot restart a completed clock.
-    state = reduceBatch(state, [entry("root", call), entry("root", result)]);
+    // An enriched result cannot restart a completed clock.
+    state = reduceBatch(state, [entry("root", result)]);
     expect(blocks(state)[0].startedAt).toBeUndefined();
+  });
+
+  it("shows a call reusing a finished exchange's ID as a new exchange", () => {
+    const loaded = { kind: { case: "toolResult" as const, value: { id: "1", output: "loaded" } } };
+    const state = reduceBatch(opened(), [
+      entry("root", call), entry("root", call),
+      entry("root", { kind: { case: "toolResult", value: { id: "1", output: "refused" } } }),
+      entry("root", call), entry("root", call),
+      entry("root", loaded), entry("root", loaded),
+    ]);
+    expect(blocks(state).map(b => b.output)).toEqual(["refused", "loaded"]);
   });
 
   it("does not run clocks for settled history, and starts pending snapshot calls when observed", () => {

@@ -137,6 +137,7 @@ fn records() -> Vec<SessionRecord> {
             calls: vec![],
             presentation: Some(presentation()),
             omitted: Default::default(),
+            standalone: false,
         }),
         SessionRecord::Item(Item::ToolCall {
             id: "unanswered".into(),

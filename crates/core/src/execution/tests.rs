@@ -2689,4 +2689,30 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
         unreachable!()
     };
     assert_eq!(direct.loads[0].instructions.len(), 1 + 4095 * 2);
+    // A journaled presentation over the load limit keeps its first loads.
+    let loads: Vec<_> = (0..18).map(|i| load(i.to_string(), "x".into())).collect();
+    let first: Vec<String> = (0..16).map(|i| i.to_string()).collect();
+    let crate::tool::ToolPresentation::Skills(direct) =
+        crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
+            loads: loads.clone(),
+        })
+        .bounded()
+    else {
+        unreachable!()
+    };
+    let names: Vec<_> = direct.loads.iter().map(|load| load.name.clone()).collect();
+    assert_eq!(names, first);
+    let mut execution = bounded;
+    execution.skills = loads;
+    let crate::tool::ToolPresentation::CodeExecution(execution) =
+        crate::tool::ToolPresentation::CodeExecution(execution).bounded()
+    else {
+        unreachable!()
+    };
+    let names: Vec<_> = execution
+        .skills
+        .iter()
+        .map(|load| load.name.clone())
+        .collect();
+    assert_eq!(names, first);
 }

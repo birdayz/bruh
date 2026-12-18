@@ -102,9 +102,15 @@ its call and result cannot rebuild (a script's execution, a command's commits or
 the tests it ran, a skill a call loaded) is the exception: it is journaled in the
 call's execution record and restored from there, by core on resume and by a
 frontend replaying a journal (a child's, or one whose history compaction
-shortened), which takes the record written right after a result as that
-result's, so a reused call ID or a background script's later audit is not
-attached to another result, and bounds it as core does. There are four
+shortened). A result's record is the one the agent writes right after it, in
+the same commit; every other execution record (a nested call's settlement, an
+audit flushed at a boundary, a background script's final one) is marked
+`standalone` and is no result's, even when it happens to follow one. Each
+result is paired with its own journal record by occurrence, never by call ID,
+in core and in a frontend alike, so a call ID reused in a later turn is a
+separate exchange with only its own presentation, and a background script's
+final audit decorates neither its receipt nor anything else (its collection
+carries its own). Restored presentations are bounded as core bounds them. There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
 kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
 commands](#shell-commands)); a *code execution* (`script`; see

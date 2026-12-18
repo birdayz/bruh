@@ -40,9 +40,20 @@ impl Provider for Model {
 }
 
 type Batches = Arc<Mutex<Vec<Vec<SessionRecord>>>>;
+
+/// A script that ends (as one that timed out) after its facts are appended
+/// and before the agent has finished accepting them.
+#[derive(Default)]
+struct Pause {
+    on: std::sync::atomic::AtomicBool,
+    appended: tokio::sync::Notify,
+    returned: (Mutex<bool>, std::sync::Condvar),
+}
+
 struct Writer {
     batches: Batches,
     fail_facts: bool,
+    pause: Arc<Pause>,
 }
 impl SessionWriter for Writer {
     fn sync(&mut self) -> anyhow::Result<()> {
@@ -54,6 +65,17 @@ impl SessionWriter for Writer {
     fn append_records(&mut self, records: &[SessionRecord]) -> anyhow::Result<()> {
         // An append error is uncertain: bytes may already be durable.
         self.batches.lock().unwrap().push(records.to_vec());
+        let facts = records
+            .iter()
+            .any(|r| matches!(r, SessionRecord::Plugin(_)));
+        if facts && self.pause.on.load(Ordering::SeqCst) {
+            self.pause.appended.notify_one();
+            let (returned, ended) = &self.pause.returned;
+            let (returned, _) = ended
+                .wait_timeout_while(returned.lock().unwrap(), Duration::from_secs(5), |r| !*r)
+                .unwrap();
+            assert!(*returned, "the script did not end");
+        }
         if self.fail_facts
             && records
                 .iter()
@@ -82,17 +104,32 @@ impl SessionPlugin for Context {
     }
 }
 
+/// The call that waits, by the skill it names, and what releases it.
+type Gate = Arc<Mutex<Option<(String, Arc<tokio::sync::Notify>)>>>;
+
 struct Facts {
     owner: &'static str,
     deferred: bool,
+    gate: Gate,
 }
 #[async_trait]
 impl Tool for Facts {
-    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+    async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
+        let name = args["name"].as_str().unwrap_or("native").to_owned();
+        let gate = self
+            .gate
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(gated, _)| *gated == name)
+            .map(|(_, release)| release.clone());
+        if let Some(release) = gate {
+            release.notified().await;
+        }
         // What the facts retain, as a skill load says it.
         let load = crate::tool::SkillLoad {
-            id: "/skills/native/SKILL.md".into(),
-            name: "native".into(),
+            id: format!("/skills/{name}/SKILL.md"),
+            name,
             description: String::new(),
             directory: "/skills/native".into(),
             revision: "0".repeat(64),
@@ -119,7 +156,7 @@ fn spec(name: &str) -> ToolDef {
     ToolDef {
         name: name.into(),
         description: name.into(),
-        parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        parameters: json!({"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}),
         asyncness: Async::Never,
         concurrency: Concurrency::Parallel,
     }
@@ -130,12 +167,30 @@ struct Program {
     release: Option<Arc<tokio::sync::Notify>>,
     committed: Batches,
     returned: Arc<AtomicUsize>,
+    /// On, the program ends (as a script that timed out) once its facts are
+    /// appended, before the agent accepts them.
+    pause: Arc<Pause>,
 }
 #[async_trait]
 impl Coordinator for Program {
     async fn execute(&self, _: Value, host: Arc<dyn Host>) -> Result<Value, String> {
         if let Some(release) = &self.release {
             release.notified().await;
+        }
+        if self.pause.on.load(Ordering::SeqCst) {
+            tokio::select! {
+                biased;
+                _ = self.pause.appended.notified() => {
+                    let (returned, ended) = &self.pause.returned;
+                    *returned.lock().unwrap() = true;
+                    ended.notify_all();
+                    return Err("the script timed out".into());
+                }
+                result = host.call("facts", json!({})) => {
+                    let error = result.expect_err("accepted before the script ended");
+                    return Err(error);
+                }
+            }
         }
         let value = host.call("facts", json!({})).await?;
         assert_eq!(value, json!("native receipt"));
@@ -164,6 +219,19 @@ impl Tool for Program {
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
         unreachable!()
     }
+    fn renderer(&self) -> Option<&dyn crate::tool::ToolRenderer> {
+        Some(self)
+    }
+}
+impl crate::tool::ToolRenderer for Program {
+    /// What the execution loaded, as a script's card shows it.
+    fn render(&self, _: &Value, done: &Done) -> Option<crate::tool::ToolPresentation> {
+        (!done.skills().is_empty()).then(|| {
+            crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
+                loads: done.skills().to_vec(),
+            })
+        })
+    }
 }
 
 struct Fixture {
@@ -172,6 +240,8 @@ struct Fixture {
     model: Arc<Model>,
     batches: Batches,
     returned: Arc<AtomicUsize>,
+    pause: Arc<Pause>,
+    gate: Gate,
 }
 fn fixture(
     fail_program: bool,
@@ -183,6 +253,8 @@ fn fixture(
     let registry = Registry::new();
     let batches = Batches::default();
     let returned = Arc::new(AtomicUsize::new(0));
+    let pause = Arc::new(Pause::default());
+    let gate = Gate::default();
     let mut program_spec = spec("program");
     program_spec.asyncness = Async::Sometimes;
     registry
@@ -192,12 +264,14 @@ fn fixture(
                 release,
                 committed: batches.clone(),
                 returned: returned.clone(),
+                pause: pause.clone(),
             }),
             program_spec,
         )
         .unwrap();
     let model = Arc::new(Model::default());
     let factories = Arc::new(AtomicUsize::new(0));
+    let facts_gate = gate.clone();
     let agent = Agent::new(
         model.clone(),
         registry.clone(),
@@ -208,6 +282,7 @@ fn fixture(
             Arc::new(Facts {
                 owner: "fixture",
                 deferred: false,
+                gate: facts_gate,
             }),
             spec("facts"),
         )?;
@@ -220,6 +295,7 @@ fn fixture(
     .with_session(Box::new(Writer {
         batches: batches.clone(),
         fail_facts: fail_append,
+        pause: pause.clone(),
     }));
     Fixture {
         agent,
@@ -227,6 +303,8 @@ fn fixture(
         model,
         batches,
         returned,
+        pause,
+        gate,
     }
 }
 fn call(background: bool) -> Item {
@@ -321,9 +399,9 @@ async fn cancelled_native_observer_cannot_discard_submitted_facts() {
 }
 
 /// What accepted facts did is kept by the agent's acceptance, not by the
-/// caller waiting for it: a caller dropped after acceptance (a script that
-/// timed out) still leaves the load for the script's result. A refusal
-/// leaves nothing.
+/// caller waiting for it: a caller dropped after submitting and before
+/// acceptance (a script that timed out) still leaves the load, kept
+/// synchronously as the agent accepts it. A refusal leaves nothing.
 #[tokio::test]
 async fn an_accepted_load_is_kept_though_its_caller_is_gone() {
     for reject in [false, true] {
@@ -347,6 +425,127 @@ async fn an_accepted_load_is_kept_though_its_caller_is_gone() {
             "reject: {reject}"
         );
     }
+}
+
+/// A script that ends (a timeout) after its load is appended and before the
+/// agent has finished accepting it: its journaled result waits for the agent,
+/// and has the load and that call's success together, or a refusal and
+/// neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_ending_before_acceptance_waits_for_its_load() {
+    for reject in [false, true] {
+        let mut fixture = fixture(false, None, reject, false, false);
+        fixture.pause.on.store(true, Ordering::SeqCst);
+        fixture
+            .model
+            .steps
+            .lock()
+            .unwrap()
+            .push_back(vec![call(false)]);
+        let (tx, _) = event::channel();
+        fixture.agent.run("load and time out", &tx).await.unwrap();
+        let records = fixture.agent.records();
+        let result = records
+            .iter()
+            .find_map(|r| match r {
+                SessionRecord::Item(Item::ToolResult {
+                    id,
+                    output,
+                    is_error,
+                    ..
+                }) if id == "outer" => Some((output.clone(), *is_error)),
+                _ => None,
+            })
+            .expect("the script's result");
+        let ended = if reject {
+            "fixture preflight refused"
+        } else {
+            "the script timed out"
+        };
+        assert!(result.1 && result.0.contains(ended), "{result:?}");
+        let audit = records
+            .iter()
+            .rev()
+            .find_map(|r| match r {
+                SessionRecord::Execution(trace) if trace.call_id == "outer" => Some(trace),
+                _ => None,
+            })
+            .expect("the script's audit");
+        let loads: Vec<_> = match &audit.presentation {
+            Some(crate::tool::ToolPresentation::Skills(skills)) => {
+                skills.loads.iter().map(|load| load.name.as_str()).collect()
+            }
+            None => Vec::new(),
+            other => panic!("{other:?}"),
+        };
+        let facts = audit
+            .calls
+            .iter()
+            .find(|call| call.name == "facts")
+            .expect("the load's call");
+        if reject {
+            assert!(loads.is_empty(), "{loads:?}");
+            assert!(facts.is_error && facts.result.contains("fixture preflight refused"));
+        } else {
+            assert_eq!(loads, ["native"]);
+            assert!(!facts.is_error, "{}", facts.result);
+            assert!(facts.result.contains("native receipt"));
+        }
+    }
+}
+
+/// Loads are kept in the order the script made the calls, not the order the
+/// agent accepted them: a first load accepted after sixteen later ones still
+/// displaces the last of those.
+#[tokio::test]
+async fn accepted_loads_keep_admission_order() {
+    let mut fixture = fixture(false, None, false, false, false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    *fixture.gate.lock().unwrap() = Some(("first".into(), release.clone()));
+    let host = Arc::new(host(native_invocation(&fixture)));
+    let first = tokio::spawn({
+        let host = host.clone();
+        async move { host.call("facts", json!({"name":"first"})).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while host.collected.lock().unwrap().trace.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first call was admitted");
+    let mut later = Vec::new();
+    for i in 1..=17 {
+        let host = host.clone();
+        later.push(tokio::spawn(async move {
+            host.call("facts", json!({"name": format!("later{i:02}")}))
+                .await
+        }));
+    }
+    let inbox = fixture.agent.inbox();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !later.iter().all(|call| call.is_finished()) {
+            if !inbox.is_empty() {
+                fixture.agent.interrupt("accept").unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("later loads were accepted");
+    assert!(!first.is_finished());
+    release.notify_one();
+    submitted(&inbox).await;
+    fixture.agent.interrupt("accept").unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), json!("native receipt"));
+    for call in later {
+        assert_eq!(call.await.unwrap().unwrap(), json!("native receipt"));
+    }
+    let (kept, omitted) = host.collected.lock().unwrap().skills.take();
+    let names: Vec<_> = kept.iter().map(|load| load.name.clone()).collect();
+    let mut expected = vec!["first".to_owned()];
+    expected.extend((1..=15).map(|i| format!("later{i:02}")));
+    assert_eq!((names, omitted), (expected, 2));
 }
 
 #[tokio::test]
@@ -462,6 +661,7 @@ async fn unowned_foreign_and_async_results_cannot_submit_native_facts() {
         let tool = Arc::new(Facts {
             owner,
             deferred: mode == "deferred",
+            gate: Gate::default(),
         });
         if mode == "unowned" {
             fixture.registry.register(tool, spec("bad")).unwrap();

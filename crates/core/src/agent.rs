@@ -1066,7 +1066,13 @@ impl Agent {
         }
     }
 
+    /// Each result gets what was journaled with it: the audit written in its
+    /// own commit, found by the result's place in the journal, not by its call
+    /// ID. A later exchange reusing the ID, or a background script's final
+    /// audit after its receipt, is another result's or none.
     fn restore_tool_presentations(&self, items: &mut [Item], records: &[SessionRecord]) {
+        let journaled = crate::session::result_records(items, records);
+        let mut results = journaled.into_iter();
         let mut pending: Vec<(String, String, String)> = Vec::new();
         for item in items.iter_mut() {
             match item {
@@ -1084,6 +1090,10 @@ impl Agent {
                     images,
                     ..
                 } => {
+                    let audit = results
+                        .next()
+                        .flatten()
+                        .and_then(|at| crate::session::result_audit(records, at));
                     let Some(at) = pending.iter().position(|(call_id, ..)| call_id == id) else {
                         continue;
                     };
@@ -1091,12 +1101,7 @@ impl Agent {
                     if presentation.is_some() {
                         continue;
                     }
-                    if let Some(saved) = records.iter().rev().find_map(|record| match record {
-                        SessionRecord::Execution(trace) if trace.call_id == *id => {
-                            trace.presentation.clone()
-                        }
-                        _ => None,
-                    }) {
+                    if let Some(saved) = audit.and_then(|audit| audit.presentation.clone()) {
                         *presentation = Some(saved);
                         continue;
                     }
@@ -1113,15 +1118,8 @@ impl Agent {
                     } else {
                         continue;
                     };
-                    let (execution_trace, execution_omitted) = records
-                        .iter()
-                        .rev()
-                        .find_map(|record| match record {
-                            SessionRecord::Execution(trace) if trace.call_id == *id => {
-                                Some((trace.calls.clone(), trace.omitted))
-                            }
-                            _ => None,
-                        })
+                    let (execution_trace, execution_omitted) = audit
+                        .map(|audit| (audit.calls.clone(), audit.omitted))
                         .unwrap_or_default();
                     let done = Done {
                         text: output.clone(),
@@ -1963,8 +1961,9 @@ impl Agent {
                 });
             }
 
-            // Report each as it lands, record them all in the order asked
-            // for. Those are different orders on purpose: a user watching
+            // Report each as it lands (one proposing plugin facts ends once
+            // they are committed, its durable Item before its ToolEnd), record
+            // them all in the order asked for. Those are different orders on purpose: a user watching
             // wants the fast one now, and history that depended on which
             // call happened to win would not replay the same twice.
             let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
@@ -2054,6 +2053,7 @@ impl Agent {
                         calls: trace,
                         omitted,
                         presentation: trace_presentation,
+                        standalone: false,
                     }));
                 }
                 records.extend(facts.iter().cloned().map(SessionRecord::Plugin));

@@ -1162,7 +1162,7 @@ export type SkillLoad = Message<"bruh.web.v1.SkillLoad"> & {
 
   /**
    * What it is for, as the catalog resolved it: its front matter's
-   * description, else one derived from its body.
+   * description, else its body's first paragraph, else "Instructions from <name>".
    *
    * @generated from field: string description = 3;
    */
