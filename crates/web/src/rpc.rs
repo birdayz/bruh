@@ -1629,18 +1629,13 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         Response::ok(pb::RevokeSecretLeaseResponse::default())
     }
 
+    // A signed-in browser already directs agents that run commands on this
+    // host, so managing its MCP servers grants it nothing new.
     async fn run_mcp_action(
         &self,
         _: RequestContext,
         request: ServiceRequest<'_, pb::RunMcpActionRequest>,
     ) -> ServiceResult<pb::RunMcpActionResponse> {
-        // Enabling and disabling edit the daemon's configuration: the same
-        // authority as a terminal on this machine, not a browser's.
-        if !self.1 {
-            return Err(ConnectError::permission_denied(
-                "MCP actions require a local socket client",
-            ));
-        }
         bounded(request.server_id, 256, "server_id")?;
         let action = match request.action.as_known() {
             Some(pb::McpAction::MCP_ACTION_UNSPECIFIED) | None => {
@@ -1648,11 +1643,121 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             }
             Some(action) => action,
         };
-        let conversation = self.conversation(request.conversation_id).await?;
-        conversation
-            .mcp_action(request.server_id.to_string(), request.generation, action)
+        let id = request.server_id.to_string();
+        if request.conversation_id.is_empty() {
+            self.host_mcp()?
+                .action(id, request.generation, action)
+                .await
+                .map_err(failed)?;
+        } else {
+            let conversation = self.conversation(request.conversation_id).await?;
+            conversation
+                .mcp_action(id, request.generation, action)
+                .await
+                .map_err(failed)?;
+        }
+        Response::ok(pb::RunMcpActionResponse::default())
+    }
+
+    async fn save_mcp_server(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::SaveMcpServerRequest>,
+    ) -> ServiceResult<pb::SaveMcpServerResponse> {
+        bounded(request.server_id, 256, "server_id")?;
+        let config = request
+            .config
+            .as_option()
+            .ok_or_else(|| invalid("A server needs its configuration"))?
+            .to_owned_message()
+            .map_err(invalid)?;
+        mcp_config_bounded(&config)?;
+        self.host_mcp()?
+            .save(
+                request.server_id.to_string(),
+                request.generation,
+                Some(config),
+            )
             .await
             .map_err(failed)?;
-        Response::ok(pb::RunMcpActionResponse::default())
+        Response::ok(pb::SaveMcpServerResponse::default())
+    }
+
+    async fn remove_mcp_server(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::RemoveMcpServerRequest>,
+    ) -> ServiceResult<pb::RemoveMcpServerResponse> {
+        bounded(request.server_id, 256, "server_id")?;
+        self.host_mcp()?
+            .save(
+                request.server_id.to_string(),
+                Some(request.generation),
+                None,
+            )
+            .await
+            .map_err(failed)?;
+        Response::ok(pb::RemoveMcpServerResponse::default())
+    }
+
+    async fn save_mcp_settings(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::SaveMcpSettingsRequest>,
+    ) -> ServiceResult<pb::SaveMcpSettingsResponse> {
+        let settings = request
+            .settings
+            .as_option()
+            .ok_or_else(|| invalid("Settings are missing"))?
+            .to_owned_message()
+            .map_err(invalid)?;
+        self.host_mcp()?
+            .save_settings(settings)
+            .await
+            .map_err(failed)?;
+        Response::ok(pb::SaveMcpSettingsResponse::default())
+    }
+}
+
+impl Api {
+    /// The host's MCP servers, which every conversation shares.
+    fn host_mcp(&self) -> Result<Arc<dyn crate::McpServers>, ConnectError> {
+        self.0
+            .factory
+            .mcp()
+            .ok_or_else(|| failed("This host runs no MCP servers"))
+    }
+}
+
+/// A server configuration small enough to write into a config file.
+fn mcp_config_bounded(config: &pb::McpServerConfig) -> Result<(), ConnectError> {
+    use pb::__buffa::oneof::mcp_server_config::Transport;
+    let variables = |list: &[pb::McpVariable], what: &str| {
+        if list.len() > 256 {
+            return Err(invalid(format!("too many {what}")));
+        }
+        for variable in list {
+            bounded(&variable.name, 256, what)?;
+            bounded(variable.value.as_deref().unwrap_or(""), 16 * 1024, what)?;
+        }
+        Ok(())
+    };
+    match &config.transport {
+        Some(Transport::Stdio(stdio)) => {
+            bounded(&stdio.command, 4096, "command")?;
+            if stdio.args.len() > 256 {
+                return Err(invalid("too many arguments"));
+            }
+            for arg in &stdio.args {
+                bounded(arg, 16 * 1024, "argument")?;
+            }
+            bounded(stdio.cwd.as_deref().unwrap_or(""), 4096, "cwd")?;
+            variables(&stdio.env, "environment variables")
+        }
+        Some(Transport::Http(http)) => {
+            bounded(&http.url, 4096, "url")?;
+            variables(&http.headers, "headers")
+        }
+        None => Err(invalid("A server needs stdio or http")),
     }
 }

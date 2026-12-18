@@ -147,6 +147,9 @@ impl BruhService for Controlled {
         wait_session_message(WaitSessionMessageRequest) -> WaitSessionMessageResponse,
         validate_session_message_source(ValidateSessionMessageSourceRequest) -> ValidateSessionMessageSourceResponse,
         authorize_session_message(AuthorizeSessionMessageRequest) -> AuthorizeSessionMessageResponse,
+        save_mcp_server(SaveMcpServerRequest) -> SaveMcpServerResponse,
+        remove_mcp_server(RemoveMcpServerRequest) -> RemoveMcpServerResponse,
+        save_mcp_settings(SaveMcpSettingsRequest) -> SaveMcpSettingsResponse,
     }
 
     async fn resolve_secret_request(

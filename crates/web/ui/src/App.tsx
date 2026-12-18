@@ -51,7 +51,7 @@ import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./
 import { applyListChange, toChat } from "./lib/conversation-list";
 import { client, Code, errorMessage, isCode, withProgress } from "./lib/rpc";
 import { agentColor, waitingNotice } from "./lib/agents";
-import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
+import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type McpSettings, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
 import { paneWidth } from "./lib/browser";
 import type { ProviderId } from "./lib/provider";
 import { blurOutside, isMobileLayout, SIDEBAR_WIDTH } from "./lib/layout";
@@ -456,6 +456,7 @@ export default function App() {
   // stays for the next time it does.
   const home = conversation === null;
   const [hostMcp, setHostMcp] = useState<McpServer[] | null>(null);
+  const [hostMcpSettings, setHostMcpSettings] = useState<McpSettings | undefined>(undefined);
   useEffect(() => {
     if (auth !== "in" || !home) return;
     const abort = new AbortController();
@@ -464,6 +465,7 @@ export default function App() {
       (response) => {
         if (response.update.case !== "mcp") return false;
         setHostMcp(response.update.value.servers);
+        setHostMcpSettings(response.update.value.settings);
         return true;
       },
       abort.signal,
@@ -1993,6 +1995,7 @@ export default function App() {
               sidebar={sidebar}
               cwd={account.cwd}
               mcp={hostMcp}
+              mcpSettings={hostMcpSettings}
               projects={projects}
               chosen={chosen}
               disabled={blocked}

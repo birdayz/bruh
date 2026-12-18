@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { Plus, X } from "lucide-react";
-import type { McpServer } from "@/gen/bruh/web/v1/web_pb";
+import type { McpServer, McpSettings } from "@/gen/bruh/web/v1/web_pb";
 import { colorStyle, type Project } from "@/lib/projects";
 import { inBar } from "@/lib/in-bar";
 import { DiagnosticMessage } from "./diagnostic-message";
@@ -22,6 +22,7 @@ export function HomePage({
   sidebar,
   cwd,
   mcp,
+  mcpSettings,
   projects,
   chosen,
   disabled,
@@ -40,6 +41,8 @@ export function HomePage({
   /** Where the server works. */
   cwd: string;
   mcp: McpServer[] | null;
+  /** What every MCP server shares, where the host says. */
+  mcpSettings?: McpSettings;
   projects: Project[];
   /** The picked project, where a new conversation starts. */
   chosen?: Pick<Project, "name"> | null;
@@ -92,7 +95,7 @@ export function HomePage({
               onStar={onStar}
             />
           </section>
-          <HomeStatus mcp={mcp} />
+          <HomeStatus mcp={mcp} mcpSettings={mcpSettings} />
           <ProjectSchedules onOpen={onOpen} />
         </section>
       </div>

@@ -99,9 +99,23 @@ reads quota once per instance; **Refresh usage** reads again with `refresh`.
 Nothing polls. **MCP servers** lists the host's servers, which every conversation shares,
 with their state, transport and tool count, and how many are connected. They
 come from `WatchHost`: the whole list first, then the whole list again whenever
-any server changes, with the same heartbeats as `Watch`. The browser holds it
-open only while the home page shows, reopens it like the conversation list, and
-keeps the last list for the next visit. **Your projects** has a tile for every
+any server or the MCP configuration changes, with the same heartbeats as
+`Watch`. The browser holds it open only while the home page shows, reopens it
+like the conversation list, and keeps the last list for the next visit.
+
+The section is also where the host's MCP servers are managed
+([MCP management](mcp.md#mcp-management)). Selecting a server opens its
+details: state and why, transport, endpoint, config location, sign-in status,
+the actions its state allows (Reconnect, Sign in, Cancel sign-in, Open the
+sign-in page while authorizing, Enable/Disable), every configured option, and
+the tools it offers with their descriptions and schemas. Its options can be
+edited there and the server removed. **Add server** configures a new one;
+**Settings** edits the section-wide options (`mcp.max_output_bytes`,
+`mcp.catalog_ttl_seconds`, `featureflags.tools_mcp_only`). Every action and
+edit names the server generation the browser was shown and fails, as a visible
+error, if the server has changed since. Header and environment values are
+never sent to the browser: it shows their names, keeps a value it is not given,
+and replaces one it is. **Your projects** has a tile for every
 project with its latest conversation. Put the projects before the host details,
 so a large installation doesn't push starting or resuming work off screen.
 For more than eight projects, show six initially and offer to show all;
@@ -643,7 +657,8 @@ chats, including between empty conversations, but not by reconnecting. Text draf
 remain scoped to each chat.
 A conversation works in the server's cwd or in a known project: the cwd of a
 conversation already listed. `CreateConversation` accepts no other directory, and
-not one that has since disappeared. Client-supplied MCP commands are not accepted.
+not one that has since disappeared. A conversation takes no MCP commands of its
+own; the host's servers are configured from the home page.
 Host-configured builtins, skills, compaction and MCP are available. The native
 `browser` tool is also registered when Firefox is available, using the same
 browser flags and environment configuration as terminal sessions; `--no-browser`

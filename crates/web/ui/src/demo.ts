@@ -121,11 +121,22 @@ const servers = (empty ? [] : [
   "files", "repo", "calendar", "playlist", "wiki", "weather", "database", "design",
   ...(many ? ["chat", "drive", "issues", "printer", "docs", "lights", "maps", "mail"] : []),
 ]).map((id, i) => ({
-  id, tools: 4 + i, transport: i % 3 === 1 ? "http" : "stdio",
+  id, generation: 1n, tools: 4 + i, transport: i % 3 === 1 ? "HTTP" : "stdio",
+  configLocation: "~/.bruh/config.yaml",
+  ...(i % 3 === 1 ? { endpoint: `https://${id}.example.com/mcp` } : {}),
+  config: i % 3 === 1
+    ? { enabled: true, transport: { case: "http" as const, value: { url: `https://${id}.example.com/mcp`, headers: [{ name: "Authorization" }] } } }
+    : { enabled: true, transport: { case: "stdio" as const, value: { command: "npx", args: ["-y", `@example/${id}-mcp`], env: i === 0 ? [{ name: "ROOT" }] : [] } } },
+  catalog: Array.from({ length: 4 + i }, (_, t) => ({
+    name: `${["list", "read", "search", "create", "update", "delete"][t % 6]}_${id}${t >= 6 ? t : ""}`,
+    description: `Does something useful with ${id}.`,
+    inputSchema: JSON.stringify({ type: "object", properties: { query: { type: "string" } } }),
+  })),
   ...(i === 4 ? { state: McpServerState.AUTHORIZATION_REQUIRED, detail: "Access token expired." }
     : i === 6 ? { state: McpServerState.DEGRADED, detail: "Connection refused at 127.0.0.1:5432." }
     : { state: McpServerState.READY }),
 }));
+const mcpSettings = { maxOutputBytes: 30000n, catalogTtl: { seconds: 300n }, toolsMcpOnly: true };
 
 // Transcripts.
 const fence = "```";
@@ -1032,7 +1043,12 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
     return { cwd: workspace, maxUploadBytes: 25n * 1024n * 1024n };
   },
   watchConversations: (_, { signal }) => feed({ update: { case: "snapshot", value: { conversations: chats } } }, signal),
-  watchHost: (_, { signal }) => feed({ update: { case: "mcp", value: { servers } } }, signal),
+  watchHost: (_, { signal }) => feed({ update: { case: "mcp", value: { servers, settings: mcpSettings } } }, signal),
+  // The demo shows MCP management without changing anything.
+  runMcpAction: () => ({}),
+  saveMcpServer: () => ({}),
+  removeMcpServer: () => ({}),
+  saveMcpSettings: () => ({}),
   listProviders: () => ({
     providers: empty ? [] : providers.map(({ type, models, off }) => ({ id: { type, name: "default" }, defaultModel: models[0], available: !off })),
   }),
