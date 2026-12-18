@@ -383,21 +383,70 @@ async fn model_load_is_atomic_and_context_follows_the_complete_tool_exchange() {
             args: json!({"action":"load","skill":"one"}).to_string(),
             opaque: None,
         }]);
-    let mut a = agent(provider.clone(), catalog(root.path()));
-    let (tx, _) = event::channel();
+    let discovered = catalog(root.path());
+    let expected = discovered.resolve("one", true).unwrap().snapshot.clone();
+    let mut a = agent(provider.clone(), discovered);
+    let (tx, mut events) = event::channel();
     a.run("use one", &tx).await.unwrap();
+    // The call ends once, as committed: accepted, with its load.
+    let mut ended = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            id,
+            is_error,
+            presentation,
+            ..
+        } = event
+            && id == "load"
+        {
+            ended.push((
+                is_error,
+                matches!(presentation, Some(ToolPresentation::Skills(_))),
+            ));
+        }
+    }
+    assert_eq!(ended, [(false, true)]);
     let records = a.records();
     let at = records
         .iter()
         .position(|r| matches!(r, SessionRecord::Plugin(_)))
         .unwrap();
-    assert!(matches!(
-        &records[at - 1],
+    // The load is shown as what the conversation retains, and kept with the
+    // result: it cannot be rebuilt from the call on resume.
+    let [
         SessionRecord::Item(Item::ToolResult {
             is_error: false,
+            presentation: Some(ToolPresentation::Skills(shown)),
             ..
-        })
-    ));
+        }),
+        SessionRecord::Execution(trace),
+    ] = &records[at - 2..at]
+    else {
+        panic!("{:?}", &records[at - 2..at]);
+    };
+    assert_eq!(
+        trace.presentation.as_ref(),
+        Some(&ToolPresentation::Skills(shown.clone()))
+    );
+    let [load] = shown.loads.as_slice() else {
+        panic!("{shown:?}")
+    };
+    assert_eq!(
+        (
+            load.id.as_str(),
+            load.name.as_str(),
+            load.description.as_str()
+        ),
+        (expected.id.as_str(), "one", "Helps test the plugin.")
+    );
+    assert_eq!(
+        (load.directory.as_str(), load.revision.as_str()),
+        (expected.directory.as_str(), expected.revision.as_str())
+    );
+    assert_eq!(
+        (load.bytes, load.instructions.as_str()),
+        (expected.body.len(), "SECRET SKILL BODY")
+    );
     let requests = provider.requests.lock().unwrap();
     let request = &requests[1];
     assert!(bruh_core::encode::encode(request).is_unchanged());
@@ -550,7 +599,7 @@ async fn rejected_load_is_data_and_does_not_replace_accepted_context() {
     document(root.path(), "two", "two", "", &"b".repeat(40_000));
     let provider = Arc::new(Script::default());
     let mut a = agent(provider.clone(), catalog(root.path()));
-    let (tx, _) = event::channel();
+    let (tx, mut events) = event::channel();
     queue(&a, ":skill one");
     a.run_pending(&tx).await.unwrap();
     provider
@@ -572,12 +621,91 @@ async fn rejected_load_is_data_and_does_not_replace_accepted_context() {
         1
     );
     assert!(a.items().iter().any(|i| matches!(i, Item::ToolResult { is_error: true, output, .. } if output.contains("context exceeds"))));
+    // Nothing shown live says it was loaded: the call ends once, as the
+    // committed refusal, with no load on it.
+    let mut ended = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            id,
+            output,
+            is_error,
+            presentation,
+            ..
+        } = event
+            && id == "over"
+        {
+            ended.push((
+                is_error,
+                output.contains("context exceeds"),
+                presentation.is_none(),
+            ));
+        }
+    }
+    assert_eq!(ended, [(true, true, true)]);
     assert!(
         a.context_items()
             .unwrap()
             .iter()
             .any(|i| text(i).contains(&"a".repeat(40_000)))
     );
+}
+
+/// A direct load whose result and facts fail to append never ends as a
+/// success: its end waits for the commit, which did not happen.
+#[tokio::test]
+async fn a_failed_append_never_ends_a_load_as_loaded() {
+    struct FailingFacts;
+    impl SessionWriter for FailingFacts {
+        fn path(&self) -> &Path {
+            Path::new("failing.jsonl")
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records
+                .iter()
+                .any(|r| matches!(r, SessionRecord::Plugin(_)))
+            {
+                anyhow::bail!("the disk is full");
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    document(root.path(), "one", "one", "", "SECRET SKILL BODY");
+    let provider = Arc::new(Script::default());
+    provider
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![Item::ToolCall {
+            id: "load".into(),
+            name: "skills".into(),
+            args: json!({"action":"load","skill":"one"}).to_string(),
+            opaque: None,
+        }]);
+    let mut a = agent(provider, catalog(root.path())).with_session(Box::new(FailingFacts));
+    let (tx, mut events) = event::channel();
+    let error = a.run("use one", &tx).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the disk is full"),
+        "{error:#}"
+    );
+    while let Ok(event) = events.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            id,
+            is_error,
+            presentation,
+            ..
+        } = &event
+        {
+            assert!(
+                id != "load" || (*is_error && presentation.is_none()),
+                "{event:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -973,4 +1101,73 @@ async fn missing_relative_extra_roots_are_watched_under_the_configured_working_d
     assert_eq!(table.rows[0].cells[2], "extra/skills/one/SKILL.md");
     std::fs::remove_file(path).unwrap();
     wait_for_table(&a.commands(), |table| table.rows.is_empty()).await;
+}
+
+/// A long skill loaded by the tool shows its first instructions, on a
+/// character boundary, with their whole size, its full source, the SHA-256 of
+/// its whole instruction body, and the catalog's whole description; the fact
+/// retains the whole body.
+#[tokio::test]
+async fn a_long_skill_shows_its_first_instructions_and_keeps_them_all() {
+    let root = tempfile::tempdir().unwrap();
+    let body = format!("x{}", "ä".repeat(6000));
+    let description = "d".repeat(2000);
+    // Five 220-byte folders: a source longer than 1 KiB, within the depth bound.
+    let deep = format!("{}long", format!("{}/", "n".repeat(220)).repeat(5));
+    let path = root.path().join(&deep).join("SKILL.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!("---\nname: long\ndescription: {description}\n---\n{body}"),
+    )
+    .unwrap();
+    let provider = Arc::new(Script::default());
+    provider
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![Item::ToolCall {
+            id: "long".into(),
+            name: "skills".into(),
+            args: json!({"action":"load","skill":"long"}).to_string(),
+            opaque: None,
+        }]);
+    let mut a = agent(provider, catalog(root.path()));
+    let (tx, _) = event::channel();
+    a.run("load it", &tx).await.unwrap();
+    let shown = a
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult {
+                presentation: Some(ToolPresentation::Skills(shown)),
+                ..
+            } => Some(shown.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{:?}", a.items().last()));
+    let [load] = shown.loads.as_slice() else {
+        panic!("{shown:?}")
+    };
+    assert!(
+        load.id.ends_with(&format!("{deep}/SKILL.md")) && load.id.len() > 1024,
+        "{}",
+        load.id
+    );
+    assert_eq!(load.description, description);
+    assert_eq!(load.bytes, body.len());
+    assert_eq!(load.instructions, format!("x{}", "ä".repeat(4095)));
+    assert_eq!(
+        load.revision,
+        format!("{:x}", Sha256::digest(body.as_bytes()))
+    );
+    let fact = a
+        .records()
+        .iter()
+        .find_map(|record| match record {
+            SessionRecord::Plugin(fact) => Some(fact.payload.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(fact["snapshot"]["body"], body);
 }

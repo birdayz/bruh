@@ -89,6 +89,16 @@ struct Facts {
 #[async_trait]
 impl Tool for Facts {
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        // What the facts retain, as a skill load says it.
+        let load = crate::tool::SkillLoad {
+            id: "/skills/native/SKILL.md".into(),
+            name: "native".into(),
+            description: String::new(),
+            directory: "/skills/native".into(),
+            revision: "0".repeat(64),
+            bytes: 28,
+            instructions: "retained native instructions".into(),
+        };
         let done = Done {
             records: vec![PluginRecord::new(
                 self.owner,
@@ -96,7 +106,8 @@ impl Tool for Facts {
                 json!("retained native instructions"),
             )],
             ..Done::ok("native receipt")
-        };
+        }
+        .with_skills(vec![load], 0);
         if self.deferred {
             ToolOut::foreground(async move { done })
         } else {
@@ -309,6 +320,35 @@ async fn cancelled_native_observer_cannot_discard_submitted_facts() {
     assert!(fixture.agent.items().is_empty());
 }
 
+/// What accepted facts did is kept by the agent's acceptance, not by the
+/// caller waiting for it: a caller dropped after acceptance (a script that
+/// timed out) still leaves the load for the script's result. A refusal
+/// leaves nothing.
+#[tokio::test]
+async fn an_accepted_load_is_kept_though_its_caller_is_gone() {
+    for reject in [false, true] {
+        let mut fixture = fixture(false, None, reject, false, false);
+        let host = Arc::new(host(native_invocation(&fixture)));
+        let inbox = fixture.agent.inbox();
+        let worker = tokio::spawn({
+            let host = host.clone();
+            async move { host.call("facts", json!({})).await }
+        });
+        submitted(&inbox).await;
+        worker.abort();
+        let _ = worker.await;
+        let _ = fixture.agent.interrupt("the script timed out");
+        let (kept, omitted) = host.collected.lock().unwrap().skills.take();
+        let names: Vec<_> = kept.iter().map(|load| load.name.as_str()).collect();
+        let expected: &[&str] = if reject { &[] } else { &["native"] };
+        assert_eq!(
+            (names.as_slice(), omitted),
+            (expected, 0),
+            "reject: {reject}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn detach_drains_facts_without_a_provider_request() {
     let mut fixture = fixture(false, None, false, false, false);
@@ -452,4 +492,50 @@ async fn unowned_foreign_and_async_results_cannot_submit_native_facts() {
                 .any(|r| matches!(r, SessionRecord::Plugin(_)))
         );
     }
+}
+
+/// A tool whose declared output its result breaks: the facts it proposed are
+/// refused, and so is the load they would have made. A coordinator's result
+/// proposes no facts: its settled loads stay.
+struct Integer;
+#[async_trait]
+impl Tool for Integer {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({"type": "integer"}))
+    }
+}
+
+#[test]
+fn invalid_output_drops_the_load_its_refused_facts_proposed() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Integer), spec("integer"))
+        .unwrap();
+    let load = crate::tool::SkillLoad {
+        id: "/skills/native/SKILL.md".into(),
+        name: "native".into(),
+        description: String::new(),
+        directory: "/skills/native".into(),
+        revision: "0".repeat(64),
+        bytes: 3,
+        instructions: "abc".into(),
+    };
+    let done = Done {
+        records: vec![PluginRecord::new("fixture", 1, json!("abc"))],
+        ..Done::ok("not an integer")
+    }
+    .with_skills(vec![load.clone()], 1);
+    let done = validate_done(done, &registry.snapshot(), "integer");
+    assert!(done.is_error && done.records.is_empty());
+    assert!(done.skills().is_empty() && done.skills_omitted() == 0);
+    let done = validate_done(
+        Done::ok("not an integer").with_skills(vec![load], 0),
+        &registry.snapshot(),
+        "integer",
+    );
+    assert!(done.is_error);
+    assert_eq!(done.skills().len(), 1);
 }

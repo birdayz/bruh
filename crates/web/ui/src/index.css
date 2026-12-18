@@ -2706,13 +2706,15 @@ button.history-heading:hover {
   }
 }
 /* Schedules: one line, like a commit; the action's tone colours the icon. */
-.tool-schedules {
+.tool-schedules,
+.tool-skills {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin-top: 6px;
   min-width: 0;
 }
+.skill-card,
 .schedule-card {
   --tone: #3d63dd;
   --tone-soft: #edf1fd;
@@ -2733,6 +2735,7 @@ button.history-heading:hover {
 .schedule-card[data-action="paused"] { --tone: var(--warning); --tone-soft: var(--warning-soft); }
 .schedule-card[data-action="resumed"] { --tone: var(--success); --tone-soft: var(--success-soft); }
 .schedule-card[data-action="deleted"] { --tone: var(--destructive); --tone-soft: var(--destructive-soft); }
+.skill-card-header,
 .schedule-card-header {
   display: flex;
   width: 100%;
@@ -2746,10 +2749,12 @@ button.history-heading:hover {
   text-align: left;
   cursor: pointer;
 }
+.skill-card-header:focus-visible,
 .schedule-card-header:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
+.skill-card-icon,
 .schedule-card-icon {
   display: grid;
   flex: none;
@@ -2762,6 +2767,7 @@ button.history-heading:hover {
 }
 /* Closed: one row that wraps only when it must. */
 /* Separators sit in the gap before each fact; one that starts a line is clipped. */
+.skill-card-summary,
 .schedule-card-summary {
   display: flex;
   flex: 1;
@@ -2776,6 +2782,7 @@ button.history-heading:hover {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.skill-card-label,
 .schedule-card-label {
   color: var(--tone);
   font-weight: 600;
@@ -2783,6 +2790,7 @@ button.history-heading:hover {
 .schedule-card[data-action="updated"] .schedule-card-label {
   color: var(--foreground);
 }
+.skill-card-name,
 .schedule-card-name {
   color: var(--foreground);
   font-size: 13px;
@@ -2793,12 +2801,15 @@ button.history-heading:hover {
   color: var(--muted-foreground);
   text-decoration: line-through;
 }
+.skill-card-name ~ *,
 .schedule-card-name ~ * {
   overflow-wrap: anywhere;
 }
+.skill-card-name ~ *,
 .schedule-card-name ~ * {
   position: relative;
 }
+.skill-card-name ~ *::before,
 .schedule-card-name ~ *::before {
   content: "·";
   position: absolute;
@@ -2808,11 +2819,13 @@ button.history-heading:hover {
   font-family: var(--font-mono);
   font-size: 11.5px;
 }
+.skill-card-chevron,
 .schedule-card-chevron {
   flex: none;
   color: var(--muted-foreground);
   transition: transform 0.15s;
 }
+.skill-card-header[data-state="open"] .skill-card-chevron,
 .schedule-card-header[data-state="open"] .schedule-card-chevron {
   transform: rotate(180deg);
 }
@@ -2848,12 +2861,14 @@ button.history-heading:hover {
   grid-column: span 3;
   text-decoration: none;
 }
+.effect-card-more,
 .schedule-card-more {
   margin: 0;
   padding: 0 4px;
   color: var(--muted-foreground);
   font-size: 12px;
 }
+.skill-card-content,
 .schedule-card-content {
   padding: 8px 12px 10px 46px;
   border-top: 1px solid var(--border);
@@ -2870,6 +2885,7 @@ button.history-heading:hover {
   .schedule-card-diff li > :nth-child(4) {
     grid-column: 2;
   }
+  .skill-card-content,
   .schedule-card-content {
     padding-left: 12px;
   }
@@ -2890,6 +2906,44 @@ button.history-heading:hover {
   color: var(--muted-foreground);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+/* Skill loads: the schedule card's layout (shared above), a teal tone, and
+   the instructions inside. */
+.skill-card {
+  --tone: #0f8a7a;
+  --tone-soft: #e3f4f1;
+}
+.dark .skill-card {
+  --tone: #5fd0bf;
+  --tone-soft: #17302c;
+}
+.skill-card code,
+.skill-card-directory {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.skill-card-description {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.skill-card-source {
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.skill-card-instructions {
+  max-height: 320px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 /* Merges: `from` is the merge colour, `into` the muted line it joins. */
 .merge-card {

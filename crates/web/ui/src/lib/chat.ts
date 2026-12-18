@@ -2,11 +2,11 @@ import { parsePanel, type PanelDoc } from "./side-panel";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type Push, type Schedule, type TestReport,
+  CommitSchema, MergeSchema, PushSchema, ScheduleSchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type Push, type Schedule, type SkillLoad, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, Push, Schedule, TestReport };
+export type { Commit, Merge, Push, Schedule, SkillLoad, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -58,6 +58,8 @@ export type CodeExecution = {
   files?: FileDiff[];
   /** Schedule changes made after the ones in its effects: counted, not shown. */
   schedules_omitted?: number;
+  /** Skill loads made after the ones in its effects: counted, not shown. */
+  skills_omitted?: number;
 };
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
@@ -123,8 +125,9 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport | Schedule): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.SkillLoad": return anyPack(SkillLoadSchema, message);
     case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
     case "bruh.web.v1.Commit": return anyPack(CommitSchema, message);
     case "bruh.web.v1.Push": return anyPack(PushSchema, message);
@@ -144,8 +147,12 @@ export type Effects = {
   tests?: TestReport[];
   /** Project schedules it created, changed or deleted. */
   schedules?: Schedule[];
+  /** Skills it loaded into the conversation. */
+  skills?: SkillLoad[];
   /** Schedule changes after the listed ones: counted, not shown. */
   schedulesOmitted?: number;
+  /** Skill loads after the listed ones: counted, not shown. */
+  skillsOmitted?: number;
 };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
@@ -160,6 +167,7 @@ export function effectsOf(effects: readonly Any[]): Effects {
       else if (anyIs(any, PushSchema)) (out.pushes ??= []).push(anyUnpack(any, PushSchema)!);
       else if (anyIs(any, MergeSchema)) (out.merges ??= []).push(anyUnpack(any, MergeSchema)!);
       else if (anyIs(any, ScheduleSchema)) (out.schedules ??= []).push(anyUnpack(any, ScheduleSchema)!);
+      else if (anyIs(any, SkillLoadSchema)) (out.skills ??= []).push(anyUnpack(any, SkillLoadSchema)!);
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
     } catch { /* One that does not decode is not shown. */ }
   }
@@ -226,7 +234,7 @@ function isFileDiff(value: unknown): value is FileDiff {
 export function parsePresentation(text?: string): CodeExecution | undefined {
   try {
     const p = JSON.parse(text ?? "");
-    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && (p.schedules_omitted == null || (Number.isSafeInteger(p.schedules_omitted) && p.schedules_omitted >= 0))) return p;
+    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && [p.schedules_omitted, p.skills_omitted].every((n) => n == null || (Number.isSafeInteger(n) && n >= 0))) return p;
   } catch { /* Unknown presentation retains the ordinary tool output. */ }
   return undefined;
 }
@@ -492,9 +500,10 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
             ...(e.value.effects.length ? {
-              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined,
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined,
               ...effectsOf(e.value.effects),
               schedulesOmitted: presentation?.schedules_omitted || undefined,
+              skillsOmitted: presentation?.skills_omitted || undefined,
             } : {}),
             images: e.value.images.length ? e.value.images.map(image => ({ mediaType: image.mediaType, data: image.data })) : old.images,
             isError: e.value.isError,

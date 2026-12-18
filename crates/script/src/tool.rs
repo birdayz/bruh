@@ -107,6 +107,8 @@ impl bruh_core::tool::ToolRenderer for TypeScriptTool {
             tests: done.tests().to_vec(),
             schedules: done.schedules().to_vec(),
             schedules_omitted: done.schedules_omitted(),
+            skills: done.skills().to_vec(),
+            skills_omitted: done.skills_omitted(),
         })))
     }
 }

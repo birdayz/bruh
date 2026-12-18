@@ -2408,7 +2408,7 @@ async fn keeps_call_order_after(prefill: usize) {
         let held_itemized = collected.trace.last().unwrap().arguments.contains("hold");
         assert_eq!(held_itemized, prefill < TRACE_CALLS, "{prefill}");
     }
-    let (kept, omitted) = host.collected.lock().unwrap().take_schedules();
+    let (kept, omitted) = host.collected.lock().unwrap().schedules.take();
     let names: Vec<_> = kept.iter().map(|change| change.name.as_str()).collect();
     let mut expected = vec!["hold".to_owned()];
     expected.extend((1..16).map(|i| format!("c{i:02}")));
@@ -2457,7 +2457,7 @@ async fn schedule_changes_follow_the_audit_not_the_start() {
         })
         .collect();
     assert_eq!(audit, ["second", "first"]);
-    let (kept, _) = host.collected.lock().unwrap().take_schedules();
+    let (kept, _) = host.collected.lock().unwrap().schedules.take();
     let names: Vec<_> = kept.into_iter().map(|change| change.name).collect();
     assert_eq!(names, audit);
 }
@@ -2475,7 +2475,7 @@ async fn a_batch_over_the_limit_keeps_its_first_changes() {
     .await
     .expect("the call settles")
     .unwrap();
-    let (kept, omitted) = host.collected.lock().unwrap().take_schedules();
+    let (kept, omitted) = host.collected.lock().unwrap().schedules.take();
     let names: Vec<_> = kept.iter().map(|change| change.name.clone()).collect();
     assert_eq!(
         names,
@@ -2558,7 +2558,135 @@ async fn an_invalid_host_value_keeps_no_effect() {
     let error = host.call("sched.make", json!({})).await.unwrap_err();
     assert!(error.contains("invalid host output"), "{error}");
     assert_eq!(
-        host.collected.lock().unwrap().take_schedules(),
+        host.collected.lock().unwrap().schedules.take(),
         (Vec::new(), 0)
     );
+}
+
+/// A tool that reports loading the skill it is named, as the skills tool
+/// does once its fact is accepted; `hold` waits for `release`.
+struct Loads {
+    release: Arc<tokio::sync::Notify>,
+}
+#[async_trait]
+impl Tool for Loads {
+    async fn run(&self, args: Value, _: &ToolCtx) -> ToolOut {
+        let name = args["name"].as_str().unwrap().to_owned();
+        if name == "hold" {
+            self.release.notified().await;
+        }
+        let load = crate::tool::SkillLoad {
+            id: format!("/skills/{name}/SKILL.md"),
+            name,
+            description: String::new(),
+            directory: String::new(),
+            revision: "0".repeat(64),
+            bytes: 1,
+            instructions: "x".into(),
+        };
+        ToolOut::Done(Done::ok("loaded").with_skills(vec![load], 0))
+    }
+}
+
+/// Skill loads keep the audit's order past the itemized trace whatever order
+/// they settle in, at most sixteen are held, and the rest are counted.
+#[tokio::test]
+async fn skill_loads_keep_call_order_and_count_past_the_limit() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Echo(Arc::default())), definition("echo"))
+        .unwrap();
+    let release = Arc::new(tokio::sync::Notify::new());
+    registry
+        .register(
+            Arc::new(Loads { release: release.clone() }),
+            ToolDef {
+                name: "load".into(),
+                description: "load".into(),
+                parameters: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}),
+                asyncness: Async::Never,
+                concurrency: Concurrency::Parallel,
+            },
+        )
+        .unwrap();
+    let host = Arc::new(host(invocation(&registry)));
+    for i in 0..TRACE_CALLS {
+        host.call("echo", json!({"value": i})).await.unwrap();
+    }
+    tokio::time::timeout(SETTLE, async {
+        let held = tokio::spawn({
+            let host = host.clone();
+            async move { host.call("load", json!({"name": "hold"})).await }
+        });
+        // The held call is in the audit before the later ones start.
+        while host.collected.lock().unwrap().omitted.calls < 1 {
+            tokio::task::yield_now().await;
+        }
+        for i in 1..18 {
+            host.call("load", json!({"name": format!("s{i:02}")}))
+                .await
+                .unwrap();
+            assert!(host.collected.lock().unwrap().skills.len() <= 16);
+        }
+        release.notify_one();
+        held.await.unwrap().unwrap();
+    })
+    .await
+    .expect("the calls settle");
+    let (kept, omitted) = host.collected.lock().unwrap().skills.take();
+    let names: Vec<_> = kept.iter().map(|load| load.name.as_str()).collect();
+    let mut expected = vec!["hold".to_owned()];
+    expected.extend((1..16).map(|i| format!("s{i:02}")));
+    assert_eq!(names, expected);
+    assert_eq!(omitted, 2);
+    let done = Done::ok("").with_skills(kept, omitted);
+    assert_eq!((done.skills().len(), done.skills_omitted()), (16, 2));
+}
+
+/// A single result over the skill limit keeps its first loads and counts the
+/// rest with what it already counted; a presentation clips oversized text on
+/// character boundaries and keeps the whole size.
+#[test]
+fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
+    let load = |name: String, text: String| crate::tool::SkillLoad {
+        id: format!("/s/{name}/SKILL.md"),
+        name,
+        description: String::new(),
+        directory: String::new(),
+        revision: "0".repeat(64),
+        bytes: text.len(),
+        instructions: text,
+    };
+    let many = (0..18).map(|i| load(i.to_string(), "x".into())).collect();
+    let done = Done::ok("").with_skills(many, 1);
+    assert_eq!(done.skills().last().unwrap().name, "15");
+    assert_eq!(done.skills_omitted(), 3);
+    let mut long = load("long".into(), format!("x{}", "ä".repeat(6000)));
+    long.id = format!("x{}", "ö".repeat(3000));
+    long.description = format!("x{}", "ü".repeat(3000));
+    let execution: crate::tool::CodeExecution = serde_json::from_value(json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    execution.skills = vec![long.clone()];
+    let crate::tool::ToolPresentation::CodeExecution(bounded) =
+        crate::tool::ToolPresentation::CodeExecution(execution).bounded()
+    else {
+        unreachable!()
+    };
+    let shown = &bounded.skills[0];
+    assert_eq!(shown.id, format!("x{}", "ö".repeat(2047)));
+    assert_eq!(shown.description, format!("x{}", "ü".repeat(2047)));
+    assert_eq!(shown.instructions, format!("x{}", "ä".repeat(4095)));
+    assert_eq!(shown.bytes, long.bytes);
+    let crate::tool::ToolPresentation::Skills(direct) =
+        crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
+            loads: vec![long],
+        })
+        .bounded()
+    else {
+        unreachable!()
+    };
+    assert_eq!(direct.loads[0].instructions.len(), 1 + 4095 * 2);
 }

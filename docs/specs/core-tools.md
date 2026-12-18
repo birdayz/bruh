@@ -99,11 +99,22 @@ authoritative answer sent to the model. Presentation is derived from the durable
 request and response both when the tool finishes and when a session resumes, so
 it adds no second copy of large edit or write bodies to JSONL. A presentation
 its call and result cannot rebuild (a script's execution, a command's commits or
-the tests it ran) is the exception: it is journaled in the call's execution record and restored
-from there. There are two
-kinds: a *diff* (`edit`, `write`), whose lines carry semantic kinds (context,
-added, removed, hunk, summary), and a *command* (`bash`; see [Shell
-commands](#shell-commands)). Neither carries terminal colours or escape codes.
+the tests it ran, a skill a call loaded) is the exception: it is journaled in the
+call's execution record and restored from there, by core on resume and by a
+frontend replaying a journal (a child's, or one whose history compaction
+shortened), which takes the record written right after a result as that
+result's, and bounds it as core does. Known limitations (docs/TODO.md): core
+restores a presentation by call ID, so a call ID reused within a conversation,
+or a background script's final audit after its receipt, can put a card on
+another result of that ID; frontends also key exchanges by call ID. There are four
+kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
+kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
+commands](#shell-commands)); a *code execution* (`script`; see
+[scripting](scripting.md)); and *skills* (the `skills` tool's loads; see
+[plugins § Skills reference plugin](plugins.md#skills-reference-plugin)). None
+carries terminal colours or escape codes. A call whose result proposes plugin facts ends
+(`ToolEnd`) only once they are committed, as what was committed: a refused load
+ends as the refusal and is never shown as loaded.
 Frontends choose how they look and fall back to the literal, bounded tool output
 when no presentation exists.
 

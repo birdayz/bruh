@@ -65,6 +65,8 @@ fn presentation() -> ToolPresentation {
         tests: Vec::new(),
         schedules: Vec::new(),
         schedules_omitted: 0,
+        skills: Vec::new(),
+        skills_omitted: 0,
     }))
 }
 

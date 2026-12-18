@@ -12,7 +12,7 @@ use bruh_core::{
     provider::{Provider, Request, Response},
     session::{Meta, SessionRecord, SessionWriter},
     session_store::SessionStore,
-    tool::{Async, Concurrency, ExposurePolicy, Tool, ToolCtx, ToolDef, ToolOut},
+    tool::{Async, Concurrency, ExposurePolicy, Tool, ToolCtx, ToolDef, ToolOut, ToolPresentation},
 };
 use bruh_script::TypeScriptTool;
 use serde_json::{Value, json};
@@ -207,6 +207,25 @@ fn assert_skill_fact(records: &[SessionRecord]) {
     assert_eq!(facts[0].payload["snapshot"]["body"], INSTRUCTIONS);
     assert!(records.iter().any(|record| matches!(record, SessionRecord::Execution(trace) if trace.call_id == "real-script" && trace.calls.iter().any(|call| call.name == "skills" && call.arguments.contains("load") && !call.is_error))));
 }
+/// The real script result shows the one load, as the fact recorded it, in the
+/// execution record kept with it; the instructions shown are the fact's.
+fn assert_skill_shown(records: &[SessionRecord]) {
+    let shown = records.iter().rev().find_map(|record| match record {
+        SessionRecord::Execution(trace) if trace.call_id == "real-script" => {
+            trace.presentation.clone()
+        }
+        _ => None,
+    });
+    let Some(ToolPresentation::CodeExecution(execution)) = shown else {
+        panic!("{shown:?}")
+    };
+    let loads: Vec<_> = execution
+        .skills
+        .iter()
+        .map(|load| (load.name.as_str(), load.instructions.as_str(), load.bytes))
+        .collect();
+    assert_eq!(loads, [("real-ts-skill", INSTRUCTIONS, INSTRUCTIONS.len())]);
+}
 fn assert_atomic_skill_fact(batches: &Batches) {
     let batches = batches.lock().unwrap();
     let accepted: Vec<_> = batches
@@ -281,6 +300,7 @@ async fn real_typescript_skill_load_survives_outer_failure_compaction_and_both_s
         .unwrap();
         assert!(source.items().iter().any(|item| matches!(item, Item::ToolResult { id, is_error:true, output, .. } if id == "real-script" && output.contains("outer-after-real-load"))), "{:?}", source.items());
         assert_atomic_skill_fact(&batches);
+        assert_skill_shown(source.records());
         let next = model.requests.lock().unwrap()[2].clone();
         assert_generated_context(&source, &next);
         let result = next
@@ -316,6 +336,8 @@ async fn real_typescript_skill_load_survives_outer_failure_compaction_and_both_s
         std::fs::remove_file(file).unwrap();
         let loaded = store.load(&path).unwrap();
         assert_skill_fact(&loaded.records);
+        // Still shown after the file is gone and the store is reopened.
+        assert_skill_shown(&loaded.records);
         assert!(
             loaded
                 .records
@@ -485,4 +507,61 @@ async fn cancelling_the_real_typescript_execution_keeps_a_submitted_skill_load()
         0,
         "resume replayed the interpreter"
     );
+}
+
+/// The real script lists its first sixteen loads in the order it made them
+/// and counts the rest, in the presentation journaled with its result.
+#[tokio::test]
+async fn real_typescript_lists_sixteen_loads_and_counts_the_rest() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("skills");
+    for i in 1..=18 {
+        let file = root.join(format!("s{i:02}/SKILL.md"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            format!("---\nname: s{i:02}\ndescription: Skill {i}.\n---\nBody {i}.\n"),
+        )
+        .unwrap();
+    }
+    let model = Arc::new(Model::default());
+    model.steps.lock().unwrap().push_back(vec![Item::ToolCall {
+        id: "real-script".into(),
+        name: "script".into(),
+        args: json!({"source": "import { tools } from 'bruh';\nfor (let i = 1; i <= 18; i++) await tools.call('skills', {action: 'load', skill: 's' + String(i).padStart(2, '0')});\nreturn 'ok';"}).to_string(),
+        opaque: None,
+    }]);
+    let mut agent = agent(model, &root, Registry::new());
+    let (tx, _) = event::channel();
+    tokio::time::timeout(Duration::from_secs(20), agent.run("load them all", &tx))
+        .await
+        .expect("the script settles")
+        .unwrap();
+    let facts = agent
+        .records()
+        .iter()
+        .filter(|record| matches!(record, SessionRecord::Plugin(fact) if fact.plugin == "skills"))
+        .count();
+    assert_eq!(facts, 18, "every load is retained");
+    let shown = agent
+        .records()
+        .iter()
+        .rev()
+        .find_map(|record| match record {
+            SessionRecord::Execution(trace) if trace.call_id == "real-script" => {
+                trace.presentation.clone()
+            }
+            _ => None,
+        });
+    let Some(ToolPresentation::CodeExecution(execution)) = shown else {
+        panic!("{shown:?}")
+    };
+    let names: Vec<_> = execution
+        .skills
+        .iter()
+        .map(|load| load.name.as_str())
+        .collect();
+    let expected: Vec<String> = (1..=16).map(|i| format!("s{i:02}")).collect();
+    assert_eq!(names, expected);
+    assert_eq!(execution.skills_omitted, 2);
 }

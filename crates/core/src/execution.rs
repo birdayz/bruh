@@ -265,7 +265,6 @@ const TRACE_CALLS: usize = 128;
 /// Argument/result excerpts across one execution's itemized calls.
 const TRACE_BYTES: usize = 64 * 1024;
 
-#[derive(Default)]
 struct Collected {
     /// Settled children that still carry attachments or notes for the result,
     /// with the trace index of the itemized call that produced each.
@@ -277,45 +276,87 @@ struct Collected {
     omitted: OmittedCalls,
     /// The outer call ID and where its itemized calls are reported live.
     progress: Option<(String, crate::event::EventTx)>,
-    /// At most [`crate::tool::MAX_SCHEDULE_CHANGES`] schedule changes, the
-    /// earliest by that order among those settled so far; a change displaced
-    /// or never kept is counted, not held.
-    schedules: Vec<((u64, usize), crate::tool::ScheduleChange)>,
-    schedules_omitted: usize,
+    /// Schedule changes, at most [`crate::tool::MAX_SCHEDULE_CHANGES`].
+    schedules: Kept<crate::tool::ScheduleChange>,
+    /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
+    skills: Kept<crate::tool::SkillLoad>,
 }
 
-impl Collected {
-    /// The kept schedule changes in call order, and how many were not kept.
-    fn take_schedules(&mut self) -> (Vec<crate::tool::ScheduleChange>, usize) {
-        let mut schedules = std::mem::take(&mut self.schedules);
-        schedules.sort_by_key(|(key, _)| *key);
+/// What calls reported, kept by the order the audit gave the calls: at most
+/// `limit` of them, the earliest by that order among those settled so far.
+/// One displaced or never kept is counted, not held, so memory stays bounded
+/// however many a script makes.
+struct Kept<T> {
+    limit: usize,
+    held: Vec<((u64, usize), T)>,
+    omitted: usize,
+}
+
+impl<T> Kept<T> {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            held: Vec::new(),
+            omitted: 0,
+        }
+    }
+
+    fn keep(&mut self, ordinal: u64, items: Vec<T>, omitted: usize) {
+        self.omitted += omitted;
+        for (i, item) in items.into_iter().enumerate() {
+            let key = (ordinal, i);
+            if self.held.len() < self.limit {
+                self.held.push((key, item));
+                continue;
+            }
+            self.omitted += 1;
+            let latest = (0..self.held.len())
+                .max_by_key(|&j| self.held[j].0)
+                .expect("full");
+            if key < self.held[latest].0 {
+                self.held[latest] = (key, item);
+            }
+        }
+    }
+
+    /// The kept items in call order, and how many were not kept.
+    fn take(&mut self) -> (Vec<T>, usize) {
+        let mut held = std::mem::take(&mut self.held);
+        held.sort_by_key(|(key, _)| *key);
         (
-            schedules.into_iter().map(|(_, change)| change).collect(),
-            std::mem::take(&mut self.schedules_omitted),
+            held.into_iter().map(|(_, item)| item).collect(),
+            std::mem::take(&mut self.omitted),
         )
     }
 
-    fn keep_schedules(
-        &mut self,
-        admitted: u64,
-        changes: Vec<crate::tool::ScheduleChange>,
-        omitted: usize,
-    ) {
-        self.schedules_omitted += omitted;
-        for (i, change) in changes.into_iter().enumerate() {
-            let key = (admitted, i);
-            if self.schedules.len() < crate::tool::MAX_SCHEDULE_CHANGES {
-                self.schedules.push((key, change));
-                continue;
-            }
-            self.schedules_omitted += 1;
-            let latest = (0..self.schedules.len())
-                .max_by_key(|&j| self.schedules[j].0)
-                .expect("full");
-            if key < self.schedules[latest].0 {
-                self.schedules[latest] = (key, change);
-            }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.held.len()
+    }
+}
+
+impl Default for Collected {
+    fn default() -> Self {
+        Self {
+            done: Vec::new(),
+            remote_diffs: Vec::new(),
+            trace: Vec::new(),
+            trace_bytes: 0,
+            omitted: OmittedCalls::default(),
+            progress: None,
+            schedules: Kept::new(crate::tool::MAX_SCHEDULE_CHANGES),
+            skills: Kept::new(crate::tool::MAX_SKILL_LOADS),
         }
+    }
+}
+
+impl Collected {
+    /// Keeps what a settled call reported, by its place in the audit's order.
+    fn keep_effects(&mut self, ordinal: u64, done: &mut Done) {
+        let (schedules, schedules_omitted) = done.take_schedules();
+        self.schedules.keep(ordinal, schedules, schedules_omitted);
+        let (skills, skills_omitted) = done.take_skills();
+        self.skills.keep(ordinal, skills, skills_omitted);
     }
 }
 
@@ -393,8 +434,9 @@ impl Collected {
 }
 
 impl InvocationHost {
-    fn native_trace(&self, traced: Traced) -> facts::NativeTrace {
+    fn native_trace(&self, traced: Traced, ordinal: u64) -> facts::NativeTrace {
         facts::NativeTrace {
+            ordinal,
             audit: self.invocation.audit.clone(),
             generation: self.invocation.generation,
             call_id: self.invocation.call_id.clone(),
@@ -663,12 +705,14 @@ impl Invocation {
                     pushes.extend(child.take_pushes());
                     tests.extend(child.take_tests());
                 }
-                let (schedules, schedules_omitted) = collected.take_schedules();
+                let (schedules, schedules_omitted) = collected.schedules.take();
+                let (skills, skills_omitted) = collected.skills.take();
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
                     .with_tests(tests)
-                    .with_schedules(schedules, schedules_omitted);
+                    .with_schedules(schedules, schedules_omitted)
+                    .with_skills(skills, skills_omitted);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -1184,6 +1228,11 @@ fn validate_done(mut done: Done, catalog: &CatalogSnapshot, name: &str) -> Done 
         done.metadata.read = None;
         done.is_error = true;
         done.protocol_error = Some(error);
+        // What the refused facts would have loaded is not shown either. A
+        // coordinator's settled loads (it proposes no records) stay.
+        if !done.records.is_empty() {
+            let _ = done.take_skills();
+        }
         done.records.clear();
         done.records_owner = None;
         done.presentation = None;
@@ -1249,7 +1298,7 @@ impl Host for InvocationHost {
             gate.1.notified().await;
         }
         let (traced, admitted) = self.begin_ordered(name, &args);
-        let trace = self.native_trace(traced);
+        let trace = self.native_trace(traced, admitted);
         // A call the script makes is not a call of the agent: without the call
         // id, a tool cannot mistake it for the script's own and reattach.
         let out = self
@@ -1379,13 +1428,10 @@ impl Host for InvocationHost {
                 collected.remote_diffs.push(diff);
             }
         }
-        let (schedules, schedules_omitted) = done.take_schedules();
-        if !schedules.is_empty() || schedules_omitted > 0 {
-            self.collected
-                .lock()
-                .unwrap()
-                .keep_schedules(admitted, schedules, schedules_omitted);
-        }
+        self.collected
+            .lock()
+            .unwrap()
+            .keep_effects(admitted, &mut done);
         // Text is in the trace; attachments remain Rust-owned. Native facts
         // have already been settled and never enter guest data.
         if !done.images.is_empty()

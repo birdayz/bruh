@@ -48,6 +48,45 @@ pub enum ToolPresentation {
     Command(Command),
     /// Source code and its execution report, independent of engine or language.
     CodeExecution(Box<CodeExecution>),
+    /// Skills a call loaded into the conversation, as the `skills` tool does.
+    Skills(SkillsPresentation),
+}
+
+/// The skills one call loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillsPresentation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loads: Vec<SkillLoad>,
+}
+
+/// Skill loads one result carries at most.
+pub const MAX_SKILL_LOADS: usize = 16;
+
+/// Instruction text one skill load carries for a frontend; the rest is
+/// counted. The conversation itself retains the whole instruction body.
+pub const SKILL_INSTRUCTION_BYTES: usize = 8 * 1024;
+
+/// A skill a call loaded: the instruction body the conversation now retains
+/// as context, as the `loaded` fact records it, with the catalog's
+/// description (docs/specs/plugins.md § Skills reference plugin).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkillLoad {
+    /// Its source: the SKILL.md path that identifies it.
+    pub id: String,
+    pub name: String,
+    /// What it is for, as the catalog resolved it: its front matter's
+    /// description, else its body's first paragraph, else "Instructions from <name>".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Where its relative resources resolve.
+    pub directory: String,
+    /// SHA-256 of the instructions retained, hex.
+    pub revision: String,
+    /// The instructions' full size in bytes.
+    pub bytes: usize,
+    /// The instructions retained, at most [`SKILL_INSTRUCTION_BYTES`] of them;
+    /// `bytes` says how much more there is.
+    pub instructions: String,
 }
 
 /// A diff line longer than this is clipped where it is shown.
@@ -66,7 +105,9 @@ impl ToolPresentation {
     pub fn diff(&self) -> Option<&Diff> {
         match self {
             ToolPresentation::Diff(diff) => Some(diff),
-            ToolPresentation::Command(_) | ToolPresentation::CodeExecution(_) => None,
+            ToolPresentation::Command(_)
+            | ToolPresentation::CodeExecution(_)
+            | ToolPresentation::Skills(_) => None,
         }
     }
 
@@ -83,6 +124,7 @@ impl ToolPresentation {
                 }
                 bound_commits(&mut execution.commits);
                 bound_pushes(&mut execution.pushes);
+                bound_skills(&mut execution.skills);
                 for change in &mut execution.schedules {
                     clip_to(&mut change.name, PRESENTATION_LINE_BYTES);
                     clip_to(&mut change.message, 8 * 1024);
@@ -96,8 +138,32 @@ impl ToolPresentation {
                 bound_commits(&mut command.commits);
                 bound_pushes(&mut command.pushes);
             }
+            ToolPresentation::Skills(skills) => bound_skills(&mut skills.loads),
         }
         self
+    }
+}
+
+/// The longest source path, directory and description the skills plugin
+/// admits (it checks with this); a presentation keeps them, and the shorter
+/// name, whole within it, so a source stays its identity.
+pub const SKILL_METADATA_BYTES: usize = 4096;
+
+/// Each load keeps its source, directory, name and description within
+/// [`SKILL_METADATA_BYTES`] (the plugin's own bounds) and its instructions
+/// within [`SKILL_INSTRUCTION_BYTES`]; `bytes` stays whole.
+fn bound_skills(loads: &mut Vec<SkillLoad>) {
+    loads.truncate(MAX_SKILL_LOADS);
+    for load in loads {
+        for field in [
+            &mut load.id,
+            &mut load.name,
+            &mut load.directory,
+            &mut load.description,
+        ] {
+            clip_to(field, SKILL_METADATA_BYTES);
+        }
+        clip_to(&mut load.instructions, SKILL_INSTRUCTION_BYTES);
     }
 }
 
@@ -206,6 +272,13 @@ pub struct CodeExecution {
     /// Successful schedule changes after the listed ones: made, not shown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub schedules_omitted: usize,
+    /// Skills its nested calls loaded, in the order their calls reached the
+    /// host (the audit's order), at most [`MAX_SKILL_LOADS`]: the earliest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<SkillLoad>,
+    /// Loads after the listed ones: made, not shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skills_omitted: usize,
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -617,6 +690,8 @@ pub(crate) struct Effects {
     pub(crate) tests: Vec<TestReport>,
     pub(crate) schedules: Vec<ScheduleChange>,
     pub(crate) schedules_omitted: usize,
+    pub(crate) skills: Vec<SkillLoad>,
+    pub(crate) skills_omitted: usize,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1118,6 +1193,40 @@ impl Done {
         commits.unwrap_or_default()
     }
 
+    /// Skills the call loaded.
+    pub fn skills(&self) -> &[SkillLoad] {
+        self.effects.as_deref().map_or(&[], |e| &e.skills)
+    }
+
+    /// Skill loads made after the listed ones, counted.
+    pub fn skills_omitted(&self) -> usize {
+        self.effects.as_deref().map_or(0, |e| e.skills_omitted)
+    }
+
+    /// The same result, carrying the skills it loaded: the first
+    /// [`MAX_SKILL_LOADS`] listed, the rest (with `omitted` more) counted.
+    pub fn with_skills(mut self, mut skills: Vec<SkillLoad>, omitted: usize) -> Self {
+        let over = skills.len().saturating_sub(MAX_SKILL_LOADS);
+        skills.truncate(MAX_SKILL_LOADS);
+        let effects = self.effects_mut();
+        effects.skills = skills;
+        effects.skills_omitted = omitted + over;
+        self.tidy_effects();
+        self
+    }
+
+    /// Takes the skill loads out, and the count of those not listed.
+    pub(crate) fn take_skills(&mut self) -> (Vec<SkillLoad>, usize) {
+        let skills = self.effects.as_deref_mut().map(|e| {
+            (
+                std::mem::take(&mut e.skills),
+                std::mem::take(&mut e.skills_omitted),
+            )
+        });
+        self.tidy_effects();
+        skills.unwrap_or_default()
+    }
+
     /// Project schedules the call created, changed or deleted.
     pub fn schedules(&self) -> &[ScheduleChange] {
         self.effects.as_deref().map_or(&[], |e| &e.schedules)
@@ -1165,6 +1274,8 @@ impl Done {
                 && e.tests.is_empty()
                 && e.schedules.is_empty()
                 && e.schedules_omitted == 0
+                && e.skills.is_empty()
+                && e.skills_omitted == 0
         }) {
             self.effects = None;
         }
@@ -2448,6 +2559,8 @@ mod tests {
             tests: Vec::new(),
             schedules: Vec::new(),
             schedules_omitted: 0,
+            skills: Vec::new(),
+            skills_omitted: 0,
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -2532,6 +2645,8 @@ mod tests {
             tests: Vec::new(),
             schedules: Vec::new(),
             schedules_omitted: 0,
+            skills: Vec::new(),
+            skills_omitted: 0,
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

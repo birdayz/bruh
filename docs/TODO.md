@@ -10,6 +10,25 @@ Specs live in `docs/specs/`; this is the queue, not the design of record.
   users: model loading, MCP startup, anything else that makes the human wait
   without a word.
 
+## Skill cards: known limitations
+
+- [ ] A load a script submitted is accepted by the agent independently of the
+      script: if the script ends (a timeout) before the agent accepts it, the
+      script's result is built without it. The instructions are retained, but
+      the card may be missing. Fix: the coordinator waits for its submitted
+      fact settlements before building its result.
+- [ ] Reused tool call IDs. A call ID reused within one conversation (a
+      provider repeating an ID, two calls with one ID in a response, our hashed
+      ID rewriting colliding) is keyed by ID everywhere: core restores a
+      result's presentation by call ID (so a reused ID, or a background
+      script's final audit after its receipt, can decorate another result),
+      the web transcript merges a second exchange into the first, and live
+      copies (ToolStart, ToolEnd, nested progress) name whichever exchange has
+      the ID. Proposed fix: make call IDs unique in core when a response is
+      appended (renaming a reused ID and its result, in a form every provider
+      accepts; check stateful providers that refer to calls by original ID),
+      then pair execution records with results by place.
+
 ## Script friction
 
 A survey of `script` calls in agent sessions found the friction classes below.

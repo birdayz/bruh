@@ -1,0 +1,17 @@
+{
+  "id": "call",
+  "output": "…",
+  "presentationJson": "{\"kind\":\"skills\"}",
+  "effects": [
+    {
+      "@type": "type.googleapis.com/bruh.web.v1.SkillLoad",
+      "id": "/home/demo/.bruh/skills/code-review/SKILL.md",
+      "name": "code-review",
+      "description": "Review a change with reviewers that apply the repository's rules.",
+      "directory": "/home/demo/.bruh/skills/code-review",
+      "revision": "06ddfc917b187f7463c5494e4762dc60890c676c319b81d7b1898aed2aba73e3",
+      "size": 9000,
+      "instructions": "# Code review\n\nRun the review from the script tool."
+    }
+  ]
+}

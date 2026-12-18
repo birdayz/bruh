@@ -984,7 +984,7 @@ message ToolResult {
   // A repair for a call that never returned, not an ordinary live completion.
   optional SyntheticResultKind synthetic = 9;
   // What the call did beyond its text, each a message of effects.proto
-  // (Commit, Merge, Push, TestReport, Schedule), in the order the call did them within
+  // (Commit, Merge, Push, TestReport, Schedule, SkillLoad), in the order the call did them within
   // each kind. A client shows the kinds it knows and skips the others. They
   // are not repeated in `presentation_json`.
   repeated google.protobuf.Any effects = 10;

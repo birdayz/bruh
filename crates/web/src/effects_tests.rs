@@ -328,3 +328,64 @@ fn schedule_changes_as_a_browser_receives_them() {
     assert_eq!(json, fixture, "the web's fixture is stale");
     assert_eq!(back(json), Some(presentation));
 }
+
+/// A skill load as a browser receives it: the direct `skills` tool's
+/// presentation is only its kind, the load travels typed beside it, and both
+/// come back as they were.
+#[test]
+fn a_skill_load_as_a_browser_receives_it() {
+    let presentation = serde_json::json!({
+        "kind": "skills",
+        "loads": [{
+            "id": "/home/demo/.bruh/skills/code-review/SKILL.md", "name": "code-review",
+            "description": "Review a change with reviewers that apply the repository's rules.",
+            "directory": "/home/demo/.bruh/skills/code-review",
+            "revision": "06ddfc917b187f7463c5494e4762dc60890c676c319b81d7b1898aed2aba73e3",
+            "bytes": 9000, "instructions": "# Code review\n\nRun the review from the script tool.",
+        }],
+    });
+    let (presentation, json, fixture) = wire(
+        &presentation.to_string(),
+        "ui/src/components/skill-result.json",
+    );
+    assert_eq!(json, fixture, "the web's fixture is stale");
+    assert_eq!(json["presentationJson"], "{\"kind\":\"skills\"}");
+    assert_eq!(json["effects"][0]["@type"], pb::SkillLoad::TYPE_URL);
+    assert_eq!(json["effects"][0]["size"], 9000);
+    assert_eq!(back(json), Some(presentation));
+}
+
+/// A script's loads travel as typed effects in the order it made them, its
+/// presentation JSON keeps only the count of those not listed, and both come
+/// back as they were.
+#[test]
+fn a_scripts_skill_loads_as_a_browser_receives_them() {
+    let load = |name: &str, bytes: usize, instructions: &str| {
+        serde_json::json!({
+            "id": format!("/home/demo/.bruh/skills/{name}/SKILL.md"), "name": name,
+            "directory": format!("/home/demo/.bruh/skills/{name}"),
+            "revision": "a".repeat(64), "bytes": bytes, "instructions": instructions,
+        })
+    };
+    let presentation = serde_json::json!({
+        "kind": "code_execution", "language": "typescript", "source": "await skills.load('ui-copy')",
+        "logs": [], "error": null, "calls": [], "skills_omitted": 1,
+        "skills": [load("ui-copy", 5, "short"), load("browser", 2, "ä")],
+    });
+    let (presentation, json, fixture) = wire(
+        &presentation.to_string(),
+        "ui/src/components/skill-script-result.json",
+    );
+    assert_eq!(json, fixture, "the web's fixture is stale");
+    let rest: Value = serde_json::from_str(json["presentationJson"].as_str().unwrap()).unwrap();
+    assert!(rest.get("skills").is_none(), "{rest}");
+    assert_eq!(rest["skills_omitted"], 1);
+    let names: Vec<_> = json["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].clone())
+        .collect();
+    assert_eq!(names, ["ui-copy", "browser"]);
+    assert_eq!(back(json), Some(presentation));
+}

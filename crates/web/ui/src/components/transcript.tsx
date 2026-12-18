@@ -14,6 +14,7 @@ import { Shimmer } from "./ai-elements/shimmer";
 import { CommitCard, PushLine } from "./commit-card";
 import { MergeCard } from "./merge-card";
 import { ScheduleCard } from "./schedule-card";
+import { SkillCard } from "./skill-card";
 import { Merge_Outcome } from "@/gen/bruh/web/v1/effects_pb";
 import { TestResultsCard } from "./test-results-card";
 import { AgentCard } from "./agent-card";
@@ -252,6 +253,14 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         )}
       </div>
     );
+    // Skills it loaded.
+    const moreSkills = block.skillsOmitted ?? 0;
+    const skills = ((block.skills && block.skills.length > 0) || moreSkills > 0) && (
+      <div className="tool-skills">
+        {block.skills?.map((skill, index) => <SkillCard key={`${index}/${skill.id}`} skill={skill} />)}
+        {moreSkills > 0 && <p className="effect-card-more">{moreSkills} more skill load{moreSkills === 1 ? "" : "s"} not shown</p>}
+      </div>
+    );
     // Test runs it reported, the same way.
     const tests = block.tests && block.tests.length > 0 && (
       <div className="tool-tests">
@@ -301,6 +310,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
           {agents}
           {commits}
           {schedules}
+          {skills}
           {tests}
         </div>
       );
@@ -362,6 +372,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         {agents}
         {commits}
         {schedules}
+        {skills}
         {tests}
       </div>
     );

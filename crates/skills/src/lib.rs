@@ -12,7 +12,10 @@ use bruh_core::plugin::{
     SessionPlugin,
 };
 use bruh_core::session::SessionRecord;
-use bruh_core::tool::{Async, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut, ToolSet};
+use bruh_core::tool::{
+    Async, Concurrency, Done, SKILL_METADATA_BYTES, SkillLoad, SkillsPresentation, Tool, ToolCtx,
+    ToolDef, ToolOut, ToolPresentation, ToolRenderer, ToolSet,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -84,14 +87,17 @@ struct Snapshot {
 impl Snapshot {
     fn validate(&self) -> Result<()> {
         ensure!(
-            !self.id.is_empty() && self.id.len() <= 4096,
+            !self.id.is_empty() && self.id.len() <= SKILL_METADATA_BYTES,
             "invalid skill source identifier"
         );
         ensure!(
             !self.name.trim().is_empty() && self.name.len() <= 256,
             "invalid skill name"
         );
-        ensure!(self.directory.len() <= 4096, "skill directory is too long");
+        ensure!(
+            self.directory.len() <= SKILL_METADATA_BYTES,
+            "skill directory is too long"
+        );
         ensure!(
             self.body.len() <= MAX_DOCUMENT,
             "skill document exceeds {MAX_DOCUMENT} bytes"
@@ -120,6 +126,25 @@ impl Snapshot {
                 snapshot: self.clone(),
             })?,
         ))
+    }
+}
+
+impl Skill {
+    /// What loading it retains, as a frontend shows it.
+    fn load(&self) -> SkillLoad {
+        let snapshot = &self.snapshot;
+        let mut instructions = snapshot.body.clone();
+        let cut = instructions.floor_char_boundary(bruh_core::tool::SKILL_INSTRUCTION_BYTES);
+        instructions.truncate(cut);
+        SkillLoad {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            description: self.description.clone(),
+            directory: snapshot.directory.clone(),
+            revision: snapshot.revision.clone(),
+            bytes: snapshot.body.len(),
+            instructions,
+        }
     }
 }
 
@@ -542,13 +567,7 @@ fn parse(path: &Path) -> Result<Skill> {
     if fallback.is_empty() {
         fallback = format!("Instructions from {name}");
     }
-    if fallback.len() > 4096 {
-        let mut end = 4096;
-        while !fallback.is_char_boundary(end) {
-            end -= 1;
-        }
-        fallback.truncate(end);
-    }
+    fallback.truncate(fallback.floor_char_boundary(SKILL_METADATA_BYTES));
     let description = match field("description") {
         Some(value) => value
             .as_str()
@@ -558,7 +577,7 @@ fn parse(path: &Path) -> Result<Skill> {
     .trim()
     .to_owned();
     ensure!(
-        !description.is_empty() && description.len() <= 4096,
+        !description.is_empty() && description.len() <= SKILL_METADATA_BYTES,
         "invalid skill description"
     );
     let flag = |name: &str, default: bool| -> Result<bool> {
@@ -670,6 +689,10 @@ impl Tool for SkillsTool {
         bruh_core::tool::Effect::Idempotent
     }
 
+    fn renderer(&self) -> Option<&dyn ToolRenderer> {
+        Some(self)
+    }
+
     async fn run(&self, args: serde_json::Value, _: &ToolCtx) -> ToolOut {
         let result = (|| -> Result<Done> {
             match args
@@ -696,7 +719,8 @@ impl Tool for SkillsTool {
                     let mut done = Done::ok(format!(
                         "Skill {} is loaded for this chat.",
                         skill.snapshot.name
-                    ));
+                    ))
+                    .with_skills(vec![skill.load()], 0);
                     done.records.push(skill.snapshot.record(&self.owner)?);
                     Ok(done)
                 }
@@ -707,6 +731,17 @@ impl Tool for SkillsTool {
             Ok(done) => ToolOut::Done(done),
             Err(error) => ToolOut::err(bruh_core::diagnostics::model_error(&error)),
         }
+    }
+}
+
+/// A load is shown as what it retained; a list, or a failure, as its text.
+impl ToolRenderer for SkillsTool {
+    fn render(&self, _: &serde_json::Value, done: &Done) -> Option<ToolPresentation> {
+        (!done.skills().is_empty()).then(|| {
+            ToolPresentation::Skills(SkillsPresentation {
+                loads: done.skills().to_vec(),
+            })
+        })
     }
 }
 

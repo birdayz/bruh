@@ -1963,8 +1963,9 @@ impl Agent {
                 });
             }
 
-            // Report each as it lands, record them all in the order asked
-            // for. Those are different orders on purpose: a user watching
+            // Report each as it lands (one proposing plugin facts ends once
+            // they are committed, its durable Item before its ToolEnd), record
+            // them all in the order asked for. Those are different orders on purpose: a user watching
             // wants the fast one now, and history that depended on which
             // call happened to win would not replay the same twice.
             let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
@@ -2005,15 +2006,20 @@ impl Agent {
                     .collect();
 
                 while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
-                    let _ = tx.send(Event::ToolEnd {
-                        id: group[i].id.clone(),
-                        output: out.text.clone(),
-                        output_kind: out.output_kind,
-                        metadata: Box::new(out.metadata.clone()),
-                        elapsed: out.elapsed,
-                        is_error: out.is_error,
-                        presentation: out.presentation.clone(),
-                    });
+                    // A result proposing plugin facts is not yet what the
+                    // conversation holds: they may be refused below. It
+                    // ends once committed, as what was committed.
+                    if out.records.is_empty() {
+                        let _ = tx.send(Event::ToolEnd {
+                            id: group[i].id.clone(),
+                            output: out.text.clone(),
+                            output_kind: out.output_kind,
+                            metadata: Box::new(out.metadata.clone()),
+                            elapsed: out.elapsed,
+                            is_error: out.is_error,
+                            presentation: out.presentation.clone(),
+                        });
+                    }
                     done[i] = Some(out);
                 }
             }
@@ -2029,11 +2035,13 @@ impl Agent {
                 // and result on resume, so it is kept, as a script's is.
                 let unrebuildable = !out.commits().is_empty()
                     || !out.pushes().is_empty()
-                    || !out.tests().is_empty();
+                    || !out.tests().is_empty()
+                    || !out.skills().is_empty();
                 let trace = std::mem::take(&mut out.execution_trace);
                 let omitted = std::mem::take(&mut out.execution_omitted);
                 let facts = std::mem::take(&mut out.records);
                 let owner = out.records_owner.take();
+                let deferred = !facts.is_empty();
                 let mut next = self.state.clone();
                 let at = next.tool_finished(c.id.clone(), out)?;
                 let mut records: Vec<_> = next.items()[at..]
@@ -2073,6 +2081,34 @@ impl Agent {
                     }
                 }
                 self.commit_state(next, &records, tx)?;
+                if deferred {
+                    // The end of a call whose facts waited: what was committed,
+                    // a refusal included, and never what was only proposed.
+                    let committed = records.iter().find_map(|record| match record {
+                        SessionRecord::Item(Item::ToolResult {
+                            id,
+                            output,
+                            output_kind,
+                            metadata,
+                            elapsed,
+                            is_error,
+                            presentation,
+                            ..
+                        }) if *id == c.id => Some(Event::ToolEnd {
+                            id: id.clone(),
+                            output: output.clone(),
+                            output_kind: *output_kind,
+                            metadata: Box::new(metadata.clone()),
+                            elapsed: *elapsed,
+                            is_error: *is_error,
+                            presentation: presentation.clone(),
+                        }),
+                        _ => None,
+                    });
+                    if let Some(end) = committed {
+                        let _ = tx.send(end);
+                    }
+                }
                 if records
                     .iter()
                     .any(|record| matches!(record, SessionRecord::Execution(_)))
@@ -7250,8 +7286,8 @@ mod tests {
         );
     }
 
-    /// A finished call must be reported when it finishes, not when its
-    /// neighbours do.
+    /// A finished call that proposes no plugin facts must be reported when it
+    /// finishes, not when its neighbours do.
     ///
     /// The first version of this collected the whole batch and then emitted
     /// every `ToolEnd` at once, so a user watching saw nothing until the
