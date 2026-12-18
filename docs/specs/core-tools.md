@@ -114,9 +114,13 @@ its own). Journals from before the mark are read by adjacency, except after a
 result worded as a task registry receipt, which has no audit of its own; a
 foreground script's unmarked report flushed at a later boundary (before its
 ID's next result) is still its result's. A code execution's value nested
-deeper than `PRESENTATION_VALUE_DEPTH` is kept as clipped text, so a journal
-line stays readable.
-Restored presentations are bounded as core bounds them. A call ID reused
+deeper than `PRESENTATION_VALUE_DEPTH` or larger than
+`PRESENTATION_VALUE_BYTES` is kept as clipped text, so a journal line stays
+readable; its source, error and logs have byte bounds too, and loads past
+the limit are counted. A presentation a tool sets without a renderer is
+bounded once, as a rendered one is, before it is shown or journaled.
+Bounding is idempotent: restored presentations are bounded again, keeping a
+diff's omitted-line count. A call ID reused
 within one conversation is not told apart beyond that: frontends key a
 transcript's exchanges by call ID (docs/TODO.md). There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic

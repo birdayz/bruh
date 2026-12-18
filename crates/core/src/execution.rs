@@ -1290,6 +1290,12 @@ fn validate_done(mut done: Done, catalog: &CatalogSnapshot, name: &str) -> Done 
         done.records_owner = None;
         done.presentation = None;
     }
+    // A tool may set its own presentation, without a renderer: bounded
+    // here, once, as a renderer's is, before it is shown or journaled.
+    done.presentation = done
+        .presentation
+        .take()
+        .map(crate::tool::ToolPresentation::bounded);
     done
 }
 

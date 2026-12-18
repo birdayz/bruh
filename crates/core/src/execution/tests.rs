@@ -2758,9 +2758,9 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
     assert_eq!(names, first);
     let mut execution = bounded;
     execution.skills = loads;
-    let crate::tool::ToolPresentation::CodeExecution(execution) =
-        crate::tool::ToolPresentation::CodeExecution(execution).bounded()
-    else {
+    execution.skills_omitted = 1;
+    let report = crate::tool::ToolPresentation::CodeExecution(execution).bounded();
+    let crate::tool::ToolPresentation::CodeExecution(execution) = report.clone() else {
         unreachable!()
     };
     let names: Vec<_> = execution
@@ -2769,4 +2769,25 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
         .map(|load| load.name.clone())
         .collect();
     assert_eq!(names, first);
+    // The loads it no longer lists are counted with those it already did.
+    assert_eq!(execution.skills_omitted, 3);
+    assert_eq!(report.clone().bounded(), report);
+    // A shallow value, source and logs larger than a report keeps are clipped.
+    let mut large = execution.clone();
+    large.value = Some(json!("v".repeat(100_000)));
+    large.source = "s".repeat(300_000);
+    large.logs = vec!["l".repeat(100_000); 3];
+    let report = crate::tool::ToolPresentation::CodeExecution(large).bounded();
+    let crate::tool::ToolPresentation::CodeExecution(large) = report.clone() else {
+        unreachable!()
+    };
+    assert!(
+        matches!(&large.value, Some(Value::String(text)) if text.len() == crate::tool::PRESENTATION_VALUE_BYTES)
+    );
+    assert_eq!(large.source.len(), crate::tool::PRESENTATION_SOURCE_BYTES);
+    assert_eq!(
+        large.logs.iter().map(String::len).sum::<usize>(),
+        crate::tool::PRESENTATION_LOG_BYTES
+    );
+    assert_eq!(report.clone().bounded(), report);
 }

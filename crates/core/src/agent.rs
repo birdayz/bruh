@@ -2007,13 +2007,7 @@ impl Agent {
                     })
                     .collect();
 
-                while let Some((i, mut out)) = self.during_controls(running.next(), tx).await? {
-                    // Bounded before it is shown or journaled, whoever built
-                    // it: a tool may set one without a renderer.
-                    out.presentation = out
-                        .presentation
-                        .take()
-                        .map(crate::tool::ToolPresentation::bounded);
+                while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
                     // A result proposing plugin facts is not yet what the
                     // conversation holds: they may be refused below. It
                     // ends once committed, as what was committed.

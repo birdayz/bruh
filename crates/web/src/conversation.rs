@@ -1194,6 +1194,34 @@ mod execution_tests {
                 "{reason}"
             );
         }
+        // An old journal's foreground script report, flushed after another
+        // call's result, is still its result's on replay.
+        let report: ToolPresentation = serde_json::from_value(serde_json::json!({
+            "kind": "code_execution", "language": "typescript", "source": "return 42;",
+            "logs": ["hi"], "error": null, "calls": [], "value": 42,
+        }))
+        .unwrap();
+        let late = vec![
+            result("a"),
+            result("b"),
+            SessionRecord::Execution(bruh_core::session::ExecutionTrace {
+                call_id: "a".into(),
+                calls: Vec::new(),
+                omitted: Default::default(),
+                presentation: Some(report.clone()),
+                standalone: None,
+            }),
+        ];
+        let view = AgentView::with_records("child", &late);
+        let shown: Vec<_> = view
+            .transcript
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                Some(Kind::ToolResult(result)) => Some(result.presentation_json.is_some()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, [true, false]);
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),

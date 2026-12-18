@@ -829,11 +829,36 @@ fn a_legacy_script_report_flushed_later_is_its_results() {
         result("c", "read"),
         unmarked("bg"),
         result("m", "read"),
+        result("n", "read"),
         marked("m"),
         repaired,
         result("x", "read"),
         unmarked("r"),
     ]);
+    // Reopened, the script's result shows its report.
+    let mut calls = vec![SessionRecord::Item(Item::user("go"))];
+    for record in &records {
+        if let SessionRecord::Item(Item::ToolResult { id, .. }) = record {
+            calls.push(SessionRecord::Item(Item::ToolCall {
+                id: id.clone(),
+                name: "unregistered".into(),
+                args: "{}".into(),
+                opaque: None,
+            }));
+        }
+    }
+    let mut journal = calls;
+    journal.extend(records.iter().cloned());
+    journal.push(SessionRecord::Item(Item::assistant("done")));
+    let mut reopened = fixture(false, None, false, false, false);
+    reopened.agent.resume(journal).unwrap();
+    let restored = reopened.agent.items().iter().find_map(|item| match item {
+        Item::ToolResult {
+            id, presentation, ..
+        } if id == "a" => Some(presentation.clone()),
+        _ => None,
+    });
+    assert_eq!(restored, Some(Some(report.clone())));
     let audits = crate::session::result_audits(&records);
     let shown: Vec<_> = audits.keys().copied().collect();
     // Only the foreground script's late report: not the receipt's, not a
@@ -898,15 +923,17 @@ async fn a_prebuilt_report_is_bounded_before_it_is_journaled() {
         "{:?}",
         execution.value
     );
+    let mut ended = Vec::new();
     while let Ok(event) = events.try_recv() {
         if let crate::event::Event::ToolEnd {
-            presentation: Some(crate::tool::ToolPresentation::CodeExecution(shown)),
-            ..
+            id, presentation, ..
         } = event
+            && id == "p"
         {
-            assert!(matches!(shown.value, Some(Value::String(_))));
+            ended.push(presentation);
         }
     }
+    assert_eq!(ended, std::slice::from_ref(&audit.presentation));
 }
 
 /// Loads are kept in the order the script made the calls, not the order the
