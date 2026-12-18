@@ -524,7 +524,7 @@ async fn script_only_load_commits_its_trace_and_facts_before_outer_failure_and_n
     // the record kept with its result.
     let shown = a
         .records()
-        .into_iter()
+        .iter()
         .rev()
         .find_map(|record| match record {
             SessionRecord::Execution(trace) if trace.call_id == "nested-load" => {
