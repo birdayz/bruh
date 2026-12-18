@@ -134,7 +134,12 @@ agent: the agents they start are its children, under the agents limits.
   whose only fix adds a new concept (a layer, state machine, protocol, persisted marker or
   format) for a marginal or rare gain is low at most; the suggested fix is the smallest one
   that removes the failure. A change that itself adds such a concept without a proportionate
-  reason is a `maintainability/complexity` finding at medium. Security keeps its severity.
+  reason is a `maintainability/complexity` finding at medium, and the change as a whole is
+  weighed once against its intent (`intent/proportion`), not edge case by edge case inside
+  machinery it did not need. Security keeps its severity.
+- **Blocking by lens.** `config.yaml`'s `lens_blocking` (a list of `<lens>=<severity>`)
+  raises the blocking severity for findings whose rule id starts with that lens. This
+  repository blocks on tests and maintainability findings only from high.
 - **Review prose.** Reviewer and verifier prompts ask for concise, direct criticism of
   the code, never the author: lead with the concrete failure, its trigger and impact;
   use short titles and compact summaries, evidence and actionable fixes. No praise,

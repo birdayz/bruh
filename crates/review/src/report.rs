@@ -71,6 +71,7 @@ pub fn merge<P: AsRef<Path>>(
         target: first.target.clone(),
         intent: first.intent.clone(),
         blocking: first.blocking.clone(),
+        lens_blocking: first.lens_blocking.clone(),
         warnings,
         ..Report::default()
     };
@@ -360,8 +361,15 @@ pub fn decide(rep: &mut Report) {
             ));
         }
     }
+    let threshold = |f: &Finding| {
+        let lens = f.rule.split_once('/').map_or(f.rule.as_str(), |(l, _)| l);
+        rep.lens_blocking
+            .get(lens)
+            .and_then(|s| Severity::parse(s).ok())
+            .unwrap_or(blocking)
+    };
     for f in &rep.findings {
-        if f.open() && f.severity() >= blocking {
+        if f.open() && f.severity() >= threshold(f) {
             reasons.push(format!(
                 "{} [{}] {} {} at {}",
                 f.id,
@@ -374,6 +382,15 @@ pub fn decide(rep: &mut Report) {
     }
     rep.verdict = if reasons.is_empty() { "ACK" } else { "NAK" }.to_string();
     rep.reasons = reasons;
+}
+
+/// ` (tests: high, …)` after the blocking severity, when lenses have their own.
+pub(crate) fn lens_blocking_note(by_lens: &BTreeMap<String, String>) -> String {
+    if by_lens.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = by_lens.iter().map(|(l, s)| format!("{l}: {s}")).collect();
+    format!(" ({})", each.join(", "))
 }
 
 /// The last line of `report.md`: `bruh-code-review: ACK|NAK <reviewed>`.
@@ -390,9 +407,10 @@ pub fn render(rep: &Report) -> String {
     let mut b = String::new();
     b += &format!("# Code review: {}\n\n", rep.verdict);
     b += &format!(
-        "{}. Blocking severity: {}.",
+        "{}. Blocking severity: {}{}.",
         capitalize(&rep.target.describe()),
-        rep.blocking
+        rep.blocking,
+        lens_blocking_note(&rep.lens_blocking)
     );
     if !rep.verified {
         b += " **Findings are not verified yet.**";
