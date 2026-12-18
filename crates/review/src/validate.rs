@@ -396,7 +396,7 @@ pub(crate) fn validate_verification(
             errs.push(format!("{at}: duplicate verdict for this finding"));
         }
         match fv.status.as_str() {
-            "confirmed" | "refuted" => {
+            "confirmed" | "refuted" | "preexisting" => {
                 if fv.duplicate_of.is_some() {
                     errs.push(format!(
                         "{at}: duplicate_of must be null unless status is duplicate"
@@ -425,7 +425,7 @@ pub(crate) fn validate_verification(
                 }
             }
             _ => errs.push(format!(
-                "{at}: status {} must be confirmed, refuted or duplicate",
+                "{at}: status {} must be confirmed, refuted, preexisting or duplicate",
                 quote(&fv.status)
             )),
         }

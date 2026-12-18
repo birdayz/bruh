@@ -21,6 +21,7 @@
             "enum": [
               "confirmed",
               "refuted",
+              "preexisting",
               "duplicate"
             ]
           },

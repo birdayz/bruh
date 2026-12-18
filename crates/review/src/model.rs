@@ -276,7 +276,7 @@ pub struct Verification {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindingVerdict {
     pub id: String,
-    /// confirmed, refuted or duplicate.
+    /// confirmed, refuted, preexisting or duplicate.
     pub status: String,
     pub duplicate_of: Option<String>,
     pub evidence: String,
@@ -362,7 +362,7 @@ pub struct Finding {
     pub lenses: Vec<String>,
     pub rule: String,
     pub severity: String,
-    /// unverified, confirmed, refuted or duplicate.
+    /// unverified, confirmed, refuted, preexisting or duplicate.
     pub status: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub duplicate_of: String,
@@ -383,7 +383,8 @@ impl Finding {
         Severity::parse(&self.severity).unwrap_or(Severity::Blocker)
     }
 
-    /// Whether the finding can still block: not refuted, not a duplicate.
+    /// Whether the finding can still block: not refuted, not already on the base, not a
+    /// duplicate.
     pub fn open(&self) -> bool {
         self.status == "unverified" || self.status == "confirmed"
     }

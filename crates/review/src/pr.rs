@@ -376,6 +376,9 @@ pub(crate) struct Sorted<'a> {
     /// Reported again and refuted by the verifier: not a defect, so resolve, with a reply that
     /// says so (not `Fixed in`: nothing was fixed).
     pub refuted: Vec<&'a BruhThread>,
+    /// Reported again and found already on the base: real, but not this change's, so resolve
+    /// with a reply that says so.
+    pub preexisting: Vec<&'a BruhThread>,
     /// Reported again: the thread stays open, the finding is not posted again.
     pub still_open: Vec<&'a BruhThread>,
     /// A person answered: left alone, whatever the run found.
@@ -434,10 +437,16 @@ pub(crate) fn sort_findings<'a>(
         .map(|f| (f.id.as_str(), f))
         .collect();
     let findings: Vec<&Finding> = rep.findings.iter().filter(|f| f.open()).collect();
+    let dismissed = |f: &Finding| matches!(f.status.as_str(), "refuted" | "preexisting");
     let not_refuted: Vec<&Finding> = rep
         .findings
         .iter()
-        .filter(|f| resolves_to(f, &by_id).status != "refuted")
+        .filter(|f| !dismissed(resolves_to(f, &by_id)))
+        .collect();
+    let preexisting: Vec<&Finding> = rep
+        .findings
+        .iter()
+        .filter(|f| resolves_to(f, &by_id).status == "preexisting")
         .collect();
     let refuted: Vec<&Finding> = rep
         .findings
@@ -452,6 +461,8 @@ pub(crate) fn sort_findings<'a>(
             s.still_open.push(t);
         } else if refuted.iter().any(|f| reports(f, t)) && rechecked(t, run, rep) {
             s.refuted.push(t);
+        } else if preexisting.iter().any(|f| reports(f, t)) && rechecked(t, run, rep) {
+            s.preexisting.push(t);
         } else if rechecked(t, run, rep) {
             s.fixed.push(t);
         } else {
@@ -611,17 +622,17 @@ pub(crate) fn render_summary(e: &Ending) -> String {
                 b += "\n\n";
             }
         }
-        let refuted: Vec<&Finding> = rep
-            .findings
-            .iter()
-            .filter(|f| f.status == "refuted")
-            .collect();
-        if !refuted.is_empty() {
-            b += &format!(
-                "<details><summary>Refuted ({})</summary>\n\n",
-                refuted.len()
-            );
-            for f in refuted {
+        for (title, status) in [
+            ("Refuted", "refuted"),
+            ("Already on the base", "preexisting"),
+        ] {
+            let listed: Vec<&Finding> =
+                rep.findings.iter().filter(|f| f.status == status).collect();
+            if listed.is_empty() {
+                continue;
+            }
+            b += &format!("<details><summary>{title} ({})</summary>\n\n", listed.len());
+            for f in listed {
                 b += &format!(
                     "- {} [{}] {} at `{}`: {}\n",
                     f.id,
@@ -891,11 +902,23 @@ async fn post_run(
             out,
         )
         .await;
+        let base = short(&rep.target.base);
+        resolved += resolve_fixed(
+            g,
+            repo,
+            pr,
+            &sorted.preexisting,
+            &format!(
+                "Not introduced by this change: the verifier found it already on the base {base}."
+            ),
+            out,
+        )
+        .await;
     }
     let still = sorted.still_open.len()
         + sorted.replied.len()
         + sorted.unchecked.len()
-        + (sorted.fixed.len() + sorted.refuted.len() - resolved);
+        + (sorted.fixed.len() + sorted.refuted.len() + sorted.preexisting.len() - resolved);
     if !sorted.replied.is_empty() {
         *out += &format!(
             "left {} bruh threads with a reply alone\n",
@@ -1170,6 +1193,7 @@ async fn dry_run(t: &Target<'_>, current: bool, out: &mut String) -> Result<Post
         "review": review,
         "resolve": if current { ids(&sorted.fixed) } else { Vec::new() },
         "resolve_refuted": if current { ids(&sorted.refuted) } else { Vec::new() },
+        "resolve_preexisting": if current { ids(&sorted.preexisting) } else { Vec::new() },
         "still_open": ids(&sorted.still_open),
         "replied": ids(&sorted.replied),
         "unchecked": ids(&sorted.unchecked),
@@ -1627,11 +1651,23 @@ async fn post_run_gitlab(
             out,
         )
         .await;
+        let base = short(&rep.target.base);
+        resolved += crate::gitlab::resolve_mr_threads(
+            g,
+            project,
+            mr_iid,
+            &sorted.preexisting,
+            &format!(
+                "Not introduced by this change: the verifier found it already on the base {base}."
+            ),
+            out,
+        )
+        .await;
     }
     let still = sorted.still_open.len()
         + sorted.replied.len()
         + sorted.unchecked.len()
-        + (sorted.fixed.len() + sorted.refuted.len() - resolved);
+        + (sorted.fixed.len() + sorted.refuted.len() + sorted.preexisting.len() - resolved);
     if !sorted.replied.is_empty() {
         *out += &format!(
             "left {} bruh threads with a reply alone\n",
@@ -1727,6 +1763,7 @@ async fn dry_run_gitlab(
         "review": review,
         "resolve": if current { ids(&sorted.fixed) } else { Vec::new() },
         "resolve_refuted": if current { ids(&sorted.refuted) } else { Vec::new() },
+        "resolve_preexisting": if current { ids(&sorted.preexisting) } else { Vec::new() },
         "still_open": ids(&sorted.still_open),
         "replied": ids(&sorted.replied),
         "unchecked": ids(&sorted.unchecked),

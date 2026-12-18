@@ -36,7 +36,9 @@ timeouts acted on too early (before the event they represent) or too late (work 
 after the caller gave up); ordering assumptions between concurrent operations.
 Verify: give the interleaving step by step, naming the two paths and the shared state.
 Not a finding: state confined to one goroutine or thread by construction; a theoretical
-race on a value whose every value is acceptable.
+race on a value whose every value is acceptable. An interleaving that needs an unlikely
+coincidence, loses no data and only degrades what is shown is low at most, and only when a
+small fix exists.
 
 ### correctness/lifetime — Resources and ownership
 Severity: medium

@@ -175,7 +175,7 @@ fn verification_rejections() {
         (
             "invalid status",
             file(&head, &[verdict("F1", "maybe", "null", "e")]),
-            r#"status "maybe" must be confirmed, refuted or duplicate"#,
+            r#"status "maybe" must be confirmed, refuted, preexisting or duplicate"#,
         ),
         (
             "empty evidence",

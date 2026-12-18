@@ -618,6 +618,30 @@ async fn a_refuted_finding_does_not_block() {
 }
 
 #[tokio::test]
+async fn a_finding_already_on_the_base_does_not_block() {
+    let s = session(
+        Behaviour {
+            finding: Some("blocker"),
+            verdict: "preexisting",
+            ..Behaviour::default()
+        },
+        false,
+    );
+    let review = decided(
+        s.execute(Input::Request(s.head()), ExecuteOptions::default())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(review.verdict, "ACK", "{}", review.report_md);
+    assert_eq!(review.report.findings[0].status, "preexisting");
+    assert!(
+        review.report_md.contains("## Already on the base"),
+        "{}",
+        review.report_md
+    );
+}
+
+#[tokio::test]
 async fn an_invalid_result_is_sent_back_once() {
     // Invalid once: fixed after the send-back.
     let s = session(

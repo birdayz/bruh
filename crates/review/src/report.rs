@@ -446,6 +446,7 @@ pub fn render(rep: &Report) -> String {
     for (title, status) in [
         ("Findings", "open"),
         ("Refuted", "refuted"),
+        ("Already on the base", "preexisting"),
         ("Duplicates", "duplicate"),
     ] {
         let fs: Vec<&Finding> = rep
