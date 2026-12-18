@@ -110,7 +110,10 @@ result is paired with its own journal record by occurrence, never by call ID,
 in core and in a frontend alike, so a call ID reused in a later turn is a
 separate exchange with only its own presentation, and a background script's
 final audit decorates neither its receipt nor anything else (its collection
-carries its own). Restored presentations are bounded as core bounds them. There are four
+carries its own; a receipt never has one, which also covers journals written
+before audits were marked). Restored presentations are bounded as core bounds
+them. A frontend shows the n-th exchange reusing a call ID under its own
+transcript ID (`<id>#<n>`), so every client keys each exchange separately. There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
 kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
 commands](#shell-commands)); a *code execution* (`script`; see

@@ -1622,8 +1622,8 @@ async fn reopened_exchanges_keep_only_their_own_cards() {
     let expected: Vec<(String, String, usize)> = [
         ("call", "c", 0),
         ("c", "plugin load rejected: context exceeds", 0),
-        ("call", "c", 0),
-        ("c", "Skill one is loaded for this chat.", 1),
+        ("call", "c#2", 0),
+        ("c#2", "Skill one is loaded for this chat.", 1),
         ("call", "bg", 0),
         ("bg", "receipt", 0),
         ("call", "collect", 0),

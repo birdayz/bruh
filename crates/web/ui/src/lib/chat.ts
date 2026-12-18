@@ -481,13 +481,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
   const e = entry.kind;
   if (e.case === "toolCall" || e.case === "toolResult") {
     const id = e.value.id;
-    // The latest exchange with this ID. A call copies it only while it is
-    // open; once it has a result, a call reusing the ID is a new exchange.
-    const latest = blocks.findLastIndex((b) => b.kind === "tool" && b.toolId === id);
-    const index =
-      e.case === "toolCall" && latest >= 0 && blocks[latest].output !== undefined
-        ? -1
-        : latest;
+    const index = blocks.findIndex((b) => b.kind === "tool" && b.toolId === id);
     const old: Block =
       index >= 0
         ? blocks[index]

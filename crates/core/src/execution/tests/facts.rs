@@ -75,6 +75,9 @@ impl SessionWriter for Writer {
                 .wait_timeout_while(returned.lock().unwrap(), Duration::from_secs(5), |r| !*r)
                 .unwrap();
             assert!(*returned, "the script did not end");
+            // Let the coordinator reach its result while acceptance is held;
+            // a_scripts_result_waits_for_every_answer pins that wait exactly.
+            std::thread::sleep(Duration::from_millis(100));
         }
         if self.fail_facts
             && records
@@ -428,70 +431,231 @@ async fn an_accepted_load_is_kept_though_its_caller_is_gone() {
 }
 
 /// A script that ends (a timeout) after its load is appended and before the
-/// agent has finished accepting it: its journaled result waits for the agent,
-/// and has the load and that call's success together, or a refusal and
-/// neither.
+/// agent has finished accepting it: the result journaled with it (its own
+/// audit, not a standalone one) has the load and that call's success together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_script_ending_before_acceptance_waits_for_its_load() {
-    for reject in [false, true] {
-        let mut fixture = fixture(false, None, reject, false, false);
-        fixture.pause.on.store(true, Ordering::SeqCst);
-        fixture
-            .model
-            .steps
-            .lock()
-            .unwrap()
-            .push_back(vec![call(false)]);
-        let (tx, _) = event::channel();
-        fixture.agent.run("load and time out", &tx).await.unwrap();
-        let records = fixture.agent.records();
-        let result = records
-            .iter()
-            .find_map(|r| match r {
-                SessionRecord::Item(Item::ToolResult {
-                    id,
-                    output,
-                    is_error,
-                    ..
-                }) if id == "outer" => Some((output.clone(), *is_error)),
-                _ => None,
-            })
-            .expect("the script's result");
-        let ended = if reject {
-            "fixture preflight refused"
-        } else {
-            "the script timed out"
-        };
-        assert!(result.1 && result.0.contains(ended), "{result:?}");
-        let audit = records
-            .iter()
-            .rev()
-            .find_map(|r| match r {
-                SessionRecord::Execution(trace) if trace.call_id == "outer" => Some(trace),
-                _ => None,
-            })
-            .expect("the script's audit");
-        let loads: Vec<_> = match &audit.presentation {
-            Some(crate::tool::ToolPresentation::Skills(skills)) => {
-                skills.loads.iter().map(|load| load.name.as_str()).collect()
-            }
-            None => Vec::new(),
-            other => panic!("{other:?}"),
-        };
-        let facts = audit
-            .calls
-            .iter()
-            .find(|call| call.name == "facts")
-            .expect("the load's call");
-        if reject {
-            assert!(loads.is_empty(), "{loads:?}");
-            assert!(facts.is_error && facts.result.contains("fixture preflight refused"));
-        } else {
-            assert_eq!(loads, ["native"]);
-            assert!(!facts.is_error, "{}", facts.result);
-            assert!(facts.result.contains("native receipt"));
-        }
+    let mut fixture = fixture(false, None, false, false, false);
+    fixture.pause.on.store(true, Ordering::SeqCst);
+    fixture
+        .model
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![call(false)]);
+    let (tx, _) = event::channel();
+    fixture.agent.run("load and time out", &tx).await.unwrap();
+    let records = fixture.agent.records();
+    let at = records
+        .iter()
+        .position(
+            |r| matches!(r, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "outer"),
+        )
+        .expect("the script's result");
+    let SessionRecord::Item(Item::ToolResult {
+        output, is_error, ..
+    }) = &records[at]
+    else {
+        unreachable!()
+    };
+    assert!(
+        *is_error && output.contains("the script timed out"),
+        "{output}"
+    );
+    let audit = crate::session::result_audit(records, at).expect("the result's own audit");
+    let Some(crate::tool::ToolPresentation::Skills(skills)) = &audit.presentation else {
+        panic!("{:?}", audit.presentation)
+    };
+    let loads: Vec<_> = skills.loads.iter().map(|load| load.name.as_str()).collect();
+    assert_eq!(loads, ["native"]);
+    let facts = audit
+        .calls
+        .iter()
+        .find(|call| call.name == "facts")
+        .expect("the load's call");
+    assert!(!facts.is_error, "{}", facts.result);
+    assert!(facts.result.contains("native receipt"));
+}
+
+/// An execution's result waits for every settlement it submitted: it stays
+/// pending until the last is answered, and then has each call's outcome, the
+/// accepted load with its success and the refused call's error.
+#[tokio::test]
+async fn a_scripts_result_waits_for_every_answer() {
+    let fixture = fixture(false, None, false, false, false);
+    let host = Arc::new(host(native_invocation(&fixture)));
+    let inbox = fixture.agent.inbox();
+    let mut calls = Vec::new();
+    for name in ["kept", "refused"] {
+        let host = host.clone();
+        calls.push(tokio::spawn(async move {
+            host.call("facts", json!({"name": name})).await
+        }));
     }
+    let mut settlements = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while settlements.len() < 2 {
+            match inbox.take_settlement() {
+                Some(settlement) => settlements.push(settlement),
+                None => inbox.notified().await,
+            }
+        }
+    })
+    .await
+    .expect("both settlements were submitted");
+    let close = host.close_collection();
+    tokio::pin!(close);
+    let wait = Duration::from_millis(50);
+    assert!(
+        tokio::time::timeout(wait, close.as_mut()).await.is_err(),
+        "closed with two answers owed"
+    );
+    let refused = settlements.pop().unwrap();
+    let kept = settlements.pop().unwrap();
+    // Which call submitted which is the order they reached the host.
+    let first = host.collected.lock().unwrap().trace[0]
+        .arguments
+        .contains("kept");
+    let (kept, refused) = if first {
+        (kept, refused)
+    } else {
+        (refused, kept)
+    };
+    kept.finish(Ok(()));
+    assert!(
+        tokio::time::timeout(wait, close.as_mut()).await.is_err(),
+        "closed with an answer owed"
+    );
+    refused.finish(Err("refused by the fixture".into()));
+    tokio::time::timeout(Duration::from_secs(3), close)
+        .await
+        .expect("closed once every answer was in");
+    for call in calls {
+        let _ = call.await.unwrap();
+    }
+    let mut collected = host.collected.lock().unwrap();
+    let (kept, _) = collected.skills.take();
+    let names: Vec<_> = kept.iter().map(|load| load.name.as_str()).collect();
+    assert_eq!(names, ["kept"]);
+    let outcomes: Vec<_> = collected
+        .trace
+        .iter()
+        .map(|call| (call.arguments.contains("kept"), call.is_error))
+        .collect();
+    assert!(
+        outcomes.contains(&(true, false)) && outcomes.contains(&(false, true)),
+        "{outcomes:?}"
+    );
+}
+
+/// A load whose tool returns after its execution's result is final is
+/// refused: nothing would show it, so it is never submitted or committed.
+#[tokio::test]
+async fn a_load_after_the_result_is_final_is_refused() {
+    let fixture = fixture(false, None, false, false, false);
+    let release = Arc::new(tokio::sync::Notify::new());
+    *fixture.gate.lock().unwrap() = Some(("late".into(), release.clone()));
+    let host = Arc::new(host(native_invocation(&fixture)));
+    let late = tokio::spawn({
+        let host = host.clone();
+        async move { host.call("facts", json!({"name":"late"})).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while host.collected.lock().unwrap().trace.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the call was admitted");
+    host.close_collection().await;
+    release.notify_one();
+    let error = tokio::time::timeout(Duration::from_secs(3), late)
+        .await
+        .expect("a late load is answered, not left waiting")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("the execution ended"), "{error}");
+    let inbox = fixture.agent.inbox();
+    assert!(inbox.is_empty(), "a late load was submitted");
+    assert!(
+        !fixture
+            .agent
+            .records()
+            .iter()
+            .any(|r| matches!(r, SessionRecord::Plugin(_)))
+    );
+}
+
+/// A result paired after a compaction is the latest with its call ID: an old
+/// load summarized away does not decorate a later refusal reusing its ID.
+#[test]
+fn a_compacted_load_does_not_decorate_a_later_result_reusing_its_id() {
+    let mut fixture = fixture(false, None, false, false, false);
+    let load = crate::tool::SkillLoad {
+        id: "/skills/native/SKILL.md".into(),
+        name: "native".into(),
+        description: String::new(),
+        directory: "/skills/native".into(),
+        revision: "0".repeat(64),
+        bytes: 3,
+        instructions: "abc".into(),
+    };
+    let call = || {
+        SessionRecord::Item(Item::ToolCall {
+            id: "c".into(),
+            name: "unregistered".into(),
+            args: "{}".into(),
+            opaque: None,
+        })
+    };
+    let result = |output: &str, is_error: bool| {
+        SessionRecord::Item(Item::ToolResult {
+            id: "c".into(),
+            output: output.into(),
+            is_error,
+            elapsed: None,
+            presentation: None,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images: Vec::new(),
+        })
+    };
+    let records = vec![
+        SessionRecord::Item(Item::user("load")),
+        call(),
+        result("loaded", false),
+        SessionRecord::Execution(crate::session::ExecutionTrace {
+            call_id: "c".into(),
+            calls: Vec::new(),
+            omitted: Default::default(),
+            presentation: Some(crate::tool::ToolPresentation::Skills(
+                crate::tool::SkillsPresentation { loads: vec![load] },
+            )),
+            standalone: false,
+        }),
+        SessionRecord::Item(Item::assistant("loaded")),
+        SessionRecord::Compacted(vec![Item::user("summary")]),
+        SessionRecord::Item(Item::user("again")),
+        call(),
+        result("refused", true),
+        SessionRecord::Item(Item::assistant("refused")),
+    ];
+    fixture.agent.resume(records).unwrap();
+    let restored: Vec<_> = fixture
+        .agent
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult {
+                output,
+                presentation,
+                ..
+            } => Some((output.as_str(), presentation.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(restored, [("refused", false)]);
 }
 
 /// Loads are kept in the order the script made the calls, not the order the
@@ -514,13 +678,24 @@ async fn accepted_loads_keep_admission_order() {
     })
     .await
     .expect("the first call was admitted");
+    // Each admitted before the next is made: their order is the host's.
     let mut later = Vec::new();
     for i in 1..=17 {
-        let host = host.clone();
-        later.push(tokio::spawn(async move {
-            host.call("facts", json!({"name": format!("later{i:02}")}))
-                .await
-        }));
+        let call = tokio::spawn({
+            let host = host.clone();
+            async move {
+                host.call("facts", json!({"name": format!("later{i:02}")}))
+                    .await
+            }
+        });
+        later.push(call);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while host.collected.lock().unwrap().trace.len() <= i {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("admitted");
     }
     let inbox = fixture.agent.inbox();
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -583,13 +758,42 @@ async fn background_execution_can_settle_while_the_agent_is_idle() {
     submitted(&inbox).await;
     fixture.agent.run_pending(&tx).await.unwrap();
     assert_atomic_fact(&fixture.batches);
+    // Its final audit, flushed at a boundary, has the load.
     tokio::time::timeout(Duration::from_secs(3), async {
-        while fixture.returned.load(Ordering::SeqCst) == 0 {
+        loop {
+            fixture.agent.interrupt("a boundary").unwrap();
+            if fixture.agent.records().iter().any(|r| {
+                matches!(r, SessionRecord::Execution(trace) if trace.call_id == "outer" && trace.presentation.is_some())
+            }) {
+                break;
+            }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .unwrap();
+    .expect("the final audit was flushed");
+    assert_eq!(fixture.returned.load(Ordering::SeqCst), 1);
+    // Every audit the execution wrote on its own (the settlement's, the
+    // final one) says so, and none is the receipt's.
+    let records = fixture.agent.records();
+    let audits: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            SessionRecord::Execution(trace) if trace.call_id == "outer" => Some(trace.standalone),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        audits.len() >= 2 && audits.iter().all(|standalone| *standalone),
+        "{audits:?}"
+    );
+    let receipt = records
+        .iter()
+        .position(
+            |r| matches!(r, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "outer"),
+        )
+        .expect("the receipt");
+    assert!(crate::session::result_audit(records, receipt).is_none());
 }
 
 #[tokio::test]

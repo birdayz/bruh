@@ -135,14 +135,26 @@ struct AgentView {
     revision: u64,
     text: String,
     reasoning: String,
-    /// The latest exchange for each call ID: `None` while its call is open,
-    /// then the transcript index of its result. A copy of that exchange (a
+    /// The latest exchange for each call ID. A copy of that exchange (a
     /// call's ToolStart and Item, a result's ToolEnd and Item) settles into
     /// it; a call reusing the ID once it has a result is a new exchange.
-    exchanges: HashMap<String, Option<usize>>,
+    exchanges: HashMap<String, Exchange>,
     /// Transcript indices of reasoning settled since the last main usage: the
     /// step whose thinking time that usage will carry.
     unthought: Vec<usize>,
+}
+
+/// One call's exchange in a transcript.
+struct Exchange {
+    /// The ID its entries carry: the call's own for the first exchange with
+    /// it, then `<id>#<n>` for the n-th, so every client (the browser's
+    /// cache, its windows and timers, an attached terminal) sees each exchange
+    /// as its own, as they key exchanges by ID.
+    shown: String,
+    /// How many exchanges have had this call ID.
+    count: usize,
+    /// The transcript index of its result, once settled.
+    result: Option<usize>,
 }
 
 /// What a view's history is rebuilt from: items, and each step's thinking times.
@@ -368,27 +380,59 @@ impl AgentView {
         status
     }
 
+    /// The ID the latest exchange with call ID `id` is shown with.
+    fn shown(&self, id: &str) -> String {
+        self.exchanges
+            .get(id)
+            .map_or_else(|| id.to_owned(), |exchange| exchange.shown.clone())
+    }
+
     /// Append a settled entry unless it is already there; the streamed text
     /// of its kind is now part of it.
     fn settle(&mut self, mut entry: pb::Entry) -> Option<pb::Entry> {
-        match &entry.kind {
+        match &mut entry.kind {
             Some(Kind::ToolCall(call)) => {
-                if self.exchanges.get(&call.id) == Some(&None) {
-                    return None;
-                }
-                self.exchanges.insert(call.id.clone(), None);
+                let count = match self.exchanges.get(&call.id) {
+                    Some(Exchange { result: None, .. }) => return None,
+                    Some(exchange) => exchange.count + 1,
+                    None => 1,
+                };
+                let shown = if count == 1 {
+                    call.id.clone()
+                } else {
+                    format!("{}#{count}", call.id)
+                };
+                let id = std::mem::replace(&mut call.id, shown.clone());
+                self.exchanges.insert(
+                    id,
+                    Exchange {
+                        shown,
+                        count,
+                        result: None,
+                    },
+                );
             }
-            Some(Kind::ToolResult(result))
-                if matches!(self.exchanges.get(&result.id), Some(Some(_))) =>
-            {
-                // A second copy of the latest exchange's result: ToolEnd then
-                // the Item that adds transient images or, for a result that
+            Some(Kind::ToolResult(result)) => {
+                let at = self.transcript.len();
+                let exchange =
+                    self.exchanges
+                        .entry(result.id.clone())
+                        .or_insert_with(|| Exchange {
+                            shown: result.id.clone(),
+                            count: 1,
+                            result: None,
+                        });
+                result.id = exchange.shown.clone();
+                let Some(index) = exchange.result else {
+                    exchange.result = Some(at);
+                    self.transcript.push(entry.clone());
+                    return Some(entry);
+                };
+                // A second copy of the exchange's result: ToolEnd then the
+                // Item that adds transient images or, for a result that
                 // proposed plugin facts, the Item then its ToolEnd. Enrich
                 // that exchange, never append a copy.
-                let Some(Some(index)) = self.exchanges.get(&result.id) else {
-                    return None;
-                };
-                let previous = self.transcript.get_mut(*index)?;
+                let previous = self.transcript.get_mut(index)?;
                 let Some(Kind::ToolResult(old)) = &previous.kind else {
                     return None;
                 };
@@ -401,14 +445,12 @@ impl AgentView {
                 {
                     return None;
                 }
-                if let Some(Kind::ToolResult(result)) = &mut entry.kind {
-                    if result.presentation_json.is_none() {
-                        result.presentation_json = old.presentation_json.clone();
-                        result.effects = old.effects.clone();
-                    }
-                    if result.images.is_empty() {
-                        result.images = old.images.clone();
-                    }
+                if result.presentation_json.is_none() {
+                    result.presentation_json = old.presentation_json.clone();
+                    result.effects = old.effects.clone();
+                }
+                if result.images.is_empty() {
+                    result.images = old.images.clone();
                 }
                 if *previous == entry {
                     return None;
@@ -430,10 +472,6 @@ impl AgentView {
                 if let Some(Kind::Reasoning(reasoning)) = &mut entry.kind {
                     reasoning.index = self.transcript.len() as u64;
                 }
-            }
-            Some(Kind::ToolResult(result)) => {
-                self.exchanges
-                    .insert(result.id.clone(), Some(self.transcript.len()));
             }
             _ => {}
         }
@@ -533,15 +571,6 @@ impl AgentView {
                 }
             }
             Event::ToolStart { id, name, args, of } => {
-                self.status.activity = pb::Call {
-                    tool: name.clone(),
-                    args: args.clone(),
-                    id: Some(id.clone()),
-                    of: Some(u32::try_from(*of).unwrap_or(u32::MAX)),
-                    ..Default::default()
-                }
-                .into();
-                status = true;
                 let call = pb::Entry {
                     kind: Some(Kind::ToolCall(Box::new(pb::ToolCall {
                         id: id.clone(),
@@ -555,6 +584,15 @@ impl AgentView {
                 if let Some(entry) = self.settle(call) {
                     changes.push(Change::Entry(Box::new(entry)));
                 }
+                self.status.activity = pb::Call {
+                    tool: name.clone(),
+                    args: args.clone(),
+                    id: Some(self.shown(id)),
+                    of: Some(u32::try_from(*of).unwrap_or(u32::MAX)),
+                    ..Default::default()
+                }
+                .into();
+                status = true;
             }
             Event::ToolEnd {
                 id,
@@ -757,7 +795,7 @@ impl AgentView {
                     }
                 };
                 changes.push(Change::NestedCall(Box::new(pb::NestedCall {
-                    id: id.clone(),
+                    id: self.shown(id),
                     index: u32::try_from(*index).unwrap_or(u32::MAX),
                     name: name.clone(),
                     args: args.clone(),
@@ -1117,6 +1155,27 @@ mod execution_tests {
             unreachable!()
         };
         assert_eq!(presentation, Some(rebuilt_shown));
+        // A journal from before audits were marked standalone: a background
+        // script's final audit, unmarked, right after its receipt.
+        let receipt = SessionRecord::Item(Item::ToolResult {
+            id: "bg".into(),
+            output: serde_json::json!({
+                "future_id": "0b6e:1",
+                "status": "running",
+                "reason": "background",
+                "hint": "This is not the result.",
+            })
+            .to_string(),
+            is_error: false,
+            elapsed: None,
+            presentation: None,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images: Vec::new(),
+        });
+        let legacy = vec![receipt, audit("bg", false)];
+        assert!(saved_presentations(&legacy).is_empty());
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),
@@ -1225,8 +1284,8 @@ mod execution_tests {
             let expected: Vec<(String, String, usize)> = [
                 ("call", "c", 0),
                 ("c", "context exceeds", 0),
-                ("call", "c", 0),
-                ("c", "Skill one is loaded", 1),
+                ("call", "c#2", 0),
+                ("c#2", "Skill one is loaded", 1),
                 ("call", "bg", 0),
                 ("bg", "receipt", 0),
                 ("call", "collect", 0),
@@ -1280,6 +1339,7 @@ mod execution_tests {
     #[test]
     fn a_reused_call_id_streams_as_a_new_exchange() {
         let mut view = AgentView::new("root");
+        let mut active = Vec::new();
         for output in ["first", "second"] {
             let call = Item::ToolCall {
                 id: "c".into(),
@@ -1294,6 +1354,13 @@ mod execution_tests {
                 args: "{}".into(),
                 of: 1,
             });
+            active.push(
+                view.status
+                    .activity
+                    .as_option()
+                    .and_then(|activity| activity.id.clone())
+                    .unwrap_or_default(),
+            );
             view.fold(&Event::ToolEnd {
                 id: "c".into(),
                 output: output.into(),
@@ -1319,12 +1386,14 @@ mod execution_tests {
             .transcript
             .iter()
             .map(|entry| match &entry.kind {
-                Some(Kind::ToolCall(_)) => "call".to_owned(),
-                Some(Kind::ToolResult(result)) => result.output.clone(),
+                Some(Kind::ToolCall(call)) => call.id.clone(),
+                Some(Kind::ToolResult(result)) => format!("{} {}", result.id, result.output),
                 _ => "other".to_owned(),
             })
             .collect();
-        assert_eq!(kinds, ["call", "first", "call", "second"]);
+        // Each exchange has its own ID, as every client keys exchanges by it.
+        assert_eq!(kinds, ["c", "c first", "c#2", "c#2 second"]);
+        assert_eq!(active, ["c", "c#2"]);
     }
 
     /// Effects reach the settled entry typed; an authoritative item without a
@@ -1505,9 +1574,10 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
 
 /// The presentation journaled with each result, by the result's place in
 /// `records`: the execution record the agent writes right after it, in the
-/// same commit. A later record for the same call ID (a background script's
-/// final audit, or a call ID reused in another turn) belongs to another
-/// result and is not this one's. Bounded as core bounds a restored one.
+/// same commit ([`bruh_core::session::result_audit`]). A later exchange
+/// reusing the call ID has its own; a standalone audit (a background
+/// script's final one) belongs to no result. Bounded as core bounds a
+/// restored one.
 fn saved_presentations(
     records: &[SessionRecord],
 ) -> HashMap<usize, bruh_core::tool::ToolPresentation> {

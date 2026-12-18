@@ -96,14 +96,35 @@ pub struct ExecutionTrace {
 /// the agent writes right after it, in the same commit, for that call. Never a
 /// [`standalone`](ExecutionTrace::standalone) one, and never one for a later
 /// exchange that reuses its call ID.
+///
+/// Journals from before `standalone` was written do not mark a background
+/// script's final audit, which can land right after its receipt. A receipt
+/// has no audit of its own (what the work did is its collection's), so none
+/// is taken for one, marked or not.
 pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTrace> {
-    let SessionRecord::Item(crate::Item::ToolResult { id, .. }) = records.get(at)? else {
+    let SessionRecord::Item(crate::Item::ToolResult { id, output, .. }) = records.get(at)? else {
         return None;
     };
+    if is_task_receipt(output) {
+        return None;
+    }
     match records.get(at + 1)? {
         SessionRecord::Execution(trace) if trace.call_id == *id && !trace.standalone => Some(trace),
         _ => None,
     }
+}
+
+/// Whether a result is a background task's receipt, as the task registry
+/// words one: its `future_id` and the hint that it is not the result.
+fn is_task_receipt(output: &str) -> bool {
+    output.trim_start().starts_with('{')
+        && output.contains("future_id")
+        && serde_json::from_str::<serde_json::Value>(output).is_ok_and(|receipt| {
+            receipt
+                .get("future_id")
+                .is_some_and(serde_json::Value::is_string)
+                && receipt.get("hint").is_some()
+        })
 }
 
 /// Pairs the results in `items`, a history replayed from `records`, with
@@ -111,36 +132,23 @@ pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTr
 /// the index of its record. Results are paired per call ID from the end, as
 /// history after a compaction keeps the latest; one with no record is `None`.
 pub fn result_records(items: &[crate::Item], records: &[SessionRecord]) -> Vec<Option<usize>> {
-    use std::collections::HashMap;
-    let mut journaled: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut journaled: std::collections::HashMap<&str, Vec<usize>> = Default::default();
     for (at, record) in records.iter().enumerate() {
         if let SessionRecord::Item(crate::Item::ToolResult { id, .. }) = record {
             journaled.entry(id.as_str()).or_default().push(at);
         }
     }
-    let mut remaining: HashMap<&str, usize> = HashMap::new();
-    for item in items {
-        if let crate::Item::ToolResult { id, .. } = item {
-            *remaining.entry(id.as_str()).or_default() += 1;
-        }
-    }
-    items
+    let mut paired: Vec<Option<usize>> = items
         .iter()
+        .rev()
         .filter_map(|item| match item {
             crate::Item::ToolResult { id, .. } => Some(id.as_str()),
             _ => None,
         })
-        .map(|id| {
-            let left = remaining.get_mut(id).expect("counted");
-            *left -= 1;
-            // This result is the `left`-th from the end among its ID's.
-            let journaled = journaled.get(id)?;
-            journaled
-                .len()
-                .checked_sub(*left + 1)
-                .map(|index| journaled[index])
-        })
-        .collect()
+        .map(|id| journaled.get_mut(id).and_then(Vec::pop))
+        .collect();
+    paired.reverse();
+    paired
 }
 
 /// One measured provider round trip as journaled: the provider's counts, and

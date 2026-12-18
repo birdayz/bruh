@@ -7285,8 +7285,8 @@ mod tests {
         );
     }
 
-    /// A finished call must be reported when it finishes, not when its
-    /// neighbours do.
+    /// A finished call that proposes no plugin facts must be reported when it
+    /// finishes, not when its neighbours do.
     ///
     /// The first version of this collected the whole batch and then emitted
     /// every `ToolEnd` at once, so a user watching saw nothing until the
