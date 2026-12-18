@@ -222,6 +222,30 @@ pub type OwnedRunMcpActionRequestView = ::buffa::view::OwnedView<
 pub type OwnedRunMcpActionResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::RunMcpActionResponseView<'static>,
 >;
+///Shorthand for `OwnedView<SaveMcpServerRequestView<'static>>`.
+pub type OwnedSaveMcpServerRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerRequestView<'static>,
+>;
+///Shorthand for `OwnedView<SaveMcpServerResponseView<'static>>`.
+pub type OwnedSaveMcpServerResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerResponseView<'static>,
+>;
+///Shorthand for `OwnedView<RemoveMcpServerRequestView<'static>>`.
+pub type OwnedRemoveMcpServerRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerRequestView<'static>,
+>;
+///Shorthand for `OwnedView<RemoveMcpServerResponseView<'static>>`.
+pub type OwnedRemoveMcpServerResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerResponseView<'static>,
+>;
+///Shorthand for `OwnedView<SaveMcpSettingsRequestView<'static>>`.
+pub type OwnedSaveMcpSettingsRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsRequestView<'static>,
+>;
+///Shorthand for `OwnedView<SaveMcpSettingsResponseView<'static>>`.
+pub type OwnedSaveMcpSettingsResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<OpenBrowserRequestView<'static>>`.
 pub type OwnedOpenBrowserRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::OpenBrowserRequestView<'static>,
@@ -1286,6 +1310,108 @@ for ::buffa::view::OwnedView<
         )
     }
 }
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SaveMcpServerResponse>
+for crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SaveMcpServerResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::RemoveMcpServerResponse>
+for crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::RemoveMcpServerResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SaveMcpSettingsResponse>
+for crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::SaveMcpSettingsResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::OpenBrowserResponse>
 for crate::proto::bruh::web::v1::__buffa::view::OpenBrowserResponseView<'_> {
     fn encode(
@@ -1909,6 +2035,24 @@ pub const BRUH_SERVICE_REVOKE_SECRET_LEASE_SPEC: ::connectrpc::Spec = ::connectr
 /// Static [`Spec`](::connectrpc::Spec) for the `RunMcpAction` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_RUN_MCP_ACTION_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/RunMcpAction",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `SaveMcpServer` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_SAVE_MCP_SERVER_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/SaveMcpServer",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `RemoveMcpServer` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_REMOVE_MCP_SERVER_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/RemoveMcpServer",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `SaveMcpSettings` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_SAVE_MCP_SETTINGS_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/SaveMcpSettings",
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
@@ -2676,8 +2820,8 @@ pub trait BruhService: Send + Sync + 'static {
             > + Send + use<'a, Self>,
         >,
     > + Send;
-    /// Act on one of the conversation's MCP servers (the terminal's Ctrl-M).
-    /// Local socket clients only: enabling and disabling edit the daemon's config.
+    /// Act on one of the conversation's MCP servers (the terminal's Ctrl-M), or
+    /// on the host's when no conversation is named (the home page).
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///
@@ -2697,6 +2841,75 @@ pub trait BruhService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::RunMcpActionResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Configure one of the host's MCP servers whole, or add one.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn save_mcp_server<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::SaveMcpServerRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::SaveMcpServerResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// Remove one of the host's MCP servers from its configuration.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn remove_mcp_server<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::RemoveMcpServerRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::RemoveMcpServerResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// The settings all of the host's MCP servers share.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn save_mcp_settings<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::SaveMcpSettingsRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::SaveMcpSettingsResponse,
             > + Send + use<'a, Self>,
         >,
     > + Send;
@@ -3849,6 +4062,93 @@ impl<S: BruhService> BruhServiceExt for S {
             .with_spec(BRUH_SERVICE_RUN_MCP_ACTION_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
+                "SaveMcpServer",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::SaveMcpServerRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.save_mcp_server(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::SaveMcpServerResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_SAVE_MCP_SERVER_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
+                "RemoveMcpServer",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::RemoveMcpServerRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.remove_mcp_server(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::RemoveMcpServerResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_REMOVE_MCP_SERVER_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
+                "SaveMcpSettings",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::SaveMcpSettingsRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.save_mcp_settings(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::SaveMcpSettingsResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_SAVE_MCP_SETTINGS_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
                 "OpenBrowser",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -4436,6 +4736,24 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(BRUH_SERVICE_RUN_MCP_ACTION_SPEC),
+                )
+            }
+            "SaveMcpServer" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_SAVE_MCP_SERVER_SPEC),
+                )
+            }
+            "RemoveMcpServer" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_REMOVE_MCP_SERVER_SPEC),
+                )
+            }
+            "SaveMcpSettings" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_SAVE_MCP_SETTINGS_SPEC),
                 )
             }
             "OpenBrowser" => {
@@ -5042,6 +5360,72 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .await?
                         .encode::<
                             crate::proto::bruh::web::v1::RunMcpActionResponse,
+                        >(format)
+                })
+            }
+            "SaveMcpServer" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::SaveMcpServerRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::SaveMcpServerRequest,
+                    >::from_parts(&req, &body);
+                    svc.save_mcp_server(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::SaveMcpServerResponse,
+                        >(format)
+                })
+            }
+            "RemoveMcpServer" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::RemoveMcpServerRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::RemoveMcpServerRequest,
+                    >::from_parts(&req, &body);
+                    svc.remove_mcp_server(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::RemoveMcpServerResponse,
+                        >(format)
+                })
+            }
+            "SaveMcpSettings" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::SaveMcpSettingsRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::SaveMcpSettingsRequest,
+                    >::from_parts(&req, &body);
+                    svc.save_mcp_settings(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::SaveMcpSettingsResponse,
                         >(format)
                 })
             }
@@ -6768,6 +7152,141 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_RUN_MCP_ACTION_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the SaveMcpServer RPC. Sends a request to /bruh.web.v1.BruhService/SaveMcpServer.
+    pub async fn save_mcp_server(
+        &self,
+        request: crate::proto::bruh::web::v1::SaveMcpServerRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.save_mcp_server_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the SaveMcpServer RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn save_mcp_server_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::SaveMcpServerRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SaveMcpServerResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_SAVE_MCP_SERVER_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the RemoveMcpServer RPC. Sends a request to /bruh.web.v1.BruhService/RemoveMcpServer.
+    pub async fn remove_mcp_server(
+        &self,
+        request: crate::proto::bruh::web::v1::RemoveMcpServerRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.remove_mcp_server_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the RemoveMcpServer RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn remove_mcp_server_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::RemoveMcpServerRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::RemoveMcpServerResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_REMOVE_MCP_SERVER_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the SaveMcpSettings RPC. Sends a request to /bruh.web.v1.BruhService/SaveMcpSettings.
+    pub async fn save_mcp_settings(
+        &self,
+        request: crate::proto::bruh::web::v1::SaveMcpSettingsRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.save_mcp_settings_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the SaveMcpSettings RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn save_mcp_settings_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::SaveMcpSettingsRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::SaveMcpSettingsResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_SAVE_MCP_SETTINGS_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

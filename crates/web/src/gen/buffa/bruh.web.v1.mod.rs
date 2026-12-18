@@ -221,10 +221,22 @@ pub mod __buffa {
         reg.register_json_any(super::__REVOKE_SECRET_LEASE_REQUEST_JSON_ANY);
         reg.register_json_any(super::__REVOKE_SECRET_LEASE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__MCP_SERVER_JSON_ANY);
+        reg.register_json_any(super::__MCP_SERVER_CONFIG_JSON_ANY);
+        reg.register_json_any(super::__MCP_CATALOG_TTL_JSON_ANY);
+        reg.register_json_any(super::__MCP_STDIO_CONFIG_JSON_ANY);
+        reg.register_json_any(super::__MCP_HTTP_CONFIG_JSON_ANY);
+        reg.register_json_any(super::__MCP_VARIABLE_JSON_ANY);
+        reg.register_json_any(super::__MCP_SETTINGS_JSON_ANY);
         reg.register_json_any(super::__MCP_TOOL_JSON_ANY);
         reg.register_json_any(super::__MCP_SERVER_LIST_JSON_ANY);
         reg.register_json_any(super::__RUN_MCP_ACTION_REQUEST_JSON_ANY);
         reg.register_json_any(super::__RUN_MCP_ACTION_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SAVE_MCP_SERVER_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SAVE_MCP_SERVER_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__REMOVE_MCP_SERVER_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__REMOVE_MCP_SERVER_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SAVE_MCP_SETTINGS_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SAVE_MCP_SETTINGS_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__SESSION_MESSAGE_IDENTITY_JSON_ANY);
         reg.register_json_any(super::__SESSION_MESSAGE_SOURCE_JSON_ANY);
         reg.register_json_any(super::__SESSION_MESSAGE_RECEIPT_JSON_ANY);
@@ -970,6 +982,30 @@ pub use self::__buffa::view::McpServerView;
 #[doc(inline)]
 pub use self::__buffa::view::McpServerOwnedView;
 #[doc(inline)]
+pub use self::__buffa::view::McpServerConfigView;
+#[doc(inline)]
+pub use self::__buffa::view::McpServerConfigOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::McpCatalogTtlView;
+#[doc(inline)]
+pub use self::__buffa::view::McpCatalogTtlOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::McpStdioConfigView;
+#[doc(inline)]
+pub use self::__buffa::view::McpStdioConfigOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::McpHttpConfigView;
+#[doc(inline)]
+pub use self::__buffa::view::McpHttpConfigOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::McpVariableView;
+#[doc(inline)]
+pub use self::__buffa::view::McpVariableOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::McpSettingsView;
+#[doc(inline)]
+pub use self::__buffa::view::McpSettingsOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::McpToolView;
 #[doc(inline)]
 pub use self::__buffa::view::McpToolOwnedView;
@@ -985,6 +1021,30 @@ pub use self::__buffa::view::RunMcpActionRequestOwnedView;
 pub use self::__buffa::view::RunMcpActionResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::RunMcpActionResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpServerRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpServerRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpServerResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpServerResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::RemoveMcpServerRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::RemoveMcpServerRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::RemoveMcpServerResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::RemoveMcpServerResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpSettingsRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpSettingsRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpSettingsResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::SaveMcpSettingsResponseOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::SessionMessageIdentityView;
 #[doc(inline)]

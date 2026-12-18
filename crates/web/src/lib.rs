@@ -88,6 +88,29 @@ pub trait McpServers: Send + Sync {
         generation: u64,
         action: proto::bruh::web::v1::McpAction,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+    /// The settings every server shares, changing whenever they do; `None`
+    /// where the host does not say.
+    fn settings(&self) -> Option<tokio::sync::watch::Receiver<proto::bruh::web::v1::McpSettings>> {
+        None
+    }
+    /// Configure server `id` as `config` says, or remove it when `config`
+    /// is `None`. With a `generation`, only if the server is still at it;
+    /// without one, `id` is a new server.
+    fn save(
+        &self,
+        _id: String,
+        _generation: Option<u64>,
+        _config: Option<proto::bruh::web::v1::McpServerConfig>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        Box::pin(async { anyhow::bail!("this host cannot edit its MCP configuration") })
+    }
+    /// Save the settings every server shares.
+    fn save_settings(
+        &self,
+        _settings: proto::bruh::web::v1::McpSettings,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        Box::pin(async { anyhow::bail!("this host cannot edit its MCP configuration") })
+    }
 }
 
 /// Where a conversation's agents run their machine tools, for the indicator

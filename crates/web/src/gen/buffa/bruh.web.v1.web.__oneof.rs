@@ -1144,6 +1144,55 @@ pub mod secret_request_info {
         }
     }
 }
+pub mod mcp_server_config {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum Transport {
+        Stdio(::buffa::alloc::boxed::Box<super::super::super::McpStdioConfig>),
+        Http(::buffa::alloc::boxed::Box<super::super::super::McpHttpConfig>),
+    }
+    impl ::buffa::Oneof for Transport {}
+    impl From<super::super::super::McpStdioConfig> for Transport {
+        fn from(v: super::super::super::McpStdioConfig) -> Self {
+            Self::Stdio(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::McpStdioConfig>
+    for ::core::option::Option<Transport> {
+        fn from(v: super::super::super::McpStdioConfig) -> Self {
+            Self::Some(Transport::from(v))
+        }
+    }
+    impl From<super::super::super::McpHttpConfig> for Transport {
+        fn from(v: super::super::super::McpHttpConfig) -> Self {
+            Self::Http(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::McpHttpConfig> for ::core::option::Option<Transport> {
+        fn from(v: super::super::super::McpHttpConfig) -> Self {
+            Self::Some(Transport::from(v))
+        }
+    }
+    impl ::serde::Serialize for Transport {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            use ::serde::ser::SerializeMap;
+            let mut map = s.serialize_map(Some(1))?;
+            match self {
+                Self::Stdio(v) => {
+                    map.serialize_entry("stdio", &**v)?;
+                }
+                Self::Http(v) => {
+                    map.serialize_entry("http", &**v)?;
+                }
+            }
+            map.end()
+        }
+    }
+}
 pub mod dictate_request {
     #[allow(unused_imports)]
     use super::*;

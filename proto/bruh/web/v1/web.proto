@@ -88,9 +88,15 @@ service BruhService {
   rpc SyncVault(SyncVaultRequest) returns (SyncVaultResponse);
   rpc RevokeSecretLease(RevokeSecretLeaseRequest) returns (RevokeSecretLeaseResponse);
 
-  // Act on one of the conversation's MCP servers (the terminal's Ctrl-M).
-  // Local socket clients only: enabling and disabling edit the daemon's config.
+  // Act on one of the conversation's MCP servers (the terminal's Ctrl-M), or
+  // on the host's when no conversation is named (the home page).
   rpc RunMcpAction(RunMcpActionRequest) returns (RunMcpActionResponse);
+  // Configure one of the host's MCP servers whole, or add one.
+  rpc SaveMcpServer(SaveMcpServerRequest) returns (SaveMcpServerResponse);
+  // Remove one of the host's MCP servers from its configuration.
+  rpc RemoveMcpServer(RemoveMcpServerRequest) returns (RemoveMcpServerResponse);
+  // The settings all of the host's MCP servers share.
+  rpc SaveMcpSettings(SaveMcpSettingsRequest) returns (SaveMcpSettingsResponse);
 
   // The live browser pane (RFC 0026). Browser statuses arrive on `Watch`;
   // JPEG frames, the fallback when WebRTC cannot connect, come from
@@ -1817,6 +1823,65 @@ message McpServer {
   string config_location = 9;
   // The tools it offers now, when ready; `tools` is their count.
   repeated McpTool catalog = 10;
+  // How it is configured; absent where the host does not say.
+  McpServerConfig config = 11;
+}
+
+// One MCP server's configuration. Header and environment values are never
+// sent to a client: they often hold credentials.
+message McpServerConfig {
+  bool enabled = 1;
+  // This server's own catalog TTL; absent inherits the shared one.
+  optional McpCatalogTtl catalog_ttl = 2;
+  oneof transport {
+    McpStdioConfig stdio = 3;
+    McpHttpConfig http = 4;
+  }
+}
+
+// How long a discovered tool catalog is trusted before a model step
+// rediscovers it: `seconds` (0 before every step), or never.
+message McpCatalogTtl {
+  uint64 seconds = 1;
+  bool never = 2;
+}
+
+message McpStdioConfig {
+  string command = 1;
+  repeated string args = 2;
+  // Absent runs it in the host's working directory.
+  optional string cwd = 3;
+  repeated McpVariable env = 4;
+}
+
+message McpHttpConfig {
+  string url = 1;
+  repeated McpVariable headers = 2;
+  McpHttpTransport transport = 3;
+  bool allow_insecure_http = 4;
+}
+
+// A named value. The host never sends the value; a client that sends a name
+// without one keeps the value configured under that name.
+message McpVariable {
+  string name = 1;
+  optional string value = 2;
+}
+
+enum McpHttpTransport {
+  // Streamable HTTP, falling back to legacy SSE.
+  MCP_HTTP_TRANSPORT_UNSPECIFIED = 0;
+  MCP_HTTP_TRANSPORT_STREAMABLE_HTTP = 1;
+  MCP_HTTP_TRANSPORT_SSE = 2;
+}
+
+// What every MCP server of the host shares.
+message McpSettings {
+  // Longest tool-result text a model receives; the rest goes to a file.
+  uint64 max_output_bytes = 1;
+  McpCatalogTtl catalog_ttl = 2;
+  // MCP tools are reachable only from `script`, not as provider tools.
+  bool tools_mcp_only = 3;
 }
 
 message McpTool {
@@ -1839,6 +1904,8 @@ enum McpServerState {
 
 message McpServerList {
   repeated McpServer servers = 1;
+  // The host's shared settings, on `WatchHost`.
+  McpSettings settings = 2;
 }
 
 enum McpAction {
@@ -1851,6 +1918,7 @@ enum McpAction {
 }
 
 message RunMcpActionRequest {
+  // Empty acts on the host's servers.
   string conversation_id = 1;
   string server_id = 2;
   uint64 generation = 3;
@@ -1858,6 +1926,29 @@ message RunMcpActionRequest {
 }
 
 message RunMcpActionResponse {}
+
+message SaveMcpServerRequest {
+  string server_id = 1;
+  // The generation the client was shown; absent adds a server that must not
+  // exist yet.
+  optional uint64 generation = 2;
+  McpServerConfig config = 3;
+}
+
+message SaveMcpServerResponse {}
+
+message RemoveMcpServerRequest {
+  string server_id = 1;
+  uint64 generation = 2;
+}
+
+message RemoveMcpServerResponse {}
+
+message SaveMcpSettingsRequest {
+  McpSettings settings = 1;
+}
+
+message SaveMcpSettingsResponse {}
 
 message SessionMessageIdentity {
   string owner = 1;
