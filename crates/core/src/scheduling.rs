@@ -63,7 +63,6 @@ impl Batch {
             started,
             maps,
             yield_after,
-            mut handoff,
         } = work;
         let (tasks, id, owned, maps, collection) = match mode {
             WaitMode::Coordinate { background } => {
@@ -114,9 +113,6 @@ impl Batch {
                         // stop it, and tell the model so.
                         cancellation.armed = false;
                         waiting.preparing();
-                        if let Some(handoff) = handoff.take() {
-                            handoff();
-                        }
                         return moved_to_background(tasks.promote(id), after);
                     }
                 }

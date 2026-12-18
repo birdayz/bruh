@@ -10,6 +10,23 @@ Specs live in `docs/specs/`; this is the queue, not the design of record.
   users: model loading, MCP startup, anything else that makes the human wait
   without a word.
 
+## Reused tool call IDs
+
+A call ID reused within one conversation (a provider repeating an ID, two
+calls with one ID in a response, or our hashed ID rewriting colliding) is
+told apart only in the journal: a result is paired with its own execution
+record by its place. Everywhere else exchanges are keyed by call ID: the web
+transcript merges a second exchange into the first, live copies (ToolStart,
+ToolEnd, nested progress, a child's activity) name whichever exchange has the
+ID, the execution audit queue shares one slot per ID, and after a compaction
+results pair per ID from the end.
+
+- [ ] Make call IDs unique in core: when a response is appended, rename a
+      tool call whose ID is already in the conversation (and its result), in
+      a form every provider accepts, so all of the above can key by ID.
+      Check stateful providers that refer to earlier calls by their original
+      ID before doing this.
+
 ## Script friction
 
 A survey of `script` calls in agent sessions found the friction classes below.

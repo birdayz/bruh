@@ -473,68 +473,6 @@ async fn bounded_collect_uses_remaining_foreground_window_and_preserves_original
     );
 }
 
-/// Makes a nested call, outlasts the foreground wait, makes another.
-struct ProgressProgram;
-#[async_trait]
-impl Coordinator for ProgressProgram {
-    async fn execute(&self, _: Value, host: Arc<dyn Host>) -> Result<Value, String> {
-        host.call("echo", json!({"value": 1})).await?;
-        tokio::time::sleep(crate::tool::FOREGROUND_WAIT + std::time::Duration::from_secs(10)).await;
-        host.call("echo", json!({"value": 2})).await?;
-        Ok(json!("done"))
-    }
-}
-#[async_trait]
-impl Tool for ProgressProgram {
-    fn coordinator(&self) -> Option<&dyn Coordinator> {
-        Some(self)
-    }
-    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
-        unreachable!()
-    }
-}
-
-/// A foreground script handed off to the background reports nested progress
-/// under its call ID until the handoff and none after: a later call may
-/// reuse the ID. Its audit still has every call.
-#[tokio::test(start_paused = true)]
-async fn nested_progress_stops_at_the_automatic_handoff() {
-    let registry = Registry::new();
-    let mut def = definition("coordinate");
-    def.asyncness = Async::Sometimes;
-    def.parameters = json!({"type":"object"});
-    registry.register(Arc::new(ProgressProgram), def).unwrap();
-    registry
-        .register(
-            Arc::new(Echo(Arc::new(AtomicUsize::new(0)))),
-            definition("echo"),
-        )
-        .unwrap();
-    let (tx, mut events) = crate::event::channel();
-    let mut invocation = invocation(&registry);
-    invocation.catalog = registry.snapshot();
-    invocation.progress = Some(tx);
-    let out = invocation.admit("coordinate", "{}", false).await;
-    let batch =
-        crate::scheduling::Batch::new(1, invocation.inbox.clone(), invocation.tasks.clone());
-    let receipt = batch.resolve("coordinate", "{}", out).await;
-    let receipt: Value = serde_json::from_str(&receipt.text).unwrap();
-    let id = invocation
-        .tasks
-        .parse_public_id(receipt["future_id"].as_str().expect("a receipt"))
-        .unwrap();
-    let done = invocation.tasks.wait_result(id).await;
-    assert!(!done.is_error, "{done:?}");
-    assert_eq!(done.execution_trace().len(), 2);
-    let mut reported = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        if let crate::event::Event::NestedCall { index, .. } = event {
-            reported.push(index);
-        }
-    }
-    assert_eq!(reported, [0, 0], "started and finished, then nothing");
-}
-
 #[tokio::test(start_paused = true)]
 async fn only_long_bounded_collects_inside_the_automatic_window_are_shortened() {
     use std::time::Duration;

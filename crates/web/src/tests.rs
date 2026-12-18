@@ -1513,10 +1513,10 @@ async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_t
     server.close().await;
 }
 
-/// Reopened, each exchange is its own: a call ID reused in a later turn after
-/// a refusal shows the load only on the second exchange, and a background
-/// script's final audit (journaled on its own, right after its receipt)
-/// shows nowhere: the collection shows the audit journaled with it.
+/// Reopened, each result shows only what was journaled with it: a refused
+/// load shows nothing, and a background script's final audit (journaled on
+/// its own, right after its receipt) shows nowhere: the collection shows the
+/// audit journaled with it.
 #[tokio::test]
 async fn reopened_exchanges_keep_only_their_own_cards() {
     use bruh_core::Item;
@@ -1580,8 +1580,8 @@ async fn reopened_exchanges_keep_only_their_own_cards() {
     writer
         .append_records(&[
             SessionRecord::Item(Item::user("load one")),
-            call("c", "skills"),
-            result("c", "plugin load rejected: context exceeds", true),
+            call("r", "skills"),
+            result("r", "plugin load rejected: context exceeds", true),
             SessionRecord::Item(Item::assistant("too big")),
             SessionRecord::Item(Item::user("try again")),
             call("c", "skills"),
@@ -1620,10 +1620,10 @@ async fn reopened_exchanges_keep_only_their_own_cards() {
         })
         .collect();
     let expected: Vec<(String, String, usize)> = [
+        ("call", "r", 0),
+        ("r", "plugin load rejected: context exceeds", 0),
         ("call", "c", 0),
-        ("c", "plugin load rejected: context exceeds", 0),
-        ("call", "c#2", 0),
-        ("c#2", "Skill one is loaded for this chat.", 1),
+        ("c", "Skill one is loaded for this chat.", 1),
         ("call", "bg", 0),
         ("bg", "receipt", 0),
         ("call", "collect", 0),

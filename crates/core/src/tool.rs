@@ -981,9 +981,6 @@ pub struct Pending {
     /// For a direct call's foreground work: how long the call waits before the
     /// work becomes a background task instead. Nested calls always wait.
     pub(crate) yield_after: Option<std::time::Duration>,
-    /// Run as the work becomes a background task after `yield_after`, before
-    /// its receipt is returned.
-    pub(crate) handoff: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Pending {
@@ -1079,7 +1076,6 @@ impl ToolOut {
             started: tokio::time::Instant::now(),
             maps: Default::default(),
             yield_after: None,
-            handoff: None,
         })
     }
 
@@ -1100,7 +1096,6 @@ impl ToolOut {
             started: tokio::time::Instant::now(),
             maps: Default::default(),
             yield_after: None,
-            handoff: None,
         })
     }
 }

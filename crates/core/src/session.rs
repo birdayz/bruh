@@ -145,62 +145,24 @@ fn is_task_receipt(output: &str) -> bool {
 /// Pairs the results in `items`, a history replayed from `records`, with
 /// the journal records they came from: for each result in `items`, in order,
 /// the index of its record. Results are paired per call ID from the end, as
-/// history after a compaction keeps the latest, each with a record of the
-/// same result (output, error, origin): one a compactor kept while dropping a
-/// later one with its ID still finds its own. Where a compaction dropped some
-/// of several identical results with one ID whose audits differ, which one
-/// remains cannot be told: those are `None`, as is one with no record.
+/// history after a compaction keeps the latest; one with no record is `None`.
+/// A call ID reused within one conversation is not otherwise told apart
+/// (docs/TODO.md).
 pub fn result_records(items: &[crate::Item], records: &[SessionRecord]) -> Vec<Option<usize>> {
-    use std::collections::HashMap;
-    fn key(item: &crate::Item) -> Option<(&str, String)> {
-        let crate::Item::ToolResult {
-            id,
-            output,
-            is_error,
-            synthetic,
-            ..
-        } = item
-        else {
-            return None;
-        };
-        Some((id.as_str(), format!("{is_error}\0{synthetic:?}\0{output}")))
-    }
-    let mut journaled: HashMap<(&str, String), Vec<usize>> = HashMap::new();
+    let mut journaled: std::collections::HashMap<&str, Vec<usize>> = Default::default();
     for (at, record) in records.iter().enumerate() {
-        if let SessionRecord::Item(item) = record
-            && let Some(key) = key(item)
-        {
-            journaled.entry(key).or_default().push(at);
+        if let SessionRecord::Item(crate::Item::ToolResult { id, .. }) = record {
+            journaled.entry(id.as_str()).or_default().push(at);
         }
     }
-    let mut kept: HashMap<(&str, String), usize> = HashMap::new();
-    for key in items.iter().filter_map(key) {
-        *kept.entry(key).or_default() += 1;
-    }
-    let ambiguous = |key: &(&str, String)| {
-        let candidates = journaled.get(key).map(Vec::as_slice).unwrap_or_default();
-        candidates.len() > kept.get(key).copied().unwrap_or_default()
-            && candidates.windows(2).any(|pair| {
-                let presentation =
-                    |at| result_audit(records, at).and_then(|audit| audit.presentation.as_ref());
-                presentation(pair[0]) != presentation(pair[1])
-            })
-    };
-    let ambiguous: std::collections::HashSet<(&str, String)> = journaled
-        .keys()
-        .filter(|key| ambiguous(key))
-        .cloned()
-        .collect();
     let mut paired: Vec<Option<usize>> = items
         .iter()
         .rev()
-        .filter_map(key)
-        .map(|key| {
-            if ambiguous.contains(&key) {
-                return None;
-            }
-            journaled.get_mut(&key)?.pop()
+        .filter_map(|item| match item {
+            crate::Item::ToolResult { id, .. } => Some(id.as_str()),
+            _ => None,
         })
+        .map(|id| journaled.get_mut(id).and_then(Vec::pop))
         .collect();
     paired.reverse();
     paired

@@ -583,36 +583,32 @@ async fn a_load_after_the_result_is_final_is_refused() {
     );
 }
 
-/// After a compaction a result finds its own journal record: the latest with
-/// its call ID and the same content. An old load summarized away does not
-/// decorate a later refusal reusing its ID; a load a compactor kept while
-/// dropping a later one with its ID keeps its own; and of two identical
-/// results with different loads, one dropped, neither is guessed.
+/// After a compaction a result finds its own journal record: results pair
+/// from the end, as the history keeps the latest. A load summarized away has
+/// no result left to decorate; the one kept after it shows only its own.
 #[test]
 fn a_compacted_history_pairs_each_result_with_its_own_record() {
-    let load = |source: &str| {
-        crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
-            loads: vec![crate::tool::SkillLoad {
-                id: format!("{source}/SKILL.md"),
-                name: "foo".into(),
-                description: String::new(),
-                directory: source.into(),
-                revision: "0".repeat(64),
-                bytes: 3,
-                instructions: "abc".into(),
-            }],
-        })
-    };
-    let call = || Item::ToolCall {
-        id: "c".into(),
+    let load = crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
+        loads: vec![crate::tool::SkillLoad {
+            id: "/a/foo/SKILL.md".into(),
+            name: "foo".into(),
+            description: String::new(),
+            directory: "/a/foo".into(),
+            revision: "0".repeat(64),
+            bytes: 3,
+            instructions: "abc".into(),
+        }],
+    });
+    let call = |id: &str| Item::ToolCall {
+        id: id.into(),
         name: "unregistered".into(),
         args: "{}".into(),
         opaque: None,
     };
-    let result = |output: &str, is_error: bool| Item::ToolResult {
-        id: "c".into(),
+    let result = |id: &str, output: &str| Item::ToolResult {
+        id: id.into(),
         output: output.into(),
-        is_error,
+        is_error: false,
         elapsed: None,
         presentation: None,
         output_kind: Default::default(),
@@ -620,84 +616,55 @@ fn a_compacted_history_pairs_each_result_with_its_own_record() {
         synthetic: None,
         images: Vec::new(),
     };
-    let audit = |source: &str| {
+    let audit = |id: &str| {
         SessionRecord::Execution(crate::session::ExecutionTrace {
-            call_id: "c".into(),
+            call_id: id.into(),
             calls: Vec::new(),
             omitted: Default::default(),
-            presentation: Some(load(source)),
+            presentation: Some(load.clone()),
             standalone: Some(false),
         })
     };
-    // Two exchanges with call ID c, each with or without a card, then a
-    // compaction keeping the exchange `kept`.
-    let journal =
-        |first: (&str, bool, Option<&str>), second: (&str, bool, Option<&str>), kept: usize| {
-            let mut records = Vec::new();
-            let mut exchanges = Vec::new();
-            for (output, is_error, source) in [first, second] {
-                records.push(SessionRecord::Item(Item::user("go")));
-                records.push(SessionRecord::Item(call()));
-                records.push(SessionRecord::Item(result(output, is_error)));
-                if let Some(source) = source {
-                    records.push(audit(source));
-                }
-                records.push(SessionRecord::Item(Item::assistant("ok")));
-                exchanges.push([call(), result(output, is_error)]);
-            }
-            let mut history = vec![Item::user("summary")];
-            if kept < 2 {
-                history.extend(exchanges[kept].clone());
-            }
-            history.push(Item::user("later"));
-            records.push(SessionRecord::Compacted(history));
-            if kept == 2 {
-                // Summarized away entirely; a later exchange reuses the ID.
-                records.push(SessionRecord::Item(call()));
-                records.push(SessionRecord::Item(result("refused", true)));
-                records.push(SessionRecord::Item(Item::assistant("refused")));
-            }
-            records
-        };
-    for (records, expected) in [
-        (
-            journal(("loaded", false, Some("/a/foo")), ("other", false, None), 2),
-            ("refused", None),
-        ),
-        (
-            journal(
-                ("loaded", false, Some("/a/foo")),
-                ("loaded again", false, Some("/b/foo")),
-                0,
-            ),
-            ("loaded", Some(load("/a/foo"))),
-        ),
-        (
-            journal(
-                ("loaded", false, Some("/a/foo")),
-                ("loaded", false, Some("/b/foo")),
-                0,
-            ),
-            ("loaded", None),
-        ),
-    ] {
-        let mut fixture = fixture(false, None, false, false, false);
-        fixture.agent.resume(records).unwrap();
-        let restored: Vec<_> = fixture
-            .agent
-            .items()
-            .iter()
-            .filter_map(|item| match item {
-                Item::ToolResult {
-                    output,
-                    presentation,
-                    ..
-                } => Some((output.as_str(), presentation.clone())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(restored, [expected]);
-    }
+    let records = vec![
+        SessionRecord::Item(Item::user("load")),
+        SessionRecord::Item(call("a")),
+        SessionRecord::Item(result("a", "loaded a")),
+        audit("a"),
+        SessionRecord::Item(Item::assistant("loaded")),
+        SessionRecord::Item(Item::user("again")),
+        SessionRecord::Item(call("b")),
+        SessionRecord::Item(result("b", "loaded b")),
+        audit("b"),
+        SessionRecord::Item(Item::assistant("loaded")),
+        SessionRecord::Compacted(vec![
+            Item::user("summary"),
+            call("b"),
+            result("b", "loaded b"),
+            Item::user("later"),
+        ]),
+        SessionRecord::Item(call("c")),
+        SessionRecord::Item(result("c", "listed")),
+        SessionRecord::Item(Item::assistant("listed")),
+    ];
+    let mut fixture = fixture(false, None, false, false, false);
+    fixture.agent.resume(records).unwrap();
+    let restored: Vec<_> = fixture
+        .agent
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult {
+                output,
+                presentation,
+                ..
+            } => Some((output.as_str(), presentation.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        restored,
+        [("loaded b", Some(load.clone())), ("listed", None)]
+    );
 }
 
 /// Loads are kept in the order the script made the calls, not the order the
