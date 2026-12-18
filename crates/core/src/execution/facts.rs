@@ -66,7 +66,7 @@ impl NativeTrace {
                         calls: collected.trace.clone(),
                         omitted: collected.omitted,
                         presentation: None,
-                        standalone: true,
+                        standalone: Some(true),
                     },
                 );
             }
@@ -89,7 +89,7 @@ impl NativeTrace {
             calls: proposed.trace,
             omitted: proposed.omitted,
             presentation: None,
-            standalone: true,
+            standalone: Some(true),
         }
     }
 

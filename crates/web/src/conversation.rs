@@ -135,10 +135,13 @@ struct AgentView {
     revision: u64,
     text: String,
     reasoning: String,
-    /// The latest exchange for each call ID. A copy of that exchange (a
-    /// call's ToolStart and Item, a result's ToolEnd and Item) settles into
-    /// it; a call reusing the ID once it has a result is a new exchange.
-    exchanges: HashMap<String, Exchange>,
+    /// Each call ID's exchanges, oldest first. A copy of one (a call's
+    /// ToolStart and Item, a result's ToolEnd and Item) settles into it; a
+    /// second call item with the ID is another exchange, and results pair
+    /// with them in order, as core pairs them.
+    exchanges: HashMap<String, Vec<Exchange>>,
+    /// Every transcript ID an exchange has been given.
+    shown_ids: HashSet<String>,
     /// Transcript indices of reasoning settled since the last main usage: the
     /// step whose thinking time that usage will carry.
     unthought: Vec<usize>,
@@ -147,14 +150,26 @@ struct AgentView {
 /// One call's exchange in a transcript.
 struct Exchange {
     /// The ID its entries carry: the call's own for the first exchange with
-    /// it, then `<id>#<n>` for the n-th, so every client (the browser's
-    /// cache, its windows and timers, an attached terminal) sees each exchange
-    /// as its own, as they key exchanges by ID.
+    /// it, then `<id>#<n>` for the n-th, skipping any already given (a
+    /// provider's own `c#2`), so every client (the browser's cache, its
+    /// windows and timers, an attached terminal) sees each exchange as its
+    /// own, as they key exchanges by ID.
     shown: String,
-    /// How many exchanges have had this call ID.
-    count: usize,
+    /// Its call seen as a durable item and as a live copy (`Source`).
+    call: [bool; 2],
+    /// Its result seen as a durable item and as a live copy.
+    result_seen: [bool; 2],
     /// The transcript index of its result, once settled.
     result: Option<usize>,
+}
+
+/// Where a call or result entry came from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// Its durable item, live or replayed.
+    Item = 0,
+    /// Its live copy: `ToolStart` or `ToolEnd`.
+    Live = 1,
 }
 
 /// What a view's history is rebuilt from: items, and each step's thinking times.
@@ -193,6 +208,7 @@ impl AgentView {
             text: String::new(),
             reasoning: String::new(),
             exchanges: HashMap::new(),
+            shown_ids: HashSet::new(),
             unthought: Vec::new(),
         }
     }
@@ -380,61 +396,119 @@ impl AgentView {
         status
     }
 
-    /// The ID the latest exchange with call ID `id` is shown with.
+    /// The ID an exchange with call ID `id` is shown with: the latest still
+    /// open, else the latest.
     fn shown(&self, id: &str) -> String {
-        self.exchanges
+        let exchanges = self
+            .exchanges
             .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        exchanges
+            .iter()
+            .rev()
+            .find(|exchange| exchange.result.is_none())
+            .or(exchanges.last())
             .map_or_else(|| id.to_owned(), |exchange| exchange.shown.clone())
+    }
+
+    /// A new exchange for call ID `raw`, with a transcript ID no other has.
+    fn exchange(&mut self, raw: &str) -> &mut Exchange {
+        let exchanges = self.exchanges.entry(raw.to_owned()).or_default();
+        let mut n = exchanges.len() + 1;
+        let shown = loop {
+            let shown = if n == 1 {
+                raw.to_owned()
+            } else {
+                format!("{raw}#{n}")
+            };
+            if self.shown_ids.insert(shown.clone()) {
+                break shown;
+            }
+            n += 1;
+        };
+        exchanges.push(Exchange {
+            shown,
+            call: [false; 2],
+            result_seen: [false; 2],
+            result: None,
+        });
+        exchanges.last_mut().expect("pushed")
     }
 
     /// Append a settled entry unless it is already there; the streamed text
     /// of its kind is now part of it.
-    fn settle(&mut self, mut entry: pb::Entry) -> Option<pb::Entry> {
+    fn settle(&mut self, entry: pb::Entry) -> Option<pb::Entry> {
+        self.settle_from(entry, Source::Item)
+    }
+
+    fn settle_from(&mut self, entry: pb::Entry, source: Source) -> Option<pb::Entry> {
+        let (entry, changed) = self.place(entry, source);
+        changed.then_some(entry)
+    }
+
+    /// [`Self::settle`], returning the entry as shown (a call or result with
+    /// its exchange's transcript ID) and whether the transcript changed.
+    fn place(&mut self, mut entry: pb::Entry, source: Source) -> (pb::Entry, bool) {
+        let s = source as usize;
         match &mut entry.kind {
             Some(Kind::ToolCall(call)) => {
-                let count = match self.exchanges.get(&call.id) {
-                    Some(Exchange { result: None, .. }) => return None,
-                    Some(exchange) => exchange.count + 1,
-                    None => 1,
-                };
-                let shown = if count == 1 {
-                    call.id.clone()
-                } else {
-                    format!("{}#{count}", call.id)
-                };
-                let id = std::mem::replace(&mut call.id, shown.clone());
-                self.exchanges.insert(
-                    id,
-                    Exchange {
-                        shown,
-                        count,
-                        result: None,
-                    },
-                );
+                // A copy of an open exchange's call, else a new exchange.
+                let open = self.exchanges.get_mut(&call.id).and_then(|exchanges| {
+                    exchanges
+                        .iter_mut()
+                        .find(|exchange| exchange.result.is_none() && !exchange.call[s])
+                });
+                if let Some(exchange) = open {
+                    exchange.call[s] = true;
+                    call.id = exchange.shown.clone();
+                    return (entry, false);
+                }
+                let exchange = self.exchange(&call.id);
+                exchange.call[s] = true;
+                call.id = exchange.shown.clone();
             }
             Some(Kind::ToolResult(result)) => {
                 let at = self.transcript.len();
-                let exchange =
-                    self.exchanges
-                        .entry(result.id.clone())
-                        .or_insert_with(|| Exchange {
-                            shown: result.id.clone(),
-                            count: 1,
-                            result: None,
-                        });
+                // The earliest exchange this source's call reached and its
+                // result has not, else the earliest still open (one whose
+                // call came before this view), else a repeat of the latest
+                // settled one, else an orphan of its own.
+                let found = self.exchanges.get(&result.id).and_then(|exchanges| {
+                    exchanges
+                        .iter()
+                        .position(|exchange| exchange.call[s] && !exchange.result_seen[s])
+                        .or_else(|| {
+                            exchanges.iter().position(|exchange| {
+                                exchange.result.is_none() && !exchange.result_seen[s]
+                            })
+                        })
+                        .or_else(|| {
+                            exchanges
+                                .iter()
+                                .rposition(|exchange| exchange.result.is_some())
+                        })
+                });
+                let exchange = match found {
+                    Some(index) => &mut self.exchanges.get_mut(&result.id).expect("found")[index],
+                    None => self.exchange(&result.id.clone()),
+                };
+                exchange.result_seen[s] = true;
                 result.id = exchange.shown.clone();
                 let Some(index) = exchange.result else {
                     exchange.result = Some(at);
                     self.transcript.push(entry.clone());
-                    return Some(entry);
+                    return (entry, true);
                 };
                 // A second copy of the exchange's result: ToolEnd then the
                 // Item that adds transient images or, for a result that
                 // proposed plugin facts, the Item then its ToolEnd. Enrich
                 // that exchange, never append a copy.
-                let previous = self.transcript.get_mut(index)?;
+                let Some(previous) = self.transcript.get_mut(index) else {
+                    return (entry, false);
+                };
                 let Some(Kind::ToolResult(old)) = &previous.kind else {
-                    return None;
+                    return (entry, false);
                 };
                 if result.images.is_empty()
                     && result.output_kind == old.output_kind
@@ -443,7 +517,7 @@ impl AgentView {
                         || (result.presentation_json == old.presentation_json
                             && result.effects == old.effects))
                 {
-                    return None;
+                    return (entry, false);
                 }
                 if result.presentation_json.is_none() {
                     result.presentation_json = old.presentation_json.clone();
@@ -453,11 +527,11 @@ impl AgentView {
                     result.images = old.images.clone();
                 }
                 if *previous == entry {
-                    return None;
+                    return (entry, false);
                 }
                 *previous = entry.clone();
                 self.revision += 1;
-                return Some(entry);
+                return (entry, true);
             }
             Some(Kind::Message(message))
                 if message.role.as_known() == Some(pb::message::Role::ROLE_ASSISTANT) =>
@@ -476,7 +550,7 @@ impl AgentView {
             _ => {}
         }
         self.transcript.push(entry.clone());
-        Some(entry)
+        (entry, true)
     }
 
     fn delivery(&mut self, snapshot: &bruh_core::delivery::Snapshot) -> Option<Change> {
@@ -581,7 +655,7 @@ impl AgentView {
                     }))),
                     ..Default::default()
                 };
-                if let Some(entry) = self.settle(call) {
+                if let Some(entry) = self.settle_from(call, Source::Live) {
                     changes.push(Change::Entry(Box::new(entry)));
                 }
                 self.status.activity = pb::Call {
@@ -619,7 +693,7 @@ impl AgentView {
                     }))),
                     ..Default::default()
                 };
-                if let Some(entry) = self.settle(result) {
+                if let Some(entry) = self.settle_from(result, Source::Live) {
                     changes.push(Change::Entry(Box::new(entry)));
                 }
                 self.status.activity = Default::default();
@@ -1129,7 +1203,7 @@ mod execution_tests {
                 calls: Vec::new(),
                 omitted: Default::default(),
                 presentation: Some(shown.clone()),
-                standalone,
+                standalone: Some(standalone),
             })
         };
         let records = vec![result("load"), audit("load", false), result("plain")];
@@ -1174,8 +1248,37 @@ mod execution_tests {
             synthetic: None,
             images: Vec::new(),
         });
-        let legacy = vec![receipt, audit("bg", false)];
+        let unmarked = |record: SessionRecord| match record {
+            SessionRecord::Execution(mut trace) => {
+                trace.standalone = None;
+                SessionRecord::Execution(trace)
+            }
+            other => other,
+        };
+        let legacy = vec![receipt.clone(), unmarked(audit("bg", false))];
         assert!(saved_presentations(&legacy).is_empty());
+        // A current script that returns receipt-like JSON keeps its own audit.
+        let SessionRecord::Item(Item::ToolResult { output, .. }) = &receipt else {
+            unreachable!()
+        };
+        let returned = vec![
+            SessionRecord::Item(Item::ToolResult {
+                id: "s".into(),
+                output: output.clone(),
+                is_error: false,
+                elapsed: None,
+                presentation: None,
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                synthetic: None,
+                images: Vec::new(),
+            }),
+            audit("s", false),
+        ];
+        assert_eq!(saved_presentations(&returned).len(), 1);
+        // Nor does an unmarked audit after ordinary JSON.
+        let ordinary = vec![result("s"), unmarked(audit("s", false))];
+        assert_eq!(saved_presentations(&ordinary).len(), 1);
         // A journaled presentation is bounded as core bounds a restored one.
         let oversized = vec![
             result("big"),
@@ -1193,7 +1296,7 @@ mod execution_tests {
                     }],
                     path: None,
                 })),
-                standalone: false,
+                standalone: Some(false),
             }),
         ];
         let Some(ToolPresentation::Diff(diff)) = saved_presentations(&oversized).remove(&0) else {
@@ -1243,7 +1346,7 @@ mod execution_tests {
                 calls: Vec::new(),
                 omitted: Default::default(),
                 presentation: Some(shown.clone()),
-                standalone,
+                standalone: Some(standalone),
             })
         };
         let item = |item: Item| SessionRecord::Item(item);
@@ -1394,6 +1497,113 @@ mod execution_tests {
         // Each exchange has its own ID, as every client keys exchanges by it.
         assert_eq!(kinds, ["c", "c first", "c#2", "c#2 second"]);
         assert_eq!(active, ["c", "c#2"]);
+    }
+
+    /// Transcript IDs never collide, whatever IDs a provider used: a literal
+    /// `c#2` before or after a second `c` keeps its own.
+    #[test]
+    fn transcript_ids_are_unique_whatever_the_call_ids() {
+        let call = |id: &str| Item::ToolCall {
+            id: id.into(),
+            name: "skills".into(),
+            args: "{}".into(),
+            opaque: None,
+        };
+        let result = |id: &str, output: &str| Item::ToolResult {
+            id: id.into(),
+            output: output.into(),
+            is_error: false,
+            elapsed: None,
+            presentation: None,
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            synthetic: None,
+            images: Vec::new(),
+        };
+        let shown = |view: &AgentView| -> Vec<String> {
+            view.transcript
+                .iter()
+                .filter_map(|entry| match &entry.kind {
+                    Some(Kind::ToolCall(call)) => Some(call.id.clone()),
+                    Some(Kind::ToolResult(result)) => {
+                        Some(format!("{} {}", result.id, result.output))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (ids, expected) in [
+            (["c", "c#2", "c"], ["c", "c#2", "c#3"]),
+            (["c", "c", "c#2"], ["c", "c#2", "c#2#2"]),
+        ] {
+            let items = ids
+                .iter()
+                .enumerate()
+                .flat_map(|(n, id)| [call(id), result(id, &n.to_string())]);
+            let view = AgentView::with_history("root", items);
+            let want: Vec<String> = expected
+                .iter()
+                .enumerate()
+                .flat_map(|(n, id)| [id.to_string(), format!("{id} {n}")])
+                .collect();
+            assert_eq!(shown(&view), want, "{ids:?}");
+        }
+        // Two calls with one ID in one response, then their results: two
+        // exchanges, paired in order, replayed or live.
+        let replayed = AgentView::with_history(
+            "root",
+            [call("c"), call("c"), result("c", "a"), result("c", "b")],
+        );
+        assert_eq!(shown(&replayed), ["c", "c#2", "c a", "c#2 b"]);
+        let mut live = AgentView::new("root");
+        live.fold(&Event::Item(call("c")));
+        live.fold(&Event::Item(call("c")));
+        for _ in 0..2 {
+            live.fold(&Event::ToolStart {
+                id: "c".into(),
+                name: "skills".into(),
+                args: "{}".into(),
+                of: 2,
+            });
+        }
+        for output in ["a", "b"] {
+            live.fold(&Event::ToolEnd {
+                id: "c".into(),
+                output: output.into(),
+                output_kind: Default::default(),
+                metadata: Default::default(),
+                elapsed: None,
+                is_error: false,
+                presentation: None,
+            });
+        }
+        for output in ["a", "b"] {
+            live.fold(&Event::Item(result("c", output)));
+        }
+        assert_eq!(shown(&live), ["c", "c#2", "c a", "c#2 b"]);
+        // Nested progress and an interruption's repair name the open exchange.
+        let mut view = AgentView::with_history("root", [call("c"), result("c", "done"), call("c")]);
+        let changes = view.fold(&Event::NestedCall {
+            id: "c".into(),
+            index: 0,
+            name: "read".into(),
+            args: "{}".into(),
+            state: bruh_core::event::NestedState::Started,
+        });
+        let nested: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::NestedCall(nested) => Some(nested.id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nested, ["c#2"]);
+        let (repair, changed) = view.place(entry(&result("c", "stopped")), Source::Item);
+        let Some(Kind::ToolResult(repair)) = &repair.kind else {
+            panic!("a result")
+        };
+        assert!(changed);
+        assert_eq!(repair.id, "c#2");
     }
 
     /// Effects reach the settled entry typed; an authoritative item without a
@@ -2587,12 +2797,14 @@ impl Conversation {
                     view.turn = None;
                     let root = &mut view.agents[0];
                     let mut changes = Vec::new();
-                    let interrupted: Vec<pb::Entry> =
-                        ended.interrupted.iter().flatten().map(entry).collect();
+                    // Repairs name each exchange as the transcript does.
+                    let mut interrupted = Vec::new();
                     for item in ended.interrupted.iter().flatten() {
-                        if let Some(entry) = root.settle(entry(item)) {
-                            self.publish(root.update(Change::Entry(Box::new(entry))));
+                        let (entry, changed) = root.place(entry(item), Source::Item);
+                        if changed {
+                            self.publish(root.update(Change::Entry(Box::new(entry.clone()))));
                         }
+                        interrupted.push(entry);
                     }
                     // Whatever streamed and never settled is not coming.
                     root.text.clear();

@@ -1516,7 +1516,7 @@ async fn a_reopened_conversation_shows_each_reasoning_items_journaled_thinking_t
 /// Reopened, each exchange is its own: a call ID reused in a later turn after
 /// a refusal shows the load only on the second exchange, and a background
 /// script's final audit (journaled on its own, right after its receipt)
-/// shows on its collection, never on the receipt.
+/// shows nowhere: the collection shows the audit journaled with it.
 #[tokio::test]
 async fn reopened_exchanges_keep_only_their_own_cards() {
     use bruh_core::Item;
@@ -1574,7 +1574,7 @@ async fn reopened_exchanges_keep_only_their_own_cards() {
             calls: Vec::new(),
             omitted: Default::default(),
             presentation: Some(shown.clone()),
-            standalone,
+            standalone: Some(standalone),
         })
     };
     writer
@@ -1693,7 +1693,7 @@ async fn a_compacted_results_card_returns_on_reopen() {
                 presentation: Some(ToolPresentation::Skills(SkillsPresentation {
                     loads: vec![load],
                 })),
-                standalone: false,
+                standalone: Some(false),
             }),
             SessionRecord::Item(Item::assistant("loaded")),
             SessionRecord::Compacted(vec![Item::user("summary")]),
@@ -1746,7 +1746,7 @@ async fn a_json_watch_carries_a_results_effects_inline_and_named_by_type() {
         calls: Vec::new(),
         omitted: Default::default(),
         presentation: Some(presentation),
-        standalone: false,
+        standalone: Some(false),
     });
     for item in [
         Item::user("commit it"),

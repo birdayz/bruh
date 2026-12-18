@@ -211,7 +211,7 @@ impl AuditQueue {
                 calls: Vec::new(),
                 omitted: OmittedCalls::default(),
                 presentation: None,
-                standalone: true,
+                standalone: Some(true),
             },
         );
         true
@@ -275,8 +275,11 @@ struct Collected {
     trace: Vec<crate::tool::ExecutionCall>,
     trace_bytes: usize,
     omitted: OmittedCalls,
-    /// The outer call ID and where its itemized calls are reported live.
-    progress: Option<(String, crate::event::EventTx)>,
+    /// The outer call ID, where its itemized calls are reported live, and
+    /// when it is handed off to the background, if it is: from then its
+    /// call has a receipt, and a later call may reuse the ID, so it reports
+    /// nothing more live (its audit and result still have it all).
+    progress: Option<(String, crate::event::EventTx, Option<tokio::time::Instant>)>,
     /// Schedule changes, at most [`crate::tool::MAX_SCHEDULE_CHANGES`].
     schedules: Kept<crate::tool::ScheduleChange>,
     /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
@@ -453,9 +456,12 @@ impl Collected {
 
 impl Collected {
     fn report(&self, index: usize, state: crate::event::NestedState) {
-        let (Some((id, tx)), Some(call)) = (&self.progress, self.trace.get(index)) else {
+        let (Some((id, tx, handoff)), Some(call)) = (&self.progress, self.trace.get(index)) else {
             return;
         };
+        if handoff.is_some_and(|at| tokio::time::Instant::now() >= at) {
+            return;
+        }
         let _ = tx.send(crate::event::Event::NestedCall {
             id: id.clone(),
             index,
@@ -513,7 +519,7 @@ impl InvocationHost {
                 calls: calls.to_vec(),
                 omitted,
                 presentation,
-                standalone: true,
+                standalone: Some(true),
             },
         );
     }
@@ -695,7 +701,15 @@ impl Invocation {
                 },
                 collected: Arc::new(Mutex::new(Collected {
                     progress: (!background)
-                        .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
+                        .then(|| {
+                            self.progress.clone().map(|tx| {
+                                (
+                                    self.call_id.clone(),
+                                    tx,
+                                    yield_after.map(|after| started + after),
+                                )
+                            })
+                        })
                         .flatten(),
                     ..Collected::default()
                 })),

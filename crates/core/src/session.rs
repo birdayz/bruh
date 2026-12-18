@@ -83,13 +83,14 @@ pub struct ExecutionTrace {
     /// its call and result alone cannot rebuild on resume; then `calls` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::tool::ToolPresentation>,
-    /// Journaled on its own, not with a result: a nested call's settlement,
-    /// or an execution's audit flushed at a boundary (a background script's
-    /// final one included). It belongs to no result's exchange, even when it
-    /// happens to follow one. A record journaled with its result (right
-    /// after it, in the same commit) has this unset; see [`result_audit`].
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub standalone: bool,
+    /// Journaled on its own (`Some(true)`), not with a result: a nested
+    /// call's settlement, or an execution's audit flushed at a boundary (a
+    /// background script's final one included). It belongs to no result's
+    /// exchange, even when it happens to follow one. A record journaled with
+    /// its result (right after it, in the same commit) is `Some(false)`; see
+    /// [`result_audit`]. `None` is a journal from before this was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<bool>,
 }
 
 /// The audit journaled with the result at `records[at]`: the execution record
@@ -98,32 +99,38 @@ pub struct ExecutionTrace {
 /// exchange that reuses its call ID.
 ///
 /// Journals from before `standalone` was written do not mark a background
-/// script's final audit, which can land right after its receipt. A receipt
-/// has no audit of its own (what the work did is its collection's), so none
-/// is taken for one, marked or not.
+/// script's final audit, which can land right after its receipt. There, a
+/// record after a result the task registry worded as a receipt is not taken:
+/// a receipt has no audit of its own (what the work did is its collection's).
 pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTrace> {
     let SessionRecord::Item(crate::Item::ToolResult { id, output, .. }) = records.get(at)? else {
         return None;
     };
-    if is_task_receipt(output) {
+    let SessionRecord::Execution(trace) = records.get(at + 1)? else {
+        return None;
+    };
+    if trace.call_id != *id {
         return None;
     }
-    match records.get(at + 1)? {
-        SessionRecord::Execution(trace) if trace.call_id == *id && !trace.standalone => Some(trace),
-        _ => None,
+    match trace.standalone {
+        Some(standalone) => (!standalone).then_some(trace),
+        None => (!is_task_receipt(output)).then_some(trace),
     }
 }
 
 /// Whether a result is a background task's receipt, as the task registry
-/// words one: its `future_id` and the hint that it is not the result.
+/// words one: a `future_id`, a background `reason` and the hint that it is
+/// not the result. Asked only of journals from before `standalone`.
 fn is_task_receipt(output: &str) -> bool {
     output.trim_start().starts_with('{')
         && output.contains("future_id")
         && serde_json::from_str::<serde_json::Value>(output).is_ok_and(|receipt| {
-            receipt
-                .get("future_id")
-                .is_some_and(serde_json::Value::is_string)
-                && receipt.get("hint").is_some()
+            receipt.get("future_id").is_some()
+                && receipt.get("reason").and_then(serde_json::Value::as_str) == Some("background")
+                && receipt
+                    .get("hint")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|hint| hint.starts_with("This is not the result"))
         })
 }
 

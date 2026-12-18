@@ -478,31 +478,37 @@ async fn a_script_ending_before_acceptance_waits_for_its_load() {
 }
 
 /// An execution's result waits for every settlement it submitted: it stays
-/// pending until the last is answered, and then has each call's outcome, the
-/// accepted load with its success and the refused call's error.
+/// pending until the last is answered, and then has each call's outcome as
+/// the settlement recorded it (its caller gone, as a timed-out script's is):
+/// the accepted load with its success, the refused call with its refusal.
 #[tokio::test]
 async fn a_scripts_result_waits_for_every_answer() {
     let fixture = fixture(false, None, false, false, false);
     let host = Arc::new(host(native_invocation(&fixture)));
     let inbox = fixture.agent.inbox();
-    let mut calls = Vec::new();
-    for name in ["kept", "refused"] {
-        let host = host.clone();
-        calls.push(tokio::spawn(async move {
-            host.call("facts", json!({"name": name})).await
-        }));
-    }
-    let mut settlements = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while settlements.len() < 2 {
-            match inbox.take_settlement() {
-                Some(settlement) => settlements.push(settlement),
-                None => inbox.notified().await,
+    let submit = async |name: &'static str| {
+        let call = tokio::spawn({
+            let host = host.clone();
+            async move { host.call("facts", json!({"name": name})).await }
+        });
+        let settlement = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(settlement) = inbox.take_settlement() {
+                    break settlement;
+                }
+                inbox.notified().await;
             }
-        }
-    })
-    .await
-    .expect("both settlements were submitted");
+        })
+        .await
+        .expect("submitted");
+        (call, settlement)
+    };
+    let (kept_call, kept) = submit("kept").await;
+    let (refused_call, refused) = submit("refused").await;
+    for call in [kept_call, refused_call] {
+        call.abort();
+        let _ = call.await;
+    }
     let close = host.close_collection();
     tokio::pin!(close);
     let wait = Duration::from_millis(50);
@@ -510,17 +516,6 @@ async fn a_scripts_result_waits_for_every_answer() {
         tokio::time::timeout(wait, close.as_mut()).await.is_err(),
         "closed with two answers owed"
     );
-    let refused = settlements.pop().unwrap();
-    let kept = settlements.pop().unwrap();
-    // Which call submitted which is the order they reached the host.
-    let first = host.collected.lock().unwrap().trace[0]
-        .arguments
-        .contains("kept");
-    let (kept, refused) = if first {
-        (kept, refused)
-    } else {
-        (refused, kept)
-    };
     kept.finish(Ok(()));
     assert!(
         tokio::time::timeout(wait, close.as_mut()).await.is_err(),
@@ -530,20 +525,22 @@ async fn a_scripts_result_waits_for_every_answer() {
     tokio::time::timeout(Duration::from_secs(3), close)
         .await
         .expect("closed once every answer was in");
-    for call in calls {
-        let _ = call.await.unwrap();
-    }
     let mut collected = host.collected.lock().unwrap();
-    let (kept, _) = collected.skills.take();
-    let names: Vec<_> = kept.iter().map(|load| load.name.as_str()).collect();
+    let (loads, _) = collected.skills.take();
+    let names: Vec<_> = loads.iter().map(|load| load.name.as_str()).collect();
     assert_eq!(names, ["kept"]);
     let outcomes: Vec<_> = collected
         .trace
         .iter()
-        .map(|call| (call.arguments.contains("kept"), call.is_error))
+        .map(|call| (call.is_error, call.result.clone()))
         .collect();
+    assert_eq!(outcomes.len(), 2);
     assert!(
-        outcomes.contains(&(true, false)) && outcomes.contains(&(false, true)),
+        !outcomes[0].0 && outcomes[0].1.contains("native receipt"),
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes[1].0 && outcomes[1].1 == "refused by the fixture",
         "{outcomes:?}"
     );
 }
@@ -632,7 +629,7 @@ fn a_compacted_load_does_not_decorate_a_later_result_reusing_its_id() {
             presentation: Some(crate::tool::ToolPresentation::Skills(
                 crate::tool::SkillsPresentation { loads: vec![load] },
             )),
-            standalone: false,
+            standalone: Some(false),
         }),
         SessionRecord::Item(Item::assistant("loaded")),
         SessionRecord::Compacted(vec![Item::user("summary")]),
@@ -656,6 +653,34 @@ fn a_compacted_load_does_not_decorate_a_later_result_reusing_its_id() {
         })
         .collect();
     assert_eq!(restored, [("refused", false)]);
+}
+
+/// A script handed off to the background reports no more nested progress
+/// under its call ID, which a later call may reuse; before that it does.
+#[test]
+fn nested_progress_stops_at_the_handoff() {
+    for (handoff, reported) in [(Duration::from_secs(60), true), (Duration::ZERO, false)] {
+        let (tx, mut events) = event::channel();
+        let collected = Collected {
+            progress: Some((
+                "outer".into(),
+                tx,
+                Some(tokio::time::Instant::now() + handoff),
+            )),
+            trace: vec![crate::tool::ExecutionCall {
+                name: "read".into(),
+                arguments: "{}".into(),
+                result: String::new(),
+                is_error: false,
+                computer: None,
+                elapsed_ms: None,
+                images: 0,
+            }],
+            ..Collected::default()
+        };
+        collected.report(0, crate::event::NestedState::Started);
+        assert_eq!(events.try_recv().is_ok(), reported, "{handoff:?}");
+    }
 }
 
 /// Loads are kept in the order the script made the calls, not the order the
@@ -784,7 +809,7 @@ async fn background_execution_can_settle_while_the_agent_is_idle() {
         })
         .collect();
     assert!(
-        audits.len() >= 2 && audits.iter().all(|standalone| *standalone),
+        audits.len() >= 2 && audits.iter().all(|standalone| *standalone == Some(true)),
         "{audits:?}"
     );
     let receipt = records

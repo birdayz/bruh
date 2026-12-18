@@ -2053,7 +2053,7 @@ impl Agent {
                         calls: trace,
                         omitted,
                         presentation: trace_presentation,
-                        standalone: false,
+                        standalone: Some(false),
                     }));
                 }
                 records.extend(facts.iter().cloned().map(SessionRecord::Plugin));
