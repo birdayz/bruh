@@ -1057,7 +1057,9 @@ clipped. The script result is a projection for the model; presentation must not
 hide admitted actions or imply that cancellation rolled them back.
 
 Core records execution audits separately from provider conversation items as
-`SessionRecord::Execution`, keyed by the outer call ID. The first 128 admitted
+`SessionRecord::Execution`, carrying the outer call ID. Which result a record
+belongs to is its place in the journal, not that ID: see [core tools §
+presentations](core-tools.md) for result audits, standalone ones and reused IDs. The first 128 admitted
 calls keep their order, name, outcome and duration; argument/result excerpts are explicitly
 clipped within a 64 KiB budget. Later calls are not itemized: the audit counts
 them and how many failed, and frontends add those counts to the totals they show,

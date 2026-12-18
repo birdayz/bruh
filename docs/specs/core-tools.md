@@ -108,18 +108,24 @@ nested call's settlement, an audit flushed at a boundary, a background
 script's final one) is marked `standalone: true` and is no result's, even when
 it happens to follow one. Each result is paired with its own journal record by
 occurrence, never by call ID, in core and in a frontend alike (after a
-compaction, from the end and only with a record of the same result), so a call ID
+compaction, from the end and only with a record of the same result, none
+where identical results with different audits leave it ambiguous), so a call ID
 reused in a later turn is a separate exchange with only its own presentation,
 and a background script's final audit decorates neither its receipt nor
 anything else (its collection carries its own). Journals from before the mark
 are read by adjacency, except after a result worded as a task registry
 receipt, which has no audit of its own. A script handed off to the background
-reports no more nested progress under its call ID. The web transcript gives
+reports no more nested progress under its call ID, and only a coordinator's
+own result clears its queued audit snapshot. The web transcript gives
 each exchange its own transcript ID: the call's for the first, `<id>#<n>` for
 the n-th reusing it, skipping any ID already given; results pair with calls in
 order, as core pairs them, a durable result replacing what its live copy
-showed, and live copies pair only within their turn, so every client keys each
-exchange separately. Activity and nested progress name the exchange running. There are four
+showed; a live result is placed only when one running exchange has its ID
+(else its durable item settles it); live copies pair only within their turn,
+and a human input closes any call an earlier turn left open (a stopped
+child's repair is not streamed), so every client keys each exchange
+separately. Activity (a child's too) and nested progress name the exchange
+running. There are four
 kinds (`ToolPresentation`): a *diff* (`edit`, `write`), whose lines carry semantic
 kinds (context, added, removed, hunk, summary); a *command* (`bash`; see [Shell
 commands](#shell-commands)); a *code execution* (`script`; see

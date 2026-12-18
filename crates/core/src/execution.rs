@@ -279,7 +279,9 @@ struct Collected {
     /// until it is handed off to the background: from then its call has a
     /// receipt and a later call may reuse the ID, so it reports nothing more
     /// live (its audit and result still have it all).
-    progress: Option<(String, crate::event::EventTx)>,
+    /// Its own lock, so the handoff never waits on what holds `Collected`
+    /// (a final diff's file reads).
+    progress: Progress,
     /// Schedule changes, at most [`crate::tool::MAX_SCHEDULE_CHANGES`].
     schedules: Kept<crate::tool::ScheduleChange>,
     /// Skill loads, at most [`crate::tool::MAX_SKILL_LOADS`].
@@ -294,6 +296,10 @@ struct Collected {
     /// Wakes the coordinator waiting on `settling`.
     fence: Arc<tokio::sync::Notify>,
 }
+
+/// Where an execution's itemized calls are reported live, under the outer
+/// call ID, until it is handed off.
+type Progress = Arc<Mutex<Option<(String, crate::event::EventTx)>>>;
 
 /// What calls reported, kept by the order the audit gave the calls: at most
 /// `limit` of them, the earliest by that order among those settled so far.
@@ -356,7 +362,7 @@ impl Default for Collected {
             trace: Vec::new(),
             trace_bytes: 0,
             omitted: OmittedCalls::default(),
-            progress: None,
+            progress: Progress::default(),
             schedules: Kept::new(crate::tool::MAX_SCHEDULE_CHANGES),
             skills: Kept::new(crate::tool::MAX_SKILL_LOADS),
             settling: 0,
@@ -456,7 +462,8 @@ impl Collected {
 
 impl Collected {
     fn report(&self, index: usize, state: crate::event::NestedState) {
-        let (Some((id, tx)), Some(call)) = (&self.progress, self.trace.get(index)) else {
+        let progress = self.progress.lock().unwrap();
+        let (Some((id, tx)), Some(call)) = (&*progress, self.trace.get(index)) else {
             return;
         };
         let _ = tx.send(crate::event::Event::NestedCall {
@@ -697,9 +704,11 @@ impl Invocation {
                     ..self.clone()
                 },
                 collected: Arc::new(Mutex::new(Collected {
-                    progress: (!background)
-                        .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
-                        .flatten(),
+                    progress: Arc::new(Mutex::new(
+                        (!background)
+                            .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
+                            .flatten(),
+                    )),
                     ..Collected::default()
                 })),
                 files: crate::fs_op::Files::default(),
@@ -708,7 +717,7 @@ impl Invocation {
             });
             // Progress stops under the lock that reports it, before the
             // receipt exists: nothing reaches a later call reusing the ID.
-            let quiet = host.clone();
+            let quiet = host.collected.lock().unwrap().progress.clone();
             // The whole execution, not each host await, owns the detachable task.
             let mut out = ToolOut::coordinate(started, background, yield_after, async move {
                 // Cancelled unless it finishes: dropping this future is how a
@@ -809,7 +818,7 @@ impl Invocation {
             });
             if let ToolOut::Deferred(pending) = &mut out {
                 pending.handoff = Some(Box::new(move || {
-                    quiet.collected.lock().unwrap().progress = None;
+                    *quiet.lock().unwrap() = None;
                 }));
             }
             return out;

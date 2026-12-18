@@ -583,115 +583,121 @@ async fn a_load_after_the_result_is_final_is_refused() {
     );
 }
 
-/// A result paired after a compaction is the latest with its call ID: an old
-/// load summarized away does not decorate a later refusal reusing its ID.
+/// After a compaction a result finds its own journal record: the latest with
+/// its call ID and the same content. An old load summarized away does not
+/// decorate a later refusal reusing its ID; a load a compactor kept while
+/// dropping a later one with its ID keeps its own; and of two identical
+/// results with different loads, one dropped, neither is guessed.
 #[test]
-fn a_compacted_load_does_not_decorate_a_later_result_reusing_its_id() {
-    let mut fixture = fixture(false, None, false, false, false);
-    let load = crate::tool::SkillLoad {
-        id: "/skills/native/SKILL.md".into(),
-        name: "native".into(),
-        description: String::new(),
-        directory: "/skills/native".into(),
-        revision: "0".repeat(64),
-        bytes: 3,
-        instructions: "abc".into(),
-    };
-    let call = || {
-        SessionRecord::Item(Item::ToolCall {
-            id: "c".into(),
-            name: "unregistered".into(),
-            args: "{}".into(),
-            opaque: None,
+fn a_compacted_history_pairs_each_result_with_its_own_record() {
+    let load = |source: &str| {
+        crate::tool::ToolPresentation::Skills(crate::tool::SkillsPresentation {
+            loads: vec![crate::tool::SkillLoad {
+                id: format!("{source}/SKILL.md"),
+                name: "foo".into(),
+                description: String::new(),
+                directory: source.into(),
+                revision: "0".repeat(64),
+                bytes: 3,
+                instructions: "abc".into(),
+            }],
         })
     };
-    let result = |output: &str, is_error: bool| {
-        SessionRecord::Item(Item::ToolResult {
-            id: "c".into(),
-            output: output.into(),
-            is_error,
-            elapsed: None,
-            presentation: None,
-            output_kind: Default::default(),
-            metadata: Default::default(),
-            synthetic: None,
-            images: Vec::new(),
-        })
+    let call = || Item::ToolCall {
+        id: "c".into(),
+        name: "unregistered".into(),
+        args: "{}".into(),
+        opaque: None,
     };
-    let records = vec![
-        SessionRecord::Item(Item::user("load")),
-        call(),
-        result("loaded", false),
+    let result = |output: &str, is_error: bool| Item::ToolResult {
+        id: "c".into(),
+        output: output.into(),
+        is_error,
+        elapsed: None,
+        presentation: None,
+        output_kind: Default::default(),
+        metadata: Default::default(),
+        synthetic: None,
+        images: Vec::new(),
+    };
+    let audit = |source: &str| {
         SessionRecord::Execution(crate::session::ExecutionTrace {
             call_id: "c".into(),
             calls: Vec::new(),
             omitted: Default::default(),
-            presentation: Some(crate::tool::ToolPresentation::Skills(
-                crate::tool::SkillsPresentation { loads: vec![load] },
-            )),
+            presentation: Some(load(source)),
             standalone: Some(false),
-        }),
-        SessionRecord::Item(Item::assistant("loaded")),
-        SessionRecord::Compacted(vec![Item::user("summary")]),
-        SessionRecord::Item(Item::user("again")),
-        call(),
-        result("refused", true),
-        SessionRecord::Item(Item::assistant("refused")),
-    ];
-    fixture.agent.resume(records.clone()).unwrap();
-    let restored: Vec<_> = fixture
-        .agent
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            Item::ToolResult {
-                output,
-                presentation,
-                ..
-            } => Some((output.as_str(), presentation.is_some())),
-            _ => None,
         })
-        .collect();
-    assert_eq!(restored, [("refused", false)]);
-    // A compactor that keeps an earlier refusal and drops the later load
-    // with its ID: the refusal still finds its own record, with no card.
-    let mut fixture = self::fixture(false, None, false, false, false);
-    let kept = |records: &[SessionRecord], at: usize| match &records[at] {
-        SessionRecord::Item(item) => item.clone(),
-        _ => unreachable!(),
     };
-    let mut selective = vec![
-        SessionRecord::Item(Item::user("load")),
-        call(),
-        result("refused", true),
-        SessionRecord::Item(Item::assistant("refused")),
-        SessionRecord::Item(Item::user("again")),
-        call(),
-        result("loaded", false),
-        records[3].clone(),
-        SessionRecord::Item(Item::assistant("loaded")),
-    ];
-    selective.push(SessionRecord::Compacted(vec![
-        Item::user("summary"),
-        kept(&selective, 1),
-        kept(&selective, 2),
-        Item::user("later"),
-    ]));
-    fixture.agent.resume(selective).unwrap();
-    let restored: Vec<_> = fixture
-        .agent
-        .items()
-        .iter()
-        .filter_map(|item| match item {
-            Item::ToolResult {
-                output,
-                presentation,
-                ..
-            } => Some((output.as_str(), presentation.is_some())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(restored, [("refused", false)]);
+    // Two exchanges with call ID c, each with or without a card, then a
+    // compaction keeping the exchange `kept`.
+    let journal =
+        |first: (&str, bool, Option<&str>), second: (&str, bool, Option<&str>), kept: usize| {
+            let mut records = Vec::new();
+            let mut exchanges = Vec::new();
+            for (output, is_error, source) in [first, second] {
+                records.push(SessionRecord::Item(Item::user("go")));
+                records.push(SessionRecord::Item(call()));
+                records.push(SessionRecord::Item(result(output, is_error)));
+                if let Some(source) = source {
+                    records.push(audit(source));
+                }
+                records.push(SessionRecord::Item(Item::assistant("ok")));
+                exchanges.push([call(), result(output, is_error)]);
+            }
+            let mut history = vec![Item::user("summary")];
+            if kept < 2 {
+                history.extend(exchanges[kept].clone());
+            }
+            history.push(Item::user("later"));
+            records.push(SessionRecord::Compacted(history));
+            if kept == 2 {
+                // Summarized away entirely; a later exchange reuses the ID.
+                records.push(SessionRecord::Item(call()));
+                records.push(SessionRecord::Item(result("refused", true)));
+                records.push(SessionRecord::Item(Item::assistant("refused")));
+            }
+            records
+        };
+    for (records, expected) in [
+        (
+            journal(("loaded", false, Some("/a/foo")), ("other", false, None), 2),
+            ("refused", None),
+        ),
+        (
+            journal(
+                ("loaded", false, Some("/a/foo")),
+                ("loaded again", false, Some("/b/foo")),
+                0,
+            ),
+            ("loaded", Some(load("/a/foo"))),
+        ),
+        (
+            journal(
+                ("loaded", false, Some("/a/foo")),
+                ("loaded", false, Some("/b/foo")),
+                0,
+            ),
+            ("loaded", None),
+        ),
+    ] {
+        let mut fixture = fixture(false, None, false, false, false);
+        fixture.agent.resume(records).unwrap();
+        let restored: Vec<_> = fixture
+            .agent
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                Item::ToolResult {
+                    output,
+                    presentation,
+                    ..
+                } => Some((output.as_str(), presentation.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(restored, [expected]);
+    }
 }
 
 /// Loads are kept in the order the script made the calls, not the order the

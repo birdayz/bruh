@@ -2108,9 +2108,16 @@ impl Agent {
                         let _ = tx.send(end);
                     }
                 }
+                // Only a coordinator's result replaces its queued snapshot: a
+                // direct call reusing the ID (a skill load) owns none, and
+                // must not drop a background script's final audit.
                 if records
                     .iter()
                     .any(|record| matches!(record, SessionRecord::Execution(_)))
+                    && self
+                        .tools
+                        .get(&c.name)
+                        .is_some_and(|tool| tool.coordinator().is_some())
                 {
                     self.execution_audit.remove(self.inbox.generation(), &c.id);
                 }
