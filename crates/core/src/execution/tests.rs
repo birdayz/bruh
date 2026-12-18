@@ -2708,6 +2708,41 @@ fn skill_loads_are_bounded_in_a_result_and_a_presentation() {
     assert!(text.starts_with("[[[["));
     let record = serde_json::to_vec(&json!({"batch": [{"record": {"presentation": crate::tool::ToolPresentation::CodeExecution(nested.clone())}}]})).unwrap();
     assert!(serde_json::from_slice::<Value>(&record).is_ok());
+    // Up to the bound, arrays and objects mixed, a value is kept as it is;
+    // one level more, it is text, clipped to a line.
+    let mixed = |levels: usize| {
+        let mut value = json!("x".repeat(2000));
+        for level in 0..levels {
+            value = if level % 2 == 0 {
+                json!([value])
+            } else {
+                json!({ "k": value })
+            };
+        }
+        value
+    };
+    for (levels, kept) in [
+        (crate::tool::PRESENTATION_VALUE_DEPTH, true),
+        (crate::tool::PRESENTATION_VALUE_DEPTH + 1, false),
+    ] {
+        let mut execution = nested.clone();
+        execution.value = Some(mixed(levels));
+        let crate::tool::ToolPresentation::CodeExecution(bounded) =
+            crate::tool::ToolPresentation::CodeExecution(execution).bounded()
+        else {
+            unreachable!()
+        };
+        match bounded.value {
+            Some(Value::String(text)) => {
+                assert!(!kept, "{levels}");
+                assert!(text.len() <= crate::tool::PRESENTATION_LINE_BYTES);
+            }
+            value => {
+                assert!(kept, "{levels}");
+                assert_eq!(value, Some(mixed(levels)));
+            }
+        }
+    }
     // A journaled presentation over the load limit keeps its first loads.
     let loads: Vec<_> = (0..18).map(|i| load(i.to_string(), "x".into())).collect();
     let first: Vec<String> = (0..16).map(|i| i.to_string()).collect();

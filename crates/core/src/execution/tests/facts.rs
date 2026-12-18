@@ -798,20 +798,115 @@ fn a_legacy_script_report_flushed_later_is_its_results() {
         "hint": "This is not the result.",
     })
     .to_string();
-    let records = vec![
-        result("a", "hi\n42"),
-        result("b", "read"),
+    let marked = |id: &str| {
+        SessionRecord::Execution(crate::session::ExecutionTrace {
+            call_id: id.into(),
+            calls: Vec::new(),
+            omitted: Default::default(),
+            presentation: Some(report.clone()),
+            standalone: Some(true),
+        })
+    };
+    let repaired = SessionRecord::Item(Item::ToolResult {
+        id: "r".into(),
+        output: "interrupted".into(),
+        is_error: true,
+        elapsed: None,
+        presentation: None,
+        output_kind: Default::default(),
+        metadata: Default::default(),
+        synthetic: Some(crate::item::Synthetic::MayHaveRun),
+        images: Vec::new(),
+    });
+    // However many records its response's other calls wrote in between.
+    let mut records = vec![result("a", "hi\n42")];
+    for i in 0..300 {
+        records.push(result(&format!("other{i}"), "read"));
+    }
+    records.extend([
         unmarked("a"),
         result("bg", &receipt),
         result("c", "read"),
         unmarked("bg"),
-    ];
-    let shown = |at| {
-        crate::session::result_audit(&records, at).and_then(|audit| audit.presentation.clone())
+        result("m", "read"),
+        marked("m"),
+        repaired,
+        result("x", "read"),
+        unmarked("r"),
+    ]);
+    let audits = crate::session::result_audits(&records);
+    let shown: Vec<_> = audits.keys().copied().collect();
+    // Only the foreground script's late report: not the receipt's, not a
+    // marked record after an ordinary result, not a repair's.
+    assert_eq!(shown, [0]);
+    assert_eq!(audits[&0].presentation, Some(report.clone()));
+}
+
+/// A tool without a renderer that sets its own report: it is bounded before
+/// it is shown or journaled, so a value nested too deep for a journal line
+/// becomes text.
+struct Prebuilt;
+#[async_trait]
+impl Tool for Prebuilt {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        let deep: Value =
+            serde_json::from_str(&format!("{}0{}", "[".repeat(126), "]".repeat(126))).unwrap();
+        let mut execution: crate::tool::CodeExecution = serde_json::from_value(json!({
+            "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+        }))
+        .unwrap();
+        execution.value = Some(deep);
+        let mut done = Done::ok("ok");
+        done.presentation = Some(crate::tool::ToolPresentation::CodeExecution(Box::new(
+            execution,
+        )));
+        ToolOut::Done(done)
+    }
+}
+
+#[tokio::test]
+async fn a_prebuilt_report_is_bounded_before_it_is_journaled() {
+    let mut fixture = fixture(false, None, false, false, false);
+    fixture
+        .registry
+        .register(Arc::new(Prebuilt), spec("prebuilt"))
+        .unwrap();
+    fixture
+        .model
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![Item::ToolCall {
+            id: "p".into(),
+            name: "prebuilt".into(),
+            args: "{}".into(),
+            opaque: None,
+        }]);
+    let (tx, mut events) = event::channel();
+    fixture.agent.run("run it", &tx).await.unwrap();
+    let records = fixture.agent.records();
+    let at = records
+        .iter()
+        .position(|r| matches!(r, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "p"))
+        .expect("the result");
+    let audit = crate::session::result_audit(records, at).expect("journaled with its result");
+    let Some(crate::tool::ToolPresentation::CodeExecution(execution)) = &audit.presentation else {
+        panic!("{:?}", audit.presentation)
     };
-    assert_eq!(shown(0), Some(report.clone()));
-    assert_eq!(shown(1), None);
-    assert_eq!(shown(3), None);
+    assert!(
+        matches!(execution.value, Some(Value::String(_))),
+        "{:?}",
+        execution.value
+    );
+    while let Ok(event) = events.try_recv() {
+        if let crate::event::Event::ToolEnd {
+            presentation: Some(crate::tool::ToolPresentation::CodeExecution(shown)),
+            ..
+        } = event
+        {
+            assert!(matches!(shown.value, Some(Value::String(_))));
+        }
+    }
 }
 
 /// Loads are kept in the order the script made the calls, not the order the

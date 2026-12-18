@@ -95,67 +95,83 @@ pub struct ExecutionTrace {
 
 /// The audit journaled with the result at `records[at]`: the execution record
 /// the agent writes right after it, in the same commit, for that call. Never a
-/// [`standalone`](ExecutionTrace::standalone) one, and never one for a later
-/// exchange that reuses its call ID.
+/// [`standalone`](ExecutionTrace::standalone) one.
 ///
 /// Journals from before `standalone` was written do not mark a background
 /// script's final audit, which can land right after its receipt. There, a
 /// record after a result the task registry worded as a receipt is not taken:
 /// a receipt has no audit of its own (what the work did is its collection's).
+/// Such journals also flushed some reports later: [`result_audits`] finds
+/// those too.
 pub fn result_audit(records: &[SessionRecord], at: usize) -> Option<&ExecutionTrace> {
-    let SessionRecord::Item(crate::Item::ToolResult {
-        id,
-        output,
-        synthetic,
-        ..
-    }) = records.get(at)?
-    else {
+    let SessionRecord::Item(crate::Item::ToolResult { id, output, .. }) = records.get(at)? else {
         return None;
     };
-    if let Some(SessionRecord::Execution(trace)) = records.get(at + 1)
-        && trace.call_id == *id
-    {
-        return match trace.standalone {
-            Some(standalone) => (!standalone).then_some(trace),
-            None => (!is_task_receipt(output)).then_some(trace),
-        };
-    }
-    // Writers before the mark left a foreground script that made no host
-    // calls to report at the next boundary, after any other calls of its
-    // response: its unmarked report, before its ID's next result. Never a
-    // receipt's or a repair's, and never a marked record's.
-    if is_task_receipt(output) || synthetic.is_some() {
+    let SessionRecord::Execution(trace) = records.get(at + 1)? else {
+        return None;
+    };
+    if trace.call_id != *id {
         return None;
     }
-    records[at + 1..]
-        .iter()
-        .take(LEGACY_REPORT_SCAN)
-        .take_while(|record| {
-            !matches!(record, SessionRecord::Item(crate::Item::ToolResult { id: next, .. }) if next == id)
-        })
-        .find_map(|record| match record {
+    match trace.standalone {
+        Some(standalone) => (!standalone).then_some(trace),
+        None => (!is_task_receipt(output)).then_some(trace),
+    }
+}
+
+/// Every result's audit, by the result's index in `records`, in one pass:
+/// [`result_audit`]'s, and for a journal from before the mark, a foreground
+/// script's report its writer flushed at a later boundary (after its
+/// response's other calls): the first unmarked code execution report for
+/// its call ID before that ID's next result. Never a receipt's or a
+/// repair's, and never a marked record's.
+pub fn result_audits(
+    records: &[SessionRecord],
+) -> std::collections::HashMap<usize, &ExecutionTrace> {
+    let mut audits = std::collections::HashMap::new();
+    // Results still waiting for a late report, by call ID.
+    let mut waiting: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (at, record) in records.iter().enumerate() {
+        match record {
+            SessionRecord::Item(crate::Item::ToolResult {
+                id,
+                output,
+                synthetic,
+                ..
+            }) => {
+                waiting.remove(id.as_str());
+                if let Some(trace) = result_audit(records, at) {
+                    audits.insert(at, trace);
+                } else if !matches!(
+                    records.get(at + 1),
+                    Some(SessionRecord::Execution(trace)) if trace.call_id == *id
+                ) && synthetic.is_none()
+                    && !is_task_receipt(output)
+                {
+                    waiting.insert(id, at);
+                }
+            }
             SessionRecord::Execution(trace)
-                if trace.call_id == *id
-                    && trace.standalone.is_none()
+                if trace.standalone.is_none()
                     && matches!(
                         trace.presentation,
                         Some(crate::tool::ToolPresentation::CodeExecution(_))
                     ) =>
             {
-                Some(trace)
+                if let Some(at) = waiting.remove(trace.call_id.as_str()) {
+                    audits.insert(at, trace);
+                }
             }
-            _ => None,
-        })
+            _ => {}
+        }
+    }
+    audits
 }
-
-/// How far past a result a journal from before the mark is searched for its
-/// script's report.
-const LEGACY_REPORT_SCAN: usize = 256;
 
 /// Whether a result is a background task's receipt, as the task registry
 /// words one: a `future_id`, the hint that it is not the result, and a
 /// reason saying it went to the background, explicitly or after its
-/// foreground wait. Asked only of journals from before `standalone`.
+/// foreground wait. It decides only for records from before `standalone`.
 fn is_task_receipt(output: &str) -> bool {
     output.trim_start().starts_with('{')
         && output.contains("future_id")

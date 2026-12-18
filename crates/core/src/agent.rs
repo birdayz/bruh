@@ -1069,11 +1069,13 @@ impl Agent {
     /// Each result gets what was journaled with it. Two steps: the result's
     /// own journal record ([`result_records`](crate::session::result_records),
     /// per call ID from the end, which is all a compaction leaves to go by),
-    /// then the audit written right after that record in its commit
-    /// ([`result_audit`](crate::session::result_audit)), never a standalone
-    /// one such as a background script's final audit after its receipt.
+    /// then that record's audit ([`result_audits`](crate::session::result_audits)):
+    /// the one written right after it in its commit, or an old journal's late
+    /// report; never a standalone one such as a background script's final
+    /// audit after its receipt.
     fn restore_tool_presentations(&self, items: &mut [Item], records: &[SessionRecord]) {
         let journaled = crate::session::result_records(items, records);
+        let audits = crate::session::result_audits(records);
         let mut results = journaled.into_iter();
         let mut pending: Vec<(String, String, String)> = Vec::new();
         for item in items.iter_mut() {
@@ -1095,7 +1097,7 @@ impl Agent {
                     let audit = results
                         .next()
                         .flatten()
-                        .and_then(|at| crate::session::result_audit(records, at));
+                        .and_then(|at| audits.get(&at).copied());
                     let Some(at) = pending.iter().position(|(call_id, ..)| call_id == id) else {
                         continue;
                     };
@@ -2005,7 +2007,13 @@ impl Agent {
                     })
                     .collect();
 
-                while let Some((i, out)) = self.during_controls(running.next(), tx).await? {
+                while let Some((i, mut out)) = self.during_controls(running.next(), tx).await? {
+                    // Bounded before it is shown or journaled, whoever built
+                    // it: a tool may set one without a renderer.
+                    out.presentation = out
+                        .presentation
+                        .take()
+                        .map(crate::tool::ToolPresentation::bounded);
                     // A result proposing plugin facts is not yet what the
                     // conversation holds: they may be refused below. It
                     // ends once committed, as what was committed.

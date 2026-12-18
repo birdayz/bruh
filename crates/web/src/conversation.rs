@@ -1517,21 +1517,16 @@ pub(crate) fn entry(item: &Item) -> pb::Entry {
 }
 
 /// The presentation journaled with each result, by the result's place in
-/// `records`: the execution record the agent writes right after it, in the
-/// same commit ([`bruh_core::session::result_audit`]). A later exchange
-/// reusing the call ID has its own; a standalone audit (a background
-/// script's final one) belongs to no result. Bounded as core bounds a
-/// restored one.
+/// `records` ([`bruh_core::session::result_audits`]): the execution record
+/// the agent writes right after it in the same commit, or an old journal's
+/// late script report; a standalone audit (a background script's final one)
+/// belongs to no result. Bounded as core bounds a restored one.
 fn saved_presentations(
     records: &[SessionRecord],
 ) -> HashMap<usize, bruh_core::tool::ToolPresentation> {
-    (0..records.len())
-        .filter_map(|at| {
-            let presentation = bruh_core::session::result_audit(records, at)?
-                .presentation
-                .clone()?;
-            Some((at, presentation.bounded()))
-        })
+    bruh_core::session::result_audits(records)
+        .into_iter()
+        .filter_map(|(at, audit)| Some((at, audit.presentation.clone()?.bounded())))
         .collect()
 }
 
