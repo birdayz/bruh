@@ -650,6 +650,64 @@ async fn rejected_load_is_data_and_does_not_replace_accepted_context() {
     );
 }
 
+/// A direct load whose result and facts fail to append never ends as a
+/// success: its end waits for the commit, which did not happen.
+#[tokio::test]
+async fn a_failed_append_never_ends_a_load_as_loaded() {
+    struct FailingFacts;
+    impl SessionWriter for FailingFacts {
+        fn path(&self) -> &Path {
+            Path::new("failing.jsonl")
+        }
+        fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+            if records
+                .iter()
+                .any(|r| matches!(r, SessionRecord::Plugin(_)))
+            {
+                anyhow::bail!("the disk is full");
+            }
+            Ok(())
+        }
+        fn sync(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    document(root.path(), "one", "one", "", "SECRET SKILL BODY");
+    let provider = Arc::new(Script::default());
+    provider
+        .steps
+        .lock()
+        .unwrap()
+        .push_back(vec![Item::ToolCall {
+            id: "load".into(),
+            name: "skills".into(),
+            args: json!({"action":"load","skill":"one"}).to_string(),
+            opaque: None,
+        }]);
+    let mut a = agent(provider, catalog(root.path())).with_session(Box::new(FailingFacts));
+    let (tx, mut events) = event::channel();
+    let error = a.run("use one", &tx).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the disk is full"),
+        "{error:#}"
+    );
+    while let Ok(event) = events.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            id,
+            is_error,
+            presentation,
+            ..
+        } = &event
+        {
+            assert!(
+                id != "load" || (*is_error && presentation.is_none()),
+                "{event:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn prepared_command_cannot_activate_in_a_different_session() {
     let root = tempfile::tempdir().unwrap();

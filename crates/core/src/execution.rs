@@ -1228,6 +1228,11 @@ fn validate_done(mut done: Done, catalog: &CatalogSnapshot, name: &str) -> Done 
         done.metadata.read = None;
         done.is_error = true;
         done.protocol_error = Some(error);
+        // What the refused facts would have loaded is not shown either. A
+        // coordinator's settled loads (it proposes no records) stay.
+        if !done.records.is_empty() {
+            let _ = done.take_skills();
+        }
         done.records.clear();
         done.records_owner = None;
         done.presentation = None;

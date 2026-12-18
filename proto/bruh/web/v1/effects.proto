@@ -304,7 +304,7 @@ message SkillLoad {
   string id = 1;
   string name = 2;
   // What it is for, as the catalog resolved it: its front matter's
-  // description, else one derived from its body.
+  // description, else its body's first paragraph, else "Instructions from <name>".
   string description = 3;
   // Where its relative resources resolve.
   string directory = 4;

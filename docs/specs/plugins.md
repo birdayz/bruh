@@ -393,10 +393,12 @@ instructions. Loaded session instructions are never overwritten by file changes.
 
 A load by the `skills` tool, direct or from a script, adds a skill load to its
 result (`SkillLoad`, in a `skills` presentation or a script's
-`CodeExecution::skills`): the snapshot the conversation now retains, as the
-`loaded` fact records it. It names the skill, its source and directory, its
-description, the SHA-256 revision of the instructions, their whole size, and the
-first 8 KiB of them for a frontend; the fact keeps them all. Source, directory,
+`CodeExecution::skills`): the instruction body the conversation now retains,
+as the `loaded` fact records it. It names the skill, its source and directory,
+its description as the catalog resolved it (front matter, else the body's first
+paragraph, else `Instructions from <name>`; the fact does not keep it), the
+SHA-256 revision of the instructions, their whole size, and the first 8 KiB of
+them for a frontend; the fact keeps the whole body. Source, directory,
 name and description are kept whole within the plugin's own bounds. A script
 lists its first 16 loads by the order its calls reached the host and counts
 the rest (`skills_omitted`); the agent keeps a load as it accepts its fact.

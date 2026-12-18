@@ -63,19 +63,19 @@ pub struct SkillsPresentation {
 pub const MAX_SKILL_LOADS: usize = 16;
 
 /// Instruction text one skill load carries for a frontend; the rest is
-/// counted. The conversation itself retains the whole document.
+/// counted. The conversation itself retains the whole instruction body.
 pub const SKILL_INSTRUCTION_BYTES: usize = 8 * 1024;
 
-/// A skill a call loaded: the snapshot the conversation now retains as
-/// context, as the skills plugin recorded it (docs/specs/plugins.md § Skills
-/// reference plugin).
+/// A skill a call loaded: the instruction body the conversation now retains
+/// as context, as the `loaded` fact records it, with the catalog's
+/// description (docs/specs/plugins.md § Skills reference plugin).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkillLoad {
     /// Its source: the SKILL.md path that identifies it.
     pub id: String,
     pub name: String,
     /// What it is for, as the catalog resolved it: its front matter's
-    /// description, else one derived from its body.
+    /// description, else its body's first paragraph, else "Instructions from <name>".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     /// Where its relative resources resolve.

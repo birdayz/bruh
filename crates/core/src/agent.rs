@@ -1963,8 +1963,9 @@ impl Agent {
                 });
             }
 
-            // Report each as it lands, record them all in the order asked
-            // for. Those are different orders on purpose: a user watching
+            // Report each as it lands (one proposing plugin facts ends once
+            // they are committed, its durable Item before its ToolEnd), record
+            // them all in the order asked for. Those are different orders on purpose: a user watching
             // wants the fast one now, and history that depended on which
             // call happened to win would not replay the same twice.
             let mut done: Vec<Option<Done>> = (0..group.len()).map(|_| None).collect();
@@ -7285,8 +7286,8 @@ mod tests {
         );
     }
 
-    /// A finished call must be reported when it finishes, not when its
-    /// neighbours do.
+    /// A finished call that proposes no plugin facts must be reported when it
+    /// finishes, not when its neighbours do.
     ///
     /// The first version of this collected the whole batch and then emitted
     /// every `ToolEnd` at once, so a user watching saw nothing until the

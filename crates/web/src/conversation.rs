@@ -374,8 +374,10 @@ impl AgentView {
         match &entry.kind {
             Some(Kind::ToolCall(call)) if !self.calls.insert(call.id.clone()) => return None,
             Some(Kind::ToolResult(result)) if !self.results.insert(result.id.clone()) => {
-                // ToolEnd settles promptly; the authoritative Item can then add
-                // transient images. Enrich that exchange, never append a copy.
+                // A second copy of the exchange's result: ToolEnd then the
+                // Item that adds transient images or, for a result that
+                // proposed plugin facts, the Item then its ToolEnd. Enrich
+                // that exchange, never append a copy.
                 let previous = self.transcript.iter_mut().find(|entry| {
                     matches!(
                         &entry.kind, Some(Kind::ToolResult(old)) if old.id == result.id

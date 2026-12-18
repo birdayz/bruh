@@ -493,3 +493,49 @@ async fn unowned_foreign_and_async_results_cannot_submit_native_facts() {
         );
     }
 }
+
+/// A tool whose declared output its result breaks: the facts it proposed are
+/// refused, and so is the load they would have made. A coordinator's result
+/// proposes no facts: its settled loads stay.
+struct Integer;
+#[async_trait]
+impl Tool for Integer {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({"type": "integer"}))
+    }
+}
+
+#[test]
+fn invalid_output_drops_the_load_its_refused_facts_proposed() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Integer), spec("integer"))
+        .unwrap();
+    let load = crate::tool::SkillLoad {
+        id: "/skills/native/SKILL.md".into(),
+        name: "native".into(),
+        description: String::new(),
+        directory: "/skills/native".into(),
+        revision: "0".repeat(64),
+        bytes: 3,
+        instructions: "abc".into(),
+    };
+    let done = Done {
+        records: vec![PluginRecord::new("fixture", 1, json!("abc"))],
+        ..Done::ok("not an integer")
+    }
+    .with_skills(vec![load.clone()], 1);
+    let done = validate_done(done, &registry.snapshot(), "integer");
+    assert!(done.is_error && done.records.is_empty());
+    assert!(done.skills().is_empty() && done.skills_omitted() == 0);
+    let done = validate_done(
+        Done::ok("not an integer").with_skills(vec![load], 0),
+        &registry.snapshot(),
+        "integer",
+    );
+    assert!(done.is_error);
+    assert_eq!(done.skills().len(), 1);
+}
