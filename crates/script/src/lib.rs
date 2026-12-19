@@ -1042,7 +1042,7 @@ fn run(
     let described = discovery::catalog(&operations, &routes, &namespaces);
     let catalog = serde_json::to_string(&described).map_err(|e| ScriptError(e.to_string()))?;
     let sdk = format!(
-        "export const tools=globalThis.__sdk.tools; {} delete globalThis.__sdk;",
+        "export const tools=globalThis.__sdk.tools; export const describe=globalThis.__sdk.describe; export const search=globalThis.__sdk.search; {} delete globalThis.__sdk;",
         namespaces
             .iter()
             .map(|ns| format!("export const {ns}=globalThis.__sdk[{ns:?}];"))
@@ -2024,6 +2024,8 @@ mod handoff_tests;
 mod module_tests;
 #[cfg(test)]
 mod native_sdk_tests;
+#[cfg(test)]
+mod describe_tests;
 #[cfg(test)]
 mod node_tests;
 #[cfg(test)]

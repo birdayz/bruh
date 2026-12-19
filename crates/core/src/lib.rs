@@ -132,9 +132,9 @@ that replaces text is `edit` done worse: do not use one.
 When a `script` tool is available, prefer it over ad hoc python or node scripts \
 run through `bash` for work that chains several steps or computes over tool \
 results. Capabilities not listed as direct tools may still be available through \
-`script`: use `tools.describe(name)` for a known name or `tools.search(query)` \
-to discover one, then `await tools.call(name, args)` rather than assuming they \
-are unavailable. \
+`script`: use `describe(name)` for a known name or `search('words')` to \
+discover one, then call it by its path rather than assuming they are \
+unavailable. \
 For specialized tasks, check installed skill descriptions through `skills` \
 (directly or from script), load an applicable skill, and read its retained \
 instructions before doing the work.

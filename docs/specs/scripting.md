@@ -211,8 +211,56 @@ Generic mapping supports the documented representable subset; unsupported or
 recursive shapes widen honestly rather than invent guarantees. Runtime
 validation enforces schema refinements that TypeScript cannot express.
 
-`tools.search` and `tools.describe` inspect the pinned catalog. Discovery is
-progressive and bounded, because whatever code returns reaches the model:
+### Discovery: `describe` and `search`
+
+Inside script the SDK is one tree of JavaScript functions: `read`, `bash.nothrow`,
+`tasks.collect`, `browser.click`, `sessions.search`, `mcp.zigbee.set_light`. Whether
+a function is backed by a provider tool, an MCP server, a native binding or a plugin
+is not part of what the model learns. Two functions, exported from `bruh` and
+installed as non-shadowing globals, read that tree:
+
+- `describe(target?, {depth?})` takes nothing (the root), a path string, or an SDK
+  object or function itself, and returns compact TypeScript declarations as a
+  string. The root is an outline: top-level functions with their signatures,
+  each namespace collapsed to its member names, and `mcp` collapsed to its
+  servers with their function counts. A namespace or server lists its members,
+  one doc line and one signature each, with output object types folded below
+  their top level (`{…}`); `depth` expands nested namespaces. A function shows
+  its whole description, its full input and output types and one comment line
+  per documented argument. A function with no declared output says so and asks
+  for one call's result instead.
+- `search(words, {limit?, offset?})` scores every function in the tree, natives
+  included, by the words in its path (weighted) and in its description and
+  argument names, and returns the matches as the same declarations, grouped by
+  namespace, with a first line saying how many matched and how to page.
+
+Paths accept every spelling a model reaches for: `mcp.x.tools.y`, `mcp.x.y`,
+`x.y`, `mcp['order-hub']['list-orders']` and its `_` alias, with a leading
+`bruh.` or trailing `()`. An unknown path throws, naming the closest paths and
+the members of its parent. Declarations come from the same schemas as
+validation, printed for reading: identifier keys unquoted, unions without
+parentheses that need none, no `[key: string]: unknown` for an open object,
+`T[]` for a simple array. Natives (`read`, `write`, `edit`, `bash`, `tasks`,
+`skills`) declare themselves beside the bootstrap that implements them; the
+browser's methods come from its declaration file. Both functions return a
+string ending in a newline, so a script that returns it shows it verbatim and
+two of them concatenate readably.
+
+Ordinary reflection agrees with `describe`: `Object.keys(tasks)`,
+`Object.keys(read)` and `Object.keys(mcp.zigbee)` list the functions, not the
+handle plumbing (`describe`, `schema`, `invoke`, …), which stays non-enumerable.
+
+MCP functions are also reachable without the `tools` level, as
+`mcp.<server>.<tool>` and its `_` alias, except where a tool name would shadow a
+server member (`name`, `tools`, `list`, `describe`, `search`); those keep the
+`mcp.<server>.tools.<tool>` path, and `describe` shows that path.
+
+### Compatibility: `tools.search` and `tools.describe`
+
+`tools.search` and `tools.describe` inspect the pinned catalog and return the
+structured entries below. They predate `describe` and `search`, remain for
+existing code, and are no longer what the script tool's description teaches.
+Discovery is progressive and bounded, because whatever code returns reaches the model:
 
 - `tools.search(query?, {limit?})` returns `{results, total, truncated}` (also
   iterable over `results`), where each hit in `results` is a **callable
@@ -243,10 +291,14 @@ Tools published with [nested exposure](tools.md#exposure) (MCP servers' tools,
 computer management through the top-level `compute.*` namespace, nonessential
 direct tools under `tools.mode: minimal`, and every nestable built-in and plugin
 tool under `tools.mode: script`) are operations like any other but are not
-provider tools. No catalog of them is loaded into the model's context. The
-script tool's advertised description names the script-native built-in bindings
-when built-ins are nested, names nested MCP servers and namespaces, and points
-to handle-based discovery (`mcp.search`, `tools.search`, `tools.describe`).
+provider tools. No catalog of their schemas is loaded into the model's
+context. The script tool's description teaches `describe` and `search`; its
+nested pointer says when `script` is the only direct tool (without repeating the
+built-ins the description already lists), names each MCP server with its
+function count, and names the remaining namespaces. Listing every MCP function
+name there was measured (`evals/script-discovery`): fewer discovery calls, but
+no fewer tokens, and a fixed cost in every request of sessions that never use
+MCP.
 
 ### Script-native built-ins, tasks and MCP
 

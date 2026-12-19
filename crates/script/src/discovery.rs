@@ -64,6 +64,12 @@ pub(crate) fn catalog(
                     entry["actions"] = json!(action_names(&operation.input_schema));
                 }
                 entry["declaration"] = Value::String(declaration(operation, &callee, own));
+                entry["ts_in"] = Value::String(schema::compact_type(&operation.input_schema, usize::MAX));
+                if let Some(output) = &operation.output_schema {
+                    entry["ts_out"] = Value::String(schema::compact_type(output, usize::MAX));
+                    entry["ts_out1"] = Value::String(schema::compact_type(output, 1));
+                }
+                entry["param_docs"] = param_docs(&operation.input_schema);
                 if let Some((signature, declaration)) = native(operation) {
                     entry["signature"] = Value::String(signature.into());
                     entry["declaration"] = Value::String(declaration.into());
@@ -159,42 +165,26 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
         sections.push(
             "Script-only mode (`script` is your only direct tool): combine related reads, \
              searches, edits, commands and writes into one `script` call instead of separate \
-             round trips, using `Promise.all` for independent work. Script-native built-ins \
-             (globals and `'bruh'` exports): `await read(path, {offset?, limit?})`, \
-             `await read.text(path)`, `await read.json(path)`, `await read.lines(path)`; \
-             `await edit(path, oldText, newText, {all?})` or `await edit(path, [[old1, new1], ...])`; \
-             `await write(path, content)`, `await write.json(path, value)`; \
-             `await bash(cmd, {timeoutMs?, background?, detach?})`, `await bash.text(cmd)`, `await bash.json(cmd)`, `` await bash`cmd ${arg}` ``, \
-             `await bash.nothrow(cmd)` (inspect `ok`, `exitCode`, `output` instead of throwing on nonzero exit), `await bash.bg(cmd)`; \
-             `await tasks.list()`, `await tasks.status(id)`, `await tasks.collect(id, {now?, waitMs?})`, \
-             `await tasks.cancel(id)`."
+             round trips, using `Promise.all` for independent work."
                 .to_owned(),
         );
     }
     if !mcp_servers.is_empty() {
         let mcp_count = operations.iter().filter(|op| op.mcp.is_some()).count();
-        let sample = *mcp_servers.iter().next().expect("non-empty");
-        let sample_call = if crate::aliases::identifier(sample)
-            && !["search", "servers", "list", "get", "describe"].contains(&sample)
-        {
-            format!("mcp.{sample}.search(query)")
-        } else {
-            format!(
-                "mcp[{}].search(query)",
-                serde_json::to_string(sample).expect("strings serialize")
-            )
-        };
-        let shown: Vec<&str> = mcp_servers.iter().copied().take(16).collect();
-        let extra = mcp_servers.len().saturating_sub(shown.len());
-        let server_list = if extra == 0 {
-            shown.join(", ")
-        } else {
-            format!("{} (+{extra} more)", shown.join(", "))
-        };
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for op in operations {
+            if let Some(mcp) = &op.mcp {
+                *counts.entry(mcp.server.as_str()).or_default() += 1;
+            }
+        }
+        let names: Vec<String> = counts
+            .iter()
+            .map(|(server, n)| format!("{}({n})", js_name(server)))
+            .collect();
         sections.push(format!(
-            "MCP ({mcp_count} tools across {server_list}): call `mcp.<server>.tools.<tool>(args)` \
-             (or `mcp['my-mcp'].tools['my-tool'](args)` for hyphenated names). `{sample_call}` and \
-             `mcp.search(query)` return callable tool handles (`const [fn] = {sample_call}; await fn(args); fn.describe()`)."
+            "MCP ({mcp_count} functions across {}): call `mcp.<server>.<function>(args)` \
+             (a `-` in a name becomes `_`); describe('mcp.<server>') declares a server's functions.",
+            names.join(", ")
         ));
     }
     let other_ops: Vec<&Operation> = operations
@@ -214,22 +204,31 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
         }
         let shown: Vec<&str> = groups.iter().copied().take(16).collect();
         sections.push(format!(
-            "{} additional script capabilities in {}: `tools.search(query)` returns callable \
-             handles and `tools.describe(nameOrHandle)` inspects exact contracts.",
-            other_ops.len(),
+            "More SDK namespaces: {}.",
             shown.join(", ")
         ));
-        if other_ops.iter().any(|op| native(op).is_some()) {
-            sections.push(
-                "`browser` is a page API: `await browser.navigate(url)`, `browser.readPage()`, \
-                 `browser.click(ref)`, `browser.formFill({[ref]: value})`, \
-                 `browser.eval(() => document.title)`, `browser.text()`, `browser.screenshot()`; \
-                 `tools.describe('browser')` declares it."
-                    .to_owned(),
-            );
-        }
     }
     sections.join("\n\n")
+}
+
+/// A name as a JavaScript property: the SDK's `_` alias for `-` and other
+/// characters an identifier cannot hold.
+fn js_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+            out.push(c);
+            gap = false;
+        } else if !gap {
+            out.push('_');
+            gap = true;
+        }
+    }
+    if out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert(0, '_');
+    }
+    out
 }
 
 fn mcp_callee(server: &str, tool: &str) -> String {
@@ -466,6 +465,22 @@ fn alias_declaration(
         ));
     }
     capped(out, callee, &operation.name, "Promise<unknown>")
+}
+
+/// Each documented input property's first sentence, for `describe` of one function.
+fn param_docs(schema: &Value) -> Value {
+    let mut docs = serde_json::Map::new();
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (name, property) in properties {
+            if let Some(text) = property.get("description").and_then(Value::as_str) {
+                let line = summary(text);
+                if !line.is_empty() {
+                    docs.insert(name.clone(), Value::String(line));
+                }
+            }
+        }
+    }
+    Value::Object(docs)
 }
 
 fn properties(schema: &Value) -> Vec<&str> {

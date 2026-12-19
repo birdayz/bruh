@@ -1232,6 +1232,332 @@
     }
   };
 
+
+  // describe() and search(): the SDK as one tree of JavaScript paths, read as
+  // compact TypeScript declarations (docs/specs/scripting.md#discovery).
+  // Both return a string; a script that returns it shows it verbatim.
+  const NATIVE = {
+    read: [['read', '(path: string, opts?: { offset?: number; limit?: number }): Promise<{ text: string }>', 'Read a text file; an image is attached to the script result and resolves to its description.'],
+      ['read.text', '(path: string, opts?: { offset?: number; limit?: number }): Promise<string>', 'The whole file as a string.'],
+      ['read.json', '(path: string): Promise<any>', 'Parse a JSON file.'],
+      ['read.lines', '(path: string): Promise<string[]>', 'The file as lines.']],
+    write: [['write', '(path: string, content: string): Promise<string>', 'Create or overwrite a file.'],
+      ['write.json', '(path: string, value: unknown, opts?: { indent?: number }): Promise<string>', 'Write a value as JSON.']],
+    edit: [['edit', '(path: string, oldText: string, newText: string, opts?: { all?: boolean }): Promise<string>', 'Replace exact text in a file; edit(path, [[old, new], ...]) applies several in order.']],
+    bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<any>', 'Run a shell command; JSON stdout is parsed; a nonzero exit throws. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
+      ['bash.text', '(command: string, opts?: { timeoutMs?: number }): Promise<string>', 'stdout as a string.'],
+      ['bash.json', '(command: string, opts?: { timeoutMs?: number }): Promise<any>', 'stdout parsed as JSON.'],
+      ['bash.nothrow', '(command: string, opts?: { timeoutMs?: number }): Promise<{ ok: boolean; exitCode: number; output: string }>', 'Never throws on a nonzero exit.'],
+      ['bash.bg', '(command: string): Promise<{ future_id: string }>', 'Start a command as a background task; see tasks.']],
+    tasks: [['tasks.list', '(): Promise<{ id: string; state: string }[]>', 'Background tasks of this session.'],
+      ['tasks.status', '(id: string): Promise<{ id: string; state: string }>', 'One task\'s state.'],
+      ['tasks.collect', '(id: string, opts?: { now?: boolean; waitMs?: number }): Promise<unknown>', 'Wait for a task and return its result (also tasks.wait).'],
+      ['tasks.cancel', '(id: string): Promise<unknown>', 'Stop a task.'],
+      ['tasks.start', '(fn: string, args: object): Promise<{ future_id: string }>', 'Run any SDK function, by path, as a background task.']],
+    skills: [['skills.list', '(): Promise<{ skills: { skill: string; description: string }[] }>', 'Installed skills.'],
+      ['skills.load', '(id: string): Promise<string>', 'Load a skill\'s instructions; return them to read them.']],
+  };
+  const nodes = new Map();
+  const node = (path, fields) => {
+    let n = nodes.get(path);
+    if (!n) { n = { path, kind: 'ns', children: new Set() }; nodes.set(path, n); }
+    Object.assign(n, fields);
+    if (path === '') return n;
+    const dot = lastDot(path);
+    node(dot > 0 ? path.slice(0, dot) : '', {}).children.add(path);
+    return n;
+  };
+  // A path's last separator, outside brackets: mcp["order-hub"].list.
+  function lastDot(path) {
+    let depth = 0;
+    for (let i = path.length - 1; i >= 0; i--) {
+      const c = path[i];
+      if (c === ']') depth++;
+      else if (c === '[') { depth--; if (depth === 0 && i > 0) return i; }
+      else if (c === '.' && depth === 0) return i;
+    }
+    return -1;
+  }
+  const segment = s => ident(s) ? s : ident(normIdent(s)) ? normIdent(s) : '[' + stringify(s) + ']';
+  const join = (base, s) => { const seg = segment(s); return seg.startsWith('[') ? base + seg : base + '.' + seg; };
+  node('', { kind: 'ns' });
+  const serverMembers = new Set(['name', 'tools', 'list', 'describe', 'search', 'toJSON', '_ops', 'then', 'catch']);
+  const opPath = op => !op.mcp ? op.name
+    : serverMembers.has(op.mcp.tool) ? join(join(join('mcp', op.mcp.server), 'tools'), op.mcp.tool)
+    : join(join('mcp', op.mcp.server), op.mcp.tool);
+  const mcpPrefix = 'mcp';
+  for (const entries of Object.values(NATIVE)) {
+    for (const [path, sig, doc] of entries) {
+      if (!named(path.split('.')[0])) continue;
+      node(path, { kind: 'fn', sig, doc, native: true });
+    }
+  }
+  for (const op of catalog) {
+    if (op.mcp) {
+      if (!op.alias) node(opPath(op), { kind: 'fn', op, doc: op.summary });
+      continue;
+    }
+    if (NATIVE[op.name.split('.')[0]]) continue;
+    if (op.name === 'browser') continue;
+    if (op.alias) {
+      node(op.name, { kind: 'fn', op, doc: op.description && op.description.split(';')[0] });
+      continue;
+    }
+    node(op.name, { kind: 'fn', op, doc: op.summary });
+  }
+  // The browser's page API, from the declaration written beside its code.
+  const browserOp = catalog.find(o => o.name === 'browser' && !o.alias && !o.mcp);
+  if (browserOp && typeof browserOp.declaration === 'string') {
+    node('browser', { kind: 'ns', doc: 'Firefox as a page API: each method is one action on tab 0; browser.tab(i) is the same API for tab i.' });
+    let comment = [];
+    let inPage = false;
+    for (const line of browserOp.declaration.split('\n')) {
+      if (/^interface Page \{/.test(line)) { inPage = true; continue; }
+      if (inPage && /^\}/.test(line)) { inPage = false; continue; }
+      if (!inPage) continue;
+      const t = line.trim();
+      if (t.startsWith('//')) { comment.push(t.slice(2).trim()); continue; }
+      const m = /^(\w+)(<[^>]*>)?(\(.*?\)): (.*?);\s*(?:\/\/\s*(.*))?$/.exec(t);
+      if (!m) { comment = []; continue; }
+      const path = 'browser.' + m[1];
+      const doc = [m[5], ...comment].filter(Boolean).join(' ');
+      const prior = nodes.get(path);
+      if (prior && prior.kind === 'fn') prior.overloads = (prior.overloads ?? []).concat([[m[3], m[4]]]);
+      else node(path, { kind: 'fn', sig: (m[2] ?? '') + m[3] + ': ' + m[4], doc, native: true });
+      comment = [];
+    }
+    node('browser.tab', { kind: 'fn', sig: '(index: number): Page', doc: 'The same API for tab index, plus activate().', native: true });
+    node('browser.tabs', { kind: 'fn', sig: '(): Promise<{ index: number; url: string; title: string }[]>', doc: 'Open tabs.', native: true });
+  }
+  node('describe', { kind: 'fn', native: true, sig: '(target?: string | object, opts?: { depth?: number }): string', doc: 'This listing: describe() the whole SDK, describe(\'mcp.x\') or describe(obj) one part.' });
+  node('search', { kind: 'fn', native: true, sig: '(words: string, opts?: { limit?: number; offset?: number }): string', doc: 'Declarations of functions matching the words, anywhere in the SDK.' });
+
+  const MAX_TYPE = 600;
+  const clip = (s, n) => s.length <= n ? s : s.slice(0, n - 1) + '…';
+  const sdkReturns = { 'agents.spawn': 'Promise<string>', 'agents.ask': 'Promise<string>' };
+  // Whether every top-level property of a compact object type is optional.
+  function allOptional(input) {
+    if (!input.startsWith('{ ')) return false;
+    let depth = 0, start = true, any = false;
+    for (let i = 1; i < input.length - 1; i++) {
+      const c = input[i];
+      if (c === '{' || c === '[' || c === '(' || c === '<') depth++;
+      else if (c === '}' || c === ']' || c === ')' || c === '>') depth--;
+      else if (depth === 0 && c === ';') start = true;
+      else if (depth === 0 && start && c === ':') {
+        if (input[i - 1] !== '?') return false;
+        any = true; start = false;
+      }
+    }
+    return any;
+  }
+  function signatureOf(n, full) {
+    if (n.native) return n.sig;
+    const op = n.op;
+    if (op.alias || op.ts_in === undefined) {
+      const first = String(op.declaration ?? op.signature ?? '').split('\n')[0];
+      const at = first.indexOf('(');
+      return at >= 0 ? first.slice(at) : '(args: object): Promise<unknown>';
+    }
+    const input = op.ts_in;
+    let output = sdkReturns[op.name] ?? 'Promise<' + ((full ? op.ts_out : op.ts_out1) ?? 'unknown') + '>';
+    if (!full) output = clip(output, MAX_TYPE);
+    if (input === '{}') return '(): ' + output;
+    return '(a' + (allOptional(input) ? '?' : '') + ': ' + (full ? input : clip(input, MAX_TYPE)) + '): ' + output;
+  }
+  const leaf = p => { const d = lastDot(p); const s = d < 0 ? p : p.slice(d); return s.startsWith('[') ? parse(s.slice(1, -1)) : s.replace(/^\./, ''); };
+  const fnLine = (n, indent, full, nameOverride) => {
+    const name = nameOverride ?? leaf(n.path);
+    const fname = ident(name) ? name : stringify(name);
+    const doc = n.doc ? indent + '/** ' + clip(n.doc.replace(/\s+/g, ' '), full ? 2000 : 160) + ' */\n' : '';
+    let out = doc + indent + 'function ' + fname + signatureOf(n, full) + ';';
+    for (const [params, ret] of n.overloads ?? []) out += '\n' + indent + 'function ' + fname + params + ': ' + ret + ';';
+    return out;
+  };
+  const fnNames = n => Array.from(n.children).map(leaf);
+  const nsSummary = (n, indent) => {
+    const kids = Array.from(n.children).map(p => nodes.get(p));
+    if (n.path === mcpPrefix) {
+      const servers = kids.map(k => leaf(k.path) + '(' + k.children.size + ')');
+      return indent + 'namespace mcp { /* ' + servers.length + ' servers, ' + kids.reduce((s, k) => s + k.children.size, 0) + ' functions: ' + servers.join(', ') + ' */ }';
+    }
+    const name = leaf(n.path);
+    return (n.doc ? indent + '/** ' + clip(n.doc, 160) + ' */\n' : '') + indent + 'namespace ' + (ident(name) ? name : stringify(name)) + ' { /* ' + fnNames(n).join(', ') + ' */ }';
+  };
+  const mcpServerNames = new Set(mcpServers.keys());
+  const hiddenRoot = new Set(['tools', 'self']);
+  function rootOutline() {
+    const lines = ['// The bruh module: every name is also a global. describe(\'name\') expands one; search(\'words\') finds functions anywhere.'];
+    const rank = p => nodes.get(p).kind === 'fn' ? 0 : p === 'mcp' ? 2 : 1;
+    const order = Array.from(nodes.get('').children).sort((a, b) => rank(a) - rank(b));
+    for (const path of order) {
+      if (hiddenRoot.has(path) || (mcpServerNames.has(path) && path !== 'mcp')) continue;
+      const n = nodes.get(path);
+      if (n.kind === 'fn') {
+        let line = fnLine({ ...n, doc: undefined }, '', false);
+        if (n.children.size) line += ' // also ' + fnNames(n).map(c => path + '.' + c).join(', ');
+        else if (n.doc) line += ' // ' + clip(n.doc, 100);
+        lines.push(line);
+      } else if (n.children.size) lines.push(nsSummary(n, ''));
+    }
+    return lines.join('\n');
+  }
+  function block(n, depth, full) {
+    // A namespace (or a function with members) and its members, depth levels down.
+    const kids = Array.from(n.children).map(p => nodes.get(p));
+    const out = [];
+    const header = n.path === '' ? null : 'declare namespace ' + n.path + ' {';
+    if (header) out.push(header);
+    const indent = header ? '  ' : '';
+    for (const k of kids) {
+      if (hiddenRoot.has(k.path) || (n.path === '' && mcpServerNames.has(k.path) && k.path !== 'mcp')) continue;
+      if (k.kind === 'fn') {
+        out.push(fnLine(k, indent, full));
+        if (k.children.size) out.push(indent + '// ' + leaf(k.path) + ' also has: ' + fnNames(k).join(', '));
+      } else if (depth > 1) out.push(block(k, depth - 1, full).split('\n').map(l => indent + l).join('\n'));
+      else out.push(nsSummary(k, indent));
+    }
+    if (header) out.push('}');
+    return out.join('\n');
+  }
+  function describeFn(n) {
+    const dot = lastDot(n.path);
+    const parent = dot < 0 ? '' : n.path.slice(0, dot);
+    const doc = n.native ? n.doc : (n.op && n.op.description) || n.doc;
+    const indent = parent ? '  ' : '';
+    const docs = n.op && n.op.param_docs ? Object.entries(n.op.param_docs).map(([k, v]) => indent + '// a.' + k + ': ' + v) : [];
+    const fn = fnLine({ ...n, doc }, indent, true);
+    const lines = parent ? ['declare namespace ' + parent + ' {', fn, ...docs, '}'] : ['declare ' + fn, ...docs];
+    if (n.children.size) lines.push(block({ ...n, kind: 'ns' }, 1, false));
+    if (n.op && !n.op.ts_out && !sdkReturns[n.op.name] && !n.op.alias) lines.push('// The result has no declared type: return or log it once to see its shape.');
+    return lines.join('\n');
+  }
+  const normPath = p => {
+    let s = String(p).trim().replace(/^bruh\./, '').replace(/\(\)$/, '');
+    s = s.replace(/^mcp\.([^.\[]+|\[[^\]]+\])\.tools(?=[.\[]|$)/, 'mcp.$1');
+    s = s.replace(/\[(["'])([^"'\]]+)\1\]/g, (_, q, name) => '.' + name);
+    return s;
+  };
+  // Every spelling a path can take, to the node's key.
+  const aliases = new Map();
+  for (const path of nodes.keys()) {
+    aliases.set(normPath(path), path);
+    aliases.set(path, path);
+  }
+  for (const op of catalog) {
+    if (op.mcp && !op.alias) {
+      const path = opPath(op);
+      const server = join('mcp', op.mcp.server);
+      for (const k of [op.name, 'mcp.' + op.mcp.server + '.' + op.mcp.tool, op.mcp.server + '.' + op.mcp.tool, op.mcp.path]) aliases.set(k, path);
+      for (const k of ['mcp.' + op.mcp.server, op.mcp.server, 'mcp.' + op.mcp.server + '.tools']) if (!aliases.has(k) || k.startsWith('mcp.')) aliases.set(k, server);
+    }
+  }
+  const pathOf = new WeakMap();
+  function resolveTarget(target) {
+    if (target === undefined || target === null || target === '') return '';
+    if (typeof target === 'function' || typeof target === 'object') {
+      if (pathOf.has(target)) return pathOf.get(target);
+      if (typeof target === 'function' && handleOps.has(target)) {
+        const op = handleOps.get(target);
+        return nodes.has(opPath(op)) ? opPath(op) : op.name;
+      }
+      throw new TypeError("describe: this value is not part of the SDK; pass a path such as 'mcp' or 'tasks.collect'");
+    }
+    const raw = String(target);
+    const key = aliases.get(raw) ?? aliases.get(normPath(raw));
+    if (key !== undefined) return key;
+    const wanted = normPath(raw);
+    const near = closest(wanted, Array.from(nodes.keys()).filter(Boolean), 3);
+    const dot = lastDot(wanted);
+    const parent = dot > 0 ? aliases.get(wanted.slice(0, dot)) : undefined;
+    const avail = parent !== undefined && nodes.get(parent) ? ' ' + parent + ' has: ' + fnNames(nodes.get(parent)).join(', ') + '.' : '';
+    throw new TypeError("describe: nothing at '" + raw + "'." + (near.length ? ' Did you mean ' + near.map(x => "'" + x + "'").join(' or ') + '?' : '') + avail + " describe() lists everything; search('words') finds functions.");
+  }
+  const describeApi = (target, options = {}) => {
+    const depth = options && typeof options.depth === 'number' ? Math.max(1, Math.trunc(options.depth)) : 1;
+    const path = resolveTarget(target);
+    if (path === '') return depth > 1 ? block(nodes.get(''), depth, false) : rootOutline();
+    const n = nodes.get(path);
+    if (n.kind === 'fn') return describeFn(n);
+    return block(n, depth, false);
+  };
+  const searchApi = (words = '', options = {}) => {
+    const q = String(words ?? '').toLowerCase().trim();
+    const limit = options && typeof options.limit === 'number' ? Math.min(50, Math.max(1, Math.trunc(options.limit))) : 8;
+    const offset = options && typeof options.offset === 'number' ? Math.max(0, Math.trunc(options.offset)) : 0;
+    const terms = q.split(/[\s,]+/).filter(Boolean);
+    const fns = Array.from(nodes.values()).filter(n => n.kind === 'fn' && !hiddenRoot.has(n.path.split('.')[0]) && n.path !== 'describe' && n.path !== 'search');
+    const exact = aliases.get(q) ?? aliases.get(normPath(q));
+    const scored = fns.map((n, index) => {
+      if (exact === n.path) return { n, index, score: Infinity };
+      const name = n.path.toLowerCase().replace(/[_\-\[\]".]/g, ' ');
+      const text = [n.doc ?? '', n.op && n.op.description ? n.op.description : '', ...Object.keys((n.op && n.op.param_docs) ?? {}), ...((n.op && n.op.properties) ?? [])].join(' ').toLowerCase();
+      let score = 0;
+      for (const t of terms) {
+        const stem = t.length > 4 ? t.replace(/(es|s|ing|ed)$/, '') : t;
+        if (name.includes(stem)) score += 3;
+        else if (text.includes(stem)) score += 1;
+      }
+      return { n, index, score };
+    }).filter(h => h.score > 0).sort((a, b) => b.score - a.score || a.index - b.index);
+    if (!scored.length) return "// No function matches '" + words + "'. describe() lists the whole SDK.";
+    const shown = scored.slice(offset, offset + limit).map(h => h.n);
+    const groups = new Map();
+    for (const n of shown) {
+      const dot = lastDot(n.path);
+      const parent = dot < 0 ? '' : n.path.slice(0, dot);
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push(n);
+    }
+    const rest = scored.length - offset - shown.length;
+    const out = ['// ' + shown.length + ' of ' + scored.length + ' matches' + (rest > 0 ? "; more: search(" + stringify(String(words)) + ', {offset: ' + (offset + shown.length) + '})' : '') + ". describe('path') shows one in full."];
+    for (const [parent, list] of groups) {
+      if (parent) out.push('declare namespace ' + parent + ' {');
+      for (const n of list) out.push(fnLine(n, parent ? '  ' : '', false));
+      if (parent) out.push('}');
+    }
+    return out.join('\n');
+  };
+  // A trailing newline, so that describe('a') + describe('b') stays readable.
+  sdk.describe = (target, options) => describeApi(target, options) + '\n';
+  sdk.search = (words, options) => searchApi(words, options) + '\n';
+  // mcp.<server>.<tool>: the short path, wherever it does not shadow a server member.
+  for (const srv of mcpServers.values()) {
+    for (const op of srv._ops) {
+      for (const k of [op.mcp.tool, normIdent(op.mcp.tool)]) {
+        if (!(k in srv) && !['__proto__', 'constructor', 'prototype'].includes(k)) {
+          // Enumerable under its own name, so Object.keys(mcp.x) lists the functions.
+          (k === op.mcp.tool ? define : hide)(srv, k, makeToolHandle(op));
+        }
+      }
+    }
+  }
+  // Object.keys(tasks), Object.keys(browser), for...in: a namespace's functions
+  // are enumerable, its handle plumbing is not.
+  const plumbing = new Set(['describe', 'schema', 'invoke', 'run', 'path', 'signature', 'summary', 'description', 'actions', 'server', 'toolName', 'toJSON', 'then', 'catch', 'length', 'prototype', 'caller', 'arguments']);
+  for (const ns of keys(sdk)) {
+    const v = sdk[ns];
+    if (typeof v !== 'function' || ns === 'tools') continue;
+    for (const k of Object.getOwnPropertyNames(v)) {
+      if (plumbing.has(k) || k.startsWith('_')) continue;
+      const d = Object.getOwnPropertyDescriptor(v, k);
+      if (d && typeof d.value === 'function' && !d.enumerable && d.configurable) Object.defineProperty(v, k, { ...d, enumerable: true });
+    }
+  }
+  const registerPaths = () => {
+    for (const path of nodes.keys()) {
+      if (path === '') continue;
+      let value = sdk;
+      try {
+        for (const seg of path.match(/[^.\[\]"]+/g) ?? []) {
+          if (value == null) break;
+          value = Reflect.get(value, seg);
+        }
+      } catch { value = undefined; }
+      if (value !== null && (typeof value === 'object' || typeof value === 'function') && !pathOf.has(value)) pathOf.set(value, path);
+    }
+  };
+
   for (const srv of mcpServers.values()) {
     Object.freeze(srv.tools);
     Object.freeze(srv);
@@ -1249,6 +1575,7 @@
     if (own.call(tools, ns) && tools[ns] === v) tools[ns] = guarded;
     sdk[ns] = guarded;
   }
+  registerPaths();
   for (const ns of keys(sdk)) Object.freeze(sdk[ns]);
   Object.freeze(tools);
   globalThis.__sdk = Object.freeze(sdk);

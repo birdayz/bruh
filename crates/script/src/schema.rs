@@ -21,13 +21,26 @@ pub fn schema_type(schema: &Value) -> String {
     if !within_budget(schema) {
         return "unknown".into();
     }
-    Renderer {
-        root: schema,
-        remaining: MAX_NODES,
-        bytes: MAX_BYTES,
-        active: BTreeSet::new(),
+    Renderer::new(schema, false, usize::MAX).render(schema, 0)
+}
+
+/// The same projection, printed for a model to read: identifier keys
+/// unquoted, no parentheses around a union that needs none, no
+/// `[key: string]: unknown` for an open object, and objects nested deeper
+/// than `fold` shown as `{…}`. Used by `describe` and `search`.
+pub fn compact_type(schema: &Value, fold: usize) -> String {
+    if !within_budget(schema) {
+        return "unknown".into();
     }
-    .render(schema, 0)
+    Renderer::new(schema, true, fold).render(schema, 0)
+}
+
+fn identifier(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
 fn within_budget(value: &Value) -> bool {
@@ -211,9 +224,46 @@ struct Renderer<'a> {
     remaining: usize,
     bytes: usize,
     active: BTreeSet<String>,
+    compact: bool,
+    fold: usize,
+    nesting: usize,
 }
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
+    fn new(root: &'a Value, compact: bool, fold: usize) -> Self {
+        Renderer {
+            root,
+            remaining: MAX_NODES,
+            bytes: MAX_BYTES,
+            active: BTreeSet::new(),
+            compact,
+            fold,
+            nesting: 0,
+        }
+    }
+
+    fn combine(&self, parts: Vec<String>, separator: &str, empty: &str) -> String {
+        if !self.compact {
+            return combine(parts, separator, empty);
+        }
+        if parts.is_empty() {
+            return empty.into();
+        }
+        let mut parts = parts;
+        parts.dedup();
+        if parts.len() == 1 {
+            return parts.pop().expect("one part");
+        }
+        if separator == " & " {
+            let wrapped: Vec<String> = parts
+                .into_iter()
+                .map(|p| if p.contains(" | ") { format!("({p})") } else { p })
+                .collect();
+            return wrapped.join(separator);
+        }
+        parts.join(separator)
+    }
+
     fn render(&mut self, schema: &Value, depth: usize) -> String {
         if depth > MAX_DEPTH || self.remaining == 0 {
             return "unknown".into();
@@ -307,7 +357,7 @@ impl Renderer<'_> {
                 return "unknown".into();
             };
             let types = values.iter().map(|v| self.literal(v, depth + 1)).collect();
-            parts.push(combine(types, " | ", "never"));
+            parts.push(self.combine(types, " | ", "never"));
         }
         for (key, separator, empty) in [
             ("allOf", " & ", "unknown"),
@@ -319,10 +369,13 @@ impl Renderer<'_> {
                     return "unknown".into();
                 };
                 let types = values.iter().map(|v| self.render(v, depth + 1)).collect();
-                parts.push(combine(types, separator, empty));
+                parts.push(self.combine(types, separator, empty));
             }
         }
-        if let Some(v) = o.get("type") {
+        // An enum or const already says the type; `("a" | "b") & string` only
+        // repeats it.
+        let literal = o.contains_key("enum") || o.contains_key("const");
+        if let Some(v) = o.get("type").filter(|_| !(self.compact && literal)) {
             let types: Vec<&str> = match v {
                 Value::String(s) => vec![s.as_str()],
                 Value::Array(a) => {
@@ -338,10 +391,13 @@ impl Renderer<'_> {
                 .iter()
                 .map(|t| self.typed(t, schema, depth + 1))
                 .collect();
-            parts.push(combine(mapped, " | ", "never"));
+            parts.push(self.combine(mapped, " | ", "never"));
         }
-        let ty = combine(parts, " & ", "unknown");
+        let ty = self.combine(parts, " & ", "unknown");
         if o.get("nullable") == Some(&Value::Bool(true)) {
+            if self.compact {
+                return format!("{ty} | null");
+            }
             format!("({ty} | null)")
         } else {
             ty
@@ -355,6 +411,26 @@ impl Renderer<'_> {
             "integer" | "number" => "number".into(),
             "string" => "string".into(),
             "object" => {
+                if self.compact && self.nesting >= self.fold {
+                    let empty = schema
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_none_or(|p| p.is_empty());
+                    return if empty { "object".into() } else { "{…}".into() };
+                }
+                self.nesting += 1;
+                let ty = self.object(schema, depth);
+                self.nesting -= 1;
+                ty
+            }
+            "array" => self.array(schema, depth),
+            _ => "unknown".into(),
+        }
+    }
+
+    fn object(&mut self, schema: &Value, depth: usize) -> String {
+        {
+            {
                 let mut fields = Vec::new();
                 let mut index_types = BTreeSet::new();
                 let required: BTreeSet<&str> = schema
@@ -384,14 +460,25 @@ impl Renderer<'_> {
                     if optional {
                         index_types.insert("undefined".into());
                     }
-                    fields.push(format!(
-                        "{}{}: {ty};",
-                        quoted(key),
-                        if optional { "?" } else { "" }
-                    ));
+                    let name = if self.compact && identifier(key) {
+                        key.to_owned()
+                    } else {
+                        quoted(key)
+                    };
+                    let end = if self.compact { "" } else { ";" };
+                    fields.push(format!("{name}{}: {ty}{end}", if optional { "?" } else { "" }));
                 }
                 match schema.get("additionalProperties") {
                     Some(Value::Bool(false)) => {}
+                    Some(v) if self.compact => {
+                        let ty = self.render(v, depth + 1);
+                        if fields.is_empty() {
+                            return format!("Record<string, {ty}>");
+                        }
+                        if ty != "unknown" {
+                            fields.push(format!("[key: string]: {ty}"));
+                        }
+                    }
                     Some(v) => {
                         index_types.insert(self.render(v, depth + 1));
                         fields.push(format!(
@@ -399,15 +486,23 @@ impl Renderer<'_> {
                             combine(index_types.into_iter().collect(), " | ", "unknown")
                         ));
                     }
+                    None if self.compact => {}
                     None => fields.push("[key: string]: unknown;".into()),
                 }
                 if fields.is_empty() {
-                    "Record<string, never>".into()
+                    if self.compact { "{}".into() } else { "Record<string, never>".into() }
+                } else if self.compact {
+                    format!("{{ {} }}", fields.join("; "))
                 } else {
                     format!("{{ {} }}", fields.join(" "))
                 }
             }
-            "array" => {
+        }
+    }
+
+    fn array(&mut self, schema: &Value, depth: usize) -> String {
+        {
+            {
                 let tuple = schema
                     .get("prefixItems")
                     .and_then(Value::as_array)
@@ -453,10 +548,13 @@ impl Renderer<'_> {
                         .get("items")
                         .map(|v| self.render(v, depth + 1))
                         .unwrap_or_else(|| "unknown".into());
-                    format!("Array<{ty}>")
+                    if self.compact && !ty.contains(['|', '&', ' ']) {
+                        format!("{ty}[]")
+                    } else {
+                        format!("Array<{ty}>")
+                    }
                 }
             }
-            _ => "unknown".into(),
         }
     }
 
