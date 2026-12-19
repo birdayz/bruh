@@ -227,7 +227,13 @@ impl Db {
         Ok(job)
     }
 
-    pub fn list(&self, project: &str, directory: &Path, page: Page) -> Result<Value> {
+    pub fn list(
+        &self,
+        project: &str,
+        directory: &Path,
+        page: Page,
+        view: fn(&Job, &Path) -> Value,
+    ) -> Result<Value> {
         let mut stmt = self.0.prepare(&format!(
             "SELECT {JOB_COLUMNS} FROM jobs WHERE project=?
             ORDER BY json_extract(definition, '$.name') COLLATE NOCASE, id LIMIT ? OFFSET ?"
@@ -237,7 +243,7 @@ impl Db {
                 params![project, page.limit as i64 + 1, page.offset as i64],
                 job,
             )?
-            .map(|job| Ok(job?.view(directory)))
+            .map(|job| Ok(view(&job?, directory)))
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(page.result("schedules", rows))
     }

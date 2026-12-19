@@ -30,6 +30,7 @@ import {
   type StepState,
 } from "@/lib/side-panel";
 import { TasksSection } from "./tasks";
+import { SchedulesSection } from "./panel-schedules";
 import { WidgetView } from "./widget-block";
 import { isWidgetId } from "@/lib/widget";
 import "./side-panel.css";
@@ -70,6 +71,8 @@ export function SidePanel({
   doc,
   tasks,
   conversationId,
+  project,
+  onOpenConversation,
   shown,
   width,
   onWidth,
@@ -86,6 +89,9 @@ export function SidePanel({
   /** The root's background tasks, listed below the agents. */
   tasks: Tasks;
   conversationId: string;
+  /** The conversation's saved project, whose schedules are listed below the tasks. */
+  project: string;
+  onOpenConversation: (id: string) => void;
   /** On screen: an open task streams its output only then. */
   shown: boolean;
   width: number;
@@ -110,6 +116,13 @@ export function SidePanel({
         <AgentTree agents={agents} viewing={viewing} onView={onView} onDelete={onDelete} canDelete={canDelete} now={now} />
         {/* Keyed: another conversation's task 1 is another task. */}
         <TasksSection key={conversationId} tasks={tasks} conversationId={conversationId} shown={shown} />
+        <SchedulesSection
+          project={project}
+          conversationId={conversationId}
+          shown={shown}
+          refresh={agents[0]?.status.state}
+          onOpen={onOpenConversation}
+        />
         {doc?.sections.map((s) => <Section key={`${s.agent}/${s.id}`} section={s} agents={agents} now={now} />)}
       </div>
     </aside>

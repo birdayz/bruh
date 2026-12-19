@@ -23,7 +23,12 @@ type Client = Awaited<ReturnType<typeof open>>;
 it("answers device discovery and both schedule panels without a host", async () => {
   await open();
   expect(await (await fetch("/api/phone/devices")).json()).toEqual({ available: true, devices: [] });
-  expect(await (await fetch("/api/schedules?project=demo")).json()).toEqual({ schedules: [], nextOffset: null });
+  const listed = await (await fetch("/api/schedules?project=demo")).json();
+  expect(listed.nextOffset).toBeNull();
+  expect(listed.schedules.map((s: { name: string; target: { conversationId: string } }) => [s.name, s.target.conversationId])).toEqual([
+    ["Hourly build check", "schedules"],
+    ["Standup summary", "standup"],
+  ]);
   expect(await (await fetch("/api/schedule-runs?offset=0")).json()).toEqual({ runs: [], nextOffset: null });
 });
 

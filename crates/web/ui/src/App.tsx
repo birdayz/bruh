@@ -2031,6 +2031,8 @@ export default function App() {
               doc={state.panel}
               tasks={state.tasks}
               conversationId={conversation ?? ""}
+              project={chat?.cwd || root?.status.cwd || ""}
+              onOpenConversation={openChat}
               shown={sidePanelShown}
               width={sidePanelWidth}
               onWidth={setSidePanelWidth}

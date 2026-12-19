@@ -84,8 +84,19 @@ leaves it out.
 as `Panel.sections_json`: a JSON array of sections, re-sent on every change
 (the limits keep it small). The right panel has no heading of its own: the
 agents' tree comes first, then the root's background tasks with their output
-([web](web.md#background-tasks)), then the sections as cards, in
-first-published order; with none published it shows nothing more. The client
+([web](web.md#background-tasks)), then the conversation's project schedules,
+then the sections as cards, in first-published order; with none published it
+shows nothing more.
+
+The schedules card lists the schedules of the conversation's saved project
+(its scope, [project schedules](project-schedules.md#script-api)) from the
+dashboard's read-only `/api/schedules` view: active ones by next run, then
+paused, then finished, each with its name, its cron fields (in words on hover)
+or "once", how soon its next run is, and its target: "this chat", "new chat",
+or "other chat", which opens that conversation. The view names a saved target
+by its web conversation id (`target.conversationId`) for that. The panel
+fetches while it is shown, every 15 s and whenever the root's turn changes
+state; a project with no schedules shows no card. The client
 drops any block it does not know. The panel is collapsible from the
 app bar's right end; its width (280–560 px) is resizable and remembered. On a
 phone it is a drawer. On the wide layout it shares the right with the browser
