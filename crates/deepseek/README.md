@@ -45,6 +45,16 @@ and `effort.supported_levels`/`default_level`. Observed 2026-12-05:
 catalog is unreachable or omits a field: 1,048,576 tokens, those three efforts,
 and images only for ids containing `flash`.
 
+## Output limit
+
+Each request sends the catalog's `max_output_tokens` for the model as
+`max_tokens` (393,216 for `deepseek-flash`, observed 2026-12-19); without it the
+API cuts a reply at 65,536 tokens, which a long stretch of thinking reaches. A
+model the catalog does not list gets the API's default. A reply that still ends
+with `finish_reason: "length"` is a resample failure
+([provider spec](../../docs/specs/provider.md)): nothing of it is committed, and
+the step is sampled again within the retry bound.
+
 ## Thinking
 
 Thinking mode is DeepSeek's default and is always requested explicitly as

@@ -65,6 +65,7 @@ struct ModelEntry {
     id: String,
     name: Option<String>,
     window: Option<u64>,
+    max_output: Option<u64>,
     vision: bool,
     efforts: Vec<String>,
     default_effort: Option<String>,
@@ -208,11 +209,13 @@ impl DeepSeek {
     /// Whether `model` takes images: from the catalog's `input_modalities`;
     /// without a catalog entry, only Flash is known to.
     async fn shape(&self, model: &str) -> wire::Shape {
+        let entry = self.model(model).await;
         wire::Shape {
-            vision: match self.model(model).await {
+            vision: match &entry {
                 Some(entry) => entry.vision,
                 None => model.contains("flash"),
             },
+            max_output: entry.and_then(|entry| entry.max_output),
         }
     }
 }
@@ -502,6 +505,7 @@ fn parse_catalog(body: &serde_json::Value) -> Result<Vec<ModelEntry>> {
                     .filter(|n| !n.is_empty())
                     .map(Into::into),
                 window: entry["context_window"].as_u64().filter(|w| *w > 0),
+                max_output: entry["max_output_tokens"].as_u64().filter(|n| *n > 0),
                 vision: strings(&entry["input_modalities"])
                     .iter()
                     .any(|m| m == "image"),
@@ -534,6 +538,8 @@ mod tests {
         ]}))
         .unwrap();
         assert_eq!(models[0].window, Some(1_048_576));
+        assert_eq!(models[0].max_output, Some(393_216));
+        assert_eq!(models[1].max_output, None);
         assert!(models[0].vision);
         assert_eq!(models[0].efforts, ["low", "high", "max"]);
         assert_eq!(models[0].default_effort.as_deref(), Some("high"));
@@ -558,6 +564,7 @@ mod tests {
             id: "deepseek-v4-pro".into(),
             name: None,
             window: Some(1000),
+            max_output: Some(4096),
             vision: false,
             efforts: vec!["low".into(), "max".into()],
             default_effort: Some("max".into()),
@@ -567,6 +574,8 @@ mod tests {
         assert_eq!(options.default.as_deref(), Some("max"));
         assert_eq!(provider.context_window("deepseek-v4-pro").await, Some(1000));
         assert!(!provider.shape("deepseek-v4-pro").await.vision);
+        assert_eq!(provider.shape("deepseek-v4-pro").await.max_output, Some(4096));
+        assert_eq!(provider.shape("deepseek-flash").await.max_output, None);
         // Not in the catalog: only Flash is known to take images.
         assert!(provider.shape("deepseek-flash").await.vision);
     }

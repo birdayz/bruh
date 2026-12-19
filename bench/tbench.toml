@@ -38,6 +38,23 @@ version = "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a069
 name = "terminal-bench/terminal-bench-2"
 version = "sha256:c6fc2e2382c1dbae99b2d5ecd2f4f4a60c3c01e0d84642d69b4afd92e99d078b"
 
+[datasets.hlb-tb21]
+# Terminal-Bench 2.1 at the commit the Hugging Face Harness Leaderboard runs
+# (hlb/data/benchmarks.json). Agents keep the internet, as the board's do.
+name = "terminal-bench/terminal-bench-2-1"
+repo = "https://github.com/harbor-framework/terminal-bench-2-1.git"
+commit = "d49e28f1e4ddd13d289e85a5f312a66750951932"
+subdir = "tasks"
+
+[datasets.hlb-deepswe]
+# DeepSWE v1.1 at the board's commit. Offline, as the benchmark intends: the
+# agent reaches only the model's API (see tbench.py git_dataset).
+name = "datacurve/deep-swe"
+repo = "https://github.com/datacurve-ai/deep-swe.git"
+commit = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
+subdir = "tasks"
+agent_allowed_hosts = ["api.deepseek.com"]
+
 # ------------------------------------------------------------------ suites --
 
 [suites.smoke]
@@ -83,6 +100,66 @@ chunk = 12
 # builds overlap with the other's trials. Trials in flight: lanes x -n.
 lanes = 2
 
+# Hugging Face Harness Leaderboard (harness-hub/harness-leaderboard): its two
+# benchmarks, its task lists (bench/hlb_subsets.json), its model and effort.
+# Its score is the mean of the two benchmarks' resolve rates over three
+# attempts; `hlb-*` runs are compared with its published cells.
+[suites.hlb-tb-smoke]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:smoke"
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["bruh"]
+attempts = 1
+
+[suites.hlb-swe-smoke]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:smoke"
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["bruh"]
+attempts = 1
+
+[suites.hlb-tb-pilot]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:pilot"
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["bruh"]
+attempts = 1
+prune = true
+chunk = 10
+
+[suites.hlb-swe-pilot]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:pilot"
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["bruh"]
+attempts = 1
+prune = true
+chunk = 8
+
+[suites.hlb-tb]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:full"
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["bruh"]
+attempts = 3
+prune = true
+chunk = 10
+
+[suites.hlb-swe]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:full"
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["bruh"]
+attempts = 3
+prune = true
+chunk = 8
+
 # -------------------------------------------------------------------- arms --
 # An arm is one agent configuration. Two arms may share an agent and differ in
 # kwargs: that is how a variant is measured against its baseline in one job.
@@ -116,6 +193,14 @@ kwargs = { tool_mode = "script", goal = true }
 # current checkout (or BRUH_BINARY).
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-baseline" }
+
+[arms.bruh-pinned]
+# bruh with a separately built binary, default tool mode: the baseline arm of
+# an A/B against the current checkout's `bruh`. Build the baseline with
+# `BRUH_BUILD_REV=<commit> ./bench/build.sh` and copy bench/dist/bruh-<commit>
+# (and its .json) to bench/dist/bruh-baseline.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { binary = "bench/dist/bruh-baseline" }
 
 [arms.bruh-lean-env]
 # bruh without Claude Code's package list in its container: ripgrep and python3
