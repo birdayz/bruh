@@ -24,6 +24,10 @@ const MAX_PENDING_ESCAPE = 256;
 
 /** Where `text` ends partway through an escape sequence, the rest yet to come. */
 function partialEscape(text: string): number {
+  // An OSC runs to its terminator, which may itself be cut (ESC, then \).
+  const osc = text.lastIndexOf("\x1b]");
+  if (osc >= 0 && text.length - osc <= MAX_PENDING_ESCAPE && !/^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/.test(text.slice(osc)))
+    return osc;
   const at = text.lastIndexOf("\x1b");
   if (at < 0 || text.length - at > MAX_PENDING_ESCAPE) return -1;
   const tail = text.slice(at);
@@ -108,7 +112,11 @@ export class OutputLog {
         line.text += part;
         this.chars += part.length;
         if (line.text.length > MAX_LINE) {
-          const kept = "…" + line.text.slice(-MAX_LINE);
+          let end = line.text.slice(-MAX_LINE);
+          // Never half a surrogate pair.
+          const first = end.charCodeAt(0);
+          if (first >= 0xdc00 && first <= 0xdfff) end = end.slice(1);
+          const kept = "…" + end;
           this.chars += kept.length - line.text.length;
           line.text = kept;
         }

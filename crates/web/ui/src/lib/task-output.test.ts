@@ -93,6 +93,16 @@ describe("OutputLog", () => {
     expect(log.end).toBe(BigInt(100 * 64 * 1024 + 4));
   });
 
+  it("cuts a long line's start on a character, never half of one", () => {
+    const log = new OutputLog();
+    // An emoji is two UTF-16 units: cut at MAX_LINE from the end, one splits.
+    log.append({ stream: OUT, offset: 0n, text: "😀".repeat(MAX_LINE / 2) + "x" });
+    const line = log.lines[0];
+    const text = "gap" in line ? "" : line.text;
+    expect(text.startsWith("…😀")).toBe(true);
+    expect(/[\udc00-\udfff]/.test(text.charAt(1))).toBe(false);
+  });
+
   it("bounds kept text across many long lines", () => {
     const log = new OutputLog();
     for (let i = 0; i < 40; i++) log.append({ stream: OUT, offset: log.end, text: `${i} ${"y".repeat(200_000)}\n` });
@@ -110,11 +120,12 @@ describe("OutputLog", () => {
   });
 
   it("drops an escape sequence a read cut in two", () => {
-    const log = feed(new OutputLog(), [OUT, "red \x1b[3"], [ERR, "other\n"], [OUT, "1mtext\x1b"], [OUT, "[0m done\n"], [OUT, "title \x1b]0;ti"], [OUT, "tle\x07ok\n"]);
+    const log = feed(new OutputLog(), [OUT, "red \x1b[3"], [ERR, "other\n"], [OUT, "1mtext\x1b"], [OUT, "[0m done\n"], [OUT, "title \x1b]0;ti"], [OUT, "tle\x07ok\n"], [OUT, "osc \x1b]2;name\x1b"], [OUT, "\\end\n"]);
     expect(log.lines).toEqual([
       { stream: "out", text: "red text done" },
       { stream: "err", text: "other" },
       { stream: "out", text: "title ok" },
+      { stream: "out", text: "osc end" },
     ]);
     expect(log.text()).not.toContain("\x1b");
   });
