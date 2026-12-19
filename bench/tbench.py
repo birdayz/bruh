@@ -51,7 +51,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != Path(__file__).resolve().parent]
 sys.path.insert(0, str(ROOT))
 from bench.harbor.journal import session_stats  # noqa: E402  (stdlib only)
-from bench.harbor.provider import credentials, selected_provider  # noqa: E402
+from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider  # noqa: E402
 from bench.provider import credential_env  # noqa: E402
 
 SUITES = ROOT / "bench" / "tbench.toml"
@@ -387,7 +387,14 @@ def prune_build_cache() -> int:
     Every ready image is a different base plus ~1.7 GB of packages, so its
     cache is never reused, and it outlives the image: a few sweeps left 200 GB.
     Records are recognised by the Dockerfile's own RUN steps and removed one by
-    one; other projects' cache on the same Docker is not touched."""
+    one; other projects' cache on the same Docker is not touched.
+
+    Not with the containerd image store: there images and build cache share
+    their content, and pruning these records deletes layers the task images
+    (ready and base alike) still use, so trials then fail pulling an image
+    that only ever existed locally. Prune by hand there (`docker buildx prune`)."""
+    if containerd_store():
+        return 0
     listing = subprocess.run(["docker", "buildx", "du", "--verbose"], capture_output=True, text=True)
     steps = [line.strip() for line in (IMAGES / "Dockerfile").read_text().splitlines()
              if line.strip().startswith("RUN ")]
@@ -403,6 +410,13 @@ def prune_build_cache() -> int:
         subprocess.run(["docker", "buildx", "prune", "-f", "--filter", f"id={record}"],
                        capture_output=True, text=True)
     return len(ours)
+
+
+def containerd_store() -> bool:
+    """Whether Docker keeps images in the containerd image store."""
+    info = subprocess.run(["docker", "info", "--format", "{{json .DriverStatus}}"],
+                          capture_output=True, text=True).stdout
+    return "io.containerd.snapshotter" in info
 
 
 def other_runs_active() -> bool:
@@ -467,16 +481,21 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
         user = docker_inspect(base, "{{.Config.User}}") or "root"
         # Package mirrors fail for minutes at a time (a security pool that
         # 404s while its index is already updated), so try a few times.
-        for attempt in range(3):
-            if attempt:
+        # Package mirrors fail for minutes at a time (a security pool that
+        # 404s while its index is already updated), so try a few times. An
+        # image whose Node.js does not come from Debian (NodeSource's) cannot
+        # take Debian's npm; the last try leaves out what only Claude Code needs.
+        lean = tuple(p for p in READY_PACKAGES if p not in ("nodejs", "npm"))
+        for attempt, packages in enumerate((READY_PACKAGES, READY_PACKAGES, lean)):
+            if attempt == 1:
                 time.sleep(120)
             done = subprocess.run(
                 ["docker", "build", "-q", "-t", ready, "--label", f"tbench.recipe={label}",
-                 "--build-arg", f"BASE={base}", "--build-arg", f"PACKAGES={' '.join(READY_PACKAGES)}",
+                 "--build-arg", f"BASE={base}", "--build-arg", f"PACKAGES={' '.join(packages)}",
                  "--build-arg", f"CLAUDE_VERSIONS={' '.join(versions)}", "--build-arg", f"BASE_USER={user}",
                  str(IMAGES)], capture_output=True, text=True)
             if done.returncode == 0:
-                return base, "built"
+                return base, "built" if packages == READY_PACKAGES else "built without nodejs/npm"
         # The task's own image then: agents install at trial start, as they did
         # before ready images, and meet the same mirror the build met. Untagged
         # with the recipe, so the next run tries to build it again.
@@ -490,10 +509,22 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
     print(f"tbench: preparing {len(unique)} ready image(s)", file=sys.stderr)
     with ThreadPoolExecutor(parallel) as pool:
         outcome = dict(pool.map(build, unique))
-    built = sum(1 for v in outcome.values() if v in ("built", "fallback"))
+    built = sum(1 for v in outcome.values() if v != "cached")
     print(f"tbench: ready images: {built} built, {len(unique) - built} cached", file=sys.stderr)
     if built:
         prune_build_cache()
+    # Every trial runs from its ready image, which exists only here: one that
+    # is gone (pruned by anyone) fails each of its trials as "pull access
+    # denied". Build again what is missing; a job that still lacks one is not run.
+    gone = [b for b in unique if docker_inspect(ready_name(b), "{{.Id}}") is None]
+    if gone:
+        print(f"tbench: {len(gone)} ready image(s) disappeared after preparing; building them again",
+              file=sys.stderr)
+        for base in gone:
+            build(base)
+        still = [ready_name(b) for b in gone if docker_inspect(ready_name(b), "{{.Id}}") is None]
+        if still:
+            raise ReadyImageError(f"ready image(s) missing after a rebuild: {', '.join(still)}")
     return {"recipe": label, "packages": list(READY_PACKAGES), "claude_versions": versions,
             "images": {t: {"base": b, "ready": ready_name(b), "id": docker_inspect(ready_name(b), "{{.Id}}")}
                        for t, b in bases.items()}}
@@ -1372,6 +1403,88 @@ def cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+# Shapes of a credential the redaction does not know by value: a key from
+# another provider, or one a task printed. A match stops the upload.
+SECRET_PATTERNS = (
+    re.compile(rb"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(rb"hf_[A-Za-z0-9]{30,}"),
+    re.compile(rb"gh[pousr]_[A-Za-z0-9]{30,}"),
+    re.compile(rb"AKIA[0-9A-Z]{16}"),
+)
+
+
+def redact_tree(root: Path, secrets: dict[str, str]) -> tuple[int, list[str]]:
+    """Replace every secret value under root in place; then list files that still
+    hold one, or anything shaped like a credential."""
+    replaced = 0
+    values = {name: value.encode() for name, value in secrets.items() if len(value) >= 8}
+    for path in root.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        data = path.read_bytes()
+        new = data
+        for name, value in values.items():
+            new = new.replace(value, f"<redacted:{name}>".encode())
+        if new != data:
+            path.write_bytes(new)
+            replaced += 1
+    leftover = []
+    for path in root.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        data = path.read_bytes()
+        if any(v in data for v in values.values()) or any(p.search(data) for p in SECRET_PATTERNS):
+            leftover.append(str(path.relative_to(root)))
+    return replaced, leftover
+
+
+def cmd_publish(args: argparse.Namespace) -> int:
+    """Upload a run's Harbor jobs to Harbor Hub, credentials redacted first.
+
+    The task containers saw the provider key (an agent may print its environment),
+    so the run is copied, every provider credential value from this environment is
+    replaced, the copy is scanned again for those values and for anything shaped
+    like a key, and only a clean copy is uploaded. Uploads are private unless
+    --public. Needs `harbor auth login` once.
+    """
+    run_dir = args.run.resolve()
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    names = {n for names in API_KEY_ENV.values() for n in names} | set(args.secret_env or [])
+    secrets = {n: os.environ[n] for n in names if os.environ.get(n)}
+    if not secrets:
+        sys.exit("tbench publish: no provider credential is set in this environment, so none can be redacted; "
+                 "export the key the run used (or name it with --secret-env)")
+    stage = ROOT / "bench" / ".cache" / "publish" / run_dir.name
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    # Regular files only: a trial can leave named pipes and sockets behind.
+    def special(directory: str, names: list[str]) -> list[str]:
+        return [n for n in names if not (Path(directory, n).is_dir() or Path(directory, n).is_file())
+                or Path(directory, n).is_symlink()]
+    jobs = [job for job in manifest["jobs"] if (run_dir / job).is_dir()]  # a stopped run lacks later chunks
+    for job in jobs:
+        shutil.copytree(run_dir / job, stage / job, ignore=special)
+    shutil.copy(run_dir / "manifest.json", stage / "manifest.json")
+    replaced, leftover = redact_tree(stage, secrets)
+    print(f"tbench publish: redacted {', '.join(sorted(secrets))} in {replaced} file(s)", file=sys.stderr)
+    if leftover:
+        print("tbench publish: still credential-shaped after redaction, nothing uploaded:", file=sys.stderr)
+        for path in leftover[:20]:
+            print(f"  {path}", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print(f"tbench publish: clean copy at {stage}; --dry-run, nothing uploaded", file=sys.stderr)
+        return 0
+    status = 0
+    for job in jobs:
+        cmd = ["upload", str(stage / job), "--public" if args.public else "--private"]
+        for org in args.share or []:
+            cmd += ["--share", org]
+        status |= harbor(cmd, harbor_env())
+    return status
+
+
 def cmd_suites(_: argparse.Namespace) -> int:
     cfg = load_suites()
     d = cfg["defaults"]
@@ -1452,6 +1565,13 @@ def main() -> int:
     b.add_argument("--force", action="store_true", help="rewrite existing ones too")
     b.set_defaults(fn=cmd_backfill)
 
+    pub = sub.add_parser("publish", help="upload a run to Harbor Hub with credentials redacted")
+    pub.add_argument("run", type=Path)
+    pub.add_argument("--public", action="store_true", help="visible to everyone (default: private)")
+    pub.add_argument("--share", action="append", metavar="ORG", help="share with a Harbor organization")
+    pub.add_argument("--secret-env", action="append", metavar="NAME", help="another variable whose value to redact")
+    pub.add_argument("--dry-run", action="store_true", help="redact and scan a copy, upload nothing")
+    pub.set_defaults(fn=cmd_publish)
     sub.add_parser("suites", help="list suites and arms").set_defaults(fn=cmd_suites)
 
     args = p.parse_args()
