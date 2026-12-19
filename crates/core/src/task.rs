@@ -703,11 +703,18 @@ impl Tasks {
         // Processes the operation starts belong to this table, wherever in
         // the operation they are spawned, and are told the journal of the
         // agent whose call admitted it.
-        let fut = output.scope(
-            self.scope
-                .clone()
-                .enter(crate::process::Journal::current().enter(fut)),
-        );
+        // Admitted by withheld work (a call with secrets in it), it is withheld
+        // too, though it runs on a task of its own.
+        let withheld = output::withheld();
+        let fut = self
+            .scope
+            .clone()
+            .enter(crate::process::Journal::current().enter(fut));
+        let fut: crate::tool::Work = if withheld {
+            Box::pin(output.scope(output::withhold(fut)))
+        } else {
+            Box::pin(output.scope(fut))
+        };
         // Dropped with the future, whether it finished, was cancelled, or
         // never started: then nothing more is written.
         let ended = output::EndOnDrop(output);
@@ -1283,6 +1290,28 @@ mod tests {
         assert_eq!(kept, OUTPUTS_KEPT);
         assert!(tasks.activity().output(ids[0]).is_none());
         assert!(tasks.activity().output(*ids.last().unwrap()).is_some());
+    }
+
+    #[tokio::test]
+    async fn work_admitted_while_withheld_writes_nothing_live() {
+        use output::{Stream, Writer};
+        let tasks = Tasks::new();
+        let id = output::withhold(async {
+            tasks.spawn("bash", "{}", async {
+                Writer::current(Stream::Stdout).write(b"secret");
+                Done::ok("")
+            })
+        })
+        .await;
+        state_is(&tasks, id, State::Finished).await;
+        assert_eq!(tasks.activity().output(id).unwrap().read(0).end, 0);
+        // Admitted plainly, the same work streams.
+        let id = tasks.spawn("bash", "{}", async {
+            Writer::current(Stream::Stdout).write(b"plain");
+            Done::ok("")
+        });
+        state_is(&tasks, id, State::Finished).await;
+        assert_eq!(tasks.activity().output(id).unwrap().read(0).end, 5);
     }
 
     #[tokio::test]

@@ -32,7 +32,8 @@ function partialEscape(text: string): number {
   if (at < 0 || text.length - at > MAX_PENDING_ESCAPE) return -1;
   const tail = text.slice(at);
   if (tail === "\x1b") return at;
-  if (tail.startsWith("\x1b[") && !/^\x1b\[[0-?]*[ -/]*[@-~]/.test(tail)) return at;
+  // Only what can still become a CSI: anything else is not one, and shows.
+  if (/^\x1b\[[0-?]*[ -/]*$/.test(tail)) return at;
   if (tail.startsWith("\x1b]") && !/^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/.test(tail)) return at;
   return -1;
 }
@@ -90,7 +91,8 @@ export class OutputLog {
       this.pending[stream] = text.slice(cut);
       text = text.slice(0, cut);
     }
-    for (const part of text.replace(ESCAPES, "").split(/(\r\n|\n|\r)/)) {
+    // A stray ESC that starts nothing is dropped; what follows it shows.
+    for (const part of text.replace(ESCAPES, "").replaceAll("\x1b", "").split(/(\r\n|\n|\r)/)) {
       if (part === "\n" || part === "\r\n") {
         if (!this.open[stream]) this.lines.push({ stream, text: "" });
         delete this.open[stream];

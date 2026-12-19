@@ -93,6 +93,11 @@ describe("OutputLog", () => {
     expect(log.end).toBe(BigInt(100 * 64 * 1024 + 4));
   });
 
+  it("holds back only what can still become an escape sequence", () => {
+    const log = feed(new OutputLog(), [ERR, "\x1b[\nfailed\n"]);
+    expect(log.lines.map(line => ("gap" in line ? "" : line.text))).toEqual(["[", "failed"]);
+  });
+
   it("cuts a long line's start on a character, never half of one", () => {
     const log = new OutputLog();
     // An emoji is two UTF-16 units: cut at MAX_LINE from the end, one splits.

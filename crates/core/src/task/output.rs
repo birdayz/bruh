@@ -12,7 +12,7 @@
 //! counted by offset, so a reader sees where something was left out.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Bytes kept from the start of the output.
 pub const HEAD: usize = 128 * 1024;
@@ -32,10 +32,15 @@ tokio::task_local! {
 /// part of an operation on another task (a script's host calls), to carry it
 /// along with [`Output::scope`].
 pub fn current() -> Option<Arc<Output>> {
-    if WITHHELD.try_with(|_| ()).is_ok() {
+    if withheld() {
         return None;
     }
     CURRENT.try_with(Arc::clone).ok()
+}
+
+/// Whether the current work's output is withheld ([`withhold`]).
+pub(crate) fn withheld() -> bool {
+    WITHHELD.try_with(|_| ()).is_ok()
 }
 
 /// Run `fut` with nothing it reads written to any live output, the current
@@ -193,7 +198,9 @@ impl Log {
 pub struct Output {
     log: Mutex<Log>,
     /// Where else this is written: the operation this one was started in.
-    parent: Option<Arc<Output>>,
+    /// Weak: a child that outlives its parent's entry must not keep its
+    /// output alive.
+    parent: Option<Weak<Output>>,
     changes: tokio::sync::watch::Sender<()>,
 }
 
@@ -212,7 +219,7 @@ impl Output {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             log: Mutex::default(),
-            parent: current(),
+            parent: current().map(|parent| Arc::downgrade(&parent)),
             changes: tokio::sync::watch::channel(()).0,
         })
     }
@@ -239,7 +246,7 @@ impl Output {
             log.push(stream, text);
         }
         self.changes.send_replace(());
-        if let Some(parent) = &self.parent {
+        if let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade) {
             parent.push(stream, text);
         }
     }
@@ -421,5 +428,16 @@ mod tests {
         assert_eq!(parent.read(0).end, 0);
         assert!(parent.scope(async { current().is_some() }).await);
         assert!(parent.scope(withhold(async { current().is_none() })).await);
+    }
+
+    #[test]
+    fn a_child_does_not_keep_its_parent_alive() {
+        let parent = Output::new();
+        let child = futures_util::FutureExt::now_or_never(parent.scope(async { Output::new() })).unwrap();
+        let weak = Arc::downgrade(&parent);
+        drop(parent);
+        assert!(weak.upgrade().is_none());
+        child.push(Stream::Stdout, "after");
+        assert_eq!(child.read(0).end, 5);
     }
 }
