@@ -1738,3 +1738,57 @@ async fn host_calls_run_with_the_operation_s_live_output() {
         .unwrap();
     assert_eq!(*probe.0.lock().unwrap(), vec![false]);
 }
+
+/// Runs `bash` for real, as the harness's does.
+struct RealBash;
+
+#[async_trait::async_trait]
+impl Host for RealBash {
+    fn operations(&self) -> Vec<Operation> {
+        vec![Operation {
+            name: "bash".into(),
+            description: "bash for tests.".into(),
+            input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
+            output_schema: None,
+            mcp: None,
+        }]
+    }
+    async fn call(&self, _: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        use bruh_core::tool::{Tool, ToolOut};
+        let ctx = bruh_core::ToolCtx { cwd: std::env::temp_dir() };
+        let done = match bruh_core::tools::Bash::default().run(args, &ctx).await {
+            ToolOut::Done(done) => done,
+            ToolOut::Deferred(pending) => pending.await,
+        };
+        Ok(serde_json::json!(done.text))
+    }
+}
+
+/// What a script's commands print is the script's own live output, each
+/// stream as written, unless the script's output is withheld.
+#[tokio::test]
+async fn a_script_s_live_output_is_what_its_commands_printed() {
+    use bruh_core::task::output::{Output, Stream, withhold};
+    let source = "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
+    let live = Output::new();
+    live.scope(execute(source, std::sync::Arc::new(RealBash), Limits::default()))
+        .await
+        .unwrap();
+    let read = live.read(0);
+    let of = |stream| -> String {
+        read.chunks
+            .iter()
+            .filter(|chunk| chunk.stream == stream)
+            .map(|chunk| chunk.text.as_str())
+            .collect()
+    };
+    assert_eq!(of(Stream::Stdout), "out\nagain\n");
+    assert_eq!(of(Stream::Stderr), "err\n");
+
+    let withheld = Output::new();
+    withheld
+        .scope(withhold(execute(source, std::sync::Arc::new(RealBash), Limits::default())))
+        .await
+        .unwrap();
+    assert_eq!(withheld.read(0).end, 0);
+}

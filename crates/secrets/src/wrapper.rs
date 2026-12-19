@@ -421,6 +421,56 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![false, false]);
     }
 
+    /// A real command with a secret substituted in: nothing it prints reaches
+    /// a live output, while it runs or after; the same command without one
+    /// streams as usual.
+    #[tokio::test]
+    async fn a_command_with_a_secret_shows_nothing_live() {
+        let (broker, _user_ref, pass_ref) = setup_broker().await;
+        let tool = SecretToolWrapper::new(
+            "bash",
+            Arc::new(bruh_core::tools::Bash::default()),
+            broker.clone(),
+            "root",
+        );
+        let ctx = ToolCtx { cwd: std::env::temp_dir() };
+        let finish = |out: ToolOut| async move {
+            match out {
+                ToolOut::Done(done) => done,
+                ToolOut::Deferred(pending) => pending.await,
+            }
+        };
+
+        let plain = bruh_core::task::output::Output::new();
+        let done = plain
+            .scope(async { finish(tool.run(json!({"command": "echo visible; echo too >&2"}), &ctx).await).await })
+            .await;
+        assert!(!done.is_error, "{}", done.text);
+        assert_eq!(plain.read(0).end, "visible\ntoo\n".len() as u64);
+
+        let live = bruh_core::task::output::Output::new();
+        let mut rx = broker.subscribe();
+        let command = format!("echo {pass_ref}; echo also {pass_ref} >&2");
+        let run = live.scope(async { finish(tool.run(json!({ "command": command }), &ctx).await).await });
+        let approve = async {
+            loop {
+                if let Some(req) = broker.state().await.pending_requests.first() {
+                    broker
+                        .resolve_request(&req.id, ApprovalDecision::ApproveOnce)
+                        .unwrap();
+                    break;
+                }
+                rx.changed().await.unwrap();
+            }
+        };
+        let (done, ()) = tokio::join!(run, approve);
+        assert!(done.is_error && done.text.contains("blocked"), "{}", done.text);
+        assert!(!done.text.contains("s3cr3t_token_val"));
+        let read = live.read(0);
+        assert_eq!(read.end, 0);
+        assert!(read.chunks.is_empty());
+    }
+
     #[tokio::test]
     async fn deferred_output_is_inspected_and_blocked_on_leak() {
         let (broker, _user_ref, pass_ref) = setup_broker().await;

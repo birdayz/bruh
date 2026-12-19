@@ -797,7 +797,8 @@ result: every operation the task table runs gets one, current for its future,
 and a tool that reads a command's output as it comes (local `bash`) copies it
 there. An operation admitted inside another (a script's nested call) writes to
 its parent's as well, so a script's task shows what its commands printed; a
-script's host calls run on tasks of their own and carry its output with them.
+script's host calls run on tasks of their own and carry its output, or its
+withholding, with them.
 A call with secrets substituted in (`SecretToolWrapper`) writes none, nor do
 operations it admits: its output is checked for leaks only once it ends. Each
 keeps exactly the first 128 KiB and the last 384 KiB; an ended visible task

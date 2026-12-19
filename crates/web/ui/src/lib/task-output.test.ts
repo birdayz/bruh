@@ -96,6 +96,9 @@ describe("OutputLog", () => {
   it("holds back only what can still become an escape sequence", () => {
     const log = feed(new OutputLog(), [ERR, "\x1b[\nfailed\n"]);
     expect(log.lines.map(line => ("gap" in line ? "" : line.text))).toEqual(["[", "failed"]);
+    // An OSC that a CSI interrupts was never one: what follows shows.
+    const osc = feed(new OutputLog(), [ERR, "\x1b]0;title"], [ERR, "\x1b[31mfailed\x1b[0m\n"]);
+    expect(osc.text()).toContain("failed");
   });
 
   it("cuts a long line's start on a character, never half of one", () => {

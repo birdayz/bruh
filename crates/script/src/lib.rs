@@ -602,8 +602,8 @@ pub async fn execute_logged_with_guard(
     tokio::pin!(result);
     let mut tasks = tokio::task::JoinSet::new();
     // Host calls run on tasks of their own; what they print is still this
-    // operation's live output.
-    let live = bruh_core::task::output::current();
+    // operation's live output, or withheld as it is.
+    let live = bruh_core::task::output::Carried::current();
     // Running children, by handle; they die with this execution.
     let children: Children = Default::default();
     let watches: Watches = Default::default();
@@ -616,14 +616,14 @@ pub async fn execute_logged_with_guard(
                 let contract=contracts.get(&name).cloned();
                 let live=live.clone();
                 tasks.spawn(async move {
-                    let call=async {
+                    let call=async move {
                         let (input,output)=contract.ok_or_else(|| "operation absent from snapshot".to_owned())?;
                         bruh_core::execution::validation::validate(&input,&args).map_err(|e|format!("invalid host input: {e}"))?;
                         let value=host.call_with_details(&name,args).await?;
                         if let Some(output)=output {bruh_core::execution::validation::validate(&output,&value).map_err(|e|format!("invalid host output: {e}"))?;}
                         Ok(value)
                     };
-                    let value=match live {Some(live)=>live.scope(call).await,None=>call.await};
+                    let value=live.scope(call).await;
                     let _=responses.send((id,Response::Value(value)));
                 });
             },

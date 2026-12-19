@@ -38,6 +38,39 @@ pub fn current() -> Option<Arc<Output>> {
     CURRENT.try_with(Arc::clone).ok()
 }
 
+/// The current work's place in live output, to carry onto another task: its
+/// operation's output, and whether it is withheld.
+#[derive(Clone)]
+pub struct Carried {
+    output: Option<Arc<Output>>,
+    withheld: bool,
+}
+
+impl Carried {
+    pub fn current() -> Self {
+        Self {
+            output: CURRENT.try_with(Arc::clone).ok(),
+            withheld: withheld(),
+        }
+    }
+
+    /// Run `fut` where this was taken, as far as live output goes.
+    pub fn scope<F>(self, fut: F) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send>>
+    where
+        F: std::future::Future + Send + 'static,
+    {
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send>> = if self.withheld {
+            Box::pin(withhold(fut))
+        } else {
+            Box::pin(fut)
+        };
+        match self.output {
+            Some(output) => Box::pin(CURRENT.scope(output, fut)),
+            None => fut,
+        }
+    }
+}
+
 /// Whether the current work's output is withheld ([`withhold`]).
 pub(crate) fn withheld() -> bool {
     WITHHELD.try_with(|_| ()).is_ok()
