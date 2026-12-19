@@ -25,6 +25,57 @@ mod tests;
 /// How often an idle stream says it is still there.
 const HEARTBEAT: Duration = Duration::from_secs(20);
 
+/// The most output text one `WatchTaskOutput` message carries; more follows
+/// at once in the next.
+const TASK_OUTPUT_MESSAGE: usize = 256 * 1024;
+
+/// How long a task's output stream waits after a write for more before
+/// sending, so a command printing line by line is not a message per line.
+const TASK_OUTPUT_GATHER: Duration = Duration::from_millis(50);
+
+/// The next `WatchTaskOutput` message from `read`: as many of its chunks as
+/// fit one, and where the next starts.
+fn task_output_message(
+    read: bruh_core::task::output::Read,
+) -> (pb::WatchTaskOutputResponse, u64, bool) {
+    use bruh_core::task::output::Stream;
+    let mut size = 0;
+    let mut chunks = Vec::new();
+    let mut all = true;
+    for chunk in read.chunks {
+        if !chunks.is_empty() && size + chunk.text.len() > TASK_OUTPUT_MESSAGE {
+            all = false;
+            break;
+        }
+        size += chunk.text.len();
+        chunks.push(chunk);
+    }
+    let end = match (all, chunks.last()) {
+        (false, Some(last)) => last.offset + last.text.len() as u64,
+        _ => read.end,
+    };
+    let ended = all && read.ended;
+    let message = pb::WatchTaskOutputResponse {
+        chunks: chunks
+            .into_iter()
+            .map(|chunk| pb::TaskOutputChunk {
+                stream: match chunk.stream {
+                    Stream::Stdout => pb::TaskOutputStream::TASK_OUTPUT_STREAM_STDOUT,
+                    Stream::Stderr => pb::TaskOutputStream::TASK_OUTPUT_STREAM_STDERR,
+                }
+                .into(),
+                offset: chunk.offset,
+                text: chunk.text,
+                ..Default::default()
+            })
+            .collect(),
+        end,
+        ended,
+        ..Default::default()
+    };
+    (message, end, ended)
+}
+
 /// How long a browser's stream gathers streamed text before sending it as one
 /// update. A browser shows text at most once a frame, while a provider can
 /// stream hundreds of deltas a second, and every message costs the server an
@@ -1396,6 +1447,67 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             }));
         }
         Response::ok(pb::ReportPanelViewResponse::default())
+    }
+
+    /// What one of the root's background tasks writes, as it writes it. Only
+    /// a conversation already open: watching output never opens one.
+    async fn watch_task_output(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::WatchTaskOutputRequest>,
+    ) -> ServiceResult<ServiceStream<pb::WatchTaskOutputResponse>> {
+        crate::valid_id(request.conversation_id).map_err(invalid)?;
+        let conversation = self
+            .0
+            .hub
+            .live(request.conversation_id)
+            .ok_or_else(|| ConnectError::not_found("The conversation is not open"))?;
+        let output = conversation
+            .task_output(request.task_id)
+            .ok_or_else(|| ConnectError::not_found("No output is kept for that task"))?;
+        drop(conversation);
+        let changes = output.subscribe();
+        let heartbeat =
+            tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
+        let shutdown = self.0.shutdown.clone();
+        // (output, changes, from, first, done, heartbeat, shutdown)
+        let state = (output, changes, request.from, true, false, heartbeat, shutdown);
+        let stream = futures_util::stream::unfold(state, |mut state| async move {
+            let (output, changes, from, first, done, heartbeat, shutdown) = &mut state;
+            if *done {
+                return None;
+            }
+            loop {
+                // Seen before the read, so a write after it wakes the wait.
+                changes.borrow_and_update();
+                let read = output.read(*from);
+                if *first || !read.chunks.is_empty() || read.ended {
+                    *first = false;
+                    let (message, end, ended) = task_output_message(read);
+                    *from = end;
+                    *done = ended;
+                    heartbeat.reset();
+                    return Some((Ok(message), state));
+                }
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return None,
+                    changed = changes.changed() => {
+                        // The output is held here, so its sender is too.
+                        changed.ok()?;
+                        tokio::time::sleep(TASK_OUTPUT_GATHER).await;
+                    }
+                    _ = heartbeat.tick() => {
+                        let message = pb::WatchTaskOutputResponse {
+                            end: *from,
+                            ..Default::default()
+                        };
+                        return Some((Ok(message), state));
+                    }
+                }
+            }
+        });
+        Response::stream_ok(stream.boxed())
     }
 
     async fn force_switch(

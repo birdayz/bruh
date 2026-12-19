@@ -1018,11 +1018,14 @@ async fn capture_pipe<R: Reader>(
     exceeded_notify: Arc<tokio::sync::Notify>,
     mut detach: tokio::sync::watch::Receiver<bool>,
     tests: Option<super::test_report::Scan>,
+    stream: crate::task::output::Stream,
 ) -> std::io::Result<StreamCapture> {
     let mut cap = StreamCapture::new(scratchpad, tests);
     let Some(mut reader) = pipe else {
         return Ok(cap);
     };
+    // A copy as it comes, for a frontend to show while the command runs.
+    let mut live = crate::task::output::Writer::current(stream);
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let read = tokio::select! {
@@ -1046,6 +1049,7 @@ async fn capture_pipe<R: Reader>(
             break;
         }
         let allowed = read.min(max_spill_bytes - prev);
+        live.write(&buf[..allowed]);
         cap.push_lossy(&buf[..allowed]).await;
         if allowed < read {
             exceeded.store(true, Ordering::Release);
@@ -1053,6 +1057,7 @@ async fn capture_pipe<R: Reader>(
             break;
         }
     }
+    live.finish();
     cap.finish().await;
     Ok(cap)
 }
@@ -1131,6 +1136,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         exceeded_notify.clone(),
         detach_rx.clone(),
         scan(),
+        crate::task::output::Stream::Stdout,
     );
     let cap_err = capture_pipe(
         stderr,
@@ -1141,6 +1147,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         exceeded_notify.clone(),
         detach_rx,
         scan(),
+        crate::task::output::Stream::Stderr,
     );
 
     let mut timed_out = false;
@@ -2234,6 +2241,63 @@ mod tests {
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.contains('o'), "{}", out.text);
         assert!(out.text.contains('e'), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn the_running_operation_gets_a_live_copy_of_each_stream() {
+        use crate::task::output::{Output, Stream};
+        let (_d, ctx) = fixture();
+        let live = Output::new();
+        let out = live
+            .scope(run(
+                &Bash::default(),
+                &ctx,
+                json!({ "command": "echo o; sleep 0.1; echo e >&2" }),
+            ))
+            .await;
+        assert!(!out.is_error, "{}", out.text);
+        let read = live.read(0);
+        let pieces: Vec<_> = read
+            .chunks
+            .iter()
+            .map(|chunk| (chunk.stream, chunk.text.as_str()))
+            .collect();
+        assert_eq!(pieces, vec![(Stream::Stdout, "o\n"), (Stream::Stderr, "e\n")]);
+    }
+
+    #[tokio::test]
+    async fn massive_output_keeps_its_start_and_end_interleaved_and_bounded() {
+        use crate::task::output::{HEAD, Output, Stream, TAIL};
+        let (_d, ctx) = fixture();
+        let live = Output::new();
+        // About 3 MiB: a stdout line each, a stderr line every hundredth.
+        let script = "awk 'BEGIN { for (i = 1; i <= 200000; i++) { printf \"out %06d\\n\", i; \
+                      if (i % 100 == 0) { printf \"err %06d\\n\", i > \"/dev/stderr\"; fflush(\"/dev/stderr\") } } }'";
+        let out = live
+            .scope(run(&Bash::default(), &ctx, json!({ "command": script })))
+            .await;
+        assert!(!out.is_error, "{}", out.text);
+        let read = live.read(0);
+        let total = 200_000 * 11 + 2_000 * 11;
+        assert_eq!(read.end, total as u64);
+        let kept: usize = read.chunks.iter().map(|c| c.text.len()).sum();
+        assert!(kept <= HEAD + TAIL, "{kept}");
+        let first = &read.chunks[0];
+        assert_eq!((first.stream, first.offset), (Stream::Stdout, 0));
+        assert!(first.text.starts_with("out 000001\nout 000002\n"));
+        let text: String = read.chunks.iter().map(|c| c.text.as_str()).collect();
+        assert!(text.ends_with("out 200000\n") || text.ends_with("err 200000\n"), "{}", &text[text.len() - 40..]);
+        // Exactly one gap, after the head.
+        let gaps = read
+            .chunks
+            .windows(2)
+            .filter(|w| w[1].offset != w[0].offset + w[0].text.len() as u64)
+            .count();
+        assert_eq!(gaps, 1);
+        // Both streams survive in the kept tail, in the order they were read.
+        let tail = read.chunks.iter().rev().take(20);
+        assert!(tail.clone().any(|c| c.stream == Stream::Stderr));
+        assert!(tail.clone().any(|c| c.stream == Stream::Stdout));
     }
 
     #[tokio::test]

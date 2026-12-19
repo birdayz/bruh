@@ -760,16 +760,38 @@ is told are in the [phone spec](phone.md#live-view-and-takeover).
 
 ### Background tasks
 
-The top bar's Tasks pill appears once the root has started a background task
-and stays for the life of the conversation: `Tasks · N` with a spinner while
-N run, `Tasks · N ready` while results wait to be collected, otherwise
-`Tasks`. Clicking it opens a popover with every task, newest first: its state
-(queued, running, ready, finished, failed, cancelled), what it was started with
-on one line (a bash command as typed, a script's line count and first line),
-its tool, number and time, which counts on while it is open. A task opens to
-show its command or source whole, its other arguments, and where its result is.
-Like the terminal's [tasks panel](panels.md#background-tasks) it is read-only
-and lists the root's tasks, the ones the status counts.
+The session panel's Tasks section sits below the agents. It appears once the
+root has started a background task and stays for the life of the
+conversation; its heading counts them all, those running and those ready
+(results waiting to be collected), and folds it. It lists every task, newest
+first: what it was started with on one line (a bash command as typed, a
+script's line count and first line), then its state (queued, running, ready,
+finished, failed, cancelled), tool, number and time, which counts on while it
+is open. A task opens to show its command or source whole, its other
+arguments, its output, and where its result is. Like the terminal's
+[tasks panel](panels.md#background-tasks) it is read-only and lists the root's
+tasks, the ones the status counts.
+
+A task's output is its stdout and stderr from the start, interleaved in the
+order they were read, stderr in the error colour, streamed while the task runs
+and following the end unless scrolled up; it can be copied. It is drawn as a
+terminal would leave it: a carriage return redraws the line, escape sequences
+are dropped. While open it is `WatchTaskOutput`: everything kept so far, then
+each new piece (gathered for 50 ms, at most 256 KiB a message, a heartbeat
+while quiet), ending with `ended` after the task has. Each chunk carries its
+byte offset, so a dropped stream resumes with `from` set to the last `end`,
+and a chunk that starts past the previous one's end follows output that was not
+kept. Watching never opens a conversation; a task the host has no output for
+is `NotFound`.
+
+The output is display state in core (`bruh_core::task::output`), not the
+result: every operation the task table runs gets one, current for its future,
+and a tool that reads a command's output as it comes (local `bash`) copies it
+there. An operation admitted inside another (a script's nested call) writes to
+its parent's as well, so a script's task shows what its commands printed. Each
+keeps the first 128 KiB and the last 384 KiB; visible tasks past the newest
+100 that have ended drop theirs, and hidden foreground operations drop it with
+their entry. A command run on another computer has none yet.
 
 The list is `Snapshot.task_list` and then `WatchResponse.task_list`: the whole
 list, replacing the last, published when a task is added, changes state, or

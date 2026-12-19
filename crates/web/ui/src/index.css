@@ -1116,12 +1116,6 @@ button.history-heading:hover {
 .pill-note {
   font-weight: 400;
 }
-.tasks-pill.is-running svg {
-  color: var(--foreground);
-}
-.tasks-pill.has-ready .pill-count {
-  color: var(--success);
-}
 .secrets-pill.has-pending {
   border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
   background: var(--warning-soft);
@@ -1177,10 +1171,6 @@ button.history-heading:hover {
   }
   .secrets-pill.has-pending .pill-count {
     background: var(--warning);
-    color: var(--background);
-  }
-  .tasks-pill.has-ready .pill-count {
-    background: var(--success);
     color: var(--background);
   }
   .browser-dot {
@@ -6919,162 +6909,6 @@ i.agent-state.idle {
   margin: 0;
   font-size: 11px;
   color: var(--destructive);
-}
-
-/* Background tasks: the pill is the header's; its popover lists every task. */
-.tasks-popover {
-  width: min(560px, calc(100vw - 24px));
-}
-.tasks-heading {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 4px 8px 4px 16px;
-  border-bottom: 1px solid var(--border);
-}
-.tasks-heading > svg {
-  flex-shrink: 0;
-  color: var(--muted-foreground);
-}
-.tasks-heading strong {
-  flex-shrink: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-.tasks-summary {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tasks-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: 6px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.tasks-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.task-row summary {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  grid-template-areas:
-    "state command"
-    ". meta";
-  column-gap: 10px;
-  row-gap: 1px;
-  padding: 8px;
-  border-radius: 8px;
-  cursor: pointer;
-  list-style: none;
-}
-.task-row summary::-webkit-details-marker {
-  display: none;
-}
-.task-row summary:hover,
-.task-row details[open] summary {
-  background: var(--soft);
-}
-.task-state {
-  grid-area: state;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-.task-row[data-state="running"] .task-state {
-  color: var(--foreground);
-}
-.task-row[data-state="ready"] .task-state,
-.task-row[data-state="finished"] .task-state {
-  color: var(--success);
-}
-.task-row[data-state="failed"] .task-state {
-  color: var(--destructive);
-}
-.task-command {
-  grid-area: command;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.task-meta {
-  grid-area: meta;
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-}
-.task-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 4px 8px 10px 114px;
-}
-.task-detail pre {
-  max-height: 260px;
-  margin: 0;
-  overflow: auto;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--soft);
-  font-size: 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.task-detail dl {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 2px 10px;
-  margin: 0;
-  font-size: 12px;
-}
-.task-detail dl > div {
-  display: contents;
-}
-.task-detail dt {
-  color: var(--muted-foreground);
-}
-.task-detail dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.task-note {
-  margin: 4px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.tasks-body > .task-note {
-  margin: 6px 0 2px;
-  padding: 0 8px;
-}
-/* The popover is the window's width less its margins: the name and time share a line, the command gets its own. */
-@media (max-width: 600px) {
-  .task-row summary {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "state meta"
-      "command command";
-  }
-  .task-detail {
-    padding-left: 8px;
-  }
 }
 
 .secrets-dialog-section {

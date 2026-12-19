@@ -151,6 +151,14 @@ impl BruhService for Fake {
         Err(ConnectError::unimplemented("watch_host"))
     }
 
+    async fn watch_task_output(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::WatchTaskOutputRequest>,
+    ) -> ServiceResult<ServiceStream<pb::WatchTaskOutputResponse>> {
+        Err(ConnectError::unimplemented("watch_task_output"))
+    }
+
     unsupported! {
         get_account(GetAccountRequest) -> GetAccountResponse,
         report_panel_view(ReportPanelViewRequest) -> ReportPanelViewResponse,

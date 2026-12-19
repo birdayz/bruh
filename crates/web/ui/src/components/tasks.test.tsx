@@ -1,31 +1,12 @@
 // @vitest-environment jsdom
-import { act, type HTMLAttributes, type PropsWithChildren, type ReactElement } from "react";
-
-// Our list, not Radix's portal geometry (jsdom has no layout).
-vi.mock("radix-ui", async original => {
-  const actual = await original<typeof import("radix-ui")>();
-  const { cloneElement, createContext, useContext } = await import("react");
-  const Open = createContext({ open: false, onOpenChange: (_open: boolean) => {} });
-  return { ...actual, Popover: {
-    Root: ({ children, open, onOpenChange }: PropsWithChildren<{ open: boolean; onOpenChange: (open: boolean) => void }>) => <Open.Provider value={{ open, onOpenChange }}>{children}</Open.Provider>,
-    Trigger: ({ children }: { children: ReactElement<{ onClick: () => void }> }) => {
-      const { open, onOpenChange } = useContext(Open);
-      return cloneElement(children, { onClick: () => onOpenChange(!open) });
-    },
-    Portal: ({ children }: PropsWithChildren) => useContext(Open).open ? children : null,
-    Content: ({ children, className, "aria-label": label }: PropsWithChildren<HTMLAttributes<HTMLDivElement>>) => <div className={className} aria-label={label}>{children}</div>,
-    Close: ({ children, ...props }: PropsWithChildren<HTMLAttributes<HTMLButtonElement>>) => {
-      const { onOpenChange } = useContext(Open);
-      return <button {...props} onClick={() => onOpenChange(false)}>{children}</button>;
-    },
-  } };
-});
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { TaskInfoSchema, TaskStateKind } from "@/gen/bruh/web/v1/web_pb";
+import { TaskInfoSchema, TaskOutputStream, TaskStateKind, type WatchTaskOutputRequest } from "@/gen/bruh/web/v1/web_pb";
+import { client } from "@/lib/rpc";
 import type { Tasks } from "@/lib/chat";
-import { TasksPill, taskCommand } from "./tasks";
+import { TasksSection, taskCommand } from "./tasks";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -40,6 +21,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -57,44 +39,136 @@ const tasks = (at: number): Tasks => ({
   at,
 });
 
+/** A stream the test feeds by hand, standing in for the host's. */
+function fakeStream() {
+  const queue: unknown[] = [];
+  let wake = () => {};
+  const requests: WatchTaskOutputRequest[] = [];
+  vi.spyOn(client, "watchTaskOutput").mockImplementation(((request: WatchTaskOutputRequest, options?: { signal?: AbortSignal }) => {
+    requests.push(request);
+    return (async function* () {
+      while (!options?.signal?.aborted) {
+        while (queue.length) {
+          const next = queue.shift() as { ended?: boolean };
+          yield next;
+          if (next.ended) return;
+        }
+        await new Promise<void>(resolve => (wake = resolve));
+      }
+    })();
+  }) as unknown as typeof client.watchTaskOutput);
+  return {
+    requests,
+    push: async (message: unknown) => {
+      queue.push(message);
+      await act(async () => {
+        wake();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    },
+  };
+}
+
 it("says nothing until a task starts", async () => {
-  await act(async () => root.render(<TasksPill tasks={{ list: [], omitted: 0n, at: 0 }} />));
+  await act(async () => root.render(<TasksSection tasks={{ list: [], omitted: 0n, at: 0 }} conversationId="c" />));
   expect(container.innerHTML).toBe("");
 });
 
-it("counts running tasks and lists every one newest first with what started it", async () => {
+it("lists every task newest first with what started it, and folds", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(100_000);
-  await act(async () => root.render(<TasksPill tasks={tasks(100_000)} />));
-  const pill = container.querySelector<HTMLButtonElement>(".tasks-pill")!;
-  expect(pill.textContent).toBe("Tasks · 1");
-  expect(pill.title).toBe("Background tasks: 1 running · 1 ready · 5 in all");
-  expect(container.querySelector(".tasks-popover")).toBeNull();
-
-  await act(async () => pill.click());
+  await act(async () => root.render(<TasksSection tasks={tasks(100_000)} conversationId="c" />));
+  expect(container.querySelector(".sp-counts")?.textContent).toBe("5 · 1 running · 1 ready");
   const rows = [...container.querySelectorAll(".task-row")];
   expect(rows.map(row => row.getAttribute("data-state"))).toEqual(["cancelled", "running", "ready"]);
   expect(rows[0].querySelector(".task-command")?.textContent).toBe("3 lines · const r = await bash.text('make');");
   expect(rows[1].querySelector(".task-command")?.textContent).toBe("npm run dev");
-  expect(rows[1].querySelector(".task-meta")?.textContent).toBe("bash · #2 · 5.0s");
-  expect(rows[2].querySelector(".task-meta")?.textContent).toBe("bash · #1 · 1m03s");
+  expect(rows[1].querySelector(".task-meta")?.textContent).toBe("running · bash · #2 · 5.0s");
+  expect(rows[2].querySelector(".task-meta")?.textContent).toBe("ready · bash · #1 · 1m03s");
   expect(container.textContent).toContain("2 older not shown.");
 
   // An open task's time goes on from when the list came; an ended one's does not.
   await act(async () => vi.advanceTimersByTime(3_000));
-  expect(rows[1].querySelector(".task-meta")?.textContent).toBe("bash · #2 · 8.0s");
-  expect(rows[2].querySelector(".task-meta")?.textContent).toBe("bash · #1 · 1m03s");
+  expect(rows[1].querySelector(".task-meta")?.textContent).toBe("running · bash · #2 · 8.0s");
+  expect(rows[2].querySelector(".task-meta")?.textContent).toBe("ready · bash · #1 · 1m03s");
 
-  // Opened, a task shows its command whole and its other options.
-  const running = rows[1].querySelector(".task-detail")!;
-  expect(running.querySelector("pre[aria-label=Command]")?.textContent).toBe("npm run dev");
-  expect(running.querySelector("dl")?.textContent).toBe("backgroundtruetimeout_ms3600000");
-  expect(rows[0].querySelector("pre[aria-label=Source]")?.textContent).toContain("return r;");
-  expect(rows[0].querySelector(".task-note")?.textContent).toBe("Cancelled: it has no result.");
-  expect(rows[2].querySelector(".task-note")?.textContent).toBe("Its result, task 1 · bash, waits for the model to collect it.");
+  await act(async () => container.querySelector<HTMLButtonElement>(".sp-section-head")!.click());
+  expect(container.querySelector(".task-row")).toBeNull();
+});
 
-  await act(async () => container.querySelector<HTMLButtonElement>("[aria-label='Close background tasks']")!.click());
-  expect(container.querySelector(".tasks-popover")).toBeNull();
+it("opens a task to its command and its output, streamed from the start to the end", async () => {
+  const stream = fakeStream();
+  await act(async () => root.render(<TasksSection tasks={tasks(Date.now())} conversationId="conv" />));
+  const row = () => container.querySelectorAll(".task-row")[1];
+  await act(async () => row().querySelector<HTMLButtonElement>(".task-summary")!.click());
+  // The command once, whole, where its line was; the other options below.
+  expect(row().querySelector(".task-command")?.textContent).toBe("npm run dev");
+  expect(row().querySelectorAll("pre")).toHaveLength(0);
+  expect(row().querySelector("dl")?.textContent).toBe("backgroundtruetimeout_ms3600000");
+  expect(stream.requests).toHaveLength(1);
+  expect(stream.requests[0]).toMatchObject({ conversationId: "conv", taskId: 2n, from: 0n });
+
+  await stream.push({ chunks: [{ stream: TaskOutputStream.STDOUT, offset: 0n, text: "vite v6\nready in " }], end: 17n });
+  await stream.push({ chunks: [{ stream: TaskOutputStream.STDERR, offset: 17n, text: "warn: port busy\n" }], end: 33n });
+  await stream.push({ chunks: [{ stream: TaskOutputStream.STDOUT, offset: 33n, text: "300ms\n" }], end: 39n, ended: true });
+  const runs = [...row().querySelectorAll(".task-output-run")].map(run => [run.className, run.textContent]);
+  expect(runs).toEqual([
+    ["task-output-run out", "vite v6\nready in 300ms"],
+    ["task-output-run err", "warn: port busy"],
+  ]);
+  expect(row().querySelector(".task-output-foot")).toBeNull();
+
+  // Closed, it stops watching.
+  await act(async () => row().querySelector<HTMLButtonElement>(".task-summary")!.click());
+  expect(row().querySelector(".task-output")).toBeNull();
+});
+
+it("draws massive output bounded and follows its end", async () => {
+  const stream = fakeStream();
+  await act(async () => root.render(<TasksSection tasks={tasks(Date.now())} conversationId="conv" />));
+  const row = () => container.querySelectorAll(".task-row")[1];
+  await act(async () => row().querySelector<HTMLButtonElement>(".task-summary")!.click());
+  // The host's head, a gap, then a long tail arriving in many messages.
+  const head = Array.from({ length: 2_000 }, (_, i) => `head ${i}\n`).join("");
+  let offset = 0n;
+  const chunk = (stream: TaskOutputStream, text: string) => {
+    const c = { stream, offset, text };
+    offset += BigInt(new TextEncoder().encode(text).length);
+    return c;
+  };
+  await stream.push({ chunks: [chunk(TaskOutputStream.STDOUT, head)], end: offset });
+  offset += 10_000_000n;
+  for (let m = 0; m < 20; m++) {
+    const chunks = [];
+    for (let i = 0; i < 1_000; i++) {
+      const n = m * 1_000 + i;
+      chunks.push(chunk(n % 50 === 0 ? TaskOutputStream.STDERR : TaskOutputStream.STDOUT, `tail ${n}\n`));
+    }
+    await stream.push({ chunks, end: offset });
+  }
+  const body = row().querySelector(".task-output-body")!;
+  expect(body.querySelector(".task-output-gap")?.textContent).toMatch(/not shown|not kept/);
+  expect(body.textContent).toContain("tail 19999");
+  expect(body.querySelectorAll(".task-output-run.err").length).toBeGreaterThan(100);
+});
+
+it("says when a finished task had no output, and nothing about its result", async () => {
+  const stream = fakeStream();
+  await act(async () => root.render(<TasksSection tasks={tasks(Date.now())} conversationId="conv" />));
+  const rows = () => container.querySelectorAll(".task-row");
+  await act(async () => rows()[2].querySelector<HTMLButtonElement>(".task-summary")!.click());
+  await stream.push({ chunks: [], end: 0n, ended: true });
+  expect(rows()[2].querySelector(".task-output-empty")?.textContent).toBe("(no output)");
+  expect(rows()[2].querySelector(".task-note")).toBeNull();
+});
+
+it("opens a script to its whole source in place of its first line", async () => {
+  fakeStream();
+  await act(async () => root.render(<TasksSection tasks={tasks(Date.now())} conversationId="conv" />));
+  const row = () => container.querySelectorAll(".task-row")[0];
+  await act(async () => row().querySelector<HTMLButtonElement>(".task-summary")!.click());
+  expect(row().querySelectorAll(".task-command")).toHaveLength(1);
+  expect(row().querySelector(".task-command")?.textContent).toBe("const r = await bash.text('make');\nreturn r;");
 });
 
 it("shows arguments that are not JSON as they came", () => {

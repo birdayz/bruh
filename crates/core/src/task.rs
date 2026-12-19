@@ -17,6 +17,11 @@ use crate::event::{Event, EventTx};
 use crate::inbox::Inbox;
 use crate::tool::Done;
 
+pub mod output;
+
+/// How many visible tasks keep their output: as many as a frontend lists.
+const OUTPUTS_KEPT: usize = 100;
+
 /// How many may be *executing* at once per execution pool (foreground or
 /// background), per agent.
 ///
@@ -77,6 +82,8 @@ pub struct Task {
     visible: bool,
     observers: usize,
     handle: Option<tokio::task::JoinHandle<TrackedOutput<()>>>,
+    /// What it has written so far, for a frontend; dropped for old tasks.
+    output: Option<Arc<output::Output>>,
 }
 
 impl Task {
@@ -178,6 +185,21 @@ fn listing(inner: &Inner) -> Vec<Listing> {
         .collect()
 }
 
+/// Drop the output of ended visible tasks past the newest [`OUTPUTS_KEPT`].
+fn forget_old_outputs(inner: &mut Inner) {
+    for task in inner
+        .tasks
+        .values_mut()
+        .rev()
+        .filter(|t| t.visible)
+        .skip(OUTPUTS_KEPT)
+    {
+        if !is_open(task.state) {
+            task.output = None;
+        }
+    }
+}
+
 impl Tally {
     pub fn is_empty(&self) -> bool {
         self.running == 0 && self.ready == 0
@@ -253,6 +275,15 @@ impl Activity {
             .upgrade()
             .map(|inner| listing(&inner.lock().unwrap()))
             .unwrap_or_default()
+    }
+
+    /// A visible task's output so far ([`output`]), or `None` when there is
+    /// no such task, it is no longer kept, or the table is gone.
+    pub fn output(&self, id: u64) -> Option<Arc<output::Output>> {
+        let inner = self.inner.upgrade()?;
+        let g = inner.lock().unwrap();
+        let task = g.tasks.get(&id).filter(|task| task.visible)?;
+        task.output.clone()
     }
 
     /// [`Tasks::elapsed`], or `None` once the table is gone.
@@ -615,6 +646,9 @@ impl Tasks {
         visible: bool,
         slots: Option<Arc<tokio::sync::Semaphore>>,
     ) -> u64 {
+        // Created here, where the admitting operation is still current, so a
+        // nested call's output reaches its parent's too.
+        let output = output::Output::new();
         // Reserve the entry before polling, including its foreground ownership.
         let (id, guard) = {
             let mut g = self.inner.lock().unwrap();
@@ -642,14 +676,17 @@ impl Tasks {
                     visible,
                     observers: 0,
                     handle: None,
+                    output: Some(output.clone()),
                 },
             );
+            forget_old_outputs(&mut g);
             if visible && !closed {
                 Self::announce(&self.tx, id, &tool, State::Queued, None);
             }
             (id, guard)
         };
         let Some(guard) = guard else {
+            output.end();
             if visible {
                 Self::announce(&self.tx, id, &tool, State::Cancelled, None);
             }
@@ -666,12 +703,17 @@ impl Tasks {
         // Processes the operation starts belong to this table, wherever in
         // the operation they are spawned, and are told the journal of the
         // agent whose call admitted it.
-        let fut = self
-            .scope
-            .clone()
-            .enter(crate::process::Journal::current().enter(fut));
+        let fut = output.scope(
+            self.scope
+                .clone()
+                .enter(crate::process::Journal::current().enter(fut)),
+        );
+        // Dropped with the future, whether it finished, was cancelled, or
+        // never started: then nothing more is written.
+        let ended = output::EndOnDrop(output);
         let public_id = self.public_id(id);
         let future = async move {
+            let _ended = ended;
             let _slot = match slots {
                 Some(slots) => Some(slots.acquire_owned().await.expect("task slots stay open")),
                 None => None,
@@ -1172,6 +1214,57 @@ mod tests {
 
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    #[tokio::test]
+    async fn a_visible_task_keeps_what_it_wrote_and_says_when_it_ended() {
+        use output::{Stream, Writer};
+        let tasks = Tasks::new();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let id = tasks.spawn("bash", "{}", async move {
+            Writer::current(Stream::Stdout).write(b"building\n");
+            let _ = wait.await;
+            Writer::current(Stream::Stderr).write(b"warning\n");
+            Done::ok("built")
+        });
+        state_is(&tasks, id, State::Running).await;
+        let output = tasks.activity().output(id).expect("a visible task has output");
+        let mut changes = output.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while output.read(0).end == 0 {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let first = output.read(0);
+        assert_eq!(first.chunks[0].text, "building\n");
+        assert!(!first.ended);
+        go.send(()).unwrap();
+        state_is(&tasks, id, State::Finished).await;
+        let rest = output.read(first.end);
+        assert_eq!(rest.chunks.len(), 1);
+        assert_eq!((rest.chunks[0].stream, rest.chunks[0].text.as_str()), (Stream::Stderr, "warning\n"));
+        assert!(rest.ended);
+        // A hidden foreground operation has none to show.
+        let hidden = tasks.spawn_foreground("bash", "{}", async { Done::ok("") }, Instant::now());
+        assert!(tasks.activity().output(hidden).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_task_s_output_ends() {
+        let tasks = Tasks::new();
+        let id = tasks.spawn("sleep", "{}", std::future::pending());
+        let output = tasks.activity().output(id).unwrap();
+        assert!(tasks.cancel(id));
+        let mut changes = output.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !output.read(0).ended {
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn state_is(tasks: &Tasks, id: u64, state: State) {

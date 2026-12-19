@@ -2613,3 +2613,49 @@ fn list_changes_name_new_changed_and_removed_conversations_once() {
     assert_eq!(next.removed, vec!["a".to_string()]);
     assert!(crate::catalog::changes(&mut sent, &[row("b", 3), row("c", 0)]).is_none());
 }
+
+#[test]
+fn task_output_messages_are_bounded_and_end_only_with_the_last_piece() {
+    use bruh_core::task::output::{Chunk, Read, Stream};
+    let piece = "x".repeat(100 * 1024);
+    let chunks: Vec<_> = (0..4u64)
+        .map(|i| Chunk {
+            stream: if i % 2 == 0 { Stream::Stdout } else { Stream::Stderr },
+            offset: i * piece.len() as u64,
+            text: piece.clone(),
+        })
+        .collect();
+    let read = Read {
+        chunks: chunks.clone(),
+        end: 4 * piece.len() as u64,
+        ended: true,
+    };
+    // Two pieces fit; the rest follows from where they stopped.
+    let (first, end, ended) = task_output_message(read);
+    assert_eq!(first.chunks.len(), 2);
+    assert_eq!(end, 2 * piece.len() as u64);
+    assert!(!ended && !first.ended);
+    assert_eq!(
+        first.chunks[1].stream.as_known(),
+        Some(pb::TaskOutputStream::TASK_OUTPUT_STREAM_STDERR)
+    );
+    let (last, end, ended) = task_output_message(Read {
+        chunks: chunks[2..].to_vec(),
+        end: 4 * piece.len() as u64,
+        ended: true,
+    });
+    assert_eq!(last.chunks.len(), 2);
+    assert_eq!(end, 4 * piece.len() as u64);
+    assert!(ended && last.ended);
+    // One piece larger than a message still goes, alone.
+    let (one, _, _) = task_output_message(Read {
+        chunks: vec![Chunk {
+            stream: Stream::Stdout,
+            offset: 0,
+            text: "y".repeat(TASK_OUTPUT_MESSAGE + 1),
+        }],
+        end: TASK_OUTPUT_MESSAGE as u64 + 1,
+        ended: false,
+    });
+    assert_eq!(one.chunks.len(), 1);
+}

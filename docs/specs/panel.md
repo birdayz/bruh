@@ -82,8 +82,11 @@ leaves it out.
 
 `Snapshot.panel` and the `WatchResponse.panel` update carry the whole panel
 as `Panel.sections_json`: a JSON array of sections, re-sent on every change
-(the limits keep it small). The client draws sections as cards in the right
-panel and drops any block it does not know. The panel is collapsible from the
+(the limits keep it small). The right panel has no heading of its own: the
+agents' tree comes first, then the root's background tasks with their output
+([web](web.md#background-tasks)), then the sections as cards, in
+first-published order; with none published it shows nothing more. The client
+drops any block it does not know. The panel is collapsible from the
 app bar's right end; its width (280–560 px) is resizable and remembered. On a
 phone it is a drawer. On the wide layout it shares the right with the browser
 and phone panes: below a 1800 px window it gives way while one is open, and

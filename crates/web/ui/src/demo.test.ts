@@ -120,7 +120,7 @@ it("shows tool calls, a long page and a busy agent tree", async () => {
   const busy = await snapshot(client, "agents");
   expect(busy.agents.map((agent) => agent.status?.name)).toEqual(["root", "visuals", "tests", "navigation"]);
   expect(busy.agents[0].status?.state).toBe(AgentState.RUNNING);
-  expect(busy.taskList?.tasks).toHaveLength(3);
+  expect(busy.taskList?.tasks).toHaveLength(4);
 });
 
 it("shows every schedule action under the scripts that made them", async () => {
