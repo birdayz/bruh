@@ -311,6 +311,16 @@ uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest   # then hlb-swe-pi
 uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run>
 ```
 
+To A/B a change on these tasks, run both arms in one job against a pinned baseline
+build (the `bruh-pinned` arm reads `bench/dist/bruh-baseline`):
+
+```
+uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest --arms bruh-pinned,bruh -k 3 --tasks a,b,c
+```
+
+`.bruh/skills/eval/SKILL.md` is the routine for an eval end to end: picking one, the A/B,
+reading failures and reporting.
+
 The board counts a trial that saw the task's answer (hidden tests, the reference solution,
 the upstream fix) as a fail, whatever the verifier said. Check trajectories before
 claiming a number.

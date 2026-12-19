@@ -194,6 +194,14 @@ kwargs = { tool_mode = "script", goal = true }
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-baseline" }
 
+[arms.bruh-pinned]
+# bruh with a separately built binary, default tool mode: the baseline arm of
+# an A/B against the current checkout's `bruh`. Build the baseline with
+# `BRUH_BUILD_REV=<commit> ./bench/build.sh` and copy bench/dist/bruh-<commit>
+# (and its .json) to bench/dist/bruh-baseline.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { binary = "bench/dist/bruh-baseline" }
+
 [arms.bruh-lean-env]
 # bruh without Claude Code's package list in its container: ripgrep and python3
 # only. Measures how much the container's tools, rather than the harness, matter.
