@@ -2,11 +2,12 @@
 
 from bench.provider import credential_env, parse_provider, provider_selector
 
-VENDORS = {"anthropic": "anthropic", "openai": "openai-compat", "moonshot": "kimi-code"}
+VENDORS = {"anthropic": "anthropic", "openai": "openai-compat", "moonshot": "kimi-code", "deepseek": "deepseek"}
 API_KEY_ENV = {
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai-compat": ("OPENAI_API_KEY",),
     "kimi-code": ("KIMI_CODE_API_KEY",),
+    "deepseek": ("DEEPSEEK_API_KEY",),
 }
 
 

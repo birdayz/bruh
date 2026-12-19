@@ -118,7 +118,7 @@ class Bruh(BaseInstalledAgent):
     ERROR_PATTERNS = BaseInstalledAgent.ERROR_PATTERNS + [
         ErrorPattern(r"prompt is too long", ContextWindowExceededError),
         ErrorPattern(
-            r"(ANTHROPIC|OPENAI|KIMI_CODE)_API_KEY", AgentAuthenticationError
+            r"(ANTHROPIC|OPENAI|KIMI_CODE|DEEPSEEK)_API_KEY", AgentAuthenticationError
         ),
     ]
 

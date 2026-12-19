@@ -62,6 +62,9 @@ HARBOR = "harbor==0.27.0"
 IMAGES = ROOT / "bench" / "images"
 READY_COMPOSE = IMAGES / "ready.compose.yaml"
 DATASETS = ROOT / "bench" / ".cache" / "datasets"
+# Task lists other leaderboards score, so a run here scores the same tasks:
+# a suite's `tasks = "@hlb:<benchmark>:<subset>"` reads them.
+SUBSETS = ROOT / "bench" / "hlb_subsets.json"
 # What the agents would install at trial start, as apt packages: Harbor's
 # Claude Code install (curl bash nodejs npm procps) and bruh_agent's
 # "claude-code" toolchain on top (ripgrep python3 coreutils).
@@ -115,6 +118,9 @@ def resolve(cfg: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     if unknown:
         sys.exit(f"tbench: unknown arm(s) {unknown}; have {', '.join(cfg['arms'])}")
     plan["dataset"] = {"key": plan["dataset"], **cfg["datasets"][plan["dataset"]]}
+    if isinstance(plan["tasks"], str) and plan["tasks"].startswith("@hlb:"):
+        _, benchmark, subset = plan["tasks"].split(":")
+        plan["tasks"] = json.loads(SUBSETS.read_text())[benchmark][subset]
     plan["arm_specs"] = {a: cfg["arms"][a] for a in plan["arms"]}
     return plan
 
@@ -134,8 +140,15 @@ def agent_config(arm: str, spec: dict[str, Any], plan: dict[str, Any]) -> dict[s
 
 def job_config(plan: dict[str, Any], run_dir: Path, name: str, tasks: list[str] | None,
                ready: bool = False) -> dict[str, Any]:
-    dataset: dict[str, Any] = {"name": plan["dataset"]["name"], "version": plan["dataset"]["version"]}
-    if tasks is not None:
+    if "repo" in plan["dataset"]:
+        # A dataset pinned to a repository commit: Harbor runs the local copy.
+        dataset: dict[str, Any] = {"path": str(git_dataset(plan["dataset"]))}
+    else:
+        dataset = {"name": plan["dataset"]["name"], "version": plan["dataset"]["version"]}
+    if tasks is not None and "repo" in plan["dataset"]:
+        # Harbor matches a local copy's tasks by directory name.
+        dataset["task_names"] = [t.split("/")[-1] for t in tasks]
+    elif tasks is not None:
         # Harbor matches package names: `terminal-bench/fix-git`, not `fix-git`.
         org = plan["dataset"]["name"].split("/")[0]
         dataset["task_names"] = [t if "/" in t else f"{org}/{t}" for t in tasks]
@@ -272,6 +285,42 @@ def harbor(args: list[str], env: dict[str, str]) -> int:
 # ----------------------------------------------------------- ready images
 
 
+def git_dataset(dataset: dict[str, Any]) -> Path:
+    """A dataset pinned to a repository commit, checked out into the cache.
+
+    `agent_allowed_hosts` turns a task whose agent runs with no network into
+    one whose agent reaches only those hosts: the model's API. That is the
+    task's intent (no internet for the agent) on a harness that calls its
+    model from inside the container, where a leaderboard that meters calls
+    through an in-sandbox proxy gets the same effect. The verifier's network
+    is left alone. Every change is recorded in the copy's PATCHED file.
+    """
+    name = dataset["name"].replace("/", "-")
+    root = DATASETS / f"{name}-{dataset['commit'][:12]}"
+    tasks_dir = root / dataset.get("subdir", "")
+    hosts = list(dataset.get("agent_allowed_hosts", []))
+    stamp = root / "PATCHED"
+    want = json.dumps({"commit": dataset["commit"], "agent_allowed_hosts": hosts})
+    if stamp.exists() and stamp.read_text() == want:
+        return tasks_dir
+    if not (root / ".git").exists():
+        root.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", dataset["repo"], str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "checkout", "-q", "--force", dataset["commit"]], check=True)
+    subprocess.run(["git", "-C", str(root), "clean", "-qfdx"], check=True)
+    if hosts:
+        for toml in tasks_dir.glob("*/task.toml"):
+            text = toml.read_text()
+            agent = re.search(r"(?ms)^\[agent\]\n(.*?)(?=^\[|\Z)", text)
+            if agent and re.search(r'(?m)^network_mode\s*=\s*"no-network"', agent.group(1)):
+                body = re.sub(r'(?m)^network_mode\s*=\s*"no-network"\s*$',
+                              'network_mode = "allowlist"\nallowed_hosts = ' + json.dumps(hosts),
+                              agent.group(1))
+                toml.write_text(text[:agent.start(1)] + body + text[agent.end(1):])
+    stamp.write_text(want)
+    return tasks_dir
+
+
 def dataset_tasks(dataset: dict[str, Any], env: dict[str, str],
                   wanted: list[str] | None = None) -> dict[str, Path]:
     """The pinned dataset's task directories, downloaded into the cache.
@@ -279,6 +328,12 @@ def dataset_tasks(dataset: dict[str, Any], env: dict[str, str],
     Downloaded again when a wanted task is missing: an interrupted download
     leaves a partial copy that would otherwise look complete.
     """
+    if "repo" in dataset:
+        tasks = {}
+        for toml in git_dataset(dataset).glob("*/task.toml"):
+            name = tomllib.loads(toml.read_text()).get("task", {}).get("name", toml.parent.name)
+            tasks[name.split("/")[-1]] = toml.parent
+        return tasks
     target = DATASETS / dataset["version"].replace(":", "-")
 
     def found() -> dict[str, Path]:
@@ -673,6 +728,8 @@ def job_done(job_dir: Path) -> bool:
 
 
 def all_task_names(dataset: dict[str, Any], env: dict[str, str]) -> list[str]:
+    if "repo" in dataset:
+        return sorted(dataset_tasks(dataset, env))
     script = ("import asyncio, json\n"
               "from harbor.registry.client.package import PackageDatasetClient\n"
               f"m = asyncio.run(PackageDatasetClient()._get_dataset_metadata({dataset['name'] + '@' + dataset['version']!r}))\n"
@@ -1168,7 +1225,7 @@ def render(report: dict[str, Any]) -> str:
         b = m.get("bruh_binary") or {}
         src = m.get("source") or {}
         out.append(f"## {run}\n")
-        out.append(f"{m['suite']} · {m['dataset']['name']}@{m['dataset']['version'][:19]} · {m['model']} · "
+        out.append(f"{m['suite']} · {m['dataset']['name']}@{(m['dataset'].get('version') or m['dataset'].get('commit', ''))[:19]} · {m['model']} · "
                    f"effort {m['effort']} · {m['attempts']} attempt(s) · checkout {src.get('commit', '')[:10]}"
                    f"{' (dirty)' if src.get('dirty') else ''} · bruh {b.get('sha256', '–')[:12]}\n")
     arms = report["arms"]

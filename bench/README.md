@@ -282,3 +282,35 @@ job file does not name.
 
 [tb]: https://www.tbench.ai
 [hb]: https://harborframework.com/docs
+
+## Hugging Face Harness Leaderboard
+
+The [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+runs coding-agent harnesses on the same open models over Terminal-Bench 2.1 and
+DeepSWE v1.1 through Harbor. Its score is the mean of the two resolve rates over
+three attempts per task. Its default view, Overall, weighs that score 70% and the
+cost per trial 30%, each relative to the best harness for that model and effort.
+The `hlb-*` suites run bruh the same way:
+
+- **Same tasks.** Both benchmarks are checked out at the board's commits (`hlb-tb21`,
+  `hlb-deepswe` in `tbench.toml`). The board's smoke, pilot and full task lists
+  are copied into `hlb_subsets.json`.
+- **Same model and effort.** DeepSeek-V4.1-Flash (`deepseek/deepseek-flash`) at high
+  effort, through DeepSeek's own API (`DEEPSEEK_API_KEY`). The board serves this model
+  through DeepInfra and the providers it checked against it. DeepSeek's API is not on
+  that list, so a run here is close to a board cell but not one.
+- **Same network.** Terminal-Bench agents keep the internet. DeepSWE agents run offline
+  except for the model's API, through Harbor's egress allowlist, which has the effect of
+  the board's in-sandbox metering proxy.
+- **Same pricing.** `hlb_score.py` prices metered tokens at the board's price for the
+  model, places bruh among the board's published harnesses for that model and effort,
+  and labels a run on a subset as an estimate.
+
+```
+uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest   # then hlb-swe-pilot; hlb-tb/hlb-swe for full
+uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run>
+```
+
+The board counts a trial that saw the task's answer (hidden tests, the reference solution,
+the upstream fix) as a fail, whatever the verifier said. Check trajectories before
+claiming a number.
