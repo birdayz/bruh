@@ -300,6 +300,14 @@ impl crate::connect::bruh::web::v1::BruhService for Endpoint {
         Err(denied())
     }
 
+    async fn watch_task_output(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::WatchTaskOutputRequest>,
+    ) -> ServiceResult<connectrpc::ServiceStream<pb::WatchTaskOutputResponse>> {
+        Err(denied())
+    }
+
     unsupported! {
         get_account(GetAccountRequest) -> GetAccountResponse,
         list_providers(ListProvidersRequest) -> ListProvidersResponse,

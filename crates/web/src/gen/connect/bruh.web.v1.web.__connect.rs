@@ -166,6 +166,14 @@ pub type OwnedReportPanelViewRequestView = ::buffa::view::OwnedView<
 pub type OwnedReportPanelViewResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::ReportPanelViewResponseView<'static>,
 >;
+///Shorthand for `OwnedView<WatchTaskOutputRequestView<'static>>`.
+pub type OwnedWatchTaskOutputRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputRequestView<'static>,
+>;
+///Shorthand for `OwnedView<WatchTaskOutputResponseView<'static>>`.
+pub type OwnedWatchTaskOutputResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<ForceSwitchRequestView<'static>>`.
 pub type OwnedForceSwitchRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::ForceSwitchRequestView<'static>,
@@ -1048,6 +1056,40 @@ for ::buffa::view::OwnedView<
         )
     }
 }
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::WatchTaskOutputResponse>
+for crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::WatchTaskOutputResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ForceSwitchResponse>
 for crate::proto::bruh::web::v1::__buffa::view::ForceSwitchResponseView<'_> {
     fn encode(
@@ -1870,6 +1912,12 @@ pub const BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC: ::connectrpc::Spec = ::connectrpc
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `WatchTaskOutput` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_WATCH_TASK_OUTPUT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/WatchTaskOutput",
+        ::connectrpc::StreamType::ServerStream,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `ForceSwitch` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_FORCE_SWITCH_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/ForceSwitch",
@@ -2536,6 +2584,30 @@ pub trait BruhService: Send + Sync + 'static {
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::ReportPanelViewResponse,
             > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// One of the root's background tasks' stdout and stderr as it is written:
+    /// everything kept so far, then each new piece, ending after the task has.
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call (until the response stream is returned);
+    /// message fields are read directly on it (zero-copy). Data the
+    /// returned stream needs must be copied out or converted via
+    /// `.to_owned_message()`.
+    fn watch_task_output(
+        &self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::WatchTaskOutputRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            ::connectrpc::ServiceStream<
+                impl ::connectrpc::Encodable<
+                    crate::proto::bruh::web::v1::WatchTaskOutputResponse,
+                > + Send + use<Self>,
+            >,
         >,
     > + Send;
     /// Skip remaining graceful teardown countdown on a switching conversation and escalate to SIGKILL.
@@ -3644,6 +3716,34 @@ impl<S: BruhService> BruhServiceExt for S {
                 },
             )
             .with_spec(BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC)
+            .route_view_server_stream::<
+                _,
+                _,
+                crate::proto::bruh::web::v1::WatchTaskOutputResponse,
+            >(
+                BRUH_SERVICE_SERVICE_NAME,
+                "WatchTaskOutput",
+                ::connectrpc::view_streaming_handler_fn({
+                    let svc = ::std::sync::Arc::clone(&self);
+                    move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputRequestView<
+                                'static,
+                            >,
+                        >|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::WatchTaskOutputRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.watch_task_output(ctx, sreq).await
+                        }
+                    }
+                }),
+            )
+            .with_spec(BRUH_SERVICE_WATCH_TASK_OUTPUT_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
                 "ForceSwitch",
@@ -4394,6 +4494,12 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
                         .with_spec(BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC),
+                )
+            }
+            "WatchTaskOutput" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::server_streaming()
+                        .with_spec(BRUH_SERVICE_WATCH_TASK_OUTPUT_SPEC),
                 )
             }
             "ForceSwitch" => {
@@ -5428,6 +5534,32 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                     )
                 })
             }
+            "WatchTaskOutput" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::WatchTaskOutputRequest,
+                    >(request, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::WatchTaskOutputRequest,
+                    >::from_parts(&req, &body);
+                    let resp = svc.watch_task_output(ctx, req).await?;
+                    Ok(
+                        resp
+                            .map_body(|s| ::connectrpc::dispatcher::codegen::encode_response_stream::<
+                                crate::proto::bruh::web::v1::WatchTaskOutputResponse,
+                                _,
+                                _,
+                            >(s, format)),
+                    )
+                })
+            }
             _ => ::connectrpc::dispatcher::codegen::unimplemented_streaming(path),
         }
     }
@@ -6453,6 +6585,49 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_REPORT_PANEL_VIEW_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the WatchTaskOutput RPC. Sends a request to /bruh.web.v1.BruhService/WatchTaskOutput.
+    pub async fn watch_task_output(
+        &self,
+        request: crate::proto::bruh::web::v1::WatchTaskOutputRequest,
+    ) -> Result<
+        ::connectrpc::client::ServerStream<
+            T::ResponseBody,
+            crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputResponseView<
+                'static,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.watch_task_output_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the WatchTaskOutput RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn watch_task_output_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::WatchTaskOutputRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::ServerStream<
+            T::ResponseBody,
+            crate::proto::bruh::web::v1::__buffa::view::WatchTaskOutputResponseView<
+                'static,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_server_stream(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_WATCH_TASK_OUTPUT_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

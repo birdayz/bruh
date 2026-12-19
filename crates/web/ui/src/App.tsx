@@ -65,7 +65,6 @@ import { parsePanel } from "./lib/side-panel";
 import { AgentState } from "./gen/bruh/web/v1/web_pb";
 import { ModelSelector } from "./components/model-selector";
 import { SecretPrompts, SecretsDialog, SecretsPill } from "./components/secrets";
-import { TasksPill } from "./components/tasks";
 import { ComputerPill } from "./components/computer-pill";
 import { Composer, formatBytes } from "./components/composer";
 import { Wordmark } from "./components/brand";
@@ -1456,7 +1455,6 @@ export default function App() {
                   onClick={() => setSecretsOpen(true)}
                 />
   );
-  const tasksPill = <TasksPill tasks={state.tasks} />;
   // Where the agent on screen runs its tools, the root's included.
   const computerPill = agent?.status.execution ? (
     <ComputerPill agent={agent.name} target={agent.status.execution} />
@@ -1866,7 +1864,6 @@ export default function App() {
                 </span>
                 <div className="topbar-pills">
                   {secretsPill}
-                  {tasksPill}
                   {/* Kept where the viewed agent has none, so the pane can say so. */}
                   {browserToggle}
                   {phoneToggle}
@@ -2032,6 +2029,9 @@ export default function App() {
               onDelete={deleteAgent}
               canDelete={state.ready && connection === "online"}
               doc={state.panel}
+              tasks={state.tasks}
+              conversationId={conversation ?? ""}
+              shown={sidePanelShown}
               width={sidePanelWidth}
               onWidth={setSidePanelWidth}
               drawer={mobile}

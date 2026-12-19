@@ -16,7 +16,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
 import {
   AgentLiveStep_Kind, AgentSender_Kind as SenderKind, AgentState, BruhService, Delta_Kind, ExecutionTarget_Connection, McpServerState, Message_Origin, Message_Role, Phase,
-  QuotaErrorKind, QuotaStatus, TaskStateKind, TurnEnded_Reason,
+  QuotaErrorKind, QuotaStatus, TaskOutputStream, TaskStateKind, TurnEnded_Reason,
   type AgentStatusSchema, type AgentUpdateSchema, type EntrySchema, type QuotaReportSchema, type SnapshotSchema,
   type WatchResponseSchema,
 } from "@/gen/bruh/web/v1/web_pb";
@@ -624,7 +624,7 @@ const crew = [
 ];
 const job = (id: bigint, command: string, elapsedMs: bigint, state = TaskStateKind.RUNNING) =>
   ({ id, state, elapsedMs, ready: state === TaskStateKind.FINISHED, tool: "bash", args: JSON.stringify({ command }) });
-const tasks = [job(1n, "npm run dev", 94_000n), job(2n, "npm test -- --watch", 41_000n), job(3n, "npm run lint", 12_000n, TaskStateKind.FINISHED)];
+const tasks = [job(1n, "npm run dev", 94_000n), job(2n, "npm test -- --watch", 41_000n), job(3n, "npm run lint", 12_000n, TaskStateKind.FINISHED), job(4n, "cargo test --workspace", 312_000n, TaskStateKind.FINISHED)];
 
 // PROTOTYPE, the panel page: a release run by a tree of agents, and what they publish.
 type Member = Status & { name: string; request?: string; said?: string };
@@ -889,6 +889,49 @@ function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A background task's output: a lint that ended, or a dev server and a test watcher that print on.
+async function* taskOutput(taskId: bigint, signal: AbortSignal) {
+  let offset = 0n;
+  const piece = (err: boolean, text: string) => {
+    const chunk = { stream: err ? TaskOutputStream.STDERR : TaskOutputStream.STDOUT, offset, text };
+    offset += BigInt(new TextEncoder().encode(text).length);
+    return chunk;
+  };
+  if (taskId === 4n) {
+    // Massive: the host's first 128 KiB, a gap, then its last 384 KiB, stderr interleaved.
+    const lines = (from: number, to: number) => {
+      const chunks = [];
+      for (let i = from; i < to; i++) {
+        chunks.push(piece(false, `test tests::case_${String(i).padStart(6, "0")} ... ok\n`));
+        if (i % 25 === 0) chunks.push(piece(true, `warning: unused variable \`x\` in case ${i}\n`));
+      }
+      return chunks;
+    };
+    yield { chunks: lines(0, 3_000), end: offset, ended: false };
+    offset += 41_000_000n;
+    yield { chunks: lines(990_000, 999_000), end: offset, ended: false };
+    yield { chunks: [piece(false, "\ntest result: ok. 1000000 passed; 0 failed\n")], end: offset, ended: true };
+    return;
+  }
+  if (taskId === 3n) {
+    const chunks = [piece(false, "> bruh-web-ui@0.1.0 lint\n> eslint src\n\n"), piece(true, "src/App.tsx\n  12:7  warning  'x' is assigned a value but never used\n"), piece(false, "\n✔ 0 errors, 1 warning\n")];
+    yield { chunks, end: offset, ended: true };
+    return;
+  }
+  const start = taskId === 1n
+    ? ["> bruh-web-ui@0.1.0 dev\n> vite --host 127.0.0.1\n\n", "  VITE v7.1.2  ready in 412 ms\n\n  ➜  Local:   http://127.0.0.1:5173/\n"]
+    : ["> vitest --watch\n\n", " RUN  v5.0.1 /home/demo/project\n\n"];
+  yield { chunks: start.map((text) => piece(false, text)), end: offset, ended: false };
+  for (let i = 1; !signal.aborted; i++) {
+    await pause(1200);
+    const err = i % 4 === 0;
+    const text = taskId === 1n
+      ? err ? `[vite] warning: src/components/side-panel.tsx changed while building (${i})\n` : `${new Date().toLocaleTimeString()} [vite] hmr update /src/components/tasks.tsx (x${i})\n`
+      : err ? `stderr | src/lib/chat.test.ts > reconnects\nwarning: slow test (${i * 37} ms)\n` : ` ✓ src/lib/task-output.test.ts (5 tests) ${i}ms\n`;
+    yield { chunks: [piece(err, text)], end: offset, ended: false };
+  }
+}
 const beat = { update: { case: "heartbeat", value: {} } } as const;
 
 // One stream call: `first`, then whatever `subscribe`'s push adds until the call ends (it returns
@@ -1009,6 +1052,7 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
     return {};
   },
   reportPanelView: () => ({}),
+  watchTaskOutput: ({ taskId }, { signal }) => taskOutput(taskId, signal),
   stop: ({ conversationId: id }) => {
     live.get(id)?.turn?.abort();
     return {};

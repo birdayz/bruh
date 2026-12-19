@@ -3021,6 +3021,11 @@ impl Conversation {
         WatcherGuard(self.clone())
     }
 
+    /// The root's visible task `id`'s output, while it is kept.
+    pub(crate) fn task_output(&self, id: u64) -> Option<Arc<bruh_core::task::output::Output>> {
+        self.operations.output(id)
+    }
+
     pub(crate) fn is_closing(&self) -> bool {
         self.closing_started.is_cancelled() || self.closed.is_cancelled()
     }

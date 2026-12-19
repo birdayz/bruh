@@ -153,6 +153,9 @@ pub mod __buffa {
         reg.register_json_any(super::__TASK_TALLY_JSON_ANY);
         reg.register_json_any(super::__TASK_UPDATE_JSON_ANY);
         reg.register_json_any(super::__TASK_INFO_JSON_ANY);
+        reg.register_json_any(super::__WATCH_TASK_OUTPUT_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__TASK_OUTPUT_CHUNK_JSON_ANY);
+        reg.register_json_any(super::__WATCH_TASK_OUTPUT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__TASK_LIST_JSON_ANY);
         reg.register_json_any(super::__PLUGIN_STATUS_INFO_JSON_ANY);
         reg.register_json_any(super::__COMMAND_CATALOG_JSON_ANY);
@@ -697,6 +700,18 @@ pub use self::__buffa::view::TaskUpdateOwnedView;
 pub use self::__buffa::view::TaskInfoView;
 #[doc(inline)]
 pub use self::__buffa::view::TaskInfoOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::WatchTaskOutputRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::WatchTaskOutputRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::TaskOutputChunkView;
+#[doc(inline)]
+pub use self::__buffa::view::TaskOutputChunkOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::WatchTaskOutputResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::WatchTaskOutputResponseOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::TaskListView;
 #[doc(inline)]

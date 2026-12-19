@@ -204,6 +204,12 @@ vi.mock("./lib/rpc", async (original) => {
           await new Promise((resolve) => options.signal.addEventListener("abort", resolve));
         })();
       }),
+      watchTaskOutput: vi.fn((_request: unknown, options: { signal: AbortSignal }) =>
+        (async function* () {
+          yield { chunks: [{ stream: 1, offset: 0n, text: "compiling\n" }, { stream: 2, offset: 10n, text: "warning: x\n" }], end: 21n, ended: false };
+          await new Promise((resolve) => options.signal.addEventListener("abort", resolve));
+        })(),
+      ),
       watch: (
         request: { conversationId: string; transcriptCache?: TranscriptCursor[] },
         options: { signal: AbortSignal; onProgress?: () => void },
@@ -2888,4 +2894,36 @@ it("tells a new conversation's project by its name, not by a line that moves the
   } finally {
     vi.mocked(client.listConversations).mockResolvedValue({ conversations: [] } as never);
   }
+});
+
+it("lists the root's tasks in the session panel below the agents, and streams one's output when opened", async () => {
+  window.history.replaceState(null, "", "/c/saved");
+  await act(async () => root.render(<App />));
+  await settle();
+  await snapshot();
+  await pushUpdate({
+    case: "taskList",
+    value: { tasks: [{ id: 1n, tool: "bash", args: '{"command":"cargo build","background":true}', state: 2, elapsedMs: 3_000n }], omitted: 0n },
+  } as never);
+  const panel = container.querySelector(".side-panel")!;
+  // Below the agents, and nowhere in the top bar; the panel has no heading of its own.
+  const sections = [...panel.querySelectorAll(".sp-scroll > section")].map((s) => s.className);
+  expect(sections[0]).toContain("sp-agents");
+  expect(sections[1]).toContain("sp-tasks");
+  expect(container.querySelector(".tasks-pill")).toBeNull();
+  expect(panel.textContent).not.toContain("Session");
+  expect(panel.textContent).not.toContain("Nothing published yet");
+  expect(panel.querySelector(".task-command")?.textContent).toBe("cargo build");
+
+  await act(async () => panel.querySelector<HTMLButtonElement>(".task-summary")!.click());
+  await settle();
+  expect(client.watchTaskOutput).toHaveBeenCalledWith(
+    { conversationId: "saved", taskId: 1n, from: 0n },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+  const runs = [...panel.querySelectorAll(".task-output-run")].map((run) => [run.className, run.textContent]);
+  expect(runs).toEqual([
+    ["task-output-run out", "compiling"],
+    ["task-output-run err", "warning: x"],
+  ]);
 });

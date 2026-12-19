@@ -78,6 +78,9 @@ service BruhService {
   // How much room the session panel has where it is shown, so agents can fit
   // what they publish to it (docs/specs/panel.md).
   rpc ReportPanelView(ReportPanelViewRequest) returns (ReportPanelViewResponse);
+  // One of the root's background tasks' stdout and stderr as it is written:
+  // everything kept so far, then each new piece, ending after the task has.
+  rpc WatchTaskOutput(WatchTaskOutputRequest) returns (stream WatchTaskOutputResponse);
   // Skip remaining graceful teardown countdown on a switching conversation and escalate to SIGKILL.
   rpc ForceSwitch(ForceSwitchRequest) returns (ForceSwitchResponse);
 
@@ -1271,6 +1274,40 @@ message TaskInfo {
   uint64 elapsed_ms = 6;
   // Finished, with a result nobody has collected.
   bool ready = 7;
+}
+
+message WatchTaskOutputRequest {
+  string conversation_id = 1;
+  // `TaskInfo.id`.
+  uint64 task_id = 2;
+  // Start after this many bytes of output: an earlier stream's last `end`.
+  uint64 from = 3;
+}
+
+enum TaskOutputStream {
+  TASK_OUTPUT_STREAM_UNSPECIFIED = 0;
+  TASK_OUTPUT_STREAM_STDOUT = 1;
+  TASK_OUTPUT_STREAM_STDERR = 2;
+}
+
+// A piece of a task's output, in the order it was read.
+message TaskOutputChunk {
+  TaskOutputStream stream = 1;
+  // Where `text` starts in everything the task wrote, in UTF-8 bytes. One
+  // that starts after the previous chunk ended follows output not kept: the
+  // server keeps the first 128 KiB and the last 384 KiB.
+  uint64 offset = 2;
+  string text = 3;
+}
+
+message WatchTaskOutputResponse {
+  repeated TaskOutputChunk chunks = 1;
+  // Where the next message starts, in bytes: just past this message's last
+  // chunk (exclusive). The resume cursor for `WatchTaskOutputRequest.from`;
+  // the total written only once a message carries everything.
+  uint64 end = 2;
+  // The task has ended: this is the last message.
+  bool ended = 3;
 }
 
 // The root's background tasks, oldest first, up to a bound.

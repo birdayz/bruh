@@ -19,17 +19,17 @@ import {
   X,
 } from "lucide-react";
 import { AgentLiveStep_Kind, AgentState, type AgentStatus } from "@/gen/bruh/web/v1/web_pb";
-import type { AgentView } from "@/lib/chat";
+import type { AgentView, Tasks } from "@/lib/chat";
 import { agentColor, formatSpend, summarizeAgentActivity } from "@/lib/agents";
 import {
   ago,
   clock,
-  panelText,
   type PanelBlock,
   type PanelDoc,
   type PanelSection,
   type StepState,
 } from "@/lib/side-panel";
+import { TasksSection } from "./tasks";
 import { WidgetView } from "./widget-block";
 import { isWidgetId } from "@/lib/widget";
 import "./side-panel.css";
@@ -61,8 +61,6 @@ function arrival(status: AgentStatus): number {
   return at;
 }
 
-type View = "panel" | "terminal" | "json";
-
 export function SidePanel({
   agents,
   viewing,
@@ -70,6 +68,9 @@ export function SidePanel({
   onDelete,
   canDelete,
   doc,
+  tasks,
+  conversationId,
+  shown,
   width,
   onWidth,
   drawer,
@@ -82,58 +83,34 @@ export function SidePanel({
   onDelete: (name: string) => void;
   canDelete: boolean;
   doc: PanelDoc | null;
+  /** The root's background tasks, listed below the agents. */
+  tasks: Tasks;
+  conversationId: string;
+  /** On screen: an open task streams its output only then. */
+  shown: boolean;
   width: number;
   onWidth: (width: number) => void;
   drawer: boolean;
   inert: boolean;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<View>("panel");
   const running = agents.some((a) => a.status.state === AgentState.RUNNING);
   const now = useNow(1000, running || !!doc);
   return (
     <aside className="side-panel" aria-label="Session panel" inert={inert}>
       {!drawer && <ResizeHandle width={width} onWidth={onWidth} />}
-      <div className="sp-head">
-        <span className="sp-head-title">Session</span>
-        <div className="sp-views" role="group" aria-label="Prototype: render as" title="Prototype only: the same data as the web, the terminal and the model see it">
-          {(["panel", "terminal", "json"] as const).map((v) => (
-            <button key={v} aria-pressed={view === v} onClick={() => setView(v)}>
-              {v === "panel" ? "Web" : v === "terminal" ? "TUI" : "JSON"}
-            </button>
-          ))}
-        </div>
-        {drawer && (
+      {drawer && (
+        <div className="sp-head">
           <button className="icon-button" aria-label="Close panel" onClick={onClose}>
             <PanelRightClose size={17} />
           </button>
-        )}
-      </div>
+        </div>
+      )}
       <div className="sp-scroll">
-        {view === "panel" ? (
-          <>
-            <AgentTree agents={agents} viewing={viewing} onView={onView} onDelete={onDelete} canDelete={canDelete} now={now} />
-            {doc && doc.sections.length ? (
-              doc.sections.map((s) => <Section key={`${s.agent}/${s.id}`} section={s} agents={agents} now={now} />)
-            ) : (
-              <div className="sp-empty">
-                <strong>Nothing published yet</strong>
-                <span>
-                  Agents can keep you posted here: progress, plans, findings. From a script:{" "}
-                  <code>panel.set({"{"} id, title, blocks {"}"})</code>
-                </span>
-              </div>
-            )}
-          </>
-        ) : view === "terminal" ? (
-          <pre className="sp-pre sp-tui">
-            {agentsText(agents, now)}
-            {"\n\n"}
-            {doc ? panelText(doc, Math.max(30, Math.floor((width - 40) / 7.3)), now) : "(nothing published)"}
-          </pre>
-        ) : (
-          <pre className="sp-pre">{JSON.stringify(doc ?? { sections: [] }, null, 2)}</pre>
-        )}
+        <AgentTree agents={agents} viewing={viewing} onView={onView} onDelete={onDelete} canDelete={canDelete} now={now} />
+        {/* Keyed: another conversation's task 1 is another task. */}
+        <TasksSection key={conversationId} tasks={tasks} conversationId={conversationId} shown={shown} />
+        {doc?.sections.map((s) => <Section key={`${s.agent}/${s.id}`} section={s} agents={agents} now={now} />)}
       </div>
     </aside>
   );
@@ -609,22 +586,4 @@ function inline(text: string): ReactNode[] {
       part
     ),
   );
-}
-
-/** The agent tree as the terminal might draw it. */
-function agentsText(agents: AgentView[], now: number): string {
-  const lines = treeLines(agents);
-  return agents
-    .map((a, i) => {
-      const s = a.status;
-      const guide = s.depth
-        ? lines[i].through.map((t) => (t ? "│ " : "  ")).join("") + (lines[i].last ? "└ " : "├ ")
-        : "";
-      const mark = s.state === AgentState.RUNNING ? "◐" : s.state === AgentState.PAUSED ? "!" : s.lastError ? "✗" : "·";
-      const time = s.state === AgentState.RUNNING && s.turnElapsedMs !== undefined ? ` ${clock(Number(s.turnElapsedMs) + now - arrival(s))}` : "";
-      const what = summarizeAgentActivity(s) || (s.state === AgentState.PAUSED ? s.pausedReason : s.lastError) || "idle";
-      const pad = " ".repeat(guide.length + 2);
-      return `${guide}${mark} ${a.name}  ${s.model}${s.effort ? `/${s.effort}` : ""}${time}\n${pad}${what}`;
-    })
-    .join("\n");
 }

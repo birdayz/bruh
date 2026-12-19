@@ -455,8 +455,9 @@ Tool failures stay with their tool results in chat.
 each one's state (queued, running, ready, finished, failed, cancelled), how long
 it has run, and the command or script it was started with. Enter shows a task
 whole, with its other arguments and where its result went; Esc goes back, and q
-or Ctrl-B closes it. The web UI has the same list behind the **Tasks** pill in
-the top bar. Neither collects nor cancels: that stays with the model.
+or Ctrl-B closes it. The web UI lists them in the session panel, below the
+agents; a task opens to its command and its stdout and stderr, streamed live.
+Neither collects nor cancels: that stays with the model.
 
 ## Compaction
 

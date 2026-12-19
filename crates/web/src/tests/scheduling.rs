@@ -249,6 +249,103 @@ async fn watchers_see_the_root_tasks_with_what_started_them() {
     server.close().await;
 }
 
+/// What `tab` brings until a message is `ended` or the stream stops, as
+/// (stream, text) pieces, with the last `end` and whether it ended.
+async fn task_output(tab: &mut Tab, until: impl Fn(&str) -> bool) -> (Vec<(String, String)>, u64, bool) {
+    let mut pieces = Vec::new();
+    let mut end = 0;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(message) = tab.rx.recv().await {
+            assert!(message.get("streamError").is_none(), "{message}");
+            for chunk in message["chunks"].as_array().into_iter().flatten() {
+                pieces.push((
+                    chunk["stream"].as_str().unwrap().to_string(),
+                    chunk["text"].as_str().unwrap().to_string(),
+                ));
+            }
+            end = message["end"].as_str().map_or(0, |end| end.parse().unwrap());
+            let text: String = pieces.iter().map(|(_, text)| text.as_str()).collect();
+            if message["ended"] == true {
+                return (end, true);
+            }
+            if until(&text) {
+                return (end, false);
+            }
+        }
+        (end, false)
+    })
+    .await
+    .map(|(end, ended)| (pieces, end, ended))
+    .expect("the task's output did not arrive")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_command_s_output_streams_resumes_and_ends() {
+    let shell: Arc<dyn Tool> = Arc::new(bruh_core::tools::Bash::default());
+    let def = ToolDef {
+        name: "shell".into(),
+        description: "bash under another name, for this test.".into(),
+        parameters: json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"}},"required":["command"]}),
+        asyncness: Async::Sometimes,
+        concurrency: Concurrency::Parallel,
+    };
+    let command = "printf 'one\\n'; sleep 1; printf 'two\\n' >&2; sleep 0.3; printf 'three\\n'";
+    let args = json!({"command": command, "background": true}).to_string();
+    let steps = json!([
+        {"calls":[{"id":"run","name":"shell","args": args}]},
+        {"text":"started"},
+        {"text":"completion noticed"},
+    ]);
+    let (_dir, server, _closed) = fixture_using(steps, false, Some((shell, def)));
+    let id = create(&server).await;
+    let conversation = server.hub.live(&id).unwrap();
+    let (_, mut updates) = conversation.watch();
+    send(&server, &id, "start").await;
+    task_list_where(&mut updates, |list| list["tasks"][0]["id"] == "1").await;
+
+    // Opened while it runs: what it wrote so far, then the rest as it comes.
+    // Closed partway, as a dropped connection is.
+    let mut first = stream(&server, "WatchTaskOutput", json!({"conversationId": id, "taskId": "1"})).await;
+    let (seen, end, ended) = task_output(&mut first, |text| text.contains("one")).await;
+    assert!(!ended);
+    assert_eq!(seen, vec![("TASK_OUTPUT_STREAM_STDOUT".to_string(), "one\n".to_string())]);
+    assert_eq!(end, 4);
+    drop(first);
+
+    // Resumed from where it stopped: nothing twice, stderr marked, then the end.
+    let mut rest = stream(
+        &server,
+        "WatchTaskOutput",
+        json!({"conversationId": id, "taskId": "1", "from": end.to_string()}),
+    )
+    .await;
+    let (seen, end, ended) = task_output(&mut rest, |_| false).await;
+    assert!(ended);
+    assert_eq!(
+        seen,
+        vec![
+            ("TASK_OUTPUT_STREAM_STDERR".to_string(), "two\n".to_string()),
+            ("TASK_OUTPUT_STREAM_STDOUT".to_string(), "three\n".to_string()),
+        ]
+    );
+    assert_eq!(end, 14);
+    // After `ended` the stream itself closes.
+    assert!(tokio::time::timeout(Duration::from_secs(2), rest.rx.recv()).await.unwrap().is_none());
+
+    // Opened after it ended: all of it at once, ended.
+    let mut late = stream(&server, "WatchTaskOutput", json!({"conversationId": id, "taskId": "1"})).await;
+    let (seen, _, ended) = task_output(&mut late, |_| false).await;
+    assert!(ended);
+    let text: String = seen.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(text, "one\ntwo\nthree\n");
+
+    // A task it has none for, and a conversation that is not open, say so.
+    let mut none = stream(&server, "WatchTaskOutput", json!({"conversationId": id, "taskId": "9"})).await;
+    let error = tokio::time::timeout(Duration::from_secs(2), none.rx.recv()).await.unwrap().unwrap();
+    assert_eq!(error["streamError"]["code"], "not_found", "{error}");
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn root_and_child_operations_survive_idle_reaping_until_collected() {
     for child in [false, true] {

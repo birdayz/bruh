@@ -490,7 +490,12 @@ async fn watch(server: &Arc<Server>, id: &str) -> Tab {
 }
 
 async fn watch_response(server: &Arc<Server>, message: Value) -> Response {
-    let mut req = request("POST", &format!("{SERVICE}/Watch"));
+    stream_response(server, "Watch", message).await
+}
+
+/// A server stream of `method`, opened with `message`.
+async fn stream_response(server: &Arc<Server>, method: &str, message: Value) -> Response {
+    let mut req = request("POST", &format!("{SERVICE}/{method}"));
     req.headers_mut()
         .insert("content-type", "application/connect+json".parse().unwrap());
     let message = message.to_string().into_bytes();
@@ -504,7 +509,12 @@ async fn watch_response(server: &Arc<Server>, message: Value) -> Response {
 }
 
 async fn watch_message(server: &Arc<Server>, message: Value) -> Tab {
-    let response = watch_response(server, message).await;
+    stream(server, "Watch", message).await
+}
+
+/// `method`'s messages as they arrive, a stream error as `{"streamError"}`.
+async fn stream(server: &Arc<Server>, method: &str, message: Value) -> Tab {
+    let response = stream_response(server, method, message).await;
     let (tx, rx) = mpsc::channel(4096);
     let reader = tokio::spawn(async move {
         let mut body = response.into_body();

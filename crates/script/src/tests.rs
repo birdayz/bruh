@@ -1696,3 +1696,120 @@ async fn unsettled_top_level_await_exits_promptly_instead_of_waiting_for_wall_ti
     .unwrap();
     assert_eq!(settled.value, json!("from-before-exit"));
 }
+
+/// A host call runs on a task of its own, yet what it prints still belongs to
+/// the script's operation: the live output crosses with it.
+#[tokio::test]
+async fn host_calls_run_with_the_operation_s_live_output() {
+    struct Probe(std::sync::Mutex<Vec<bool>>);
+    #[async_trait::async_trait]
+    impl Host for Probe {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "bash".into(),
+                description: "bash for tests.".into(),
+                input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
+                output_schema: None,
+                mcp: None,
+            }]
+        }
+        async fn call(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(bruh_core::task::output::current().is_some());
+            Ok(serde_json::json!("ok"))
+        }
+    }
+    let probe = std::sync::Arc::new(Probe(Default::default()));
+    let live = bruh_core::task::output::Output::new();
+    live.scope(execute(
+        "await bash('make'); await Promise.all([bash('a'), bash('b')]);",
+        probe.clone(),
+        Limits::default(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(*probe.0.lock().unwrap(), vec![true, true, true]);
+    // Outside an operation there is none to carry.
+    probe.0.lock().unwrap().clear();
+    execute("await bash('make')", probe.clone(), Limits::default())
+        .await
+        .unwrap();
+    assert_eq!(*probe.0.lock().unwrap(), vec![false]);
+}
+
+/// Runs `bash` for real, as the harness's does: admitted to a task table as
+/// an operation of its own, whose live output sizes it records.
+#[derive(Default)]
+struct RealBash(std::sync::Mutex<Vec<u64>>, bruh_core::task::Tasks);
+
+#[async_trait::async_trait]
+impl Host for RealBash {
+    fn operations(&self) -> Vec<Operation> {
+        vec![Operation {
+            name: "bash".into(),
+            description: "bash for tests.".into(),
+            input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
+            output_schema: None,
+            mcp: None,
+        }]
+    }
+    async fn call(&self, _: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        use bruh_core::tool::{Tool, ToolOut};
+        // Admitted here, where the call runs: the operation's own output gets
+        // its parent, and its withholding, from what is current here.
+        let id = self.1.spawn("bash", args.to_string(), async move {
+            let ctx = bruh_core::ToolCtx { cwd: std::env::temp_dir() };
+            match bruh_core::tools::Bash::default().run(args, &ctx).await {
+                ToolOut::Done(done) => done,
+                ToolOut::Deferred(pending) => pending.await,
+            }
+        });
+        let own = self.1.activity().output(id).expect("a visible task's output");
+        let mut changes = own.subscribe();
+        while !own.read(0).ended {
+            changes.changed().await.unwrap();
+        }
+        let done = self.1.take(id).expect("its result");
+        assert!(!done.is_error, "{}", done.text);
+        self.0.lock().unwrap().push(own.read(0).end);
+        Ok(serde_json::json!(done.text))
+    }
+}
+
+/// What a script's commands print is the script's own live output, each
+/// stream as written, unless the script's output is withheld.
+#[tokio::test]
+async fn a_script_s_live_output_is_what_its_commands_printed() {
+    use bruh_core::task::output::{Output, Stream, withhold};
+    let source = "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
+    let host = std::sync::Arc::new(RealBash::default());
+    let live = Output::new();
+    live.scope(execute(source, host.clone(), Limits::default()))
+        .await
+        .unwrap();
+    // Each command's own output has what it printed, and so does the script's.
+    assert_eq!(*host.0.lock().unwrap(), vec![8, 6]);
+    let read = live.read(0);
+    let of = |stream| -> String {
+        read.chunks
+            .iter()
+            .filter(|chunk| chunk.stream == stream)
+            .map(|chunk| chunk.text.as_str())
+            .collect()
+    };
+    assert_eq!(of(Stream::Stdout), "out\nagain\n");
+    assert_eq!(of(Stream::Stderr), "err\n");
+
+    // Withheld, the commands' own outputs stay empty too: the withholding
+    // crosses onto the host calls' tasks, not only the missing parent.
+    let host = std::sync::Arc::new(RealBash::default());
+    let withheld = Output::new();
+    withheld
+        .scope(withhold(execute(source, host.clone(), Limits::default())))
+        .await
+        .unwrap();
+    assert_eq!(withheld.read(0).end, 0);
+    assert_eq!(*host.0.lock().unwrap(), vec![0, 0]);
+}
