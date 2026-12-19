@@ -767,8 +767,12 @@ conversation; its heading counts them all, those running and those ready
 first: what it was started with on one line (a bash command as typed, a
 script's line count and first line), then its state (queued, running, ready,
 finished, failed, cancelled), tool, number and time, which counts on while it
-is open. A task opens to show its command or source whole, its other
-arguments, its output, and where its result is. Like the terminal's
+is open. A task opens in place: its one line becomes the command or source
+whole (once, not repeated below), then its other arguments and its output.
+Where its result went is left to the state word; the panel does not explain
+collection. One task is open at a time, and its output streams only while
+the panel is on screen: each open output is a connection, and a browser has
+few to a host. Like the terminal's
 [tasks panel](panels.md#background-tasks) it is read-only and lists the root's
 tasks, the ones the status counts.
 
@@ -776,10 +780,14 @@ A task's output is its stdout and stderr from the start, interleaved in the
 order they were read, stderr in the error colour, streamed while the task runs
 and following the end unless scrolled up; it can be copied. It is drawn as a
 terminal would leave it: a carriage return redraws the line, escape sequences
-are dropped. While open it is `WatchTaskOutput`: everything kept so far, then
+are dropped, including one a read cut in two. The browser keeps about 20,000
+lines and 2 M characters, a single line at most 256 Ki characters (its end),
+and forgets a half-written line it trimmed. While open it is
+`WatchTaskOutput`: everything kept so far, then
 each new piece (gathered for 50 ms, at most 256 KiB a message, a heartbeat
 while quiet), ending with `ended` after the task has. Each chunk carries its
-byte offset, so a dropped stream resumes with `from` set to the last `end`,
+byte offset, and `end` is where the next message starts (exclusive), so a
+dropped stream resumes with `from` set to the last `end`,
 and a chunk that starts past the previous one's end follows output that was not
 kept. Watching never opens a conversation; a task the host has no output for
 is `NotFound`.
@@ -788,10 +796,15 @@ The output is display state in core (`bruh_core::task::output`), not the
 result: every operation the task table runs gets one, current for its future,
 and a tool that reads a command's output as it comes (local `bash`) copies it
 there. An operation admitted inside another (a script's nested call) writes to
-its parent's as well, so a script's task shows what its commands printed. Each
-keeps the first 128 KiB and the last 384 KiB; visible tasks past the newest
-100 that have ended drop theirs, and hidden foreground operations drop it with
-their entry. A command run on another computer has none yet.
+its parent's as well, so a script's task shows what its commands printed; a
+script's host calls run on tasks of their own and carry its output with them.
+A call with secrets substituted in (`SecretToolWrapper`) writes none, nor do
+operations it admits: its output is checked for leaks only once it ends. Each
+keeps exactly the first 128 KiB and the last 384 KiB; an ended visible task
+older than the newest 100 drops its output (checked whenever a task is
+admitted, ends, is cancelled or is promoted), and hidden foreground
+operations drop it with their entry. A command run on another computer has
+none yet.
 
 The list is `Snapshot.task_list` and then `WatchResponse.task_list`: the whole
 list, replacing the last, published when a task is added, changes state, or

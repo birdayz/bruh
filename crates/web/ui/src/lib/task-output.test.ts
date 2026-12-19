@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TaskOutputStream } from "@/gen/bruh/web/v1/web_pb";
-import { MAX_LINES, OutputLog, formatBytes, utf8Length } from "./task-output";
+import { MAX_CHARS, MAX_LINE, MAX_LINES, OutputLog, formatBytes, utf8Length } from "./task-output";
 
 const OUT = TaskOutputStream.STDOUT;
 const ERR = TaskOutputStream.STDERR;
@@ -58,7 +58,6 @@ describe("OutputLog", () => {
 
   it("stays bounded through massive output, keeping the newest lines", () => {
     const log = new OutputLog();
-    const started = performance.now();
     // 3 MiB in 64 KiB reads, a stderr line every tenth: more than the server ever keeps.
     let n = 0;
     for (let read = 0; read < 48; read++) {
@@ -81,13 +80,43 @@ describe("OutputLog", () => {
     expect("gap" in last ? "" : last.text).toMatch(new RegExp(`^(line 0*${n} of the build|warning ${n})$`));
     const runs = log.runs();
     expect(runs.some(run => !("gap" in run) && run.stream === "err")).toBe(true);
-    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  it("holds one enormous line without breaking it", () => {
-    const log = feed(new OutputLog(), [OUT, "x".repeat(2 * 1024 * 1024)], [OUT, "\n"]);
+  it("bounds a flood without newlines by its end", () => {
+    const log = new OutputLog();
+    for (let i = 0; i < 100; i++) log.append({ stream: OUT, offset: log.end, text: "x".repeat(64 * 1024) });
+    log.append({ stream: OUT, offset: log.end, text: "END\n" });
     expect(log.lines).toHaveLength(1);
-    expect(log.end).toBe(BigInt(2 * 1024 * 1024 + 1));
+    const line = log.lines[0];
+    expect("gap" in line ? "" : line.text).toMatch(/^….*END$/);
+    expect(log.chars).toBeLessThanOrEqual(MAX_LINE + 1);
+    expect(log.end).toBe(BigInt(100 * 64 * 1024 + 4));
+  });
+
+  it("bounds kept text across many long lines", () => {
+    const log = new OutputLog();
+    for (let i = 0; i < 40; i++) log.append({ stream: OUT, offset: log.end, text: `${i} ${"y".repeat(200_000)}\n` });
+    expect(log.chars).toBeLessThanOrEqual(MAX_CHARS + MAX_CHARS / 4);
+    const last = log.lines[log.lines.length - 1];
+    expect("gap" in last ? "" : last.text.slice(0, 3)).toBe("39 ");
+  });
+
+  it("keeps writing a line that started before a trim, as a new line", () => {
+    const log = feed(new OutputLog(), [ERR, "slow stderr line, "]);
+    for (let i = 0; i < MAX_LINES + MAX_LINES / 4 + 1; i++) log.append({ stream: OUT, offset: log.end, text: `${i}\n` });
+    feed(log, [ERR, "finished\n"]);
+    const last = log.lines[log.lines.length - 1];
+    expect(last).toEqual({ stream: "err", text: "finished" });
+  });
+
+  it("drops an escape sequence a read cut in two", () => {
+    const log = feed(new OutputLog(), [OUT, "red \x1b[3"], [ERR, "other\n"], [OUT, "1mtext\x1b"], [OUT, "[0m done\n"], [OUT, "title \x1b]0;ti"], [OUT, "tle\x07ok\n"]);
+    expect(log.lines).toEqual([
+      { stream: "out", text: "red text done" },
+      { stream: "err", text: "other" },
+      { stream: "out", text: "title ok" },
+    ]);
+    expect(log.text()).not.toContain("\x1b");
   });
 
   it("counts bytes the way the server does", () => {

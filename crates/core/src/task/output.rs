@@ -23,6 +23,25 @@ const JOIN: usize = 8 * 1024;
 
 tokio::task_local! {
     static CURRENT: Arc<Output>;
+    /// Set while a call runs with secrets substituted in: what it reads is
+    /// checked for leaks only once it ends, so none of it may be shown live.
+    static WITHHELD: ();
+}
+
+/// The current operation's output, unless it is withheld: for code that runs
+/// part of an operation on another task (a script's host calls), to carry it
+/// along with [`Output::scope`].
+pub fn current() -> Option<Arc<Output>> {
+    if WITHHELD.try_with(|_| ()).is_ok() {
+        return None;
+    }
+    CURRENT.try_with(Arc::clone).ok()
+}
+
+/// Run `fut` with nothing it reads written to any live output, the current
+/// operation's or a parent's, including operations it admits.
+pub fn withhold<F: std::future::Future>(fut: F) -> impl std::future::Future<Output = F::Output> {
+    WITHHELD.scope((), fut)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,9 +112,23 @@ impl Log {
         Self::append_tail(&mut self.tail, self.end, stream, text);
         self.tail_bytes += text.len();
         self.end += text.len() as u64;
-        while self.tail_bytes > TAIL && self.tail.len() > 1 {
-            let dropped = self.tail.pop_front().expect("more than one chunk");
-            self.tail_bytes -= dropped.text.len();
+        // Only the excess goes: whole chunks first, then the front of the
+        // next, from a char boundary.
+        while self.tail_bytes > TAIL {
+            let excess = self.tail_bytes - TAIL;
+            let front = self.tail.front_mut().expect("bytes over the bound are in a chunk");
+            if front.text.len() <= excess {
+                self.tail_bytes -= front.text.len();
+                self.tail.pop_front();
+                continue;
+            }
+            let mut cut = excess;
+            while !front.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            front.text.drain(..cut);
+            front.offset += cut as u64;
+            self.tail_bytes -= cut;
         }
     }
 
@@ -176,10 +209,10 @@ impl std::fmt::Debug for Output {
 
 impl Output {
     /// A new output, also written to the current operation's if there is one.
-    pub(crate) fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             log: Mutex::default(),
-            parent: CURRENT.try_with(Arc::clone).ok(),
+            parent: current(),
             changes: tokio::sync::watch::channel(()).0,
         })
     }
@@ -223,7 +256,7 @@ impl Output {
     }
 
     /// Run `fut` with this as the current operation's output.
-    pub(crate) fn scope<F: std::future::Future>(
+    pub fn scope<F: std::future::Future>(
         self: &Arc<Self>,
         fut: F,
     ) -> impl std::future::Future<Output = F::Output> + use<F> {
@@ -253,7 +286,7 @@ pub(crate) struct Writer {
 impl Writer {
     pub(crate) fn current(stream: Stream) -> Self {
         Self {
-            output: CURRENT.try_with(Arc::clone).ok(),
+            output: current(),
             stream,
             utf8: Default::default(),
             text: String::new(),
@@ -325,8 +358,8 @@ mod tests {
         let read = output.read(0);
         assert_eq!(read.end, 1024 * 1024);
         let kept: usize = read.chunks.iter().map(|c| c.text.len()).sum();
-        assert!(kept <= HEAD + TAIL, "{kept}");
-        assert!(kept >= HEAD + TAIL - JOIN, "{kept}");
+        // Exactly the bounds: the tail loses only what is over it.
+        assert_eq!(kept, HEAD + TAIL);
         assert_eq!(read.chunks[0].offset, 0);
         assert_eq!(read.chunks.last().unwrap().end(), read.end);
         // Exactly one gap, after the head.
@@ -373,5 +406,20 @@ mod tests {
         assert_eq!(text(&parent.read(0)), "héllo");
         // Outside an operation, writing is a no-op.
         Writer::current(Stream::Stderr).write(b"lost");
+    }
+
+    #[tokio::test]
+    async fn withheld_work_writes_nowhere_and_gives_its_operations_no_parent() {
+        let parent = Output::new();
+        let child = parent
+            .scope(withhold(async {
+                Writer::current(Stream::Stdout).write(b"secret");
+                Output::new()
+            }))
+            .await;
+        child.push(Stream::Stdout, "also secret");
+        assert_eq!(parent.read(0).end, 0);
+        assert!(parent.scope(async { current().is_some() }).await);
+        assert!(parent.scope(withhold(async { current().is_none() })).await);
     }
 }

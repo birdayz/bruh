@@ -194,7 +194,7 @@ export function TaskOutput({ conversationId, taskId }: { conversationId: string;
   );
 }
 
-function TaskDetail({ task, conversationId }: { task: TaskInfo; conversationId: string }) {
+function TaskDetail({ task, conversationId, watch }: { task: TaskInfo; conversationId: string; watch: boolean }) {
   const fields = parsed(task.args);
   const mainKey = fields && (["command", "source"] as const).find(key => typeof fields[key] === "string");
   const rest = fields ? Object.entries(fields).filter(([key]) => key !== mainKey) : [];
@@ -211,7 +211,7 @@ function TaskDetail({ task, conversationId }: { task: TaskInfo; conversationId: 
         </dl>
       )}
       {task.argsClipped && <p className="task-note">Long arguments are cut short here.</p>}
-      {task.state !== TaskStateKind.QUEUED && <TaskOutput conversationId={conversationId} taskId={task.id} />}
+      {watch && task.state !== TaskStateKind.QUEUED && <TaskOutput conversationId={conversationId} taskId={task.id} />}
     </div>
   );
 }
@@ -219,12 +219,14 @@ function TaskDetail({ task, conversationId }: { task: TaskInfo; conversationId: 
 /**
  * The root's background tasks, in the session panel below the agents: every
  * one newest first with its state, what started it and its time. A task opens
- * to show its command whole and its output, streamed. Read-only: collecting
- * and cancelling stay with the model.
+ * to show its command whole and its output, streamed. One opens at a time,
+ * and only while the panel is `shown`: each open output is a stream, and a
+ * browser has few connections to a host. Read-only: collecting and cancelling
+ * stay with the model.
  */
-export function TasksSection({ tasks, conversationId }: { tasks: Tasks; conversationId: string }) {
+export function TasksSection({ tasks, conversationId, shown = true }: { tasks: Tasks; conversationId: string; shown?: boolean }) {
   const [open, setOpen] = useState(true);
-  const [expanded, setExpanded] = useState<ReadonlySet<bigint>>(new Set());
+  const [expanded, setExpanded] = useState<bigint | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const running = tasks.list.filter(isOpen).length;
   const ready = tasks.list.filter(task => task.ready).length;
@@ -237,12 +239,7 @@ export function TasksSection({ tasks, conversationId }: { tasks: Tasks; conversa
   }, [ticking]);
   if (tasks.list.length === 0 && tasks.omitted === 0n) return null;
   const total = BigInt(tasks.list.length) + tasks.omitted;
-  const toggle = (id: bigint) =>
-    setExpanded(current => {
-      const next = new Set(current);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
+  const toggle = (id: bigint) => setExpanded(current => (current === id ? null : id));
   return (
     <section className="sp-section sp-card sp-tasks" aria-label="Background tasks">
       <div className="sp-section-row">
@@ -260,21 +257,21 @@ export function TasksSection({ tasks, conversationId }: { tasks: Tasks; conversa
         <>
           <ol className="tasks-list">
             {[...tasks.list].reverse().map(task => {
-              const shown = expanded.has(task.id);
+              const opened = expanded === task.id;
               return (
                 <li key={String(task.id)} className="task-row" data-state={stateWord(task)}>
-                  <button type="button" className="task-summary" aria-expanded={shown} onClick={() => toggle(task.id)}>
+                  <button type="button" className="task-summary" aria-expanded={opened} onClick={() => toggle(task.id)}>
                     <StateIcon task={task} />
                     {/* Opened, the one line becomes the command whole, never a second copy of it. */}
-                    <code className="task-command" title={shown ? undefined : taskCommand(task)}>
-                      {shown ? fullCommand(task) : taskCommand(task)}
+                    <code className="task-command" title={opened ? undefined : taskCommand(task)}>
+                      {opened ? fullCommand(task) : taskCommand(task)}
                     </code>
                     <span className="task-meta">
                       <span className="task-state">{stateWord(task)}</span> · {task.tool} · #{String(task.id)} ·{" "}
                       {elapsed(task, tasks, now)}
                     </span>
                   </button>
-                  {shown && <TaskDetail task={task} conversationId={conversationId} />}
+                  {opened && <TaskDetail task={task} conversationId={conversationId} watch={shown} />}
                 </li>
               );
             })}

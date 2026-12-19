@@ -40002,7 +40002,9 @@ pub struct WatchTaskOutputResponseView<'a> {
         'a,
         super::super::__buffa::view::TaskOutputChunkView<'a>,
     >,
-    /// Everything written so far, in bytes.
+    /// Where the next message starts, in bytes: just past this message's last
+    /// chunk (exclusive). The resume cursor for `WatchTaskOutputRequest.from`;
+    /// the total written only once a message carries everything.
     ///
     /// Field 2: `end`
     pub end: u64,
@@ -40296,7 +40298,9 @@ impl WatchTaskOutputResponseOwnedView {
     > {
         &self.0.reborrow().chunks
     }
-    /// Everything written so far, in bytes.
+    /// Where the next message starts, in bytes: just past this message's last
+    /// chunk (exclusive). The resume cursor for `WatchTaskOutputRequest.from`;
+    /// the total written only once a message carries everything.
     ///
     /// Field 2: `end`
     #[must_use]

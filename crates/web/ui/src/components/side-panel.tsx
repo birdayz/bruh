@@ -70,6 +70,7 @@ export function SidePanel({
   doc,
   tasks,
   conversationId,
+  shown,
   width,
   onWidth,
   drawer,
@@ -85,6 +86,8 @@ export function SidePanel({
   /** The root's background tasks, listed below the agents. */
   tasks: Tasks;
   conversationId: string;
+  /** On screen: an open task streams its output only then. */
+  shown: boolean;
   width: number;
   onWidth: (width: number) => void;
   drawer: boolean;
@@ -105,7 +108,8 @@ export function SidePanel({
       )}
       <div className="sp-scroll">
         <AgentTree agents={agents} viewing={viewing} onView={onView} onDelete={onDelete} canDelete={canDelete} now={now} />
-        <TasksSection tasks={tasks} conversationId={conversationId} />
+        {/* Keyed: another conversation's task 1 is another task. */}
+        <TasksSection key={conversationId} tasks={tasks} conversationId={conversationId} shown={shown} />
         {doc?.sections.map((s) => <Section key={`${s.agent}/${s.id}`} section={s} agents={agents} now={now} />)}
       </div>
     </aside>

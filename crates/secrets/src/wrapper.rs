@@ -121,7 +121,9 @@ impl Tool for SecretToolWrapper {
         // pass `substituted` by value so no extra copy remains in scope.
         drop(args);
 
-        let out = self.inner.run(substituted, ctx).await;
+        // Its output is checked for the secrets only once it ends, so none of
+        // it may reach a frontend live, inline or deferred.
+        let out = bruh_core::task::output::withhold(self.inner.run(substituted, ctx)).await;
 
         let broker = Arc::clone(&self.broker);
         let agent = self.agent.clone();
@@ -132,7 +134,7 @@ impl Tool for SecretToolWrapper {
                     .inspect_output(&agent, &tool_name, &resolved, done)
                     .await,
             ),
-            ToolOut::Deferred(pending) => ToolOut::Deferred(pending.map(move |done| async move {
+            ToolOut::Deferred(pending) => ToolOut::Deferred(pending.withhold_output().map(move |done| async move {
                 broker
                     .inspect_output(&agent, &tool_name, &resolved, done)
                     .await
@@ -350,6 +352,73 @@ mod tests {
                 "key_s3cr3t_token_val": "ok"
             })
         );
+    }
+
+    /// Whether a live output was current where the tool ran, and where its
+    /// deferred work ran.
+    struct LiveProbe {
+        seen: Arc<Mutex<Vec<bool>>>,
+    }
+
+    #[async_trait]
+    impl Tool for LiveProbe {
+        async fn run(&self, _: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(bruh_core::task::output::current().is_some());
+            let seen = self.seen.clone();
+            ToolOut::deferred(async move {
+                seen.lock()
+                    .unwrap()
+                    .push(bruh_core::task::output::current().is_some());
+                Done::ok("ok")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_with_secrets_streams_no_live_output_and_one_without_does() {
+        let (broker, _user_ref, pass_ref) = setup_broker().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let tool = SecretToolWrapper::new(
+            "bash",
+            Arc::new(LiveProbe { seen: seen.clone() }),
+            broker.clone(),
+            "root",
+        );
+        let ctx = ToolCtx { cwd: "/tmp".into() };
+        let live = bruh_core::task::output::Output::new();
+
+        // Without a handle the call is the tool's own, live output and all.
+        let ToolOut::Deferred(pending) = live.scope(tool.run(json!({"command": "ls"}), &ctx)).await
+        else {
+            panic!("expected deferred");
+        };
+        live.scope(pending).await;
+        assert_eq!(*seen.lock().unwrap(), vec![true, true]);
+        seen.lock().unwrap().clear();
+
+        let mut rx = broker.subscribe();
+        let run = live.scope(tool.run(json!({ "command": format!("echo {pass_ref}") }), &ctx));
+        let approve = async {
+            loop {
+                if let Some(req) = broker.state().await.pending_requests.first() {
+                    broker
+                        .resolve_request(&req.id, ApprovalDecision::ApproveOnce)
+                        .unwrap();
+                    break;
+                }
+                rx.changed().await.unwrap();
+            }
+        };
+        let (out, ()) = tokio::join!(run, approve);
+        let ToolOut::Deferred(pending) = out else {
+            panic!("expected deferred");
+        };
+        // The runtime runs deferred work with the operation's output current.
+        live.scope(pending).await;
+        assert_eq!(*seen.lock().unwrap(), vec![false, false]);
     }
 
     #[tokio::test]

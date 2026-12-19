@@ -4419,7 +4419,9 @@ export type WatchTaskOutputResponse = Message$1<"bruh.web.v1.WatchTaskOutputResp
   chunks: TaskOutputChunk[];
 
   /**
-   * Everything written so far, in bytes.
+   * Where the next message starts, in bytes: just past this message's last
+   * chunk (exclusive). The resume cursor for `WatchTaskOutputRequest.from`;
+   * the total written only once a message carries everything.
    *
    * @generated from field: uint64 end = 2;
    */

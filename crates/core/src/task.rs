@@ -770,7 +770,10 @@ impl Tasks {
                 if t.visible {
                     Self::announce(&tx, id, &t.tool, t.state, Some(&done));
                 }
-                t.visible
+                let visible = t.visible;
+                // Ending is what makes an old task's output droppable.
+                forget_old_outputs(&mut g);
+                visible
             };
             changes.send_replace(());
             // Never acquire the inbox lock while holding the Tasks lock: inbox
@@ -996,7 +999,9 @@ impl Tasks {
                 task.visible = true;
                 Self::announce(&self.tx, id, &task.tool, task.state, task.result.as_ref());
             }
-            (Self::pending_receipt(task), notify)
+            let receipt = Self::pending_receipt(task);
+            forget_old_outputs(&mut g);
+            (receipt, notify)
         };
         if notify {
             self.inbox.push_task_finished(id);
@@ -1064,6 +1069,7 @@ impl Tasks {
         if t.visible {
             Self::announce(&self.tx, id, &t.tool, State::Cancelled, None);
         }
+        forget_old_outputs(&mut g);
         drop(g);
         self.changed();
         true
@@ -1249,6 +1255,34 @@ mod tests {
         // A hidden foreground operation has none to show.
         let hidden = tasks.spawn_foreground("bash", "{}", async { Done::ok("") }, Instant::now());
         assert!(tasks.activity().output(hidden).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_ended_tasks_keep_their_output_however_they_were_admitted() {
+        let tasks = Tasks::new();
+        // All admitted at once, while open; they end afterwards.
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let ids: Vec<u64> = (0..OUTPUTS_KEPT + 20)
+            .map(|_| {
+                let gate = gate.clone();
+                tasks.spawn("bash", "{}", async move {
+                    let _ = gate.acquire().await;
+                    Done::ok("")
+                })
+            })
+            .collect();
+        assert!(ids.iter().all(|id| tasks.activity().output(*id).is_some()));
+        gate.add_permits(ids.len());
+        for id in &ids {
+            state_is(&tasks, *id, State::Finished).await;
+        }
+        let kept = ids
+            .iter()
+            .filter(|id| tasks.activity().output(**id).is_some())
+            .count();
+        assert_eq!(kept, OUTPUTS_KEPT);
+        assert!(tasks.activity().output(ids[0]).is_none());
+        assert!(tasks.activity().output(*ids.last().unwrap()).is_some());
     }
 
     #[tokio::test]

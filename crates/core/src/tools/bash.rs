@@ -2256,13 +2256,19 @@ mod tests {
             ))
             .await;
         assert!(!out.is_error, "{}", out.text);
+        // The pipes are read side by side, so only each stream's own content
+        // has an order.
         let read = live.read(0);
-        let pieces: Vec<_> = read
-            .chunks
-            .iter()
-            .map(|chunk| (chunk.stream, chunk.text.as_str()))
-            .collect();
-        assert_eq!(pieces, vec![(Stream::Stdout, "o\n"), (Stream::Stderr, "e\n")]);
+        let of = |stream| -> String {
+            read.chunks
+                .iter()
+                .filter(|chunk| chunk.stream == stream)
+                .map(|chunk| chunk.text.as_str())
+                .collect()
+        };
+        assert_eq!(of(Stream::Stdout), "o\n");
+        assert_eq!(of(Stream::Stderr), "e\n");
+        assert_eq!(read.end, 4);
     }
 
     #[tokio::test]
@@ -2273,6 +2279,8 @@ mod tests {
         // About 3 MiB: a stdout line each, a stderr line every hundredth.
         let script = "awk 'BEGIN { for (i = 1; i <= 200000; i++) { printf \"out %06d\\n\", i; \
                       if (i % 100 == 0) { printf \"err %06d\\n\", i > \"/dev/stderr\"; fflush(\"/dev/stderr\") } } }'";
+        // Which pipe is read first at any moment is up to the scheduler, so
+        // this asserts bounds and each stream's content, never their order.
         let out = live
             .scope(run(&Bash::default(), &ctx, json!({ "command": script })))
             .await;
@@ -2281,12 +2289,18 @@ mod tests {
         let total = 200_000 * 11 + 2_000 * 11;
         assert_eq!(read.end, total as u64);
         let kept: usize = read.chunks.iter().map(|c| c.text.len()).sum();
-        assert!(kept <= HEAD + TAIL, "{kept}");
-        let first = &read.chunks[0];
-        assert_eq!((first.stream, first.offset), (Stream::Stdout, 0));
-        assert!(first.text.starts_with("out 000001\nout 000002\n"));
-        let text: String = read.chunks.iter().map(|c| c.text.as_str()).collect();
-        assert!(text.ends_with("out 200000\n") || text.ends_with("err 200000\n"), "{}", &text[text.len() - 40..]);
+        assert_eq!(kept, HEAD + TAIL);
+        let stream = |stream| -> String {
+            read.chunks
+                .iter()
+                .filter(|c| c.stream == stream)
+                .map(|c| c.text.as_str())
+                .collect()
+        };
+        let (out, err) = (stream(Stream::Stdout), stream(Stream::Stderr));
+        assert!(out.starts_with("out 000001\nout 000002\n"), "{}", &out[..40]);
+        assert!(out.ends_with("out 200000\n"), "{}", &out[out.len() - 40..]);
+        assert!(err.ends_with("err 200000\n"), "{}", &err[err.len() - 40..]);
         // Exactly one gap, after the head.
         let gaps = read
             .chunks

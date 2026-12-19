@@ -2031,6 +2031,7 @@ export default function App() {
               doc={state.panel}
               tasks={state.tasks}
               conversationId={conversation ?? ""}
+              shown={sidePanelShown}
               width={sidePanelWidth}
               onWidth={setSidePanelWidth}
               drawer={mobile}

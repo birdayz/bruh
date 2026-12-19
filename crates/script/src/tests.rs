@@ -1696,3 +1696,45 @@ async fn unsettled_top_level_await_exits_promptly_instead_of_waiting_for_wall_ti
     .unwrap();
     assert_eq!(settled.value, json!("from-before-exit"));
 }
+
+/// A host call runs on a task of its own, yet what it prints still belongs to
+/// the script's operation: the live output crosses with it.
+#[tokio::test]
+async fn host_calls_run_with_the_operation_s_live_output() {
+    struct Probe(std::sync::Mutex<Vec<bool>>);
+    #[async_trait::async_trait]
+    impl Host for Probe {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "bash".into(),
+                description: "bash for tests.".into(),
+                input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
+                output_schema: None,
+                mcp: None,
+            }]
+        }
+        async fn call(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(bruh_core::task::output::current().is_some());
+            Ok(serde_json::json!("ok"))
+        }
+    }
+    let probe = std::sync::Arc::new(Probe(Default::default()));
+    let live = bruh_core::task::output::Output::new();
+    live.scope(execute(
+        "await bash('make'); await Promise.all([bash('a'), bash('b')]);",
+        probe.clone(),
+        Limits::default(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(*probe.0.lock().unwrap(), vec![true, true, true]);
+    // Outside an operation there is none to carry.
+    probe.0.lock().unwrap().clear();
+    execute("await bash('make')", probe.clone(), Limits::default())
+        .await
+        .unwrap();
+    assert_eq!(*probe.0.lock().unwrap(), vec![false]);
+}

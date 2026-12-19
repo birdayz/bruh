@@ -1302,7 +1302,9 @@ message TaskOutputChunk {
 
 message WatchTaskOutputResponse {
   repeated TaskOutputChunk chunks = 1;
-  // Everything written so far, in bytes.
+  // Where the next message starts, in bytes: just past this message's last
+  // chunk (exclusive). The resume cursor for `WatchTaskOutputRequest.from`;
+  // the total written only once a message carries everything.
   uint64 end = 2;
   // The task has ended: this is the last message.
   bool ended = 3;

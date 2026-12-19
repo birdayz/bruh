@@ -1154,6 +1154,14 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// Run the work with what it reads kept out of every live output
+    /// ([`crate::task::output::withhold`]), for work whose output is only
+    /// safe once checked as a whole.
+    pub fn withhold_output(mut self) -> Self {
+        self.future = Box::pin(crate::task::output::withhold(self.future));
+        self
+    }
+
     /// Transform the eventual result without changing ownership or wait policy.
     pub fn map<F, Fut>(mut self, map: F) -> Self
     where

@@ -31743,7 +31743,9 @@ pub struct WatchTaskOutputResponse {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub chunks: ::buffa::alloc::vec::Vec<TaskOutputChunk>,
-    /// Everything written so far, in bytes.
+    /// Where the next message starts, in bytes: just past this message's last
+    /// chunk (exclusive). The resume cursor for `WatchTaskOutputRequest.from`;
+    /// the total written only once a message carries everything.
     ///
     /// Field 2: `end`
     #[serde(

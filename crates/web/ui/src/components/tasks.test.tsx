@@ -171,6 +171,23 @@ it("opens a script to its whole source in place of its first line", async () => 
   expect(row().querySelector(".task-command")?.textContent).toBe("const r = await bash.text('make');\nreturn r;");
 });
 
+it("opens one task at a time, and watches nothing while the panel is hidden", async () => {
+  const stream = fakeStream();
+  const render = (shown: boolean) => root.render(<TasksSection tasks={tasks(Date.now())} conversationId="conv" shown={shown} />);
+  await act(async () => render(true));
+  const summaries = () => [...container.querySelectorAll<HTMLButtonElement>(".task-summary")];
+  await act(async () => summaries()[1].click());
+  await act(async () => summaries()[2].click());
+  expect(summaries().map(s => s.getAttribute("aria-expanded"))).toEqual(["false", "false", "true"]);
+  expect(container.querySelectorAll(".task-output")).toHaveLength(1);
+  expect(stream.requests.map(r => r.taskId)).toEqual([2n, 1n]);
+
+  await act(async () => render(false));
+  expect(container.querySelector(".task-output")).toBeNull();
+  await act(async () => render(true));
+  expect(stream.requests.map(r => r.taskId)).toEqual([2n, 1n, 1n]);
+});
+
 it("shows arguments that are not JSON as they came", () => {
   const clipped = create(TaskInfoSchema, { id: 4n, tool: "bash", args: '{"command":"echo hi…', argsClipped: true, state: TaskStateKind.RUNNING });
   expect(taskCommand(clipped)).toBe('{"command":"echo hi…');
