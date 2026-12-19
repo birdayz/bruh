@@ -1739,8 +1739,10 @@ async fn host_calls_run_with_the_operation_s_live_output() {
     assert_eq!(*probe.0.lock().unwrap(), vec![false]);
 }
 
-/// Runs `bash` for real, as the harness's does.
-struct RealBash;
+/// Runs `bash` for real, as the harness's does: admitted to a task table as
+/// an operation of its own, whose live output sizes it records.
+#[derive(Default)]
+struct RealBash(std::sync::Mutex<Vec<u64>>, bruh_core::task::Tasks);
 
 #[async_trait::async_trait]
 impl Host for RealBash {
@@ -1755,11 +1757,23 @@ impl Host for RealBash {
     }
     async fn call(&self, _: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
         use bruh_core::tool::{Tool, ToolOut};
-        let ctx = bruh_core::ToolCtx { cwd: std::env::temp_dir() };
-        let done = match bruh_core::tools::Bash::default().run(args, &ctx).await {
-            ToolOut::Done(done) => done,
-            ToolOut::Deferred(pending) => pending.await,
-        };
+        // Admitted here, where the call runs: the operation's own output gets
+        // its parent, and its withholding, from what is current here.
+        let id = self.1.spawn("bash", args.to_string(), async move {
+            let ctx = bruh_core::ToolCtx { cwd: std::env::temp_dir() };
+            match bruh_core::tools::Bash::default().run(args, &ctx).await {
+                ToolOut::Done(done) => done,
+                ToolOut::Deferred(pending) => pending.await,
+            }
+        });
+        let own = self.1.activity().output(id).expect("a visible task's output");
+        let mut changes = own.subscribe();
+        while !own.read(0).ended {
+            changes.changed().await.unwrap();
+        }
+        let done = self.1.take(id).expect("its result");
+        assert!(!done.is_error, "{}", done.text);
+        self.0.lock().unwrap().push(own.read(0).end);
         Ok(serde_json::json!(done.text))
     }
 }
@@ -1770,10 +1784,13 @@ impl Host for RealBash {
 async fn a_script_s_live_output_is_what_its_commands_printed() {
     use bruh_core::task::output::{Output, Stream, withhold};
     let source = "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
+    let host = std::sync::Arc::new(RealBash::default());
     let live = Output::new();
-    live.scope(execute(source, std::sync::Arc::new(RealBash), Limits::default()))
+    live.scope(execute(source, host.clone(), Limits::default()))
         .await
         .unwrap();
+    // Each command's own output has what it printed, and so does the script's.
+    assert_eq!(*host.0.lock().unwrap(), vec![8, 6]);
     let read = live.read(0);
     let of = |stream| -> String {
         read.chunks
@@ -1785,10 +1802,14 @@ async fn a_script_s_live_output_is_what_its_commands_printed() {
     assert_eq!(of(Stream::Stdout), "out\nagain\n");
     assert_eq!(of(Stream::Stderr), "err\n");
 
+    // Withheld, the commands' own outputs stay empty too: the withholding
+    // crosses onto the host calls' tasks, not only the missing parent.
+    let host = std::sync::Arc::new(RealBash::default());
     let withheld = Output::new();
     withheld
-        .scope(withhold(execute(source, std::sync::Arc::new(RealBash), Limits::default())))
+        .scope(withhold(execute(source, host.clone(), Limits::default())))
         .await
         .unwrap();
     assert_eq!(withheld.read(0).end, 0);
+    assert_eq!(*host.0.lock().unwrap(), vec![0, 0]);
 }
