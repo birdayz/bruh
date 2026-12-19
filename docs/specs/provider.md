@@ -412,7 +412,8 @@ whether an answer is owed ([input](input.md#answers)):
   error.
 
 A measured response that ended because the service discarded a tool call the
-model made (malformed or unexpected) is a *resample* failure
+model made (malformed or unexpected), or that was cut off at the output limit
+the provider requested, is a *resample* failure
 (`ResponseFailure::resample`). Nothing of it is committed or executed. In a
 conversation step core records its usage and samples the step again, owed or
 not, within the same per-step bound and backoff as silent retries, then

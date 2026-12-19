@@ -23,6 +23,9 @@ pub const NO_THINKING: &str = "none";
 pub struct Shape {
     /// Whether the model accepts `image_url` parts.
     pub vision: bool,
+    /// The model's longest reply, sent as `max_tokens`. Without it the API
+    /// applies a much shorter default, and a long stretch of thinking is cut.
+    pub max_output: Option<u64>,
 }
 
 pub fn request_body(req: &Request<'_>, shape: Shape) -> Value {
@@ -56,6 +59,9 @@ pub fn request_body(req: &Request<'_>, shape: Shape) -> Value {
     }
     if thinking && let Some(effort) = req.effort {
         body["reasoning_effort"] = json!(effort);
+    }
+    if let Some(max) = shape.max_output {
+        body["max_tokens"] = json!(max);
     }
     body
 }
@@ -275,6 +281,17 @@ impl Accumulator {
         };
         match self.finish_reason.as_deref() {
             Some("stop" | "tool_calls") => {}
+            // Cut off at the output limit, usually in a long stretch of
+            // thinking: nothing of it is usable (a tool call may be half
+            // written), so the step is sampled again, boundedly.
+            Some("length") if self.measured_usage => {
+                return Err(ResponseFailure::resample(
+                    "deepseek: response did not complete: length",
+                    self.usage,
+                    self.ttft,
+                )
+                .into());
+            }
             Some(reason) => {
                 return Err(fail(format!(
                     "deepseek: response did not complete: {reason}"
@@ -352,7 +369,7 @@ mod tests {
     use super::*;
     use bruh_core::provider::ToolSpec;
 
-    const TEXT: Shape = Shape { vision: false };
+    const TEXT: Shape = Shape { vision: false, max_output: None };
 
     fn result(id: &str, output: &str, images: Vec<bruh_core::item::Image>) -> Item {
         Item::ToolResult {
@@ -477,7 +494,7 @@ mod tests {
                 .contains("1 image(s) omitted")
         );
 
-        let vision = messages("", &items, "deepseek-flash", true, Shape { vision: true });
+        let vision = messages("", &items, "deepseek-flash", true, Shape { vision: true, max_output: None });
         assert_eq!(vision[1]["content"], "shot");
         assert_eq!(vision[2]["role"], "user");
         assert_eq!(vision[2]["content"][1]["type"], "image_url");
@@ -522,6 +539,22 @@ mod tests {
         )
         .unwrap();
         assert!(acc.finish().is_err());
+
+        // Measured, a cut-off reply is sampled again rather than ending the turn.
+        let mut acc = Accumulator::new("m", Instant::now());
+        acc.event(
+            &json!({"choices":[{"delta":{"reasoning_content":"x"},"finish_reason":"length"}]}),
+            &tx,
+        )
+        .unwrap();
+        acc.event(
+            &json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":65536}}),
+            &tx,
+        )
+        .unwrap();
+        let err = acc.finish().unwrap_err();
+        let failure = err.downcast_ref::<ResponseFailure>().expect("a ResponseFailure");
+        assert!(failure.is_resample() && !failure.is_silent());
 
         let mut acc = Accumulator::new("m", Instant::now());
         acc.event(
