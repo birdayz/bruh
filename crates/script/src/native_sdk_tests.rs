@@ -71,8 +71,8 @@ async fn mcp_hierarchy_nests_hyphenated_servers_and_search_returns_callable_hand
     });
 
     let pointer = crate::discovery::nested_pointer(&host.ops);
-    assert!(pointer.contains("mcp.<server>.tools.<tool>"), "{pointer}");
-    assert!(pointer.contains("my-mcp, warehouse"), "{pointer}");
+    assert!(pointer.contains("mcp.<server>.<function>"), "{pointer}");
+    assert!(pointer.contains("my_mcp(1), warehouse(1)"), "{pointer}");
 
     let exec = execute(
         r#"
