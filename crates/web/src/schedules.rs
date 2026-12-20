@@ -139,6 +139,18 @@ impl Job {
         json!({"id":self.id,"name":self.definition.name,"timing":self.definition.timing,
             "target":{"sessionId":session_id},"state":self.state,"nextAt":self.next_at})
     }
+    /// The view, its target also named by the web's conversation id (as the
+    /// conversation list names it), for the web's panel and dashboard.
+    fn web_view(&self, directory: &Path) -> Value {
+        let mut view = self.view(directory);
+        let id = self
+            .definition
+            .journal
+            .as_deref()
+            .map(|stem| stem.strip_prefix("web-").unwrap_or(stem));
+        view["target"]["conversationId"] = json!(id);
+        view
+    }
     fn detail(&self, directory: &Path) -> Value {
         let mut detail = self.view(directory);
         detail["message"] = json!(self.definition.message);
@@ -325,7 +337,7 @@ pub(crate) async fn list(
     let directory = server.options.directory.clone();
     server
         .schedules
-        .access(move |db| db.list(&project, &directory, page))
+        .access(move |db| db.list(&project, &directory, page, Job::web_view))
         .await
         .map(Json)
         .map_err(read_error)

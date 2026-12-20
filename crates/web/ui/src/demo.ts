@@ -26,7 +26,7 @@ import {
   ScheduleSchema, Schedule_Action as ScheduleAction, Schedule_Field as ScheduleField, Schedule_State as ScheduleState,
   Schedule_Target_Kind as TargetKind, SkillLoadSchema, MessageSentSchema, MessageSent_Kind as SentKind,
 } from "@/gen/bruh/web/v1/effects_pb";
-import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
 import { binaryClient, client } from "@/lib/rpc";
 import type { PanelDoc, StepState } from "@/lib/side-panel";
@@ -64,7 +64,7 @@ const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const path = typeof input === "string" ? input.split("?", 1)[0] : undefined;
   if (path === "/api/phone/devices") return Response.json({ available: true, devices: phones });
-  if (path === "/api/schedules") return Response.json({ schedules: [], nextOffset: null });
+  if (path === "/api/schedules") return Response.json({ schedules: demoSchedules(), nextOffset: null });
   if (path === "/api/schedule-runs") return Response.json({ runs: [], nextOffset: null });
   return originalFetch(input, init);
 };
@@ -449,6 +449,13 @@ const standup = {
   message: "Summarise yesterday's merged pull requests and open review threads for the standup.\nKeep it to five bullet points, link each pull request, and call out anything blocked for more than a day.",
 } as const;
 const [checkHours, standupDays] = [hourly(4), mornings(4)];
+/** The project's schedules as the schedules page leaves them, for the side panel. */
+const demoSchedules = () => [
+  { id: "b2", name: "Hourly build check", timing: { cron: "*/15 * * * *", timezone: "Europe/Berlin" },
+    target: { sessionId: "s91c0d2e7a4b5", conversationId: "schedules" }, state: "active", nextAt: Math.ceil(Date.now() / 900_000) * 900_000 },
+  { id: "c3", name: "Standup summary", timing: { cron: "30 8 * * 1-5", timezone: here },
+    target: { sessionId: "s4f2a9c01be37", conversationId: "standup" }, state: "active", nextAt: timestampMs(mornings(1)[0]) },
+];
 const scheduleTurn: Entry[] = [
   user("Remind me in an hour and a half to look at the deploy, check the build every hour, and post a standup summary on weekday mornings."),
   ...scheduleCall("s1", `await schedule.create({

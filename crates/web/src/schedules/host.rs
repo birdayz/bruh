@@ -226,6 +226,7 @@ impl Grant {
                             project,
                             directory,
                             serde_json::from_value::<Page>(args)?.validate()?,
+                            Job::view,
                         )?,
                         None,
                     )),

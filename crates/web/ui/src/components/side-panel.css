@@ -785,6 +785,76 @@ i.sp-state.idle {
 .sp-counts .ok {
   color: var(--success);
 }
+
+/* Project schedules: below the tasks, one row each: state, name, then timing, next run and target. */
+.sp-card.sp-schedules {
+  box-shadow: none;
+  padding-bottom: 4px;
+}
+.sp-schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 2px 0 0;
+  list-style: none;
+}
+.sp-schedule {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  grid-template-areas:
+    "icon name"
+    ". meta";
+  column-gap: 8px;
+  row-gap: 1px;
+  align-items: center;
+  padding: 5px 6px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+}
+.sp-schedule:hover {
+  background: var(--accent);
+}
+.sp-schedule > svg {
+  grid-area: icon;
+  color: var(--foreground);
+}
+.sp-schedule[data-state="paused"] > svg,
+.sp-schedule[data-state="paused"] .sp-schedule-state {
+  color: var(--warning);
+}
+.sp-schedule[data-state="finished"] {
+  opacity: 0.7;
+}
+.sp-schedule[data-state="finished"] > svg {
+  color: var(--muted-foreground);
+}
+.sp-schedule-name {
+  grid-area: name;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-schedule-meta {
+  grid-area: meta;
+  overflow: hidden;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-schedule-meta code {
+  font-size: 10.5px;
+}
+.sp-schedule-open {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.sp-schedule-open:hover {
+  color: var(--foreground);
+}
 .tasks-list {
   display: flex;
   flex-direction: column;

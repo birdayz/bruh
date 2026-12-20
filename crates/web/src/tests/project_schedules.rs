@@ -127,6 +127,19 @@ async fn project_schedules_run_script_reminders_and_report_turn_errors() {
         body(call(&server, request("GET", &format!("/api/schedules?{query}"))).await).await;
     assert_eq!(listed["schedules"].as_array().unwrap().len(), 3);
     assert!(listed["schedules"][0].get("message").is_none());
+    // The web names each target by its conversation id, for the side panel.
+    let target = |name: &str| {
+        listed["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap()["target"]["conversationId"]
+            .clone()
+    };
+    assert_eq!(target("Reminder"), json!(source.id));
+    assert_eq!(target("Standalone"), json!("remote"));
+    assert_eq!(target("New conversation"), Value::Null);
     let global = body(
         call(
             &server,
