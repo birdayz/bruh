@@ -40,6 +40,15 @@ pub use configuration::plugins::session::SessionPluginContext;
 pub use configuration::plugins::{Extensions, NativePlugin, ProcessPluginHost};
 pub use configuration::providers::{LoginFlow, ProviderKind};
 
+/// `bruh --version`: the crate version, and the commit a release build was
+/// made from (`BRUH_BUILD_COMMIT`, set by the release workflow).
+fn version_line() -> String {
+    match option_env!("BRUH_BUILD_COMMIT").filter(|c| !c.is_empty()) {
+        Some(commit) => format!("bruh {} ({})", env!("CARGO_PKG_VERSION"), &commit[..commit.len().min(12)]),
+        None => format!("bruh {}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 const USAGE: &str = "\
 bruh — a coding agent
 
@@ -96,6 +105,7 @@ Options:
                           Gate tool calls through this OpenAI-compatible server
       --classifier-model <name>
                           Classifier model name (default: granite-guardian)
+  -V, --version           Print the version and exit
   -h, --help              This
 
 Daemon (RFC 0028; `daemon`, `web` and `--attach`):
@@ -357,6 +367,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<(Opts, bool)> {
         match a.as_str() {
             "-h" | "--help" => {
                 print!("{USAGE}");
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("{}", version_line());
                 std::process::exit(0);
             }
             "-p" if legacy => legacy_provider = Some(next("-p")?),
@@ -2908,6 +2922,11 @@ mod prompt_args_tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn version_line_names_the_crate_version() {
+        assert!(crate::version_line().starts_with(&format!("bruh {}", env!("CARGO_PKG_VERSION"))));
     }
 
     #[test]

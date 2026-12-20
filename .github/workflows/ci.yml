@@ -1,0 +1,84 @@
+# Continuous integration. What runs where:
+#
+#   check   clippy -D warnings, workspace tests            Linux, macOS (arm64)
+#   static  the static musl release binary builds and runs Linux
+#   scripts shellcheck on the installer and release scripts; actionlint
+#
+# release.yml builds the release artifacts on a tag; publish.yml updates the AUR
+# on a published release. See docs/releasing.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Caches are written by runs on the default branch only; pull requests read them.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: The binary starts and reports its version
+        run: |
+          cargo build --locked --bin bruh
+          ./target/debug/bruh --version
+          ./target/debug/bruh --help >/dev/null
+
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the static musl binary as release.yml does
+        run: scripts/release/build-linux.sh "$PWD" dist
+      - run: file dist/bruh | tee /dev/stderr | grep -q 'static'
+      - run: dist/bruh --version
+
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: shellcheck packaging/install.sh scripts/release/*.sh
+      - name: The installer installs a local release and uninstalls it
+        run: scripts/release/test-installer.sh
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
