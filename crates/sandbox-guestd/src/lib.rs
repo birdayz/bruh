@@ -4,4 +4,5 @@
 pub mod guest;
 pub mod network;
 mod process_group;
+#[cfg(target_os = "linux")]
 pub mod vsock;

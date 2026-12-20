@@ -301,6 +301,8 @@ mod unix {
         Ok(file)
     }
 
+    // openat is variadic: mode_t (u16 on macOS) is passed as an unsigned int.
+    #[allow(clippy::unnecessary_cast)]
     fn open_at(
         parent: &File,
         name: &CStr,
@@ -316,7 +318,7 @@ mod unix {
                 parent.as_raw_fd(),
                 name.as_ptr(),
                 flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-                mode,
+                mode as libc::c_uint,
             )
         };
         if fd < 0 {

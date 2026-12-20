@@ -340,6 +340,7 @@ impl Incoming for UnixListener {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Incoming for crate::vsock::Listener {
     async fn next(&self) -> std::io::Result<UnixStream> {
         self.accept().await
