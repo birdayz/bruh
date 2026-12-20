@@ -30,17 +30,25 @@ notice; there are no releases, stability guarantees or support.
 
 ## Install
 
-bruh builds on Linux with a recent stable [Rust](https://rustup.rs/) toolchain and a
-C compiler (for the vendored QuickJS). The web UI is embedded in the binary; Node is
-not needed.
+Linux (x86_64, aarch64) and macOS (Apple silicon and Intel):
 
 ```sh
-git clone https://github.com/birdayz/bruh && cd bruh && cargo install --locked --path crates/cli
+curl -fsSL https://github.com/birdayz/bruh/releases/latest/download/bruh-installer.sh | sh
 ```
 
-`just install` builds the same binary into `~/bin` and also installs the bundled
-skills (code review, dictation). The browser tool needs Firefox; dictation, desktop
-control and the VM sandbox have further requirements, described in [docs/specs](docs/specs).
+The installer puts `bruh` in `~/.local/bin`, verifies the download against the release's
+checksums (and its signature, when `cosign` is installed), and installs the bundled skills
+(code review, dictation). `--help` lists the options, including `--uninstall`.
+[Verify downloads](docs/releasing.md#verifying-a-download).
+
+| Platform | Command |
+|---|---|
+| Arch Linux ([AUR](https://aur.archlinux.org/packages/bruh-bin)) | `yay -S bruh-bin` (or `bruh-git` for main) |
+| From source (Rust stable and a C compiler) | `cargo install --locked --git https://github.com/birdayz/bruh bruh-cli` |
+
+Run `bruh --version` to check the installed version. The web UI is embedded in the binary.
+The browser tool needs Firefox; dictation, desktop control and the VM sandbox have further
+requirements, described in [docs/specs](docs/specs).
 
 bruh's shell and file tools run as the user who started it; vault approval is not
 a sandbox. For a first try, use a disposable checkout.

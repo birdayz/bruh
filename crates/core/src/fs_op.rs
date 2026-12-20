@@ -1034,7 +1034,11 @@ fn statfs(path: &Path) -> std::io::Result<Statfs> {
     Ok(Statfs {
         kind: out.f_type as u64,
         bsize: out.f_bsize as u64,
+        // macOS's statfs has no f_frsize; its f_bsize is the fundamental block size.
+        #[cfg(not(target_os = "macos"))]
         frsize: out.f_frsize as u64,
+        #[cfg(target_os = "macos")]
+        frsize: out.f_bsize as u64,
         blocks: out.f_blocks as u64,
         bfree: out.f_bfree as u64,
         bavail: out.f_bavail as u64,

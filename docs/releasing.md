@@ -1,69 +1,97 @@
-# Preparing a public release
+# Releasing bruh
 
-## Source and history are separate checks
+A tag push builds the artifacts and **drafts** a GitHub release. Publishing the draft
+updates the AUR. CI (`.github/workflows/ci.yml`) builds, lints and tests every pull
+request on Linux and macOS.
 
-A clean current tree does not remove private data from earlier commits. Private
-data of any kind (for example session logs, personal documents, internal
-hostnames, credentials or crash dumps) must not be present in the repository or
-archive being published. Check every branch, tag and other advertised ref, not just main.
-Do not push backup, original, stash or worktree refs with `--all` or `--mirror`.
+## Artifacts
 
-When the original repository has private history or live worktrees, the simplest
-publication boundary is a **new repository containing only a reviewed sanitized
-snapshot**. Keep the original private. Export committed source with `git archive`,
-not a recursive copy of the working directory; never include `.git`, local
-credentials, session files, build caches or unreviewed untracked files. Initialize
-and commit the exported snapshot in the new repository, then scan that exact
-repository and its archives before configuring a public remote. This intentionally
-does not preserve the original history.
+| What | Platform | File |
+|---|---|---|
+| `bruh` | Linux x86_64 (static, musl) | `bruh_vX.Y.Z_linux_amd64.tar.gz` |
+| `bruh` | Linux aarch64 (static, musl) | `bruh_vX.Y.Z_linux_arm64.tar.gz` |
+| `bruh` | macOS, universal (x86_64 + arm64, macOS 12 or newer) | `bruh_vX.Y.Z_darwin_universal.tar.gz` |
+| checksums | | `SHA256SUMS` and its Sigstore bundle `SHA256SUMS.sigstore.json` |
+| installer | | `bruh-installer.sh` |
+| AUR package | rendered for this release | `bruh-bin.PKGBUILD` |
 
-Preserving history instead requires an owner-coordinated rewrite of every
-publishable ref, followed by fresh clones and hosted-ref/cache cleanup. A new
-commit deleting a sensitive file is not a history scrub. Do not rewrite branches
-currently used by other worktrees or force-push as a side effect of ordinary
-source cleanup. Keep recovery material outside the publication repository and
-private; unreachable objects/reflogs in an old checkout are not secure deletion.
+Every archive is flat: `bruh`, `LICENSE`, `README.md` and `skills/` (the bundled
+skills). `scripts/release/package.sh` makes it; `packaging/install.sh` and the AUR
+templates expect exactly that layout. Change them together.
 
-## Offline verification
+- **Linux** binaries are built by `scripts/release/build-linux.sh` in a pinned Alpine Rust
+  image, linked against Alpine's musl with OpenSSL and the unwinder static, so they run on
+  any Linux of their architecture. The same image builds the benchmark binary
+  (`bench/build.sh`) and pins CI's toolchain.
+- **macOS**: both architectures are built on a macOS runner and joined with `lipo`. The
+  binary is not signed or notarized yet. The installer removes the quarantine flag; a
+  binary unpacked by hand from a browser download needs
+  `xattr -d com.apple.quarantine bruh`.
 
-Run the relevant checks against the exact sanitized source:
+`bruh --version` names the version and, for a release build, the commit.
+
+There is deliberately **no dependency cache** in `release.yml`: a poisoned cache must
+not reach a release binary.
+
+## Verifying a download
+
+On a tag push, Sigstore signs `SHA256SUMS` with the workflow's OIDC identity, and every
+archive gets a GitHub build-provenance attestation:
 
 ```sh
-npm --prefix crates/web/ui test
-npm --prefix crates/web/ui run build      # the embedded UI, before the Rust build
-node crates/web/ui/licenses/collect-notices.mjs --check
-cargo build --locked --offline
-cargo test --locked --offline
-cargo clippy --workspace --all-targets --locked --offline -- -D warnings
-./target/debug/bruh licenses | cmp - <(cat LICENSE; echo; cat THIRD_PARTY_NOTICES.md)   # the binary just built
+sha256sum --check --ignore-missing SHA256SUMS
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/birdayz/bruh/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+gh attestation verify bruh_vX.Y.Z_linux_amd64.tar.gz --repo birdayz/bruh
 ```
 
-The UI build uses already installed, locked dependencies; it does not authorize a
-new dependency download. The Rust build embeds `crates/web/ui/dist`, so it must
-come after the UI build, and the notice check must use the binary it produced,
-not an older installed `bruh`.
-Verify both the CLI notice output and embedded `/licenses/` assets. License-source
-changes require an explicit offline regeneration of `THIRD_PARTY_NOTICES.md`.
+`bruh-installer.sh` always checks the checksums, and the signature too when `cosign` is
+installed (`--require-signature` makes that mandatory).
 
-Run a current Gitleaks release on both the snapshot and **all publishable Git
-history**, with redacted reports stored outside the repository. Review every
-finding rather than blanket-allowlisting fixtures or tests. Scan archives and
-inspect binary artifacts separately: ordinary Git text scanning cannot clear a
-core dump or arbitrary encoded process memory. GitHub issue/PR comments, Actions
-logs/artifacts, releases and other hosted surfaces require their own review before
-changing an existing private repository's visibility.
+For scripts and CI, use `pipefail` so a failed download fails the pipeline:
 
-## Licensing and service boundaries
+```bash
+set -eo pipefail
+curl -fsSL https://github.com/birdayz/bruh/releases/latest/download/bruh-installer.sh | sh
+```
 
-Bruh's own MIT grant is in `LICENSE`; vendored code, fonts, icons and dependencies
-retain their own terms in `THIRD_PARTY_NOTICES.md`. The maintained notice source
-and its offline checks are documented in `crates/web/ui/licenses/README.md`.
-Preserve required copyright, permission and Apache NOTICE texts and provide
-covered source where a dependency's license requires it.
+## Cutting a release
 
-The notice inventory conservatively includes optional/build/target-specific
-packages. Resolve any incomplete upstream attribution explicitly identified by
-the notice inventory.
+1. On a release branch from `main`, set `workspace.package.version` in `Cargo.toml` to
+   `X.Y.Z`, refresh `Cargo.lock` (`cargo check`), and move the `[Unreleased]` notes in
+   `CHANGELOG.md` under `## [X.Y.Z] - DATE`.
+2. Open a pull request and wait for review and CI. Tag the reviewed head:
+   `git tag vX.Y.Z <commit> && git push origin vX.Y.Z`.
+3. `release.yml`: `plan` checks that tag, version and changelog agree; `build` makes the
+   three binaries, smoke-tests them and installs each archive with the installer; `release`
+   writes `SHA256SUMS` and the PKGBUILD, signs and attests, and drafts the release with the
+   changelog section, install and verification instructions as notes. A version with a
+   `-` (`0.2.0-rc.1`) is marked pre-release.
+4. Check the draft: download an archive for your platform, run `bruh --version`, and try
+   the installer against the draft (`BRUH_BASE_URL` pointing at a local copy of the
+   assets works too). Then publish the draft.
+5. `publish.yml` runs on publish and pushes `bruh-bin` and `bruh-git` to the AUR (the
+   deploy action generates `.SRCINFO` from the pushed PKGBUILD). Pre-releases skip it.
+   `workflow_dispatch` with a tag re-runs it.
+6. Merge the release pull request with a merge commit, so the tag stays in `main`'s history.
 
-Using a model provider's service through bruh is subject to that provider's
-terms. See the provider READMEs for their measured behavior and limitations.
+A dry run without tagging: run Release from the Actions tab (`workflow_dispatch`). It
+builds and renders everything and uploads it as a workflow artifact, but signs and
+publishes nothing.
+
+## AUR: one-time setup
+
+`publish.yml` needs the repository secret `AUR_KEY`: the private SSH key of the AUR
+account that maintains `bruh-bin` and `bruh-git`.
+
+1. Make a key just for this bot: `ssh-keygen -t ed25519 -C "bruh release bot" -f aur_bruh -N ""`.
+2. Add `aur_bruh.pub` on the AUR under *My Account → SSH Public Key*. The field takes one
+   key per line, so it can sit next to keys of other projects.
+3. Add the private key (`aur_bruh`, the whole file) as the repository secret `AUR_KEY`,
+   then delete the local copy.
+4. The first push creates both packages under that account.
+
+Manual fallback, on a machine with `makepkg` and the key: download `bruh-bin.PKGBUILD`
+from the release, then in a clone of `ssh://aur@aur.archlinux.org/bruh-bin.git` replace
+`PKGBUILD`, run `makepkg --printsrcinfo > .SRCINFO`, commit and push.
