@@ -2622,7 +2622,10 @@ mod tests {
             std::time::Duration::from_secs(24 * 60 * 60)
         );
         assert_eq!(config.script.limits().heap_bytes, defaults.heap_bytes);
-        assert_eq!(config.script.limits().result_bytes, 32 * 1024);
+        assert_eq!(
+            config.script.limits().result_bytes,
+            bruh_script::RESULT_BYTES
+        );
         assert_eq!(config.script.limits().max_calls, 100_000);
         let config: Config = serde_yaml::from_str(
             "script: {wall_time_ms: 1500, background_wall_time_ms: 9000, cpu_time_ms: 250, heap_bytes: 65536, result_bytes: 4096, max_calls: 7}\n",

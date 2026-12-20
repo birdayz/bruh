@@ -88,12 +88,12 @@ Discovery is sized for a model context, not for a compiler:
   property. Attribution reads property descriptions and only narrows the
   documentation: the host still validates the complete schema.
 
-The model-facing envelope (value, logs, error) is capped at `script.result_bytes`
-(default 32 KiB). Over the cap the result is cut structurally — the largest
-strings, arrays and objects first, each cut marked with what it dropped — so it
-stays valid JSON, and a `truncated` field carries
-`[truncated: N of M bytes shown; full output saved to PATH]` for a 0600 file in the
-temporary directory holding the complete JSON. Effects have already happened, so
+The model-facing text (console output, then the result or error) is capped at
+`script.result_bytes` (default 8 KiB, `RESULT_BYTES`). Over the cap the model
+sees the head and the tail, cut at line boundaries, a `[… lines A-B (N bytes)
+cut …]` line where the middle was, and a closing
+`[truncated: N of M bytes shown; lines A-B cut where marked, …; full output saved to PATH]`
+for a 0600 file holding the complete text. Effects have already happened, so
 the script does not fail. The 1 MiB interpreter result bound below still errors. Dotted
 names export namespace methods. An operation with an `action` property containing
 a string enum additionally gets schema-derived `operation.action` aliases;
@@ -313,7 +313,7 @@ script:
   wall_time_ms: 600000
   background_wall_time_ms: 86400000
   heap_bytes: 1073741824
-  result_bytes: 32768
+  result_bytes: 8192
   max_calls: 100000
   source:
     bytes: 262144
