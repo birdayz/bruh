@@ -1,0 +1,66 @@
+# Platforms
+
+bruh runs on Linux and macOS. Windows is not supported: code may use Unix APIs
+(`std::os::unix`, `libc` calls POSIX defines) without a `cfg`, and there is no
+`cfg(not(unix))` fallback code. The binary crate refuses other targets with one
+`compile_error!`.
+
+## Features by platform
+
+| Feature | Linux | macOS |
+|---|---|---|
+| Agent, providers, terminal UI, web UI, script, MCP, skills, secrets | yes | yes |
+| Browser (Firefox), phone (adb), Docker and SSH computers | yes | yes |
+| Dictation in the browser UI | yes | yes |
+| Dictation in the terminal (PipeWire's `pw-record`) | yes | no |
+| Desktop control (sway, X11) | yes | no |
+| `bruh service` (systemd units) | yes | no |
+| VM sandbox host and guest daemon (Firecracker, KVM, vsock) | yes | no; the `bruh sandbox` client works |
+
+Porting the macOS gaps is tracked in
+[#29](https://github.com/birdayz/bruh/issues/29).
+
+## Where platform code lives
+
+Platform differences are selected where a module is declared, never inside a
+function. Two shapes cover every case:
+
+**One interface, an implementation per platform.** A `sys` module whose
+`mod.rs` only picks a file; each file defines the same items, and callers use
+`sys::...` without knowing which one they got:
+
+```rust
+// sys/mod.rs
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::*;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::*;
+```
+
+Code both share stays in the parent module, or in `sys/unix.rs` when it is
+itself system-level. A module that is a single small difference may be one file
+(`xattr.rs` with a `linux` and a `macos` inline module) rather than a
+directory, but the rule is the same: the choice is one `cfg` per platform on a
+module, not a `cfg` per statement.
+
+**A feature that exists on one platform.** Its module is declared with the
+`cfg` (`#[cfg(target_os = "linux")] mod sway;`) and its dependencies are
+target-specific in `Cargo.toml`. When the rest of the program needs the
+feature's interface anyway, an `unsupported.rs` beside it implements that
+interface by reporting the feature unavailable on this platform, in words the
+user can act on, linking the porting issue.
+
+Not allowed outside `sys` files and declarations: `#[cfg(target_os)]` on
+statements, blocks, fields or match arms; `if cfg!(...)` in logic; pairs of the
+same function under opposite `cfg`s scattered through a module. `cfg(test)`
+and a whole test file's `#![cfg(target_os = "linux")]` are fine.
+
+## Verification
+
+CI builds, lints and tests every commit on Linux (x86_64) and macOS (arm64);
+release builds cover Linux arm64 and macOS x86_64 too (`docs/releasing.md`).
