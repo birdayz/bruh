@@ -60,6 +60,17 @@ fi
 # compiler against the same commit. Bump it deliberately and re-run the sweep.
 IMAGE=${BRUH_BUILD_IMAGE:-rust:1.99.1-alpine}
 
+# BRUH_BUILD_PROFILE=dev builds unoptimized (the QuickJS engine and image
+# crates stay optimized, see Cargo.toml): an incremental rebuild after a prompt
+# or runtime change takes a minute instead of several, for quick iterations.
+# Sweeps that report numbers use the default, release.
+PROFILE=${BRUH_BUILD_PROFILE:-release}
+case "$PROFILE" in
+	release) PROFILE_DIR=release ;;
+	dev) PROFILE_DIR=debug ;;
+	*) echo "bench/build.sh: BRUH_BUILD_PROFILE must be release or dev" >&2; exit 1 ;;
+esac
+
 docker run --rm \
 	-v "$src:/src:ro" \
 	-v "$cache/target:/target" \
@@ -71,8 +82,8 @@ docker run --rm \
 	-e RUSTFLAGS="-C link-self-contained=no" \
 	"$IMAGE" sh -c "
 		apk add --no-cache musl-dev openssl-dev openssl-libs-static llvm-libunwind-static pkgconf perl make cmake g++ linux-headers >/dev/null &&
-		cargo build --release --locked --bin bruh &&
-		strip -o /target/release/bruh.stripped /target/release/bruh &&
+		cargo build --profile $PROFILE --locked --bin bruh &&
+		strip -o /target/$PROFILE_DIR/bruh.stripped /target/$PROFILE_DIR/bruh &&
 		chown -R $(id -u):$(id -g) /target /cargo
 	"
 
@@ -82,7 +93,7 @@ docker run --rm \
 # A pin identical to another commit's pin is a stale build, unless nothing
 # compiled differs between the two commits: refuse it rather than mislabel it.
 check_unique() {
-	new_sum=$(sha256sum "$cache/target/release/bruh.stripped" | cut -d' ' -f1)
+	new_sum=$(sha256sum "$cache/target/$PROFILE_DIR/bruh.stripped" | cut -d' ' -f1)
 	for other in "$out"/bruh-????????; do
 		[ -f "$other" ] || continue
 		other_short=${other##*/bruh-}
@@ -99,15 +110,15 @@ check_unique() {
 if [ "${BRUH_BUILD_PIN_ONLY:-0}" = 1 ] && [ "$dirty" = false ]; then
 	short=$(printf %s "$commit" | cut -c1-8)
 	check_unique "$short"
-	cp "$cache/target/release/bruh.stripped" "$out/bruh-$short.tmp" && mv "$out/bruh-$short.tmp" "$out/bruh-$short"
-	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "built": "%s"}\n' \
-		"$commit" "$IMAGE" "$(date -Iseconds)" >"$out/bruh-$short.json"
+	cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short.tmp" && mv "$out/bruh-$short.tmp" "$out/bruh-$short"
+	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "profile": "%s", "built": "%s"}\n' \
+		"$commit" "$IMAGE" "$PROFILE" "$(date -Iseconds)" >"$out/bruh-$short.json"
 	echo "$out/bruh-$short"
 	exit 0
 fi
-cp "$cache/target/release/bruh.stripped" "$out/bruh"
-printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "built": "%s"}\n' \
-	"$commit" "$dirty" "$diff_sha256" "$IMAGE" "$(date -Iseconds)" >"$out/bruh.json"
+cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh"
+printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "profile": "%s", "built": "%s"}\n' \
+	"$commit" "$dirty" "$diff_sha256" "$IMAGE" "$PROFILE" "$(date -Iseconds)" >"$out/bruh.json"
 # A clean build is also kept under its commit, so an arm can pin it
 # (`binary = "bench/dist/bruh-<commit>"`) while later builds replace bruh.
 if [ "$dirty" = false ]; then

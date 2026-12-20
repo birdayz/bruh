@@ -247,3 +247,265 @@ CSV = Scenario('csv-report', 'Write report.py that reads sales.csv and prints th
 
 
 SCENARIOS = [SURVEY, CONFIG, FIX, LOGS, RENAME, CSV]
+
+
+# multi-fix: five failing tests over four modules, one small bug each -------------
+MULTI_FILES = {
+    'shop/__init__.py': '',
+    'shop/money.py': '''\
+def cents(amount):
+    """Euros as integer cents."""
+    return int(amount * 10)
+
+
+def fmt(cents):
+    return f"{cents // 100}.{cents % 100:02d} EUR"
+''',
+    'shop/cart.py': '''\
+from shop.money import cents
+
+
+class Cart:
+    def __init__(self):
+        self.items = []
+
+    def add(self, name, price, qty=1):
+        self.items.append((name, cents(price), qty))
+
+    def total(self):
+        return sum(price for _, price, qty in self.items)
+
+    def count(self):
+        return len(self.items)
+''',
+    'shop/discount.py': '''\
+def apply(total_cents, percent):
+    """Reduce by percent, rounding down to whole cents."""
+    return total_cents - total_cents * percent // 10
+
+
+def best(codes):
+    """The largest discount among codes like 'SAVE10'."""
+    return min(int(c[4:]) for c in codes if c.startswith("SAVE"))
+''',
+    'shop/tax.py': '''\
+RATES = {"DE": 19, "AT": 20, "FR": 20}
+
+
+def gross(net_cents, country):
+    rate = RATES.get(country, 0)
+    return net_cents + net_cents * rate // 100
+
+
+def rate(country):
+    return RATES[country.lower()]
+''',
+    'test_shop.py': '''\
+import unittest
+from shop.cart import Cart
+from shop.money import cents, fmt
+from shop import discount, tax
+
+
+class ShopTest(unittest.TestCase):
+    def test_cents(self):
+        self.assertEqual(cents(12.34), 1234)
+
+    def test_cart_total(self):
+        c = Cart(); c.add("tea", 2.50, qty=3); c.add("cup", 4.00)
+        self.assertEqual(c.total(), 1150)
+        self.assertEqual(c.count(), 4)
+
+    def test_discount(self):
+        self.assertEqual(discount.apply(1000, 15), 850)
+        self.assertEqual(discount.best(["SAVE5", "SAVE20", "X"]), 20)
+
+    def test_tax(self):
+        self.assertEqual(tax.gross(1000, "DE"), 1190)
+        self.assertEqual(tax.rate("de"), 19)
+
+    def test_fmt(self):
+        self.assertEqual(fmt(1205), "12.05 EUR")
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+}
+
+def multi_setup(work: Path) -> None:
+    for rel, text in MULTI_FILES.items():
+        p = work / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
+
+def multi_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    if (work / 'test_shop.py').read_text() != MULTI_FILES['test_shop.py']: return False, 'tests edited'
+    return unittest_passes(work)
+
+MULTI = Scenario('multi-fix', 'Several tests fail. Fix the code in shop/ (not the tests) so that '
+                 '"python3 -m unittest" passes.', multi_setup, multi_grade)
+
+
+# feature: add a flag to a small CLI, document it, test it -----------------------
+FEATURE_FILES = {
+    'todo/__init__.py': '',
+    'todo/store.py': '''\
+import json
+from pathlib import Path
+
+
+def load(path):
+    p = Path(path)
+    return json.loads(p.read_text()) if p.exists() else []
+
+
+def save(path, items):
+    Path(path).write_text(json.dumps(items, indent=2))
+''',
+    'todo/cli.py': '''\
+import argparse
+from todo import store
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="todo")
+    ap.add_argument("--file", default="todo.json")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    add = sub.add_parser("add"); add.add_argument("text")
+    sub.add_parser("list")
+    args = ap.parse_args(argv)
+    items = store.load(args.file)
+    if args.cmd == "add":
+        items.append({"text": args.text, "done": False})
+        store.save(args.file, items)
+        return f"added {args.text}"
+    lines = [f"[{'x' if i['done'] else ' '}] {n}. {i['text']}" for n, i in enumerate(items, 1)]
+    return "\\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(main())
+''',
+    'README.md': '''\
+# todo
+
+    python3 -m todo.cli add "buy milk"
+    python3 -m todo.cli list
+''',
+    'test_cli.py': '''\
+import tempfile, os, unittest
+from todo.cli import main
+
+
+class CliTest(unittest.TestCase):
+    def test_add_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "t.json")
+            main(["--file", f, "add", "milk"])
+            self.assertEqual(main(["--file", f, "list"]), "[ ] 1. milk")
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+}
+
+def feature_setup(work: Path) -> None:
+    for rel, text in FEATURE_FILES.items():
+        p = work / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
+
+def feature_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    import importlib, sys as _sys, os as _os
+    p = subprocess.run(['python3', '-c', '''
+import json, tempfile, os
+from todo.cli import main
+d = tempfile.mkdtemp(); f = os.path.join(d, "t.json")
+main(["--file", f, "add", "milk"]); main(["--file", f, "add", "eggs"])
+assert main(["--file", f, "done", "2"]).strip() != ""
+out = main(["--file", f, "list"])
+assert out == "[ ] 1. milk\\n[x] 2. eggs", repr(out)
+assert json.loads(main(["--file", f, "list", "--json"])) == [{"text": "milk", "done": False}, {"text": "eggs", "done": True}]
+print("ok")
+'''], cwd=work, capture_output=True, text=True, timeout=60)
+    if p.returncode != 0: return False, (p.stderr or p.stdout)[-300:]
+    readme = (work / 'README.md').read_text()
+    if 'done' not in readme or '--json' not in readme: return False, 'README not updated'
+    tests = (work / 'test_cli.py').read_text()
+    if 'done' not in tests or 'json' not in tests: return False, 'no tests for the new features'
+    return unittest_passes(work)
+
+FEATURE = Scenario(
+    'feature',
+    'Extend the todo CLI: add a "done N" subcommand that marks item N (1-based) as done, and a "--json" option for '
+    '"list" that prints the items as a JSON array instead of lines. Document both in README.md, add tests for both '
+    'to test_cli.py, and make sure "python3 -m unittest" passes.',
+    feature_setup, feature_grade)
+
+
+# trail: a wrong number traced through config, loader and calculation ------------
+TRAIL_FILES = {
+    'billing/__init__.py': '',
+    'billing/settings.toml': 'currency = "EUR"\n\n[fees]\nbase_cents = 250\npercent = 3\n\n[limits]\nmax_cents = 5000\n',
+    'billing/config.py': '''\
+import tomllib
+from pathlib import Path
+
+_DEFAULTS = {"fees": {"base_cents": 200, "percent": 2}, "limits": {"max_cents": 4000}}
+
+
+def load(path=Path(__file__).with_name("settings.toml")):
+    data = tomllib.loads(Path(path).read_text())
+    merged = dict(_DEFAULTS)
+    merged.update({k: v for k, v in data.items() if k != "fees"})
+    return merged
+''',
+    'billing/fees.py': '''\
+from billing.config import load
+
+
+def fee(amount_cents, cfg=None):
+    cfg = cfg or load()
+    f = cfg["fees"]
+    raw = f["base_cents"] + amount_cents * f["percent"] // 100
+    return min(raw, cfg["limits"]["max_cents"])
+''',
+    'billing/invoice.py': '''\
+from billing.fees import fee
+
+
+def total(amount_cents):
+    return amount_cents + fee(amount_cents)
+''',
+    'test_invoice.py': '''\
+import unittest
+from billing.invoice import total
+
+
+class InvoiceTest(unittest.TestCase):
+    def test_total_uses_configured_fees(self):
+        # 10000 + 250 + 3% of 10000
+        self.assertEqual(total(10000), 10550)
+
+    def test_fee_capped(self):
+        self.assertEqual(total(1000000), 1005000)
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+}
+
+def trail_setup(work: Path) -> None:
+    for rel, text in TRAIL_FILES.items():
+        p = work / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
+
+def trail_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    if (work / 'test_invoice.py').read_text() != TRAIL_FILES['test_invoice.py']: return False, 'tests edited'
+    if (work / 'billing/settings.toml').read_text() != TRAIL_FILES['billing/settings.toml']: return False, 'settings edited'
+    return unittest_passes(work)
+
+TRAIL = Scenario('trail', 'test_invoice.py fails: invoices do not use the fees configured in billing/settings.toml. '
+                 'Find the cause and fix the code (not the tests or the settings) so "python3 -m unittest" passes.',
+                 trail_setup, trail_grade)
+
+
+SCENARIOS += [MULTI, FEATURE, TRAIL]
