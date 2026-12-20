@@ -1,9 +1,15 @@
 # Platforms
 
-bruh runs on Linux and macOS. Windows is not supported: code may use Unix APIs
-(`std::os::unix`, `libc` calls POSIX defines) without a `cfg`, and there is no
-`cfg(not(unix))` fallback code. The binary crate refuses other targets with one
-`compile_error!`.
+bruh runs on Linux and macOS. Windows may follow, not soon. Until then there is
+no Windows or `cfg(not(unix))` fallback code, and the binary crate refuses other
+targets with one `compile_error!`.
+
+Everything operating-system specific is kept apart from portable code, so that a
+port adds files instead of editing logic: `std::os::unix`, `libc`, signals,
+process groups, file modes, sockets, `/proc` and similar live in the platform
+modules below (`sys/unix.rs` for what Linux and macOS share), and portable code
+calls them through an interface that does not mention Unix. Adding Windows then
+means a `sys/windows.rs` per module and removing the `compile_error!`.
 
 ## Features by platform
 
@@ -42,8 +48,9 @@ mod macos;
 pub(crate) use macos::*;
 ```
 
-Code both share stays in the parent module, or in `sys/unix.rs` when it is
-itself system-level. A module that is a single small difference may be one file
+Portable code both share stays in the parent module; system code Linux and
+macOS share goes in `sys/unix.rs`, which `linux.rs` and `macos.rs` re-export or
+build on (or `mod.rs` selects for `cfg(unix)` when the two do not differ). A module that is a single small difference may be one file
 (`xattr.rs` with a `linux` and a `macos` inline module) rather than a
 directory, but the rule is the same: the choice is one `cfg` per platform on a
 module, not a `cfg` per statement.
