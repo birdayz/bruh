@@ -351,7 +351,7 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         })
         .unwrap();
     assert!(
-        result_text.contains("\"bgOut\": \"bg-done\""),
+        result_text.contains("bgOut: bg-done"),
         "{result_text}"
     );
     agent.tasks().shutdown(bruh_core::process::GRACE).await;

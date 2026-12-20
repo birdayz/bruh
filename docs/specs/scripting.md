@@ -34,8 +34,13 @@ combined with export statements. Console output is separately bounded.
 
 The result may be any JavaScript value ([RFC 0024](../rfcs/0024-script-node-compat.md)).
 The model reads plain text, not a JSON envelope: console output, one entry per
-line, then the result — a string verbatim, anything else as indented JSON — or,
-when the script failed, the error. `undefined`, a function or a symbol is no
+line, then the result — a string verbatim, anything else as YAML-like text — or,
+when the script failed, the error. YAML-like: keys bare, nested values indented,
+multi-line strings as `|` blocks with their lines verbatim, and JSON quotes only
+on strings that would otherwise read as a number, boolean, null or structure
+(`crates/script/src/render.rs`). Indented JSON escaped every newline and quote of
+a returned command output and quoted every key; this is for reading, not for
+parsing back, and a script that wants JSON returns `JSON.stringify(value)`. `undefined`, a function or a symbol is no
 result; with no console output either the text is `(no output)`. Serialization
 never fails: a reference to an enclosing object becomes `"[Circular]"`, a
 `BigInt` its decimal string, a `Map` an object (an array of pairs when a key is
@@ -325,8 +330,10 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   - Use ordinary `bash` (also `bash.text` and `bash.json`) to stop dependent work on
     a failed command. Use `bash.nothrow(cmd, opts?)` when a nonzero exit is an
     outcome to inspect or other independent work should continue. It resolves
-    `{ok, exitCode, stdout, output, value?, error?}` on normal command exit,
-    reporting the actual exit status even when the output spilled. `output` is
+    `{ok, exitCode, output}` on normal command exit, reporting the actual exit
+    status even when the output spilled. `stdout`, `stderr`, `value` and
+    `error` remain readable as non-enumerable aliases, so returning or logging the
+    result shows the output once. `output` is
     the Bash tool's combined stdout/stderr diagnostic as text. Check `ok` before
     consuming output as successful and return or log the result to see it.
     Refusals, timeouts, signal deaths without an exit code, and other failures

@@ -95,8 +95,8 @@ async fn native_chaining_exports_only_selected_value_and_audits_intermediates() 
     "#, &[]).await;
     let (text, is_error) = result(&loaded);
     assert!(!is_error, "{text}");
-    // Console output, then the result.
-    assert_eq!(text, "selected log\n{\n  \"ok\": true\n}");
+    // Console output, then the result as the model reads it.
+    assert_eq!(text, "selected log\nok: true");
     assert!(
         !text.contains("intermediate-only-sentinel"),
         "nested output leaked: {text}"
@@ -209,10 +209,10 @@ async fn harness_discovery_and_scoped_session_read_work_in_real_frontend() {
         let denied = false;
         try { await sessions.read({id:'/etc/passwd'}); } catch { denied = true; }
         if (!denied) throw new Error('path read accepted');
-        export default {
+        export default JSON.stringify({
             generation:me.generation, items:history.items.length, denied,
             providers:{settings:me.settings.provider, catalog:catalog.models[0].provider, session:page.sessions[0].provider}
-        };
+        });
     "#,
         &[],
     )
@@ -250,7 +250,7 @@ async fn configured_named_provider_instances_remain_distinct_in_model_discovery(
         const missing = await models.list({provider:{type:'google-ai-ultra',name:'missing'}});
         // The flattened selector models write is the same instance.
         const flattened = await tools.call('models.list', {provider:'google-ai-ultra/work'});
-        return {all, work, search, missing, flattened};
+        return JSON.stringify({all, work, search, missing, flattened});
     "#,
         &[],
     )
@@ -305,11 +305,11 @@ async fn node_child_process_replaces_shell_glue_in_the_shipped_frontend() {
         let failed: any;
         try { await sh('printf partial; printf oops >&2; exit 3'); } catch (error) { failed = error; }
         const lines = execSync('printf "a 1\nb 2\nc 3\n" | awk \'{ print $2 }\'', { encoding: 'utf8' });
-        export default {
+        export default JSON.stringify({
             status: stdout.trim(),
             failed: { code: failed.code, stdout: failed.stdout, stderr: failed.stderr, message: failed.message },
             sum: lines.trim().split('\n').map(Number).reduce((a: number, b: number) => a + b, 0),
-        };
+        });
     "#,
         &[],
     )
@@ -387,7 +387,7 @@ async fn node_fs_uses_the_agents_read_and_write_tools() {
         }
         mkdirSync('out/deep', { recursive: true });
         writeFileSync('out/deep/report.txt', changed.join(','));
-        return { changed, cwd: process.cwd() };
+        return JSON.stringify({ changed, cwd: process.cwd() });
     "#,
         &[],
     )
@@ -449,7 +449,7 @@ async fn node_fs_writes_need_the_agents_write_tool() {
         const read = readFileSync('kept.txt', 'utf8');
         let refused;
         try { writeFileSync('kept.txt', 'changed'); } catch (error: any) { refused = [error.code, error.permission]; }
-        return { read, refused };
+        return JSON.stringify({ read, refused });
     "#,
         &["--only", "script,read"],
     )
@@ -636,7 +636,7 @@ async fn local_modules_use_bruh_apis_and_keep_filesystem_reads_in_the_durable_au
     .unwrap();
     let (_, loaded) = run(
         home.path(),
-        "import report from './helper.ts'; return report;",
+        "import report from './helper.ts'; return JSON.stringify(report);",
         &[],
     )
     .await;
@@ -696,7 +696,7 @@ async fn only_script_cannot_import_existing_local_files_without_read_authority()
         home.path(),
         r#"
         try { await import('./private.ts'); return 'unexpected import'; }
-        catch (error) { return { code: error.code, permission: error.permission, resource: error.resource }; }
+        catch (error) { return JSON.stringify({ code: error.code, permission: error.permission, resource: error.resource }); }
         "#,
         &["--only", "script"],
     )

@@ -849,13 +849,24 @@
     hide(bashFn, 'nothrow', async (cmdOrStrings, ...rest) => {
       try {
         const value = await bashCall(cmdOrStrings, rest, true);
-        const stdout = toText(value);
-        return { ok: true, exitCode: 0, stdout, stderr: '', output: stdout, value };
+        const output = toText(value);
+        // The output once: a returned or logged result carries {ok, exitCode,
+        // output}. The older names stay readable but are not serialized, so
+        // `return r` does not hand the model the same text three times.
+        const result = { ok: true, exitCode: 0, output };
+        hide(result, 'stdout', output);
+        hide(result, 'stderr', '');
+        hide(result, 'value', value);
+        return result;
       } catch (err) {
         const exitCode = exitCodeOf(err);
         if (!Number.isInteger(exitCode) || exitCode === 0) throw err;
         const output = err.message;
-        return { ok: false, exitCode, stdout: output, stderr: output, output, error: output };
+        const result = { ok: false, exitCode, output };
+        hide(result, 'stdout', output);
+        hide(result, 'stderr', output);
+        hide(result, 'error', output);
+        return result;
       }
     });
     handleCache.set('bash', bashFn);
@@ -1584,6 +1595,23 @@
     if (ns !== 'self' && !(ns in globalThis)) {
       Object.defineProperty(globalThis, ns, { value: sdk[ns], enumerable: false, writable: false, configurable: false });
     }
+  }
+  // What nearly every script would otherwise declare first: the session's
+  // scratch directory, the working directory, a sleep, and node's fs and path
+  // modules. A script's own declaration of the same name shadows them.
+  const nodeModule = id => {
+    const load = globalThis[Symbol.for('bruh.node.require')];
+    return typeof load === 'function' ? load(id) : undefined;
+  };
+  const conveniences = {
+    SCRATCH: { get: () => (typeof process === 'object' && process.env ? process.env.BRUH_SCRATCH : undefined) },
+    CWD: { get: () => (typeof process === 'object' && typeof process.cwd === 'function' ? process.cwd() : undefined) },
+    sleep: { value: ms => new Promise(resolve => setTimeout(resolve, ms)) },
+    fs: { get: () => nodeModule('node:fs') },
+    path: { get: () => nodeModule('node:path') },
+  };
+  for (const [name, descriptor] of Object.entries(conveniences)) {
+    if (!(name in globalThis)) Object.defineProperty(globalThis, name, { ...descriptor, enumerable: false, configurable: true });
   }
   return (id, ok, text, exitCode, reportedOne) => {
     const entry = pending.get(id); pending.delete(id);

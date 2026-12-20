@@ -256,7 +256,7 @@ async fn a_scripts_schedule_changes_are_what_the_scheduler_stored() {
         await schedule.delete({id:once.id});
         for (let i = 0; i < 10; i++) await schedule.create({name:'Bulk ' + i, timing:{at:far}, message:'x'});
         const listed = (await schedule.list({limit:50})).schedules.map((s) => s.id);
-        return {cron: cron.id, once: once.id, listed};
+        return JSON.stringify({cron: cron.id, once: once.id, listed});
     "#;
     let (server, result) = script_result(&tmp, source).await;
     assert!(!result.is_error, "{}", result.output);

@@ -23,6 +23,8 @@ mod limits;
 mod modules;
 mod node;
 mod realm;
+mod render;
+pub use render::value_text;
 mod result;
 mod shell_literals;
 mod transform;
@@ -82,13 +84,13 @@ pub struct Execution {
 }
 impl Execution {
     /// What the model reads: console output, then the result — a string
-    /// verbatim, anything else as indented JSON.
+    /// verbatim, anything else as YAML-like text (`render`).
     pub fn text(&self) -> String {
         let mut parts = self.logs.clone();
         if self.returned {
             parts.push(match &self.value {
                 Value::String(text) => text.clone(),
-                value => serde_json::to_string_pretty(value).expect("JSON value serializes"),
+                value => render::value_text(value),
             });
         }
         if parts.is_empty() {

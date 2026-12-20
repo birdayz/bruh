@@ -352,10 +352,7 @@ async fn a_script_publishes_with_panel_and_can_describe_the_namespace() {
     s.root.run("publish", &tx).await.unwrap();
     let out = results(&s.root);
     assert!(!out[0].1, "{out:?}");
-    assert!(
-        out[0].0.contains("\"agent\": \"root\"") || out[0].0.contains("\"agent\":\"root\""),
-        "{out:?}"
-    );
+    assert!(out[0].0.contains("agent: root"), "{out:?}");
     assert_eq!(s.agents.panel()[0].title, "Demo");
 }
 

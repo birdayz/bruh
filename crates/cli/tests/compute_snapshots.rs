@@ -62,7 +62,7 @@ fn snapshot_actions_round_trip_through_the_tool_api() {
                 "id":format!("c{i}"),
                 "name":"script",
                 "args":json!({
-                    "source":format!("return await compute[{action}]({args});")
+                    "source":format!("return JSON.stringify(await compute[{action}]({args}));")
                 }).to_string()
             }]})
         })

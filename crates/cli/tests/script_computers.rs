@@ -21,13 +21,13 @@ const MANAGEMENT: &str = r#"
     const detached = await compute.list({});
     await compute.attach({computer:'local'});
     const attached = await compute.list({});
-    return {
+    return JSON.stringify({
         context: providers.providers.fixture.docker.context,
         local: attached.computers[0],
         detached: detached.computers[0].attached,
         mounts: attached.mounts,
         forwards: attached.forwards
-    };
+    });
 "#;
 
 const FILTERED: &str = r#"

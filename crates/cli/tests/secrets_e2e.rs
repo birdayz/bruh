@@ -72,11 +72,11 @@ if (!unlockDenied.includes('non-interactive mode')) {
     throw new Error('expected non-interactive denial for unlock, got: ' + unlockDenied);
 }
 
-return {
+return JSON.stringify({
     vault: listed.vaults[0].id,
     locked: listed.locked,
     unlockDenied,
-};
+});
 "#;
 
     let fixture = home.path().join("provider.json");

@@ -58,7 +58,7 @@ async fn production_daemon_factory_grants_native_send_ask_wait_to_its_actual_sou
         if (waited.text !== 'native waited answer') throw new Error('wrong correlated wait answer');
         const asked = await sessions.ask({id:target.id,message:'native ask request'});
         if (asked.text !== 'native asked answer') throw new Error('wrong correlated ask answer');
-        return {requestId:receipt.requestId,waited:waited.text,asked:asked.text};
+        return JSON.stringify({requestId:receipt.requestId,waited:waited.text,asked:asked.text});
     "#;
     let fixture = home.path().join("provider.json");
     std::fs::write(&fixture, json!({"steps":[

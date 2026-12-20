@@ -172,7 +172,7 @@ async fn real_child_does_not_inherit_its_live_roots_native_messaging_grant() {
         if (child !== 'child messaging checked') throw new Error('actual child did not answer');
         const live = await agents.list({});
         if (!live.includes('messaging-child — ')) throw new Error('child was retired before assertions');
-        return {granted:granted.map(op => op.name),receipt,waited,asked,child,live};
+        return JSON.stringify({granted:granted.map(op => op.name),receipt,waited,asked,child,live});
     "#
     .replace("TARGET_PROJECT", &json!(home.path().join("target")).to_string());
     let child_source = r#"
@@ -195,7 +195,7 @@ async fn real_child_does_not_inherit_its_live_roots_native_messaging_grant() {
                 throw new Error('expected missing-operation denial for ' + row.name + ': ' + row.error);
             }
         }
-        return denied;
+        return JSON.stringify(denied);
     "#;
     let mut child_step = script("child-messaging", child_source);
     child_step["agent"] = json!("messaging-child");

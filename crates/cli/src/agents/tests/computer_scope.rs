@@ -491,14 +491,14 @@ async fn scoped_node_operations_fail_explicitly_instead_of_using_a_controller_or
                 child.once('exit', () => resolve('UNSAFE local fallback'));
             });
         } catch (error) { streaming = String(error); }
-        return {
+        return JSON.stringify({
             streaming,
             scratchpad: (await self.inspect({})).scratchpad,
             scratchEnv: process.env.BRUH_SCRATCH ?? null,
             read: denied(() => readFileSync('local-only', 'utf8')),
             write: denied(() => writeFileSync('escaped', 'wrong target')),
             process: denied(() => execFileSync('/bin/sh', ['-c', 'touch process-escaped']))
-        };
+        });
     "#;
     let s = Session::new(json!([
         {"agent":"worker","calls":[{"id":"node_scope","name":"script","args":json!({"source":source}).to_string()}]},

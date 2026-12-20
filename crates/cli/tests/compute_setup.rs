@@ -50,7 +50,7 @@ fn exercise(block_image: bool, dind: bool) -> (tempfile::TempDir, Vec<Value>) {
                 "id":format!("c{i}"),
                 "name":"script",
                 "args":json!({
-                    "source":format!("return await compute[{action}]({args});")
+                    "source":format!("return JSON.stringify(await compute[{action}]({args}));")
                 }).to_string()
             }]})
         })

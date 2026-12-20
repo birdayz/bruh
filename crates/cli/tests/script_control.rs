@@ -85,7 +85,7 @@ fn result(loaded: &Loaded, call: &str) -> Value {
         })
         .expect("durable script result");
     assert!(!is_error, "{output}");
-    // The model reads a string verbatim and anything else as JSON.
+    // The scripts return JSON text, or a plain string read verbatim.
     serde_json::from_str(output).unwrap_or_else(|_| Value::String(output.clone()))
 }
 
@@ -98,12 +98,12 @@ async fn selection_receipt_does_not_change_running_script_and_applies_next_idle_
             const before = await self.inspect({});
             const receipt = await models.select({provider:{type:'mock',name:'default'},model:'mock-2',effort:'high'});
             const after = await self.inspect({});
-            export default {before,receipt,after};
+            export default JSON.stringify({before,receipt,after});
         "#),
         {"text":"first turn finished"},
         script("control-2", r#"
             import {self} from 'bruh';
-            export default await self.inspect({});
+            export default JSON.stringify(await self.inspect({}));
         "#),
         {"text":"second turn finished"}
     ]});
@@ -159,7 +159,7 @@ async fn a_script_names_its_own_session_once_the_turn_ends() {
     let fixture = json!({"steps":[
         script("control-1", r#"
             import {self} from 'bruh';
-            return await self.name({name: 'Named by its agent'});
+            return JSON.stringify(await self.name({name: 'Named by its agent'}));
         "#),
         {"text":"named"}
     ]});
@@ -188,7 +188,7 @@ async fn context_compaction_commits_after_the_script_result_before_the_next_mode
             import {context,self} from 'bruh';
             const receipt = await context.compact({});
             const duplicate = await tools.call('context.compact', {});
-            return {receipt, duplicate, pending: (await self.inspect({})).pending_actions};
+            return JSON.stringify({receipt, duplicate, pending: (await self.inspect({})).pending_actions});
         "#),
         {"text":"summary of earlier work", "usage":{"input":123,"output":15}},
         {"text":"continued with compacted context"}
@@ -266,7 +266,7 @@ async fn context_compaction_commits_after_the_script_result_before_the_next_mode
 async fn context_compaction_of_a_short_first_exchange_is_a_noop() {
     let home = tempfile::tempdir().unwrap();
     let fixture = json!({"steps":[
-        script("control-1", "return await context.compact({})"),
+        script("control-1", "return JSON.stringify(await context.compact({}))"),
         {"text":"continued without a summary request"}
     ]});
     let (text, loaded) = run(home.path(), fixture, "compact the first exchange\n").await;
@@ -346,7 +346,7 @@ async fn a_script_awaits_an_agents_answer_which_is_journaled_with_it_not_as_a_re
     let fixture = json!({"steps":[
         script("control-1", r#"
             const answer = await agents.spawn({name:'worker',task:'reply once',wait:true,provider:{type:'mock',name:'default'}});
-            return {answer, again: await agents.ask('worker', 'and again')};
+            return JSON.stringify({answer, again: await agents.ask('worker', 'and again')});
         "#),
         {"agent":"worker","delay_ms":200,"text":"child-answer-sentinel"},
         {"agent":"worker","text":"second-answer-sentinel"},

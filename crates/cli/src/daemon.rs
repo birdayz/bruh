@@ -811,6 +811,7 @@ impl CliFactory {
             .with_automatic_names(crate::automatic_names::enabled())
             .with_managed_retry(components.retry.clone())?
             .with_system(system)
+            .with_tool_guidance()
             .with_context_files(&context)
             .with_plugin("compaction", |host| {
                 host.managed_compactor(components.compactor.clone())

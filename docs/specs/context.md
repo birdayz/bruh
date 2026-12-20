@@ -32,10 +32,21 @@ once.
 
 ## Prompt shape
 
-**implemented.** The default bruh system prompt comes first, then the working
-directory line and session scratchpad availability, then every loaded file with its path as a Markdown heading and its
+**implemented.** The default bruh system prompt comes first, then how to use the
+tools, then the working directory line and session scratchpad availability, then every loaded file with its path as a Markdown heading and its
 contents unchanged. Paths make conflicting instructions attributable and keep
 adjacent files from running together.
+
+How to use the tools depends on which tools a request offers directly, so it is
+chosen per request: `DIRECT_TOOLS_PROMPT` (bash for search, `edit` over one-off
+replacement programs, several calls in one response, background rules) when
+tools are direct, and `SCRIPT_TOOLS_PROMPT` when `script` is the only direct
+tool (do as much as possible per script because every call re-sends the
+conversation; the batchable shapes; return only what is needed; `bash`,
+`bash.nothrow`, `edit` and the globals `SCRATCH`, `CWD`, `sleep`, `fs`,
+`path`). Both variants are composed whenever the prompt is, so a tool mode
+changed by a configuration reload applies at the next model step and each
+variant's bytes stay identical between steps.
 
 A missing file is normal. A discovered file that cannot be read as UTF-8 is a
 startup error rather than silently running without instructions the user

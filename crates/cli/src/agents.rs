@@ -140,6 +140,7 @@ impl bruh_agents::Factory for Factory {
         }))
         .with_managed_retry(self.retry.clone())?
         .with_system(format!("{}\n\n{}{scope}", self.system, build.preamble))
+        .with_tool_guidance()
         .with_plugin("compaction", |host| host.managed_compactor(compactor))?;
         agent.set_local_scratchpad_enabled(
             spec.computer
