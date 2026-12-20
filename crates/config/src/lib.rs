@@ -25,5 +25,5 @@ pub use schema::{
     TurnPalette, VaultSettings, default_path, forget_sandbox, load, load_sandboxes, mcp_url,
     remove_computer_provider, reserve_sandbox, reserve_sandbox_with_spec,
     reserve_sandbox_with_spec_and_id, sandboxes_path, save_computer_provider, save_mcp_enabled,
-    save_selection, validate,
+    save_mcp_settings, save_selection, update_mcp_server, validate,
 };

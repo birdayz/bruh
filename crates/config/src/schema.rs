@@ -1359,6 +1359,100 @@ pub fn save_mcp_enabled(path: &Path, id: &str, enabled: bool) -> Result<()> {
     save_config(path, &expected)
 }
 
+/// Rewrite MCP server `id` under the config lock. `update` receives the
+/// server as the file configures it now (`None` when it does not) and returns
+/// it as it should be, or `None` to remove it. The whole configuration is
+/// validated before anything is written, and where the file allows only that
+/// server's entry changes, keeping the rest of the file and its comments.
+pub fn update_mcp_server(
+    path: &Path,
+    id: &str,
+    update: impl FnOnce(Option<&McpServer>) -> Result<Option<McpServer>>,
+) -> Result<()> {
+    let _lock = config_write_lock(path)?;
+    let raw = read_config_text(path)?;
+    let mut expected = match &raw {
+        Some(text) => parse_config_text(path, text)?,
+        None => Config::default(),
+    };
+    expected.version = 1;
+    match update(expected.mcp.servers.get(id))? {
+        Some(server) => {
+            expected.mcp.servers.insert(id.to_string(), server);
+        }
+        None => {
+            expected.mcp.servers.remove(id);
+        }
+    }
+    validate_for_write(path, &expected)?;
+    if let Some(patched) = patch_mcp_server_yaml(raw.as_deref().unwrap_or(""), id, &expected)
+        && verify_patched_config(path, &patched, &expected)
+    {
+        return write_private(path, patched.as_bytes());
+    }
+    save_config(path, &expected)
+}
+
+/// The settings every MCP server shares: `mcp.max_output_bytes`,
+/// `mcp.catalog_ttl_seconds` and `featureflags.tools_mcp_only`. A value equal
+/// to what the file already says is left as it is written.
+pub fn save_mcp_settings(
+    path: &Path,
+    max_output_bytes: usize,
+    catalog_ttl: CatalogTtl,
+    tools_mcp_only: bool,
+) -> Result<()> {
+    let _lock = config_write_lock(path)?;
+    let raw = read_config_text(path)?;
+    let mut expected = match &raw {
+        Some(text) => parse_config_text(path, text)?,
+        None => Config::default(),
+    };
+    expected.version = 1;
+    let mut changes: Vec<(&str, &str, String)> = Vec::new();
+    if expected.mcp.max_output_bytes != max_output_bytes {
+        expected.mcp.max_output_bytes = max_output_bytes;
+        changes.push(("mcp", "max_output_bytes", max_output_bytes.to_string()));
+    }
+    if expected.mcp.catalog_ttl_seconds != catalog_ttl {
+        expected.mcp.catalog_ttl_seconds = catalog_ttl;
+        let value = match catalog_ttl {
+            CatalogTtl::Seconds(seconds) => seconds.to_string(),
+            CatalogTtl::Never => "never".to_string(),
+        };
+        changes.push(("mcp", "catalog_ttl_seconds", value));
+    }
+    if expected.featureflags.tools_mcp_only != tools_mcp_only {
+        expected.featureflags.tools_mcp_only = tools_mcp_only;
+        changes.push(("featureflags", "tools_mcp_only", tools_mcp_only.to_string()));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    validate_for_write(path, &expected)?;
+    let mut patched = raw.map(|text| strip_root_entry(&text, "computers"));
+    for (section, key, value) in &changes {
+        patched = patched.and_then(|text| patch_yaml_scalar(&text, section, key, value));
+    }
+    if let Some(patched) = patched
+        && verify_patched_config(path, &patched, &expected)
+    {
+        return write_private(path, patched.as_bytes());
+    }
+    save_config(path, &expected)
+}
+
+/// What the config hub would refuse is not written.
+fn validate_for_write(path: &Path, config: &Config) -> Result<()> {
+    let origin = match path.parent() {
+        Some(parent) => crate::ConfigOrigin::rooted(parent),
+        None => crate::ConfigOrigin::detached(),
+    };
+    validate(config.clone(), &origin)
+        .map(|_| ())
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
 /// Add only a new template or the exact same checked template. Never overwrite
 /// a concurrently installed/repointed provider after an asynchronous probe.
 pub fn save_computer_provider(
@@ -2030,6 +2124,194 @@ fn patch_mcp_enabled_yaml(text: &str, id: &str, enabled: bool, mcp: &Mcp) -> Opt
     out.push_str(&format!("{pad}enabled: {val_str}{eol}"));
     out.push_str(&text[insert_at..]);
     Some(out)
+}
+
+/// `text` with MCP server `id` as `config` has it: replaced, removed or
+/// added, touching no other entry. The `mcp` section is rewritten whole only
+/// when its shape leaves no single entry to change.
+fn patch_mcp_server_yaml(text: &str, id: &str, config: &Config) -> Option<String> {
+    let mcp = &config.mcp;
+    let text_owned = strip_root_entry(text, "computers");
+    let text = text_owned.as_str();
+    let eol = detect_eol(text);
+    let lines = split_yaml_lines(text);
+    let (root_indent, root_entries, doc_end_line) =
+        find_mapping_entries(&lines, 0, lines.len(), true)?;
+    if root_indent != 0 {
+        return None;
+    }
+    let Some(mcp_entry) = root_entries.iter().find(|e| e.key == "mcp") else {
+        let block = format_yaml_block("mcp", mcp, 0, eol)?;
+        if root_entries.is_empty() {
+            let insert_at = if doc_end_line < lines.len() {
+                lines[doc_end_line].start
+            } else {
+                text.len()
+            };
+            let mut out = String::with_capacity(text.len() + block.len() + 16);
+            out.push_str(&text[..insert_at]);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str(eol);
+            }
+            out.push_str(&format!("version: 1{eol}{block}"));
+            out.push_str(&text[insert_at..]);
+            return Some(out);
+        }
+        let last = root_entries.last()?;
+        return Some(insert_after(
+            text,
+            &lines,
+            last.last_content_line,
+            &block,
+            eol,
+        ));
+    };
+    let whole = || {
+        let block = format_yaml_block("mcp", mcp, 0, eol)?;
+        Some(replace_entry_span(text, &lines, mcp_entry, &block))
+    };
+    if inline_value_has_content(mcp_entry.inline_rest) {
+        return whole();
+    }
+    let (mcp_indent, mcp_entries, _) = find_mapping_entries(
+        &lines,
+        mcp_entry.key_line + 1,
+        mcp_entry.last_content_line + 1,
+        false,
+    )?;
+    let Some(servers_entry) = mcp_entries.iter().find(|e| e.key == "servers") else {
+        return whole();
+    };
+    if mcp_indent == 0 {
+        return whole();
+    }
+    let servers_block = || {
+        let block = format_yaml_block("servers", &mcp.servers, mcp_indent, eol)?;
+        Some(replace_entry_span(text, &lines, servers_entry, &block))
+    };
+    if inline_value_has_content(servers_entry.inline_rest) || mcp.servers.is_empty() {
+        return servers_block();
+    }
+    let (servers_indent, server_entries, _) = find_mapping_entries(
+        &lines,
+        servers_entry.key_line + 1,
+        servers_entry.last_content_line + 1,
+        false,
+    )?;
+    if server_entries.is_empty() || servers_indent <= mcp_indent {
+        return servers_block();
+    }
+    let key = serde_yaml::to_string(id).ok()?;
+    let key = key.trim_end();
+    let existing = server_entries.iter().find(|e| e.key == id);
+    match (existing, mcp.servers.get(id)) {
+        (Some(entry), Some(server)) => {
+            let block = format_yaml_block(key, server, servers_indent, eol)?;
+            Some(replace_entry_span(text, &lines, entry, &block))
+        }
+        (Some(entry), None) => {
+            let start = lines[entry.key_line].start;
+            let end = lines[entry.last_content_line].end;
+            Some(format!("{}{}", &text[..start], &text[end..]))
+        }
+        (None, Some(server)) => {
+            let block = format_yaml_block(key, server, servers_indent, eol)?;
+            let last = server_entries.last()?;
+            Some(insert_after(
+                text,
+                &lines,
+                last.last_content_line,
+                &block,
+                eol,
+            ))
+        }
+        (None, None) => Some(text.to_string()),
+    }
+}
+
+/// `text` with `block` inserted after line `line`.
+fn insert_after(text: &str, lines: &[YamlLine<'_>], line: usize, block: &str, eol: &str) -> String {
+    let insert_at = lines[line].end;
+    let mut out = String::with_capacity(text.len() + block.len() + 4);
+    out.push_str(&text[..insert_at]);
+    if lines[line].content_end == lines[line].end {
+        out.push_str(eol);
+    }
+    out.push_str(block);
+    out.push_str(&text[insert_at..]);
+    out
+}
+
+/// `text` with the scalar `section.key` set to `value` (already YAML),
+/// keeping a comment after the old value. `None` where the section is
+/// written inline, which the caller then saves whole.
+fn patch_yaml_scalar(text: &str, section: &str, key: &str, value: &str) -> Option<String> {
+    let eol = detect_eol(text);
+    let lines = split_yaml_lines(text);
+    let (root_indent, root_entries, doc_end_line) =
+        find_mapping_entries(&lines, 0, lines.len(), true)?;
+    if root_indent != 0 {
+        return None;
+    }
+    let Some(section_entry) = root_entries.iter().find(|e| e.key == section) else {
+        let block = format!("{section}:{eol}  {key}: {value}{eol}");
+        if root_entries.is_empty() {
+            let insert_at = if doc_end_line < lines.len() {
+                lines[doc_end_line].start
+            } else {
+                text.len()
+            };
+            let mut out = String::with_capacity(text.len() + block.len() + 16);
+            out.push_str(&text[..insert_at]);
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str(eol);
+            }
+            out.push_str(&format!("version: 1{eol}{block}"));
+            out.push_str(&text[insert_at..]);
+            return Some(out);
+        }
+        let last = root_entries.last()?;
+        return Some(insert_after(
+            text,
+            &lines,
+            last.last_content_line,
+            &block,
+            eol,
+        ));
+    };
+    if inline_value_has_content(section_entry.inline_rest) {
+        return None;
+    }
+    let (child_indent, children, _) = find_mapping_entries(
+        &lines,
+        section_entry.key_line + 1,
+        section_entry.last_content_line + 1,
+        false,
+    )?;
+    if let Some(entry) = children.iter().find(|e| e.key == key) {
+        if !inline_value_has_content(entry.inline_rest) || entry.last_content_line != entry.key_line
+        {
+            return None;
+        }
+        let line = &lines[entry.key_line];
+        let colon_offset = line.raw.len() - entry.inline_rest.len();
+        let rest = entry.inline_rest;
+        let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let after_ws = &rest[ws_len..];
+        let token_len = after_ws.find([' ', '\t', '#']).unwrap_or(after_ws.len());
+        let start = line.start + colon_offset + ws_len;
+        let end = start + token_len;
+        return Some(format!("{}{value}{}", &text[..start], &text[end..]));
+    }
+    let indent = if children.is_empty() { 2 } else { child_indent };
+    let pad = " ".repeat(indent);
+    Some(insert_after(
+        text,
+        &lines,
+        section_entry.key_line,
+        &format!("{pad}{key}: {value}{eol}"),
+        eol,
+    ))
 }
 
 fn save_config(path: &Path, config: &Config) -> Result<()> {
@@ -3601,5 +3883,185 @@ mod compute_tests {
         let error = reserve_sandbox(&path, "dev", "laptop").unwrap_err();
         assert!(error.to_string().contains("SSH"), "{error}");
         assert!(load_sandboxes(&path).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mcp_edit_tests {
+    use super::*;
+
+    const FILE: &str = "\
+# Top comment
+version: 1
+mcp:
+  # Servers I use
+  servers:
+    docs: # docs server
+      stdio:
+        command: docs-mcp
+        args: [--verbose]
+    # The weather one
+    weather:
+      http:
+        url: https://weather.example/mcp
+        headers:
+          Authorization: Bearer secret
+  max_output_bytes: 1000 # small on purpose
+# Tail comment
+";
+
+    fn file() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, FILE).unwrap();
+        (dir, path)
+    }
+
+    fn stdio(command: &str) -> McpServer {
+        McpServer {
+            enabled: true,
+            catalog_ttl_seconds: None,
+            stdio: Some(StdioMcpServer {
+                command: command.into(),
+                args: vec![],
+                cwd: None,
+                env: BTreeMap::new(),
+            }),
+            http: None,
+        }
+    }
+
+    #[test]
+    fn a_server_is_replaced_added_and_removed_without_touching_the_rest() {
+        let (_dir, path) = file();
+        update_mcp_server(&path, "weather", |current| {
+            let mut server = current.cloned().unwrap();
+            server.catalog_ttl_seconds = Some(CatalogTtl::Never);
+            server.enabled = false;
+            Ok(Some(server))
+        })
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for kept in [
+            "# Top comment",
+            "# Servers I use",
+            "docs: # docs server",
+            "args: [--verbose]",
+            "# The weather one",
+            "max_output_bytes: 1000 # small on purpose",
+            "# Tail comment",
+        ] {
+            assert!(text.contains(kept), "{kept:?} kept:\n{text}");
+        }
+        let config = load(&path).unwrap();
+        let weather = &config.mcp.servers["weather"];
+        assert!(!weather.enabled);
+        assert_eq!(weather.catalog_ttl_seconds, Some(CatalogTtl::Never));
+        assert_eq!(
+            weather.http.as_ref().unwrap().headers["Authorization"],
+            "Bearer secret"
+        );
+
+        update_mcp_server(&path, "new-one", |current| {
+            assert!(current.is_none());
+            Ok(Some(stdio("new-mcp")))
+        })
+        .unwrap();
+        update_mcp_server(&path, "docs", |_| Ok(None)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("docs-mcp"), "{text}");
+        assert!(text.contains("# Servers I use"), "{text}");
+        assert!(
+            text.contains("max_output_bytes: 1000 # small on purpose"),
+            "{text}"
+        );
+        let config = load(&path).unwrap();
+        assert_eq!(
+            config.mcp.servers.keys().collect::<Vec<_>>(),
+            ["new-one", "weather"]
+        );
+        assert_eq!(config.mcp.max_output_bytes, 1000);
+
+        update_mcp_server(&path, "new-one", |_| Ok(None)).unwrap();
+        update_mcp_server(&path, "weather", |_| Ok(None)).unwrap();
+        let config = load(&path).unwrap();
+        assert!(config.mcp.servers.is_empty());
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("# Tail comment")
+        );
+    }
+
+    #[test]
+    fn an_invalid_server_is_refused_and_nothing_is_written() {
+        let (_dir, path) = file();
+        let refused = update_mcp_server(&path, "weather", |current| {
+            let mut server = current.cloned().unwrap();
+            server.http.as_mut().unwrap().url = "http://far.example/mcp".into();
+            Ok(Some(server))
+        })
+        .unwrap_err();
+        assert!(refused.to_string().contains("HTTPS"), "{refused}");
+        let both = update_mcp_server(&path, "both", |_| {
+            let mut server = stdio("x");
+            server.http = Some(HttpMcpServer {
+                url: "https://x.example".into(),
+                headers: BTreeMap::new(),
+                transport: HttpMcpTransport::Auto,
+                allow_insecure_http: false,
+            });
+            Ok(Some(server))
+        })
+        .unwrap_err();
+        assert!(both.to_string().contains("exactly one"), "{both}");
+        let bad_id = update_mcp_server(&path, "no/slash", |_| Ok(Some(stdio("x")))).unwrap_err();
+        assert!(
+            bad_id.to_string().contains("invalid MCP server ID"),
+            "{bad_id}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), FILE);
+    }
+
+    #[test]
+    fn a_server_is_added_to_a_file_without_an_mcp_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(&path, "# mine\nversion: 1\n").unwrap();
+        update_mcp_server(&path, "files", |_| Ok(Some(stdio("files-mcp")))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# mine\nversion: 1\n"), "{text}");
+        assert_eq!(
+            load(&path).unwrap().mcp.servers["files"],
+            stdio("files-mcp")
+        );
+        let missing = dir.path().join("none.yaml");
+        update_mcp_server(&missing, "files", |_| Ok(Some(stdio("files-mcp")))).unwrap();
+        assert_eq!(load(&missing).unwrap().mcp.servers.len(), 1);
+    }
+
+    #[test]
+    fn shared_settings_change_in_place() {
+        let (_dir, path) = file();
+        save_mcp_settings(&path, 5000, CatalogTtl::Seconds(0), false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("max_output_bytes: 5000 # small on purpose"),
+            "{text}"
+        );
+        assert!(text.contains("# Servers I use"), "{text}");
+        let config = load(&path).unwrap();
+        assert_eq!(config.mcp.max_output_bytes, 5000);
+        assert_eq!(config.mcp.catalog_ttl_seconds, CatalogTtl::Seconds(0));
+        assert!(!config.featureflags.tools_mcp_only);
+        assert_eq!(config.mcp.servers.len(), 2);
+
+        save_mcp_settings(&path, 5000, CatalogTtl::Never, false).unwrap();
+        assert_eq!(
+            load(&path).unwrap().mcp.catalog_ttl_seconds,
+            CatalogTtl::Never
+        );
+        assert!(save_mcp_settings(&path, 0, CatalogTtl::Never, false).is_err());
+        assert_eq!(load(&path).unwrap().mcp.max_output_bytes, 5000);
     }
 }

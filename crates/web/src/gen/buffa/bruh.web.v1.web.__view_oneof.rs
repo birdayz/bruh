@@ -413,6 +413,23 @@ pub mod secret_request_info {
         ),
     }
 }
+pub mod mcp_server_config {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, Debug)]
+    pub enum Transport<'a> {
+        Stdio(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::McpStdioConfigView<'a>,
+            >,
+        ),
+        Http(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::McpHttpConfigView<'a>,
+            >,
+        ),
+    }
+}
 pub mod dictate_request {
     #[allow(unused_imports)]
     use super::*;

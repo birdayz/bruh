@@ -1,11 +1,12 @@
 import { memo, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Plus, RefreshCw, Settings2 } from "lucide-react";
 import {
   McpServerState,
   QuotaErrorKind,
   QuotaSourceSeverity_Known,
   QuotaStatus,
   type McpServer,
+  type McpSettings,
   type Provider,
   type QuotaMeter,
 } from "@/gen/bruh/web/v1/web_pb";
@@ -13,6 +14,7 @@ import { client } from "@/lib/rpc";
 import { useProviderQuota } from "@/lib/provider-quota";
 import { providerKey, providerLabel, type ProviderId } from "@/lib/provider";
 import { ProviderSignIn } from "./provider-sign-in";
+import { McpServerDialog, McpSettingsDialog, NewMcpServerDialog } from "./mcp-manager";
 import "./home-status.css";
 
 /**
@@ -24,11 +26,15 @@ import "./home-status.css";
  * short; `data-size="many"` makes them stack, and each list then flows in two
  * columns (see home-status.css).
  */
-export const HomeStatus = memo(function HomeStatus({ mcp }: { mcp: McpServer[] | null }) {
+export const HomeStatus = memo(function HomeStatus({ mcp, mcpSettings }: {
+  mcp: McpServer[] | null;
+  /** What every MCP server shares; absent where the host does not say. */
+  mcpSettings?: McpSettings;
+}) {
   return (
     <div className="home-status">
       <Providers />
-      <McpServers servers={mcp} />
+      <McpServers servers={mcp} settings={mcpSettings} />
     </div>
   );
 });
@@ -266,17 +272,53 @@ export const MCP_STATES: Record<McpServerState, { label: string; state: string }
   [McpServerState.DISABLED]: { label: "Disabled", state: "off" },
 };
 
-function McpServers({ servers }: { servers: McpServer[] | null }) {
+function McpServers({ servers, settings }: { servers: McpServer[] | null; settings?: McpSettings }) {
   const sorted = servers && [...servers].sort((a, b) => a.id.localeCompare(b.id));
   const connected = servers?.filter((s) => s.state === McpServerState.READY).length ?? 0;
   const enabled = servers?.filter((s) => s.state !== McpServerState.DISABLED).length ?? 0;
+  // By name, so the dialog follows the server through reconnects and edits,
+  // and closes when it is removed.
+  const [open, setOpen] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [editingSettings, setEditingSettings] = useState(false);
+  const shownServer = open ? servers?.find((s) => s.id === open) : undefined;
+  // Editing needs a host that says how its servers are configured.
+  const editable = !!settings;
   return (
     <section className="status-panel" aria-label="MCP servers" data-size={sorted && sorted.length >= MANY_SERVERS ? "many" : undefined}>
       <header>
         <h2 className="home-heading">
           MCP servers {servers?.length ? <span>{connected}/{enabled} connected</span> : null}
         </h2>
+        {editable && (
+          <span className="status-actions">
+            <button className="status-refresh" onClick={() => setEditingSettings(true)} title="Settings every MCP server shares">
+              <Settings2 size={13} strokeWidth={1.9} aria-hidden="true" />
+              Settings
+            </button>
+            <button className="status-refresh" onClick={() => setAdding(true)} title="Configure a new MCP server">
+              <Plus size={13} strokeWidth={1.9} aria-hidden="true" />
+              Add server
+            </button>
+          </span>
+        )}
       </header>
+      {shownServer && (
+        <McpServerDialog server={shownServer} settings={settings} onClose={() => setOpen(null)} />
+      )}
+      {adding && (
+        <NewMcpServerDialog
+          settings={settings}
+          onClose={() => setAdding(false)}
+          onAdded={(id) => {
+            setAdding(false);
+            setOpen(id);
+          }}
+        />
+      )}
+      {editingSettings && settings && (
+        <McpSettingsDialog settings={settings} onClose={() => setEditingSettings(false)} />
+      )}
       <div className="status-card">
         {!sorted ? (
           <p className="status-empty">Loading…</p>
@@ -288,6 +330,7 @@ function McpServers({ servers }: { servers: McpServer[] | null }) {
               const shown = MCP_STATES[server.state] ?? MCP_STATES[McpServerState.UNSPECIFIED];
               return (
                 <li key={server.id} className="status-row mcp-row" data-state={shown.state} title={server.detail || server.endpoint || server.configLocation}>
+                  <button className="mcp-row-button" aria-label={`${server.id}: ${shown.label}`} onClick={() => setOpen(server.id)}>
                   <div className="status-row-head">
                     <strong title={server.id}>{server.id}</strong>
                     <span className="status-meta">
@@ -301,6 +344,7 @@ function McpServers({ servers }: { servers: McpServer[] | null }) {
                   {server.detail && server.state !== McpServerState.READY && (
                     <p className="status-note">{server.detail}</p>
                   )}
+                  </button>
                 </li>
               );
             })}

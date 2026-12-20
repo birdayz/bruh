@@ -421,6 +421,17 @@ list; it does not accidentally submit the chat prompt. A pending login can
 continue while the panel is closed. The browser opens only for a requested
 login, and the URL is also displayed for manual use.
 
+The browser's home page offers the same management for the host's servers
+([web](web.md)), and more: it edits every option of a server (`enabled`,
+`catalog_ttl_seconds`, and the whole `stdio` or `http` block), adds and
+removes servers, and edits the section-wide `max_output_bytes`,
+`catalog_ttl_seconds` and `featureflags.tools_mcp_only`. A server is
+written whole under the config lock and validated as the hub would validate
+it before anything is written; only that server's entry changes in the file.
+Header and environment values never leave the daemon: the browser sees their
+names, and a name it sends back without a value keeps the configured one. A
+relative stdio `cwd` stays relative when it is saved unchanged.
+
 Management actions are generation-checked. Reconnect/login create a fresh
 revocable generation; removal or disabling invalidates stale UI actions and
 late login completions. Auth-required generations do not busy-retry. Runtime
