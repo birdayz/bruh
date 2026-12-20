@@ -9,6 +9,9 @@
 //! A failing query returns a libuv error code (`uv_errors`), which the
 //! JavaScript half turns into the `ctx` object Node's
 //! `CollectUVExceptionInfo` fills.
+// The /proc parsers and address formatters serve only the Linux queries;
+// elsewhere the queries report what libuv reports there, and they go unused.
+#![cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 use rquickjs::{Ctx, Function, Object, Value};
 
 /// Install `natives.os` and `natives.credentials`.
