@@ -321,6 +321,16 @@ uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest --arms bruh-pinned,
 `.bruh/skills/eval/SKILL.md` is the routine for an eval end to end: picking one, the A/B,
 reading failures and reporting.
 
+Task containers need more open files than Docker's usual default of 1024: DeepSWE
+tasks start MongoDB, which fails with "Too many open files", so even the reference
+solution scores 0. Harbor's per-job compose overrides do not reach the separate
+verifier container, so set it for the Docker daemon (`tbench.py run` warns when it is low):
+
+```
+echo '{"default-ulimits":{"nofile":{"Name":"nofile","Soft":65536,"Hard":524288}}}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+```
+
 The board counts a trial that saw the task's answer (hidden tests, the reference solution,
 the upstream fix) as a fail, whatever the verifier said. Check trajectories before
 claiming a number.

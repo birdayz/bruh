@@ -223,6 +223,34 @@ def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -
     return "env " + ", ".join(sorted(names)) if names else "no forwarded credential variables"
 
 
+# Open files a task container needs: databases in task images (MongoDB in
+# DeepSWE) fail with "Too many open files" at Docker's usual soft limit of 1024,
+# so tasks fail even with their reference solution.
+MIN_NOFILE = 65536
+
+
+def container_nofile() -> int | None:
+    """The soft open-file limit a container gets on this Docker, if it can be read."""
+    done = subprocess.run(["docker", "run", "--rm", "--entrypoint", "sh", "alpine", "-c", "ulimit -Sn"],
+                          capture_output=True, text=True)
+    try:
+        return int(done.stdout.strip())
+    except ValueError:
+        return None
+
+
+def check_nofile() -> None:
+    """Warn, before any trial, when containers get too few open files. Harbor's
+    per-job compose overrides do not reach a task's separate verifier container,
+    so the Docker daemon's default is what counts."""
+    limit = container_nofile()
+    if limit is not None and limit < MIN_NOFILE:
+        print(f"tbench: warning: containers get {limit} open files (soft limit); databases in task images "
+              f"fail at that, scoring tasks as failed that have nothing to do with the agent. Set "
+              f"default-ulimits nofile >= {MIN_NOFILE} in /etc/docker/daemon.json and restart Docker "
+              f"(see bench/README.md).", file=sys.stderr)
+
+
 def require_guest_key_opt_in(args: argparse.Namespace) -> None:
     """Trials can pass credentials into task containers that run model commands."""
     if not args.allow_key_in_guest:
@@ -588,6 +616,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     if not args.dry_run:
         require_guest_key_opt_in(args)
+        check_nofile()
     key_source = credential_source(plan["arm_specs"], plan["model"], check=not args.dry_run)
     tasks = None if plan["tasks"] == "*" else list(plan["tasks"])
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
