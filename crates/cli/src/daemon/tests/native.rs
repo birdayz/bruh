@@ -224,7 +224,12 @@ async fn native_options_reach_real_factory_selection_and_construction_flags() {
 #[tokio::test]
 async fn native_profiles_preserve_real_browser_and_terminal_prompts_and_registration() {
     let directory = tempfile::tempdir().unwrap();
-    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+    let hub = ConfigHub::start(MemoryLoader::new({
+        // These checks are about tools offered directly; script mode is the default.
+        let mut config = Config::default();
+        config.tools.mode = bruh_config::ToolMode::Standard;
+        config
+    }))
         .await
         .unwrap();
     let (factory, provider, _named) = factory(&hub, web_browser_opts(crate::Command::Daemon));
@@ -319,7 +324,12 @@ async fn native_flags_control_real_project_context_and_skills_registration() {
         .join(".bruh/skills/native-construction-fixture/SKILL.md");
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
     std::fs::write(&skill, "---\nname: native-construction-fixture\ndescription: Native factory project discovery fixture\n---\nFixture instructions.\n").unwrap();
-    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+    let hub = ConfigHub::start(MemoryLoader::new({
+        // These checks are about tools offered directly; script mode is the default.
+        let mut config = Config::default();
+        config.tools.mode = bruh_config::ToolMode::Standard;
+        config
+    }))
         .await
         .unwrap();
     let (factory, provider, _named) = factory(&hub, web_browser_opts(crate::Command::Daemon));

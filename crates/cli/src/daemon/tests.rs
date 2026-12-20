@@ -165,7 +165,12 @@ impl Provider for BrowserCatalogProvider {
 #[tokio::test]
 async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
     let directory = tempfile::tempdir().unwrap();
-    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+    let hub = ConfigHub::start(MemoryLoader::new({
+        // These checks are about tools offered directly; script mode is the default.
+        let mut config = Config::default();
+        config.tools.mode = bruh_config::ToolMode::Standard;
+        config
+    }))
         .await
         .unwrap();
     // Exercise the real frontend factory path, not just registration in isolation.

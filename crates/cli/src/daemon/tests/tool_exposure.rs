@@ -126,7 +126,9 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
             }
         }
         provider.requests.lock().unwrap().clear();
-        loader.publish(Config::default());
+        let mut standard = Config::default();
+        standard.tools.mode = ToolMode::Standard;
+        loader.publish(standard);
         hub.handle().settle().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while built.tools.snapshot().exposure("sleep") != Some(Exposure::Direct) {

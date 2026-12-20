@@ -144,9 +144,11 @@ impl Default for ToolsSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolMode {
-    #[default]
     Standard,
     Minimal,
+    /// The default: `script` is the only direct tool, everything else is a
+    /// function inside it.
+    #[default]
     Script,
 }
 
@@ -2255,8 +2257,14 @@ mod tests {
         use bruh_core::tool::ExposurePolicy;
 
         let defaults = Config::default();
-        assert_eq!(defaults.tools.mode, ToolMode::Standard);
-        assert_eq!(defaults.tools.exposure_policy(), ExposurePolicy::Source);
+        assert_eq!(defaults.tools.mode, ToolMode::Script);
+        assert_eq!(
+            defaults.tools.exposure_policy(),
+            ExposurePolicy::DirectOnly(["script"].into_iter().map(String::from).collect())
+        );
+        let standard: Config = serde_yaml::from_str("tools: {mode: standard}\n").unwrap();
+        assert_eq!(standard.tools.exposure_policy(), ExposurePolicy::Source);
+        assert!(serde_yaml::to_string(&standard).unwrap().contains("mode: standard"));
         assert!(defaults.sections().contains(&"tools"));
         assert!(!serde_yaml::to_string(&defaults).unwrap().contains("tools:"));
         let minimal: Config = serde_yaml::from_str("tools: {mode: minimal}\n").unwrap();
@@ -2278,13 +2286,13 @@ mod tests {
             script_only.tools.exposure_policy(),
             ExposurePolicy::DirectOnly(["script"].into_iter().map(String::from).collect())
         );
+        // Script is the default, so a config that names it saves without a tools section.
         let saved_script = serde_yaml::to_string(&script_only).unwrap();
-        assert!(saved_script.contains("mode: script"), "{saved_script}");
-        assert!(!saved_script.contains("read_max_bytes"), "{saved_script}");
+        assert!(!saved_script.contains("tools:"), "{saved_script}");
         assert_eq!(defaults.tools.read_max_bytes, 150_000);
         let read: Config = serde_yaml::from_str("tools: {read_max_bytes: 400000}\n").unwrap();
         assert_eq!(read.tools.read_max_bytes, 400_000);
-        assert_eq!(read.tools.mode, ToolMode::Standard);
+        assert_eq!(read.tools.mode, ToolMode::Script);
         assert!(read.tools.validate().is_ok());
         let zero: Config = serde_yaml::from_str("tools: {read_max_bytes: 0}\n").unwrap();
         assert!(zero.tools.validate().is_err());
