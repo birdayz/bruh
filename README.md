@@ -48,7 +48,9 @@ checksums (and its signature, when `cosign` is installed), and installs the bund
 
 Run `bruh --version` to check the installed version. The web UI is embedded in the binary.
 The browser tool needs Firefox; dictation, desktop control and the VM sandbox have further
-requirements, described in [docs/specs](docs/specs).
+requirements, described in [docs/specs](docs/specs). On macOS, desktop control, terminal
+dictation (the browser UI's works), `bruh service` and the VM sandbox host are Linux-only for
+now ([#29](https://github.com/birdayz/bruh/issues/29)).
 
 bruh's shell and file tools run as the user who started it; vault approval is not
 a sandbox. For a first try, use a disposable checkout.

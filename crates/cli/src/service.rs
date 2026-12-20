@@ -1014,6 +1014,12 @@ pub(crate) async fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    if !cfg!(target_os = "linux") {
+        anyhow::bail!(
+            "bruh service needs systemd, so it is Linux-only for now; run `bruh daemon` \
+             yourself instead (launchd support: github.com/birdayz/bruh/issues/29)"
+        );
+    }
     tokio::task::spawn_blocking(move || {
         let mut host = System;
         match args.action {
