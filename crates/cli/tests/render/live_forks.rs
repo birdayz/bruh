@@ -13,11 +13,18 @@ fn held_call(id: &str, root: &Path, owner: &str) -> serde_json::Value {
     serde_json::json!({"id": id, "name": "bash", "args": serde_json::json!({"command": command}).to_string()})
 }
 
+/// The held command's pid. The shell creates the file before `printf` writes
+/// it, so an empty read means "not yet", not a missing pid.
 fn pid(root: &Path, owner: &str) -> i32 {
-    std::fs::read_to_string(root.join(format!("{owner}.pid")))
-        .unwrap()
-        .parse()
-        .unwrap()
+    let path = root.join(format!("{owner}.pid"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(&path).unwrap_or_default().trim().parse() {
+            return pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "no pid in {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn alive(pid: i32) -> bool {
