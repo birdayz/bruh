@@ -103,5 +103,9 @@ async fn a_script_receives_the_eval_value_as_an_object() {
         "url": "https://flights.example/",
         "title": "Flights",
     });
-    assert_eq!(output, bruh_script::value_text(&json!([expected, expected])), "{output}");
+    assert_eq!(
+        output,
+        bruh_script::value_text(&json!([expected, expected])),
+        "{output}"
+    );
 }

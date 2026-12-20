@@ -144,7 +144,10 @@ mod tests {
     #[test]
     fn a_command_result_reads_as_its_lines() {
         let value = json!({"ok": true, "exitCode": 0, "output": "a.rs\nb.rs\n"});
-        assert_eq!(value_text(&value), "ok: true\nexitCode: 0\noutput: |\n  a.rs\n  b.rs");
+        assert_eq!(
+            value_text(&value),
+            "ok: true\nexitCode: 0\noutput: |\n  a.rs\n  b.rs"
+        );
     }
 
     #[test]
@@ -158,7 +161,16 @@ mod tests {
 
     #[test]
     fn strings_that_would_read_as_something_else_stay_quoted() {
-        let value = json!(["42", "true", "", " padded", "a: b", "- dash", "tab\there", "ok"]);
+        let value = json!([
+            "42",
+            "true",
+            "",
+            " padded",
+            "a: b",
+            "- dash",
+            "tab\there",
+            "ok"
+        ]);
         assert_eq!(
             value_text(&value),
             "- \"42\"\n- \"true\"\n- \"\"\n- \" padded\"\n- \"a: b\"\n- \"- dash\"\n- \"tab\\there\"\n- ok"

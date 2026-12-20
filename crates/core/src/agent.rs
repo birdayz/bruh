@@ -576,7 +576,9 @@ impl Agent {
             },
         };
         self.system = self.context.system_prompt(&format!("{base}\n\n{scratch}"));
-        self.system_script = self.context.system_prompt(&format!("{base_script}\n\n{scratch}"));
+        self.system_script = self
+            .context
+            .system_prompt(&format!("{base_script}\n\n{scratch}"));
     }
 
     /// Disable controller-local storage for remotely pinned agents. This never
