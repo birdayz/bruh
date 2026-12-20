@@ -8,10 +8,14 @@ use bruh_core::{
 use bruh_session_store::LocalStore;
 use serde_json::json;
 
+#[path = "harness/tool_mode.rs"]
+mod tool_mode;
+
 #[tokio::test]
 async fn background_shell_can_wait_for_a_later_edit_without_blocking_it() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("target.txt"), "waiting\n").unwrap();
+    tool_mode::pin_standard_tools(home.path());
     let fixture = home.path().join("provider.json");
     let call = |id: &str, name: &str, args: serde_json::Value| json!({"calls": [{"id": id, "name": name, "args": args.to_string()}]});
     std::fs::write(&fixture, json!({"steps": [
