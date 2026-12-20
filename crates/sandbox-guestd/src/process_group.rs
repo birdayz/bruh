@@ -250,12 +250,10 @@ mod tests {
         let group = ProcessGroup::new(child.id().unwrap());
         let id = group.id;
         assert!(live(id, false));
-        // Cancelling the future before drain completes drops `group`, which kills it.
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1), group.drain())
-                .await
-                .is_err()
-        );
+        // Cancelling the future before drain completes drops `group`, which
+        // kills it. On a fast machine the first kill-and-check round may finish
+        // within the timeout instead; either way the group must be gone.
+        let _ = tokio::time::timeout(Duration::from_millis(1), group.drain()).await;
         let status = child.wait().await.unwrap();
         assert!(!status.success());
         assert!(!live(id, false));
