@@ -1603,6 +1603,57 @@ async fn bootstrap_tokens_in_tool_descriptions_do_not_break_scripts() {
 }
 
 #[tokio::test]
+async fn a_huge_nested_bash_result_reaches_the_model_through_the_script_cap() {
+    use bruh_core::execution::Coordinator as _;
+    struct Bash;
+    #[async_trait::async_trait]
+    impl Host for Bash {
+        fn operations(&self) -> Vec<Operation> {
+            vec![Operation {
+                name: "bash".into(),
+                description: "Run a command".into(),
+                input_schema: json!({"type":"object"}),
+                output_schema: None,
+                mcp: None,
+            }]
+        }
+        async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+            let stdout: String = (1..=50_000).map(|n| format!("row {n}\n")).collect();
+            Ok(json!({"stdout": stdout, "stderr": "", "exit_code": 0}))
+        }
+    }
+    let engine = TypeScriptEngine {
+        limits: bruh_core::managed::Managed::fixed(Limits::default()),
+        secret_guard: None,
+    };
+    for source in [
+        "import { tools } from 'bruh'; const r = await tools.call('bash', {command: 'seq'}); console.log(r.stdout);",
+        "import { tools } from 'bruh'; return await tools.call('bash', {command: 'seq'});",
+    ] {
+        let shown = engine
+            .execute(json!({"source": source}), Arc::new(Bash))
+            .await
+            .unwrap();
+        let text = engine
+            .model_text(&Ok(shown))
+            .expect("script chooses its model text")
+            .0;
+        assert!(text.len() <= RESULT_BYTES, "{source}: {}", text.len());
+        assert!(text.contains("row 1"), "{text}");
+        assert!(text.contains("row 50000"), "{text}");
+        assert!(text.contains("[… lines "), "{text}");
+        let path = text
+            .rsplit_once("full output saved to ")
+            .unwrap()
+            .1
+            .trim_end_matches(']');
+        let whole = std::fs::read_to_string(path).unwrap();
+        assert!(whole.contains("row 25000"));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline() {
     use bruh_core::execution::Coordinator as _;
 
@@ -1760,13 +1811,19 @@ impl Host for RealBash {
         // Admitted here, where the call runs: the operation's own output gets
         // its parent, and its withholding, from what is current here.
         let id = self.1.spawn("bash", args.to_string(), async move {
-            let ctx = bruh_core::ToolCtx { cwd: std::env::temp_dir() };
+            let ctx = bruh_core::ToolCtx {
+                cwd: std::env::temp_dir(),
+            };
             match bruh_core::tools::Bash::default().run(args, &ctx).await {
                 ToolOut::Done(done) => done,
                 ToolOut::Deferred(pending) => pending.await,
             }
         });
-        let own = self.1.activity().output(id).expect("a visible task's output");
+        let own = self
+            .1
+            .activity()
+            .output(id)
+            .expect("a visible task's output");
         let mut changes = own.subscribe();
         while !own.read(0).ended {
             changes.changed().await.unwrap();
@@ -1783,7 +1840,8 @@ impl Host for RealBash {
 #[tokio::test]
 async fn a_script_s_live_output_is_what_its_commands_printed() {
     use bruh_core::task::output::{Output, Stream, withhold};
-    let source = "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
+    let source =
+        "await bash({command: 'echo out; echo err >&2'}); await bash({command: 'echo again'});";
     let host = std::sync::Arc::new(RealBash::default());
     let live = Output::new();
     live.scope(execute(source, host.clone(), Limits::default()))

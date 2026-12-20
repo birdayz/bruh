@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 const OUTPUT: Spill<'static> = Spill::SCRIPT;
 
 /// Fit the model-facing text (console output, then the result or error) into
-/// `max` bytes, keeping its head; over it the whole is saved to a file whose
-/// path the marker names.
+/// `max` bytes. Over it the whole is saved to a file and the model sees the
+/// head and the tail, cut at line boundaries, with a line where the middle was
+/// cut and a closing marker naming the cut lines and the file.
 pub(crate) async fn cap_text(
     text: String,
     max: usize,
@@ -20,27 +21,109 @@ pub(crate) async fn cap_text(
         let saved = bruh_core::tools::spill::output_dir(scratchpad.as_deref())
             .and_then(|dir| OUTPUT.save(&text, &dir));
         // Scratch roots can be much longer than the old temporary path. Fit
-        // the actual marker, without writing the output more than once.
-        let mut head = max.min(text.len());
+        // the actual markers, without writing the output more than once.
+        let mut budget = max;
         loop {
-            while !text.is_char_boundary(head) {
-                head -= 1;
+            let (head, tail) = cut_points(&text, budget);
+            let shown = head + (text.len() - tail);
+            let first = line_of(&text, head);
+            let last = line_of(&text, tail.saturating_sub(1)).max(first);
+            let cut = format!("[… lines {first}-{last} ({} bytes) cut …]", tail - head);
+            let marker = marker(shown, text.len(), first, last, &saved);
+            let joint = if text[..head].ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let close = if text.ends_with('\n') { "\n" } else { "\n\n" };
+            let capped = format!(
+                "{}{joint}{cut}\n{}{close}{marker}",
+                &text[..head],
+                &text[tail..]
+            );
+            if capped.len() <= max {
+                return capped;
             }
-            let marker = OUTPUT.note(head, text.len(), &saved);
-            if head + 2 + marker.len() <= max {
-                return format!("{}\n\n{marker}", &text[..head]);
-            }
-            if head == 0 {
+            if budget == 0 {
                 let notice = match saved {
                     Ok(_) => "[truncated: output saved; path exceeds result byte limit]",
                     Err(_) => "[truncated: full output could not be saved]",
                 };
                 return notice[..notice.len().min(max)].to_owned();
             }
-            head = max.saturating_sub(marker.len() + 2).min(head - 1);
+            budget = budget.saturating_sub(capped.len() - max).min(budget - 1);
         }
     })
     .await
+}
+
+/// The share of the shown bytes that goes to the head; the tail gets the rest.
+/// The head usually says what ran, the tail how it ended (a summary, an
+/// error, an exit status).
+const HEAD_EIGHTHS: usize = 5;
+
+/// Where the shown head ends and the shown tail starts, together at most
+/// `budget` bytes of `text` (which is longer). Each cut moves to a line
+/// boundary unless that would lose more than half of its share, as for one
+/// long line of JSON; then it falls on a character boundary.
+fn cut_points(text: &str, budget: usize) -> (usize, usize) {
+    let head_share = budget * HEAD_EIGHTHS / 8;
+    let tail_share = budget - head_share;
+    let mut head = head_share;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    if let Some(newline) = text[..head].rfind('\n')
+        && newline + 1 >= head_share / 2
+    {
+        head = newline + 1;
+    }
+    let mut tail = text.len() - tail_share;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    if !text[..tail].ends_with('\n')
+        && let Some(newline) = text[tail..].find('\n')
+        && text.len() - (tail + newline + 1) >= tail_share / 2
+    {
+        tail += newline + 1;
+    }
+    (head, tail.max(head))
+}
+
+/// The 1-based line holding byte `at`.
+fn line_of(text: &str, at: usize) -> usize {
+    text.as_bytes()[..at.min(text.len())]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
+}
+
+/// The closing marker: what was cut, how to read it, and where the whole is.
+/// It keeps the shape of the shared spill marker (`[truncated: SHOWN of TOTAL
+/// bytes shown; …; full output saved to PATH]` at the very end), which the
+/// secret guard parses to scan the saved file.
+fn marker(
+    shown: usize,
+    total: usize,
+    first: usize,
+    last: usize,
+    saved: &std::io::Result<std::path::PathBuf>,
+) -> String {
+    let lines = last - first + 1;
+    match saved {
+        Ok(path) => format!(
+            "[truncated: {shown} of {total} bytes shown; lines {first}-{last} cut where marked, \
+             read them with read(path, {{offset: {first}, limit: {lines}}}) or grep the file; \
+             full output saved to {}]",
+            path.display()
+        ),
+        Err(error) => format!(
+            "[truncated: {shown} of {total} bytes shown; lines {first}-{last} cut where marked; \
+             full output could not be saved: {error}]"
+        ),
+    }
 }
 
 /// Fit a value for presentation into `max` JSON bytes: the largest strings,
@@ -200,6 +283,82 @@ mod tests {
             );
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn long_texts_keep_head_and_tail_at_line_boundaries_and_name_the_cut_lines() {
+        let text: String = (1..=5000).map(|n| format!("line {n}\n")).collect();
+        let capped = cap_text(text.clone(), crate::RESULT_BYTES, None).await;
+        assert!(capped.len() <= crate::RESULT_BYTES, "{}", capped.len());
+        assert!(capped.starts_with("line 1\nline 2\n"), "{capped}");
+        let (head, rest) = capped.split_once("[… lines ").expect("a cut line");
+        assert!(head.ends_with('\n'), "head ends on a line: {head:?}");
+        let (range, rest) = rest.split_once(" (").unwrap();
+        let (first, last) = range.split_once('-').unwrap();
+        let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+        // Whole lines only: the head ends just before the first cut line and
+        // the tail starts just after the last.
+        assert!(head.ends_with(&format!("line {}\n", first - 1)), "{head:?}");
+        let tail = rest.split_once("cut …]\n").unwrap().1;
+        assert!(
+            tail.starts_with(&format!("line {}\n", last + 1)),
+            "{tail:?}"
+        );
+        assert!(tail.contains("line 5000\n\n[truncated: "), "{tail}");
+        // The tail is the smaller share, but a real one.
+        let tail_lines = 5000 - last;
+        let head_lines = first - 1;
+        assert!(
+            tail_lines > 200 && head_lines > tail_lines,
+            "{head_lines} {tail_lines}"
+        );
+        let marker = &capped[capped.rfind("\n\n[truncated: ").unwrap() + 2..];
+        let shown = text.len()
+            - text
+                .lines()
+                .skip(first - 1)
+                .take(last - first + 1)
+                .map(|l| l.len() + 1)
+                .sum::<usize>();
+        assert!(
+            marker.starts_with(&format!(
+                "[truncated: {shown} of {} bytes shown; lines {first}-{last} cut where marked, \
+                 read them with read(path, {{offset: {first}, limit: {}}}) or grep the file; \
+                 full output saved to ",
+                text.len(),
+                last - first + 1
+            )),
+            "{marker}"
+        );
+        let path = saved(&capped);
+        assert_eq!(
+            bruh_core::tools::spill::parse_marker_path(&capped).as_deref(),
+            Some(path.as_path())
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_long_line_is_cut_on_character_boundaries() {
+        let text = format!("{{\"a\":\"{}\"}}", "é".repeat(20_000));
+        let capped = cap_text(text.clone(), 4096, None).await;
+        assert!(capped.len() <= 4096, "{}", capped.len());
+        assert!(capped.starts_with("{\"a\":\"éé"), "{capped}");
+        assert!(capped.contains("[… lines 1-1 ("), "{capped}");
+        assert!(capped.contains("é\"}\n\n[truncated: "), "{capped}");
+        // Head plus tail fill most of the budget.
+        let shown: usize = capped
+            .split_once("[truncated: ")
+            .unwrap()
+            .1
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(shown > 3000, "{shown}");
+        std::fs::remove_file(saved(&capped)).unwrap();
     }
 
     #[tokio::test]

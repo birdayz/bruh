@@ -30,6 +30,11 @@ mod shell_literals;
 mod transform;
 pub use limits::SourceLimits;
 
+/// Default model-facing size of a script's result: about 2k tokens. Results
+/// re-read on every later step dominate the input of long sessions; a larger
+/// output is kept whole in a file the model can read or grep.
+pub const RESULT_BYTES: usize = 8 * 1024;
+
 #[derive(Clone, Debug)]
 pub struct Limits {
     pub source: SourceLimits,
@@ -38,9 +43,13 @@ pub struct Limits {
     /// Internal bound on the default export and each host payload. Exceeding
     /// it is an error.
     pub output_bytes: usize,
-    /// Model-facing envelope (value, logs, error). Over it the result is cut
-    /// structurally and saved whole to a file; the script does not fail.
+    /// Model-facing text (console output, then the result or error). Over it
+    /// the model sees the head and the tail and the whole is saved to a file;
+    /// the script does not fail.
     pub result_bytes: usize,
+    /// Internal bound on console output, like `output_bytes` for the result:
+    /// well above `result_bytes`, so a long log reaches the model-facing cap
+    /// (head, tail and a saved file) whole instead of being clipped first.
     pub log_bytes: usize,
     pub max_calls: usize,
     pub max_pending_calls: usize,
@@ -58,8 +67,8 @@ impl Default for Limits {
             heap_bytes: 1024 * 1024 * 1024,
             stack_bytes: 512 * 1024,
             output_bytes: 1024 * 1024,
-            result_bytes: 32 * 1024,
-            log_bytes: 16 * 1024,
+            result_bytes: RESULT_BYTES,
+            log_bytes: 1024 * 1024,
             // A backstop against runaway loops, not a work budget: wall time
             // and cancellation stop long scripts.
             max_calls: 100_000,

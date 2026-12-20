@@ -173,7 +173,7 @@ source budgets in `~/.bruh/config.yaml` (shown with defaults):
 script:
   wall_time_ms: 600000     # whole script, including builds it waits for
   cpu_time_ms: 5000        # interpreter-active time; waits do not count
-  result_bytes: 32768      # model-facing result; the rest is saved to a file
+  result_bytes: 8192       # model-facing result (head and tail); the rest is saved to a file
   max_calls: 100000        # host calls per script; a runaway-loop backstop
   source:
     bytes: 262144          # UTF-8 bytes, including whitespace

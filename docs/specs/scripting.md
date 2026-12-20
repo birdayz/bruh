@@ -30,7 +30,7 @@ export, or the value of a top-level `return` — common in other code hosts, so
 models write it. A returning module runs as the body of an async function whose
 value is the default export; its imports, which are hoisted anyway, move after
 it, and authored line and column numbers are kept. A top-level `return` cannot be
-combined with export statements. Console output is separately bounded.
+combined with export statements. Console output is separately bounded (1 MiB).
 
 The result may be any JavaScript value ([RFC 0024](../rfcs/0024-script-node-compat.md)).
 The model reads plain text, not a JSON envelope: console output, one entry per
@@ -559,10 +559,35 @@ text envelope.
 
 The text the model receives from a script call — console output, then the result
 or error — is capped at `script.result_bytes` (configuration, pinned per
-execution; default 32 KiB). A larger result is not an error: its effects have
-already happened. The head is kept and the whole text is written to a new
-owner-only file in the temporary directory whose path the marker names, the
-same marker the MCP wrapper uses for oversized output. The value shown in the
+execution; default 8 KiB, about 2k tokens, `bruh_script::RESULT_BYTES`). Every
+result stays in the context and is re-read on each later step, so long outputs
+dominate the input of long sessions; the cap keeps what is usually needed and
+leaves the rest one call away. A larger result is not an error: its effects have
+already happened. The model sees the head (about 5/8 of the shown bytes: what
+ran) and the tail (the rest: how it ended — a summary, an error, an exit
+status), each cut at a line boundary unless that would lose more than half of
+its share (one long line is cut at a character boundary). Where the middle was
+cut a line says which lines and how many bytes are missing, and the text ends
+with the marker naming the file that holds the whole text (a new owner-only
+file under the session scratchpad's `outputs/`, the temporary directory
+without one) and how to read the cut lines:
+
+    test case 242 ... ok
+    [… lines 243-2865 (56949 bytes) cut …]
+    test case 2866 ... ok
+    ...
+    test case 3000 ... ok
+
+    [truncated: 7944 of 64893 bytes shown; lines 243-2865 cut where marked, read them with read(path, {offset: 243, limit: 2623}) or grep the file; full output saved to /home/u/.bruh/scratch/…/outputs/bruh-script-output-UQBjZD.txt]
+
+The marker keeps the shape of the shared spill marker (`[truncated: …; full
+output saved to PATH]`, last in the text), which the secret guard parses to scan
+the saved file. Line numbers are the saved file's, 1-based, as `read`'s
+`offset` takes them. A nested tool's output is not cut before this: bash output
+the tool spilled is read back whole (see *Values for code are whole*), and
+console output is bounded internally at 1 MiB like the result, so the head and
+tail are those of the whole output. Direct tools outside script mode keep their
+own caps (`bash` shows a 60 KB head; MCP results a head). The value shown in the
 terminal and web is cut structurally to 32 KiB — the largest strings, arrays and
 objects first, each cut saying how much it dropped. The interpreter's larger
 internal result bound (`output_bytes`, 1 MiB) still applies, and exceeding it
