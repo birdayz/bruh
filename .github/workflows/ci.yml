@@ -45,7 +45,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: stable
+          # The toolchain of the release image (scripts/release/build-linux.sh), so CI
+          # and releases compile with the same compiler and lints.
+          toolchain: 1.99.1
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -81,4 +83,7 @@ jobs:
       - name: The installer installs a local release and uninstalls it
         run: scripts/release/test-installer.sh
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+        # pages.yml uses a YAML alias, which actionlint cannot read; the rest is linted.
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color \
+            .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/publish.yml

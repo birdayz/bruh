@@ -1,0 +1,212 @@
+# Builds the release artifacts and drafts the GitHub release.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# A tag push builds the Linux (x86_64, aarch64; static musl) and macOS (universal)
+# binaries, packages them, writes SHA256SUMS with a keyless Sigstore signature and
+# build provenance, renders the AUR PKGBUILD, and creates a *draft* release with all
+# of it plus the install script. Publishing the draft triggers publish.yml (AUR).
+# Running this workflow by hand (workflow_dispatch) is a dry run: it builds and
+# renders, signs and publishes nothing. Runbook: docs/releasing.md.
+#
+# No dependency cache in this workflow on purpose: a poisoned cache must not be able
+# to reach a release binary.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Version, tag and changelog must agree
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "bruh-cli") | .version')
+          if [ "$REF_TYPE" = tag ]; then
+            tag="$REF_NAME"
+            if [ "$tag" != "v$version" ]; then
+              echo "::error::tag $tag does not match the bruh version $version (workspace.package.version in Cargo.toml)"
+              exit 1
+            fi
+          else
+            tag="v$version"
+          fi
+          scripts/release/changelog.sh "$version" > /dev/null
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            case "$version" in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: plan
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: darwin-universal
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      NAME: ${{ matrix.name }}
+      BRUH_BUILD_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build (Linux, static musl, in a pinned Alpine image)
+        if: runner.os == 'Linux'
+        run: scripts/release/build-linux.sh "$PWD" out
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        if: runner.os == 'macOS'
+        with:
+          toolchain: 1.99.1
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - name: Build (macOS, both architectures, then one universal binary)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin --bin bruh
+          cargo build --release --locked --target aarch64-apple-darwin --bin bruh
+          mkdir -p out
+          lipo -create -output out/bruh \
+            target/x86_64-apple-darwin/release/bruh target/aarch64-apple-darwin/release/bruh
+          strip -x out/bruh
+          lipo -info out/bruh
+
+      - name: Smoke test the binary
+        run: |
+          out/bruh --version
+          out/bruh --version | grep -q "bruh ${TAG#v}"
+          out/bruh --help > /dev/null
+          if [ "$RUNNER_OS" = Linux ]; then file out/bruh | grep -q static; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            lipo -verify_arch out/bruh x86_64 arm64
+            otool -L out/bruh
+          fi
+
+      - name: Package
+        run: |
+          os=${NAME%-*} arch=${NAME#*-}
+          scripts/release/package.sh out/bruh "$TAG" "$os" "$arch" dist
+          scripts/release/test-installer.sh out/bruh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-${{ matrix.name }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # the draft release
+      id-token: write # keyless signing and provenance
+      attestations: write # build provenance
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS, PKGBUILD, install script, release notes
+        run: |
+          for a in linux_amd64 linux_arm64 darwin_universal; do
+            [ -s "dist/bruh_${TAG}_$a.tar.gz" ] || { echo "::error::missing bruh_${TAG}_$a.tar.gz"; exit 1; }
+          done
+          (cd dist && sha256sum bruh_*.tar.gz > SHA256SUMS)
+          scripts/release/render-aur.sh "$TAG" dist/SHA256SUMS > dist/bruh-bin.PKGBUILD
+          cp packaging/install.sh dist/bruh-installer.sh
+          {
+            scripts/release/changelog.sh "$VERSION"
+            echo
+            echo "### Install"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/latest/download/bruh-installer.sh | sh"
+            echo '```'
+            echo
+            echo "### Verify your download"
+            echo
+            echo '```sh'
+            echo 'sha256sum --check --ignore-missing SHA256SUMS'
+            echo "cosign verify-blob --bundle SHA256SUMS.sigstore.json \\"
+            echo "  --certificate-identity-regexp '^https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/v' \\"
+            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS"
+            echo "gh attestation verify bruh_${TAG}_linux_amd64.tar.gz --repo $GITHUB_REPOSITORY"
+            echo '```'
+          } > dist/notes.md
+          cat dist/SHA256SUMS
+          ls -l dist
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        if: env.PUBLISH == 'true'
+      - name: Sign SHA256SUMS (keyless, Sigstore)
+        if: env.PUBLISH == 'true'
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - name: Build provenance for every archive
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files
+          path: dist
+      - name: Draft the GitHub release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          [ "$PRERELEASE" = true ] && flags="--prerelease"
+          # shellcheck disable=SC2086
+          gh release create "$TAG" --draft --verify-tag $flags \
+            --title "bruh $VERSION" --notes-file dist/notes.md \
+            dist/bruh_*.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sigstore.json \
+            dist/bruh-bin.PKGBUILD dist/bruh-installer.sh
