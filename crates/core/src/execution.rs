@@ -262,6 +262,10 @@ pub(crate) struct Invocation {
     pub progress: Option<crate::event::EventTx>,
     /// True when this coordinator execution is detached into the background.
     pub background: bool,
+    /// How long a foreground coordinator execution without a deadline of its
+    /// own holds the call before it becomes a task; `None` holds it until it
+    /// ends. See [`crate::Agent::set_foreground_wait`].
+    pub foreground_wait: Option<std::time::Duration>,
 }
 
 /// Calls itemized in the durable audit; later calls are only counted, so the
@@ -674,8 +678,11 @@ impl Invocation {
             // Without a deadline of its own, a foreground execution that is
             // still running after the foreground wait becomes a task, as a
             // direct bash call does, rather than holding the turn for hours.
-            let yield_after = (!background && parsed.get("timeout_ms").is_none())
-                .then_some(crate::tool::FOREGROUND_WAIT);
+            // An agent nobody can interrupt (a one-shot run) has no wait: the
+            // model would only spend steps waiting for the task instead.
+            let yield_after = self
+                .foreground_wait
+                .filter(|_| !background && parsed.get("timeout_ms").is_none());
             let started = tokio::time::Instant::now();
             let handoffs = Handoffs::new();
             let host = Arc::new(InvocationHost {

@@ -2207,6 +2207,11 @@ async fn app(extensions: Extensions) -> Result<()> {
     let mut switched_resources: Option<Box<dyn bruh_tui::SessionResources>> = None;
     let mut session_agents = session_agents;
     let one_shot = prompt.is_some();
+    if one_shot {
+        // Nobody can interrupt a one-shot run, so a long script holds the
+        // turn until it ends rather than becoming a task to wait for.
+        agent.set_foreground_wait(None);
+    }
     let frontend = async {
         match prompt {
             Some(p) => match prompt_turn(&mut agent, &p, opts.goal, opts.think).await {

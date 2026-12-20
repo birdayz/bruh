@@ -488,7 +488,7 @@ events may still use local numeric IDs under their owning table.
 A kickoff receipt or a foreground handoff is not a result. It names the original
 operation, which keeps running. The receipt points to the automatic completion
 notice rather than asking the model to start a wait for every receipt. The model
-can continue independent work or wait for that notice before collecting; use
+can continue independent work or wait for that notice, which carries the result; use
 `tasks status` to inspect work without consuming its result.
 
 A blocking `tasks collect` waits for the named task's final result by default.
@@ -508,12 +508,18 @@ copy; inline foreground work is forgotten once answered. Explicitly
 interrupting collection cancels the observer, not the background task it observes.
 
 Completion or failure queues a runtime-authored user message naming the scoped task handle,
-tool, and final state while the session is still running. A one-shot run does
-not wait for later notifications after its root and child turns are finished.
-The message does not copy process output; the
-model retrieves the bounded, typed result through `tasks collect`. If the model
-already collected the result when its marker reaches a boundary, no notification
-is delivered.
+tool, final state and runtime while the session is still running, followed by the
+task's result: its model-facing text, already bounded by the tool that produced it
+(a spilled `bash` or `script` output keeps its file marker). The model needs no
+step to collect it, and no step to poll for it either. Delivering the whole result
+counts as collecting it: the task is no longer ready, and an explicit `tasks
+collect` afterwards returns that result unchanged (a value a script can still use)
+rather than the collected-before form. The notice carries at most 32 KiB of text
+per task; a longer result, or one with images (a user message cannot show them),
+is shown as its head, marked incomplete with what is missing, and stays ready for
+`tasks collect`. A one-shot run does not wait for later notifications after its
+root and child turns are finished. If the model already collected the result when
+its marker reaches a boundary, no notification is delivered.
 
 Completion enters the core-owned agent inbox as a structured task marker. At
 the next delivery boundary, adjacent completion markers are combined into one

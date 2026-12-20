@@ -101,8 +101,6 @@ async fn owned_work_survives_idle(child: bool, shutdown: bool) {
         json!({"agent":script_target,"calls":[{"id":"work","name":"held_work","args":"{\"background\":true}"}]}),
         json!({"agent":script_target,"text":"observation released"}),
         json!({"agent":script_target,"text":"completion noticed"}),
-        json!({"agent":script_target,"calls":[{"id":"collect","name":"tasks","args":"{\"action\":\"collect\"}","future_id_from":"work"}]}),
-        json!({"agent":script_target,"text":"result collected"}),
     ];
     if child {
         steps.extend([
@@ -146,32 +144,25 @@ async fn owned_work_survives_idle(child: bool, shutdown: bool) {
 
     if !shutdown {
         work.release.add_permits(1);
-        idle_after(&mut updates, target, "completion noticed", 3, false).await;
-        assert!(!conversation.idle_for(Duration::ZERO));
-        server.hub.reap(Duration::ZERO).await;
-        assert_eq!(
-            closed.load(Ordering::SeqCst),
-            0,
-            "uncollected result was discarded"
-        );
-        ok(
-            &server,
-            "Send",
-            json!({"conversationId":id,"agent":target,"text":"collect it"}),
-        )
-        .await;
-        let seen = idle_after(&mut updates, target, "result collected", 5, false).await;
+        // The completion notice delivers the result itself: once the model
+        // has it, nothing uncollected is left to pin the conversation.
+        let seen = idle_after(&mut updates, target, "completion noticed", 3, false).await;
         assert!(
             entries(&seen, target).iter().any(|entry| {
-                entry["toolResult"]["id"] == "collect"
-                    && entry["toolResult"]["output"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("owned work completed"))
-                    && entry["toolResult"]["isError"] != true
+                entry["message"]["text"].as_str().is_some_and(|s| {
+                    s.starts_with("Background task notification.")
+                        && s.contains("owned work completed")
+                })
             }),
             "{seen:#?}"
         );
-        assert!(conversation.idle_for(Duration::ZERO));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !conversation.idle_for(Duration::ZERO) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a delivered result kept the conversation busy");
         server.hub.reap(Duration::ZERO).await;
         assert_eq!(
             closed.load(Ordering::SeqCst),

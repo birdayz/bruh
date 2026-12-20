@@ -107,7 +107,9 @@ Its result is retrieved through the same operation ID even if it becomes ready
 immediately. Work is not detached from the runtime or moved into an unmanaged
 shell process. Some foreground calls (such as `bash` and `script` without an
 explicit deadline) also hand off unfinished work to the background after a
-foreground wait, returning the same kind of receipt. Collection never creates
+foreground wait, returning the same kind of receipt. A one-shot run sets no
+foreground wait for `script`, which then holds the step until it ends
+([scripting](scripting.md)). Collection never creates
 a receipt of its own. A script that calls collection is still subject to the
 script's own wait and handoff policy.
 

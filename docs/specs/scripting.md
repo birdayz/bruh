@@ -103,8 +103,8 @@ string (`Buffer.byteLength`, `Buffer.from`, `TextEncoder`) reads its units in
 place rather than copying it onto the heap first.
 
 `script` may run as background tool work (`background: true`): the call returns
-a `future_id` at once, the agent's turn is free, and a task notification says when
-the result is ready to collect. A background script's wall deadline is the task's, not the turn's:
+a `future_id` at once, the agent's turn is free, and a task notification delivers
+the result when it is ready (no collect needed). A background script's wall deadline is the task's, not the turn's:
 `script.background_wall_time_ms` (default 24 hours) replaces `wall_time_ms`, so
 a script awaiting agents for half an hour or more is not cut off. It is a
 backstop against a forgotten task, not a work budget; `tasks cancel` ends one
@@ -112,11 +112,18 @@ sooner. Foreground is the default. With `timeout_ms`, the call waits for the
 final result until then. Without it, a script still running after 120 s moves
 to the background exactly as a direct `bash` call does
 ([core tools](core-tools.md#bash)): the call returns a task receipt saying it
-was moved, the script keeps running, and a task notification tells the caller
-when its result is ready to collect. Its wall deadline is therefore the background
-one from the start.
+was moved, the script keeps running, and a task notification delivers its result
+when it ends. Its wall deadline is therefore the background one from the start.
 Nothing is stopped by that move. Queued input never changes a foreground
 script into a background receipt; only the clock does.
+
+A one-shot run (`bruh -p`, `--prompt-stdin`) has no foreground wait: nobody can
+interrupt it or type while the turn is held, so a move would only make the model
+spend steps waiting for the task. A foreground script there holds the step until
+it ends or reaches its own deadline (`timeout_ms`, else the background wall
+deadline), as one with `timeout_ms` does everywhere. Interactive frontends (the
+terminal, the web, the daemon) keep the 120 s move. The frontend decides this per
+agent (`Agent::set_foreground_wait`); core never infers it.
 
 An interpreter admission (at most four interpreters execute at once, process
 wide) is held while guest code runs or results are delivered, not while a script
@@ -390,9 +397,10 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   `now: true`, it returns `{id, state, ready: false}` without changing the task
   or cancelling its completion notice. Use the full `future_id` from the receipt,
   which stays valid across scripts of the same live agent. If waiting outlasts
-  the foreground window, the *collecting script* can get its own receipt. Prefer
-  collecting after the original task's notice or using a short bounded wait when
-  its result is still pending. During the automatic foreground window, an
+  the foreground window, the *collecting script* can get its own receipt. The
+  original task's notice carries its result, so after it no collect is needed
+  (one still returns that result); before it, use a short bounded wait when the
+  result is still pending. During the automatic foreground window, an
   explicit `waitMs` is bounded by the remaining time less a short allowance
   to deliver the result.
   If still pending at that cutoff, the result also has
@@ -1022,7 +1030,7 @@ agent is deleted or paused.
   script with `timeout_ms` may await within it; it holds the model step until the
   script finishes or is explicitly interrupted/cancelled, even when feedback is
   queued. Without `timeout_ms` it holds the step for 120 s, then moves to the
-  background.
+  background (in a one-shot run it holds the step until it ends).
   A script explicitly invoked with `background: true` uses the background wall
   deadline above and holds no turn while waiting. Neither form holds interpreter
   admission while only awaiting host calls or answers.

@@ -50,6 +50,7 @@ fn invocation(registry: &Registry) -> Invocation {
         handoffs: None,
         progress: None,
         background: false,
+        foreground_wait: Some(crate::tool::FOREGROUND_WAIT),
     }
 }
 fn host(invocation: Invocation) -> InvocationHost {
@@ -525,6 +526,35 @@ async fn only_long_bounded_collects_inside_the_automatic_window_are_shortened() 
             assert_eq!(value, json!({"built":true}), "{mode}");
         }
     }
+}
+
+/// An agent without a foreground wait (a one-shot run) holds a long
+/// foreground execution until it ends: no receipt, no task to wait for, and a
+/// long bounded collect inside it is not cut at a window that does not exist.
+#[tokio::test(start_paused = true)]
+async fn without_a_foreground_wait_a_long_execution_holds_the_call_until_it_ends() {
+    use std::time::Duration;
+    let mut invocation = collection_program();
+    invocation.foreground_wait = None;
+    let tasks = invocation.tasks.clone();
+    let id = tasks.spawn("build", "{}", async {
+        tokio::time::sleep(Duration::from_secs(400)).await;
+        Done::json(json!({"built":true}))
+    });
+    let handle = tasks.public_id(id);
+    let started = tokio::time::Instant::now();
+    let reply = run_collection_program(
+        &invocation,
+        json!({
+            "prework_secs": 80,
+            "collect": {"action":"collect", "id": handle, "wait_ms":600000},
+        }),
+    )
+    .await;
+    assert!(started.elapsed() >= Duration::from_secs(400), "{reply}");
+    assert!(reply.get("future_id").is_none(), "{reply}");
+    assert_eq!(reply["result"], json!({"built":true}));
+    assert_eq!(tasks.entries().len(), 1, "the execution became a task: {reply}");
 }
 
 struct BackgroundProgram;

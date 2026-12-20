@@ -78,6 +78,9 @@ pub struct Task {
     collected: Option<Done>,
     /// Whether core already turned this completion into a model-visible message.
     notified: bool,
+    /// The completion notice carried the whole result, which then moved to
+    /// `collected`. A later collect returns it as it was, not as a repeat.
+    delivered: bool,
     /// Foreground operations are owned here but do not become background UI.
     visible: bool,
     observers: usize,
@@ -153,12 +156,27 @@ pub struct Tally {
     pub ready: usize,
 }
 
-/// One finished result the model has not collected or been told about yet.
+/// The most of one result a completion notice carries. Over it, or with
+/// images a user message cannot show, the notice carries the head and the
+/// result stays ready for an explicit collect.
+pub(crate) const NOTICE_RESULT_BYTES: usize = 32 * 1024;
+
+/// One finished result the model has not collected or been told about yet,
+/// with what of it the completion notice shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Notification {
     pub id: String,
     pub tool: String,
     pub state: State,
+    pub elapsed: Option<Duration>,
+    /// The result's model-facing text, at most [`NOTICE_RESULT_BYTES`].
+    pub text: String,
+    /// The result's whole text length in bytes.
+    pub total_bytes: usize,
+    /// Images that only an explicit collect shows.
+    pub images: usize,
+    /// The notice carries the whole result; nothing is left to collect.
+    pub complete: bool,
 }
 
 fn tally(inner: &Inner) -> Tally {
@@ -673,6 +691,7 @@ impl Tasks {
                     result: None,
                     collected: None,
                     notified: false,
+                    delivered: false,
                     visible,
                     observers: 0,
                     handle: None,
@@ -906,6 +925,11 @@ impl Tasks {
                     }
                     done
                 }
+                // The notice showed it; collecting it now is the first
+                // explicit collect, so it is returned as it was.
+                None if std::mem::take(&mut task.delivered) => {
+                    task.collected.clone().expect("a delivered result is kept")
+                }
                 None => Self::collected_again(task),
             };
             if !task.visible {
@@ -934,7 +958,7 @@ impl Tasks {
                 });
                 if foreground_limited {
                     value["reason"] = "foreground_window".into();
-                    value["hint"] = "Work continues under this ID. Wait for its completion notice, then collect this same ID.".into();
+                    value["hint"] = "Work continues under this ID. Wait for its completion notice, which includes the result.".into();
                 }
                 Done::json(value)
             }
@@ -983,7 +1007,7 @@ impl Tasks {
                 "status": task.state.to_string(),
                 "reason": "background",
                 "notification": "You will receive a user message when this task finishes.",
-                "hint": "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed.",
+                "hint": "This is not the result. Continue independent work or wait for the completion notice, which includes the result. No polling is needed, and no collect unless the notice says the result is incomplete.",
             })
             .to_string(),
         )
@@ -1031,23 +1055,49 @@ impl Tasks {
             .is_some_and(Self::eligible)
     }
 
-    /// Claim one queued completion without consuming its result.
+    /// Claim one queued completion, with the result it delivers.
     ///
     /// The inbox preserves ordering, so it names the id to claim rather than
     /// asking this table for every ready task. A result collected before this
     /// boundary is already model-visible and makes the marker stale.
+    ///
+    /// A result that fits the notice whole is delivered by it: it counts as
+    /// collected, and an explicit collect later returns it unchanged. One that
+    /// does not fit, or has images, stays ready to collect.
     pub(crate) fn take_notification(&self, id: u64) -> Option<Notification> {
-        let mut g = self.inner.lock().unwrap();
-        let task = g.tasks.get_mut(&id)?;
-        if !Self::eligible(task) {
-            return None;
+        let notification = {
+            let mut g = self.inner.lock().unwrap();
+            let task = g.tasks.get_mut(&id)?;
+            if !Self::eligible(task) {
+                return None;
+            }
+            task.notified = true;
+            let done = task.result.as_ref().expect("an eligible task has a result");
+            let mut head = done.text.len().min(NOTICE_RESULT_BYTES);
+            while !done.text.is_char_boundary(head) {
+                head -= 1;
+            }
+            let complete = head == done.text.len() && done.images.is_empty();
+            let notification = Notification {
+                id: task.public_id.clone(),
+                tool: task.tool.clone(),
+                state: task.state,
+                elapsed: task.elapsed,
+                text: done.text[..head].to_owned(),
+                total_bytes: done.text.len(),
+                images: done.images.len(),
+                complete,
+            };
+            if complete {
+                task.collected = task.result.take();
+                task.delivered = true;
+            }
+            notification
+        };
+        if notification.complete {
+            self.changed();
         }
-        task.notified = true;
-        Some(Notification {
-            id: task.public_id.clone(),
-            tool: task.tool.clone(),
-            state: task.state,
-        })
+        Some(notification)
     }
 
     /// The agent is the owner even when an operation captures a pinned catalog
@@ -2068,15 +2118,24 @@ mod tests {
                 id: t.public_id(id),
                 tool: "bash".into(),
                 state: State::Failed,
+                elapsed: t.elapsed(id),
+                text: "exit 1".into(),
+                total_bytes: 6,
+                images: 0,
+                complete: true,
             })
         );
     }
 
+    /// The notice delivers a result that fits: it counts as collected, and an
+    /// explicit collect afterwards still returns it, unchanged, once; then the
+    /// ordinary collected-before form.
     #[tokio::test]
-    async fn completion_is_notified_once_without_consuming_its_result() {
+    async fn completion_is_notified_once_and_delivers_its_result() {
         let t = Tasks::new();
         let id = t.spawn("bash", "{}", async { Done::ok("built") });
         settle().await;
+        assert_eq!(t.tally().ready, 1);
 
         assert_eq!(
             t.take_notification(id),
@@ -2084,16 +2143,59 @@ mod tests {
                 id: t.public_id(id),
                 tool: "bash".into(),
                 state: State::Finished,
+                elapsed: t.elapsed(id),
+                text: "built".into(),
+                total_bytes: 5,
+                images: 0,
+                complete: true,
             })
         );
         assert_eq!(t.take_notification(id), None, "completion woke twice");
+        assert_eq!(t.tally().ready, 0, "a delivered result is not ready");
         assert_eq!(
-            t.take(id),
-            Some(Done {
+            t.collect_now(id),
+            Done {
                 elapsed: t.elapsed(id),
                 ..Done::ok("built")
-            })
+            }
         );
+        assert!(
+            t.collect_now(id).text.starts_with(&format!(
+                "(task {} was collected before",
+                t.public_id(id)
+            )),
+            "a repeated collect says so"
+        );
+    }
+
+    /// Too long for the notice, or with images it cannot show: the notice
+    /// carries the head, and the whole result stays ready to collect.
+    #[tokio::test]
+    async fn a_result_the_notice_cannot_carry_whole_stays_ready() {
+        let t = Tasks::new();
+        let long = "é".repeat(NOTICE_RESULT_BYTES);
+        let whole = long.clone();
+        let id = t.spawn("bash", "{}", async move { Done::ok(whole) });
+        let drawn = t.spawn("draw", "{}", async {
+            Done::ok("a plot").with_images(vec![crate::item::Image {
+                media_type: "image/png".into(),
+                data: "png".into(),
+            }])
+        });
+        settle().await;
+
+        let notice = t.take_notification(id).unwrap();
+        assert!(!notice.complete);
+        assert_eq!(notice.total_bytes, long.len());
+        assert!(notice.text.len() <= NOTICE_RESULT_BYTES);
+        assert!(long.starts_with(&notice.text));
+        let notice = t.take_notification(drawn).unwrap();
+        assert!(!notice.complete);
+        assert_eq!((notice.text.as_str(), notice.images), ("a plot", 1));
+
+        assert_eq!(t.tally().ready, 2);
+        assert_eq!(t.collect_now(id).text, long);
+        assert_eq!(t.collect_now(drawn).images.len(), 1);
     }
 
     #[tokio::test]

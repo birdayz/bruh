@@ -170,6 +170,8 @@ pub struct Agent {
     scratchpad_error: Option<String>,
     scratchpad_notice_pending: bool,
     local_scratchpad_enabled: bool,
+    /// See [`Agent::set_foreground_wait`].
+    foreground_wait: Option<std::time::Duration>,
     session_store: Option<Arc<dyn crate::session_store::SessionStore>>,
     automatic_names: bool,
     plugins: PluginRuntime,
@@ -319,6 +321,7 @@ impl Agent {
             scratchpad_error: None,
             scratchpad_notice_pending: false,
             local_scratchpad_enabled: true,
+            foreground_wait: Some(crate::tool::FOREGROUND_WAIT),
             session_store: None,
             automatic_names: false,
             plugins: PluginRuntime::default(),
@@ -2374,6 +2377,7 @@ impl Agent {
                 .with_scratchpad(self.scratchpad()),
             handoffs: None,
             background: false,
+            foreground_wait: self.foreground_wait,
         };
         let name = name.to_owned();
         let args = args.to_owned();
@@ -2842,16 +2846,12 @@ impl Agent {
 
         let mut message = String::from(
             "Background task notification. The following tasks you started have finished. \
-             Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
-             inside a script.\n",
+             Each result is included below, so there is nothing to collect unless a result \
+             says it is incomplete.\n",
         );
         for (_, task) in ready.iter() {
-            use std::fmt::Write as _;
-            let _ = write!(
-                message,
-                "\n- Task {} (`{}`) {}.",
-                task.id, task.tool, task.state
-            );
+            message.push('\n');
+            message.push_str(&task_notice(task));
         }
         let mut next = self.state.clone();
         let at = next.accept_input_from(message, Some(crate::item::MessageOrigin::Runtime))?;
@@ -2868,6 +2868,14 @@ impl Agent {
         ready.clear();
         self.announce(tx);
         Ok(1)
+    }
+
+    /// How long a foreground script without `timeout_ms` is waited for before
+    /// it moves to the background. `None` waits until it ends or reaches its
+    /// own deadline: what a one-shot run wants, which has no human to answer
+    /// while the turn is held.
+    pub fn set_foreground_wait(&mut self, wait: Option<std::time::Duration>) {
+        self.foreground_wait = wait;
     }
 
     /// Send background task changes here for the life of the session.
@@ -3035,6 +3043,46 @@ impl Agent {
 
 /// The journal facts accepting a durable inbox entry, committed in the same
 /// batch as the input itself (RFC 0035).
+/// One task's entry in a completion notice: what ended, how, and its result,
+/// so the model need not spend a step collecting it.
+fn task_notice(task: &task::Notification) -> String {
+    let after = task
+        .elapsed
+        .map(|elapsed| format!(" after {}", crate::fmt::tool_duration(elapsed)))
+        .unwrap_or_default();
+    let mut line = format!("- Task {} (`{}`) {}{after}.", task.id, task.tool, task.state);
+    let mut missing = Vec::new();
+    if task.text.len() < task.total_bytes {
+        missing.push(format!(
+            "this is the first {} of {} bytes",
+            task.text.len(),
+            task.total_bytes
+        ));
+    }
+    if task.images > 0 {
+        missing.push(format!(
+            "{} image{} shown only when collected",
+            task.images,
+            if task.images == 1 { "" } else { "s" }
+        ));
+    }
+    if missing.is_empty() {
+        line.push_str(" Result:\n");
+    } else {
+        line.push_str(&format!(
+            " Result (incomplete: {}; collect this ID for the whole result):\n",
+            missing.join(", ")
+        ));
+    }
+    if task.text.trim().is_empty() {
+        line.push_str("(no output)");
+    } else {
+        line.push_str(&task.text);
+    }
+    line.push('\n');
+    line
+}
+
 fn acceptance_facts(stored: Option<&crate::inbox::Stored>) -> Vec<SessionRecord> {
     use crate::durable::Fact;
     let Some(stored) = stored else {
@@ -6860,7 +6908,8 @@ mod tests {
             )),
             "{text}"
         );
-        assert!(text.contains("`return await tasks.collect(id)`"), "{text}");
+        assert!(text.contains("nothing to collect"), "{text}");
+        assert!(text.ends_with(" Result:\nslept 30ms\n"), "{text}");
         assert_eq!(
             p.request(2),
             a.items()[..6],
@@ -6898,11 +6947,12 @@ mod tests {
 
         assert!(a.run_pending(&tx).await.unwrap());
 
+        let elapsed = crate::fmt::tool_duration(a.tasks().elapsed(1).unwrap());
         let notification = Item::user_from(
             format!(
                 "Background task notification. The following tasks you started have finished. \
-                 Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
-                 inside a script.\n\n- Task {id} (`bash`) failed."
+                 Each result is included below, so there is nothing to collect unless a result \
+                 says it is incomplete.\n\n- Task {id} (`bash`) failed after {elapsed}. Result:\nexit 7\n"
             ),
             Some(crate::item::MessageOrigin::Runtime),
         );

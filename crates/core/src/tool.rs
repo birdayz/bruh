@@ -2471,12 +2471,14 @@ fn advertisement(
 
 const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
     {\"future_id\": \"<id>\"} immediately, never a result. You \
-    will receive a completion notice; collect the result with that future_id. \
+    will receive a completion notice that includes the result; collect it with that \
+    future_id only if the notice says it is incomplete. \
     Unfinished work stops at one-shot exit.";
 
 const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
-    user message notifies you when it finishes; collect the result with that future_id. \
+    user message notifies you when it finishes and includes the result; collect it with \
+    that future_id only if the notice says it is incomplete. \
     Input arriving during a foreground wait queues for the next model request \
     after the current tool batch results. Unfinished work stops at one-shot exit.";
 
