@@ -149,11 +149,13 @@ The first signal:
 
 1. in the TUI, asks the terminal to end through its exit channel
    (`bruh_tui::exit_channel`): it suspends or stops its roots' turns itself, then
-   returns, bounded by the teardown deadline. In plain mode a suspending signal
-   drops the frontend (and with it the turn) at once and calls `Agent::suspend`;
-   a stopping one runs `process::shutdown(GRACE)` while the frontend keeps
-   running, so turns and operations reap what they started, then ends the turn
-   with `Agent::interrupt`;
+   returns, bounded by the teardown deadline. In plain mode every signal drops
+   the frontend (and with it the turn) at once, before anything is killed; a
+   suspending signal then calls `Agent::suspend`, a stopping one ends the turn
+   with `Agent::interrupt`, which answers the calls it left without results.
+   The turn is not polled while its processes are signalled: a killed tool
+   would return and the turn would take another model step after the human
+   asked to stop. The teardown below reaps the processes;
 2. drops the frontend (its terminal guards restore the terminal);
 3. runs the normal teardown — agents, the root's operations, compute ports and
    mounts, computer connections, MCP, configuration — under one 10 s deadline,

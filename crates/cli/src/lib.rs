@@ -2242,16 +2242,15 @@ async fn app(extensions: Extensions) -> Result<()> {
             signal = signals.recv() => {
                 lifecycle::record(signal);
                 signalled = Some(signal);
-                // A hangup or `SIGTERM` suspends a running turn: the frontend
-                // is dropped here, before anything is killed under it, so no
-                // result of that kill is journaled. Anything else lets the turn
-                // reap what it started while the processes are signalled.
-                if one_shot || !lifecycle::suspends(signal) {
-                    tokio::select! {
-                        () = bruh_core::process::shutdown(bruh_core::process::GRACE) => {}
-                        _ = &mut frontend => {}
-                    }
-                }
+                // The frontend, and with it the running turn, is dropped here,
+                // before anything is killed under it, as the driver's
+                // `Stopper` and the TUI do. A hangup or `SIGTERM` suspends
+                // the turn; anything else stops it. Polling the turn while its
+                // processes are signalled would let a killed tool return and
+                // the turn take another model step after the human asked to
+                // stop, and end `Done` instead of `Stopped`. The calls it
+                // leaves without results are answered by `Agent::interrupt`
+                // below; the processes are reaped by the teardown.
                 Ok(())
             }
         };

@@ -336,6 +336,41 @@ fn plain_mode_stops_on_sigint() {
     assert_stopped(&dir, &journal(&dir));
 }
 
+/// A tool whose process group outlives its command: the shell dies on the
+/// first `SIGTERM`, so the call returns, while a member that ignores it keeps
+/// the group alive for a second. A stop must not let the turn take its next
+/// step in that window.
+fn lingering() -> String {
+    let command = "touch started; (trap '' TERM; exec sleep 1) >/dev/null 2>&1 & sleep 300";
+    serde_json::json!({ "steps": [
+        { "calls": [{ "id": "l1", "name": "bash",
+            "args": serde_json::json!({ "command": command }).to_string() }] },
+        { "text": "all done" },
+    ]})
+    .to_string()
+}
+
+#[test]
+fn plain_mode_stops_on_sigint_before_another_step() {
+    let dir = scratch();
+    let mut child = plain(&dir, &lingering(), &[]);
+    say(&mut child, "go");
+    wait_started(&dir);
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    assert_eq!(exit_of(&mut child).code(), Some(128 + libc::SIGINT));
+    assert_stopped(&dir, &journal(&dir));
+}
+
+#[test]
+fn a_one_shot_run_stops_on_sigint_before_another_step() {
+    let dir = scratch();
+    let mut child = plain(&dir, &lingering(), &["-p", "go"]);
+    wait_started(&dir);
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    assert_eq!(exit_of(&mut child).code(), Some(128 + libc::SIGINT));
+    assert_stopped(&dir, &journal(&dir));
+}
+
 #[test]
 fn a_one_shot_run_stops_on_sigterm_and_is_never_indexed() {
     let dir = scratch();
