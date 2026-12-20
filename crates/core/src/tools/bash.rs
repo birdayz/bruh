@@ -2423,21 +2423,22 @@ mod tests {
                 // Output on both streams, then a child that would outlive the
                 // shell, then a wait the timeout ends.
                 "command": format!(
-                    "echo building; echo warning >&2; (sleep 3; touch {}) & sleep 30",
+                    "echo building; echo warning >&2; (sleep 4; touch {}) & sleep 30",
                     marker.display()
                 ),
-                "timeout_ms": 400
+                // Long enough for a shell to start and print on a slow CI runner.
+                "timeout_ms": 2000
             }),
         )
         .await;
 
         assert!(out.is_error);
         assert_eq!(
-            out.text, "building\nwarning\n(timed out after 400ms and was stopped)",
+            out.text, "building\nwarning\n(timed out after 2000ms and was stopped)",
             "the output so far, then why it ended"
         );
         // The background child was in the group, so it was stopped too.
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(
             !marker.exists(),
             "a child of the timed-out command kept running"
@@ -2467,12 +2468,13 @@ mod tests {
         let out = run(
             &Bash::default(),
             &ctx,
-            json!({ "command": "setsid sleep 20 & sleep 30", "timeout_ms": 150 }),
+            // Long enough for setsid to have started on a slow CI runner.
+            json!({ "command": "setsid sleep 20 & sleep 30", "timeout_ms": 1500 }),
         )
         .await;
         assert!(out.is_error);
         assert!(
-            out.text.starts_with("(timed out after 150ms"),
+            out.text.starts_with("(timed out after 1500ms"),
             "{}",
             out.text
         );
