@@ -35,7 +35,7 @@ docker run --rm \
 		apk add --no-cache musl-dev openssl-dev openssl-libs-static llvm-libunwind-static pkgconf perl make cmake g++ linux-headers >/dev/null
 		cargo build --release --locked --bin bruh
 		strip -o /out/bruh /target/release/bruh
-		chown $(id -u):$(id -g) /out/bruh
+		chown -R $(id -u):$(id -g) /out/bruh /target
 	"
 
 case "$(file -b "$out/bruh")" in
