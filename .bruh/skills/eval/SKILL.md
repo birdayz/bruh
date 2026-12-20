@@ -38,6 +38,9 @@ Run offline harness tests first: `python3 -m unittest discover -s evals/<name> -
 - **Credentials are visible to the task container.** Use a separate, spend-limited key
   (`--allow-key-in-guest` states that you accept this). Check the balance first: a payment
   error mid-run is an agent failure on paper; drop such trials and re-run them.
+- **Check a task can be passed at all.** Before blaming the agent for a task it always fails,
+  run the task's reference solution (`harbor run -p <task dir> -a oracle`). If that fails too,
+  the setup is broken (resource limits, network, images), and no agent change will help.
 - **Infrastructure failures are not scored.** Harbor retries transient ones; anything else that
   never let the agent work is reported, not counted.
 
