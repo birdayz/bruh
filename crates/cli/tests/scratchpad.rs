@@ -91,12 +91,12 @@ async fn scratch_is_outside_custom_journals_survives_resume_and_is_fresh_on_fork
             const scratch = (await self.inspect({})).scratchpad;
             if (!scratch || process.env.BRUH_SCRATCH !== scratch) throw new Error('scratch discovery differs');
             writeFileSync(`${scratch}/notes.md`, 'kept across resume');
-            return {
+            return JSON.stringify({
                 scratch, cwd: process.cwd(),
                 shell: await tools.bash({command:'printf %s "$BRUH_SCRATCH"'}),
                 child: execFileSync('/bin/sh', ['-c', 'printf %s "$BRUH_SCRATCH"'], {encoding:'utf8'}),
                 empty: execFileSync('/bin/sh', ['-c', 'printf %s "${BRUH_SCRATCH-unset}"'], {env:{},encoding:'utf8'})
-            };
+            });
         "#;
         run(
             home.path(),
@@ -122,7 +122,7 @@ async fn scratch_is_outside_custom_journals_survives_resume_and_is_fresh_on_fork
             import {self} from 'bruh';
             import {readFileSync} from 'node:fs';
             const scratch = (await self.inspect({})).scratchpad;
-            return {scratch, note:readFileSync(`${scratch}/notes.md`, 'utf8')};
+            return JSON.stringify({scratch, note:readFileSync(`${scratch}/notes.md`, 'utf8')});
         "#;
         run(
             home.path(),
@@ -141,7 +141,7 @@ async fn scratch_is_outside_custom_journals_survives_resume_and_is_fresh_on_fork
             import {{self}} from 'bruh';
             import {{readFileSync, existsSync}} from 'node:fs';
             const scratch = (await self.inspect({{}})).scratchpad;
-            return {{scratch, copied:existsSync(`${{scratch}}/notes.md`), inherited:readFileSync({old}, 'utf8')}};
+            return JSON.stringify({{scratch, copied:existsSync(`${{scratch}}/notes.md`), inherited:readFileSync({old}, 'utf8')}});
         "#,
             old = serde_json::to_string(&scratch.join("notes.md")).unwrap()
         );

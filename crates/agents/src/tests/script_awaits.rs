@@ -408,7 +408,7 @@ async fn a_finished_spawn_can_be_awaited_later_and_repeatedly_without_an_inbox_r
                 "const helper = agents.spawn({name: 'helper', wait: true, task: 'Finish first.'});\
                  await agents.spawn({name: 'blocker', wait: true, task: 'Wait.'});\
                  const concurrent = await Promise.all([helper, helper, helper.then(x => x)]);\
-                 return {concurrent, again: await helper};",
+                 return JSON.stringify({concurrent, again: await helper});",
                 true,
             ),
             {"text": "Waiting."},
@@ -512,7 +512,7 @@ async fn failed_and_deleted_agents_reject_the_script() {
                    try { out.push(await agents.spawn({name, wait: true, task: 'Work.'})); }\
                    catch (error) { out.push('rejected: ' + error.message); }\
                  }\
-                 return out;",
+                 return JSON.stringify(out);",
                 true,
             ),
             { "text": "Waiting." },
@@ -558,7 +558,7 @@ async fn promise_all_over_several_agents_and_asking_one_again() {
                  const first = await Promise.all(names.map(name => agents.spawn({name, wait: true, task: 'Your name?'})));\
                  const again = await agents.ask('b', 'Once more?');\
                  await agents.delete('c');\
-                 return {first, again};",
+                 return JSON.stringify({first, again});",
                 true,
             ),
             { "text": "Waiting." },
@@ -727,7 +727,7 @@ async fn spawn_send_list_models_and_stop_operate_directly_in_the_agents_namespac
                  const models = await agents.models({provider:{type:'mock',name:'default'}});\
                  const stopped = await agents.stop('spare');\
                  const deleted = await agents.delete('spare');\
-                 return {idle, sent, listed, models, stopped, deleted};",
+                 return JSON.stringify({idle, sent, listed, models, stopped, deleted});",
                 true,
             ),
             { "text": "Spawned in background." },
@@ -810,7 +810,7 @@ async fn a_scripts_messages_are_presented_with_what_came_back() {
                  let failure = null; \
                  try { await agents.ask('failer', 'Try this.'); } catch (e) { failure = e.message; } \
                  await agents.send({to: 'helper', message: 'Also this.'}); \
-                 return {answer, failure};",
+                 return JSON.stringify({answer, failure});",
                 false,
             ),
             { "agent": "helper", "text": "It is the answer." },

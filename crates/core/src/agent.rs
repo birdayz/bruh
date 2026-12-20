@@ -149,8 +149,14 @@ pub struct Agent {
     /// The request's system prompt, composed from the parts below whenever one
     /// of them changes, so every request sends identical bytes in between.
     system: String,
+    /// The same prompt for a request whose only direct tool is `script`;
+    /// differs from `system` only with `tool_guidance`.
+    system_script: String,
     /// What `with_system` was given.
     base_system: String,
+    /// Follow the base prompt with how to use the tools, which depends on
+    /// whether they are direct or reached through `script` (`with_tool_guidance`).
+    tool_guidance: bool,
     context: crate::context::ContextFiles,
     context_files: Vec<PathBuf>,
     /// Discover context files again on `ChangeDirectory`, from this home's
@@ -300,7 +306,9 @@ impl Agent {
             providers,
             tools,
             system: String::new(),
+            system_script: String::new(),
             base_system: String::new(),
+            tool_guidance: false,
             context: crate::context::ContextFiles::default(),
             context_files: Vec::new(),
             context_discovery: None,
@@ -378,6 +386,26 @@ impl Agent {
         self.base_system = system.into();
         self.compose_system();
         self
+    }
+
+    /// Follow the system prompt with the default guidance on using the tools:
+    /// [`crate::DIRECT_TOOLS_PROMPT`], or [`crate::SCRIPT_TOOLS_PROMPT`] for a
+    /// request whose only direct tool is `script`. Chosen per request, so a
+    /// tool mode changed by a configuration reload takes effect on the next step.
+    pub fn with_tool_guidance(mut self) -> Self {
+        self.tool_guidance = true;
+        self.compose_system();
+        self
+    }
+
+    /// The system prompt for a request offering `tools`.
+    fn system_for(&self, tools: &[crate::provider::ToolSpec]) -> String {
+        let named = |name: &str| tools.iter().any(|tool| tool.name == name);
+        if named("script") && !named("bash") {
+            self.system_script.clone()
+        } else {
+            self.system.clone()
+        }
     }
 
     /// The agent's actual registration catalog, including reactive publications.
@@ -513,14 +541,23 @@ impl Agent {
         self.compose_system();
     }
 
-    /// The default prompt, the working directory, then context files.
+    /// The default prompt, how to use the tools, the working directory, then
+    /// context files.
     fn compose_system(&mut self) {
         let directory = working_directory_line(&self.ctx.cwd);
-        let base = if self.base_system.is_empty() {
-            directory
-        } else {
-            format!("{}\n\n{directory}", self.base_system)
+        let base = |guidance: &str| {
+            [self.base_system.as_str(), guidance, directory.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
         };
+        let (direct, script) = if self.tool_guidance {
+            (crate::DIRECT_TOOLS_PROMPT, crate::SCRIPT_TOOLS_PROMPT)
+        } else {
+            ("", "")
+        };
+        let (base, base_script) = (base(direct), base(script));
         let scratch = match &self.scratchpad {
             Some(path) => format!(
                 "Session scratchpad (local/controller): {}. Use ordinary filesystem tools for \
@@ -539,6 +576,9 @@ impl Agent {
             },
         };
         self.system = self.context.system_prompt(&format!("{base}\n\n{scratch}"));
+        self.system_script = self
+            .context
+            .system_prompt(&format!("{base_script}\n\n{scratch}"));
     }
 
     /// Disable controller-local storage for remotely pinned agents. This never
@@ -1387,7 +1427,7 @@ impl Agent {
             default_model: self.state.model().to_string(),
             conversation: Some(Arc::new(AuxiliaryRequest {
                 model: Some(self.state.model().to_string()),
-                system: self.system.clone(),
+                system: self.system_for(&self.tools.snapshot().specs()),
                 items: self.plugins.materialize()?,
                 tools: self.tools.snapshot().specs(),
                 ..Default::default()
@@ -1695,7 +1735,7 @@ impl Agent {
                 },
                 model,
                 effort: self.state.effort().map(String::from),
-                system: self.system.clone(),
+                system: self.system_for(&catalog.specs()),
                 history: self.state.items().to_vec(),
                 tools: catalog.specs(),
             };
@@ -1872,7 +1912,7 @@ impl Agent {
             if capture_stop && conversation.is_none() {
                 conversation = Some(AuxiliaryRequest {
                     model: Some(self.model().into()),
-                    system: self.system.clone(),
+                    system: self.system_for(&catalog.specs()),
                     items: self.plugins.materialize()?,
                     tools: catalog.specs(),
                     ..Default::default()

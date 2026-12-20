@@ -166,7 +166,7 @@ impl Session {
                     }) = event
                     && id == "child_script"
                 {
-                    // The script returns an object: the model reads it as JSON.
+                    // The scripts return JSON text.
                     break (
                         serde_json::from_str(&output).unwrap_or(Value::String(output)),
                         is_error,
@@ -191,7 +191,7 @@ async fn child_factory_preserves_structured_processes_but_removes_sudo() {
          const run=promisify(execFile);\n\
          const result=await run('/bin/sh',['-c','printf out; printf err >&2']);\n\
          const cwd=execFileSync('/bin/pwd',[],{encoding:'utf8'}).trim();\n\
-         export default {stdout:result.stdout,stderr:result.stderr,cwd};",
+         export default JSON.stringify({stdout:result.stdout,stderr:result.stderr,cwd});",
         false,
     );
     session.create_child(None).await;
@@ -239,7 +239,7 @@ const TOUCH_SOURCE: &str = "import {execFile} from 'node:child_process';\n\
     try {await promisify(execFile)('/bin/sh',['-c','touch spawned']);\n\
          exportResult={spawned:true};}\n\
     catch(error){exportResult={code:error.code,permission:error.permission,message:error.message};}\n\
-    export default exportResult;";
+    export default JSON.stringify(exportResult);";
 
 #[tokio::test]
 async fn child_without_bash_cannot_spawn_structured_processes() {
@@ -314,12 +314,12 @@ const after=await tools.read({path:'data.json'});
 if(!('read' in after) || after.read.truncated) throw new Error('reread failed');
 const reparsed=JSON.parse(after.text.replace(/^\uFEFF/,''));
 const described=tools.describe('read',{format:'schema'});
-export default {
+export default JSON.stringify({
     original:original.text,after:after.text,enabled:reparsed.enabled,label:reparsed.label,
     editIsText:typeof edit === 'string',readHasError:'is_error' in after,
     beforeRead:original.read,afterRead:after.read,
     schema:described.output_schema,declaration:tools.describe('read').declaration
-};
+});
 "#;
     for body in [
         "\u{feff}{\r\n  \"enabled\": false,\n  \"label\": \"keep\"\r\n}",
@@ -386,9 +386,9 @@ if(!bounded.read.truncated) {
     await tools.edit({path:'large.txt',old:bounded.text,new:'unsafe rewrite'});
     writes++;
 }
-export default {
+export default JSON.stringify({
     missingText,read:bounded.read,returnedBytes:bounded.text.length,writes
-};
+});
 "#;
     let mut session = Session::new(source, false);
     let cap = bruh_core::tools::DEFAULT_READ_MAX_BYTES;

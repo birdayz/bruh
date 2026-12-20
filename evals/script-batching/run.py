@@ -1,0 +1,145 @@
+"""Script batching eval: small local tasks, a real model, seconds per run.
+
+Each scenario builds a working directory, asks bruh (script mode) one question
+and grades the answer or the files. Per run it records model steps, script
+calls, nested operations, tokens and cost from the session journal, so a change
+to the script runtime or the script-mode prompt can be compared in minutes:
+
+    uv run --no-project python evals/script-batching/run.py \
+        --arms base=/path/old/bruh,new=target/debug/bruh --reps 3 --out /tmp/sb1
+    uv run --no-project python evals/script-batching/run.py --report /tmp/sb1
+
+Needs DEEPSEEK_API_KEY (default model deepseek/default:deepseek-flash, effort high).
+"""
+from __future__ import annotations
+
+import argparse, concurrent.futures as cf, json, os, shutil, statistics as S, subprocess, sys, tempfile, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from scenarios import SCENARIOS  # noqa: E402
+
+PRICE = (0.2, 0.006, 0.6)  # USD per M: uncached input, cached input, output (DeepSeek Flash)
+
+
+def journal_stats(path: Path) -> dict:
+    st = dict(steps=0, script_calls=0, direct_calls=0, ops=0, input=0, cached=0, output=0, reasoning=0, rejected=0)
+    def walk(rec):
+        if isinstance(rec, list):
+            for r in rec: walk(r)
+            return
+        if not isinstance(rec, dict): return
+        kind, data = rec.get('kind'), rec.get('data')
+        if kind == 'batch': walk(data); return
+        if kind == 'usage':
+            st['steps'] += 1
+            st['input'] += int(data.get('input') or 0); st['cached'] += int(data.get('cached_input') or 0)
+            st['output'] += int(data.get('output') or 0); st['reasoning'] += int(data.get('reasoning') or 0)
+        elif kind == 'item' and data.get('type') == 'tool_call':
+            if data.get('name') == 'script': st['script_calls'] += 1
+            else: st['direct_calls'] += 1; st['ops'] += 1
+        elif kind == 'item' and data.get('type') == 'tool_result':
+            if 'is not a direct tool' in str(data.get('output', ''))[:300]: st['rejected'] += 1
+        elif kind == 'execution':
+            names = [c.get('name', '') for c in data.get('calls') or []]
+            # node fs sub-steps after an open are one operation
+            st['ops'] += sum(1 for n in names if n not in ('fs.read', 'fs.close', 'fs.fstat'))
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try: walk(json.loads(line))
+            except json.JSONDecodeError: pass
+    st['cost'] = ((st['input'] - st['cached']) * PRICE[0] + st['cached'] * PRICE[1] + st['output'] * PRICE[2]) / 1e6
+    return st
+
+
+def run_one(arm: str, binary: str, scenario, rep: int, out: Path, model: str, effort: str) -> dict:
+    run_dir = out / 'runs' / arm / f'{scenario.name}-{rep}'
+    result_file = run_dir / 'result.json'
+    if result_file.exists():
+        return json.loads(result_file.read_text())
+    if run_dir.exists(): shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True)
+    home = Path(tempfile.mkdtemp(prefix='sb-home-'))
+    work = run_dir / 'work'; work.mkdir()
+    scenario.setup(work)
+    (home / '.bruh').mkdir()
+    provider, model_name = model.split(':', 1)
+    (home / '.bruh/config.yaml').write_text(json.dumps({'version': 1, 'tools': {'mode': 'script'}}))
+    (run_dir / 'prompt.txt').write_text(scenario.prompt)
+    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'DEEPSEEK_API_KEY') if k in os.environ}
+    env.update(HOME=str(home), TMPDIR=tempfile.gettempdir())
+    session = run_dir / 'session.jsonl'
+    t0 = time.time()
+    with open(run_dir / 'prompt.txt') as stdin, open(run_dir / 'stdout.txt', 'w') as stdout:
+        try:
+            proc = subprocess.run([binary, '--provider', provider, '--model', model_name, '--effort', effort,
+                                   '--plain', '--no-context-files', '--no-desktop', '--no-browser', '--no-skills',
+                                   '--session', str(session), '--prompt-stdin'],
+                                  cwd=work, env=env, stdin=stdin, stdout=stdout, stderr=subprocess.STDOUT,
+                                  timeout=scenario.timeout, start_new_session=True)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            code = 'timeout'
+    elapsed = time.time() - t0
+    shutil.rmtree(home, ignore_errors=True)
+    answer = (run_dir / 'stdout.txt').read_text(errors='replace')
+    ok, why = scenario.grade(work, answer)
+    result = dict(arm=arm, scenario=scenario.name, rep=rep, ok=ok, why=why, exit=code, seconds=round(elapsed, 1),
+                  **journal_stats(session))
+    result_file.write_text(json.dumps(result))
+    return result
+
+
+def report(out: Path) -> None:
+    rows = [json.loads(p.read_text()) for p in sorted(out.glob('runs/*/*/result.json'))]
+    order = []
+    for r in rows:
+        if r['arm'] not in order: order.append(r['arm'])
+    scen = sorted({r['scenario'] for r in rows})
+    def agg(rs, key): return S.mean(r[key] for r in rs) if rs else float('nan')
+    keys = [('ok', 'pass'), ('steps', 'steps'), ('script_calls', 'scripts'), ('ops', 'ops'), ('rejected', 'rejected'),
+            ('input', 'input'), ('output', 'output'), ('reasoning', 'reason'), ('cost', 'usd'), ('seconds', 's')]
+    print(f"{'scenario':18s} {'arm':6s} n  " + ' '.join(f'{h:>8s}' for _, h in keys) + '  ops/step')
+    for s in scen + ['ALL']:
+        for a in order:
+            rs = [r for r in rows if r['arm'] == a and (s == 'ALL' or r['scenario'] == s)]
+            if not rs: continue
+            vals = []
+            for k, _ in keys:
+                v = agg(rs, k)
+                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'ops', 'rejected', 'seconds') else f'{v:8.0f}')
+            ops_step = sum(r['ops'] for r in rs) / max(1, sum(r['steps'] for r in rs))
+            print(f'{s:18s} {a:6s} {len(rs):<2d} ' + ' '.join(vals) + f'  {ops_step:8.2f}')
+        print()
+    for r in rows:
+        if not r['ok']: print('FAIL', r['arm'], r['scenario'], r['rep'], r['why'][:120])
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--arms', help='name=binary,...')
+    ap.add_argument('--scenarios', default=','.join(s.name for s in SCENARIOS))
+    ap.add_argument('--reps', type=int, default=3)
+    ap.add_argument('--workers', type=int, default=6)
+    ap.add_argument('--model', default='deepseek/default:deepseek-flash')
+    ap.add_argument('--effort', default='high')
+    ap.add_argument('--out', type=Path)
+    ap.add_argument('--report', type=Path)
+    a = ap.parse_args()
+    if a.report:
+        report(a.report); return
+    out = a.out.resolve(); out.mkdir(parents=True, exist_ok=True)
+    arms = [x.split('=', 1) for x in a.arms.split(',')]
+    wanted = set(a.scenarios.split(','))
+    jobs = [(arm, str(Path(b).resolve()), s, rep) for s in SCENARIOS if s.name in wanted
+            for rep in range(a.reps) for arm, b in arms]
+    with cf.ThreadPoolExecutor(a.workers) as pool:
+        futs = [pool.submit(run_one, *j, out, a.model, a.effort) for j in jobs]
+        for f in cf.as_completed(futs):
+            r = f.result()
+            print(f"{r['arm']:6s} {r['scenario']:18s} #{r['rep']} ok={r['ok']} steps={r['steps']} ops={r['ops']} usd={r['cost']:.4f} {r['seconds']}s", flush=True)
+    report(out)
+
+
+if __name__ == '__main__':
+    main()

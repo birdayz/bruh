@@ -255,7 +255,7 @@ async fn the_model_reads_logs_then_the_result_as_text() {
         .unwrap();
     assert_eq!(execution.text(), "found { n: 2 }\na\nb");
     let execution = eval("return {a: [1]}").await.unwrap();
-    assert_eq!(execution.text(), "{\n  \"a\": [\n    1\n  ]\n}");
+    assert_eq!(execution.text(), "a:\n  - 1");
 }
 #[tokio::test]
 async fn bounded_output_and_logs() {

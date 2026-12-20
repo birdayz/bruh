@@ -1663,6 +1663,7 @@ async fn app(extensions: Extensions) -> Result<()> {
         .with_automatic_names(automatic_names::enabled())
         .with_managed_retry(components.retry.clone())?
         .with_system(system.clone())
+        .with_tool_guidance()
         .with_plugin("compaction", |host| {
             host.managed_compactor(components.compactor.clone())
         })?;

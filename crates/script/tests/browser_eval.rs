@@ -93,7 +93,6 @@ async fn a_script_receives_the_eval_value_as_an_object() {
         })
         .expect("the script's result");
     assert!(!is_error, "{output}");
-    let value: Value = serde_json::from_str(&output).unwrap_or_else(|_| panic!("{output}"));
     let expected = json!({
         "kind": "object",
         "rows": 300,
@@ -104,5 +103,9 @@ async fn a_script_receives_the_eval_value_as_an_object() {
         "url": "https://flights.example/",
         "title": "Flights",
     });
-    assert_eq!(value, json!([expected, expected]), "{output}");
+    assert_eq!(
+        output,
+        bruh_script::value_text(&json!([expected, expected])),
+        "{output}"
+    );
 }

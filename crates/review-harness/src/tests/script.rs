@@ -33,7 +33,7 @@ async fn run_script(s: &mut Session, source: &str) -> Value {
             _ => None,
         })
         .expect("the script's result");
-    // The model reads a string verbatim and anything else as JSON.
+    // The scripts return JSON text.
     serde_json::from_str(&output).unwrap_or(Value::String(output))
 }
 
@@ -50,8 +50,8 @@ async fn a_script_reviews_in_one_call() {
     let value = run_script(
         &mut s,
         "const review = await globalThis.review.execute({target: 'HEAD'});\
-         return {verdict: review.verdict, md: review.report_md, run: review.run, \
-                 status: review.report.findings[0].status};",
+         return JSON.stringify({verdict: review.verdict, md: review.report_md, run: review.run, \
+                 status: review.report.findings[0].status});",
     )
     .await;
     assert_eq!(value["verdict"], "ACK", "{value}");
@@ -94,7 +94,7 @@ async fn a_script_plans_changes_a_model_and_executes() {
          let refused = null;\
          try { plan.reviewers[0].scope = []; await review.execute(plan); }\
          catch (e) { refused = e.message; }\
-         return {mine, reviewer: done.report.lenses[0].reviewer, verifier: done.report.verifier, verdict: done.verdict, refused};",
+         return JSON.stringify({mine, reviewer: done.report.lenses[0].reviewer, verifier: done.report.verifier, verdict: done.verdict, refused});",
     )
     .await;
     assert_eq!(
