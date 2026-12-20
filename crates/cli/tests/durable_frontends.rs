@@ -267,6 +267,7 @@ fn quitting_mid_turn_beside_a_daemon_can_still_stop_it() {
 /// `bruh --plain` with the model's script, its stdin a pipe held open.
 fn plain(dir: &Path, script: &str, extra: &[&str]) -> Child {
     std::fs::write(dir.join("script.json"), script).unwrap();
+    harness::tool_mode::pin_standard_tools(dir);
     Command::new(env!("CARGO_BIN_EXE_bruh"))
         .args(["--provider", "mock/default", "--plain"])
         .args([

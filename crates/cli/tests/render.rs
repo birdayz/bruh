@@ -1056,6 +1056,7 @@ fn clipboard_survives_edit_queue_stream_history_and_session_replay() {
             )
             .unwrap(),
     );
+    harness::tool_mode::pin_standard_tools(home.path());
     let script = home.path().join("script.json");
     std::fs::write(&script, serde_json::json!({"window": 200000, "steps": [
         {"calls": [{"id": "pause", "name": "sleep", "args": "{\"ms\":1800}"}]},

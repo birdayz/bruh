@@ -13,8 +13,12 @@ use bruh_core::{Item, Role, session::Loaded};
 use bruh_web::{proto::bruh::web::v1 as pb, socket::Channel};
 use serde_json::json;
 
+#[path = "harness/tool_mode.rs"]
+mod tool_mode;
+
 fn spawn(home: &Path, extra: &[&str]) -> Child {
     let socket = home.join("d.sock");
+    tool_mode::pin_standard_tools(home);
     let mut child = Command::new(env!("CARGO_BIN_EXE_bruh"))
         .args([
             "daemon",

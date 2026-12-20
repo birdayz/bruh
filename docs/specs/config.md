@@ -74,7 +74,8 @@ tools:
   mode: minimal
 ```
 
-`tools.mode` is `standard` (the default), `minimal`, or `script`. Minimal keeps
+`tools.mode` is `script` (the default), `minimal`, or `standard`. `standard`
+offers every tool to the model directly, the way most harnesses do. Minimal keeps
 `bash`, `write`, `read`, `edit`, `tasks` and `script` in the model's direct tool
 list. `script` keeps only `script` direct; every nestable built-in (`read`,
 `write`, `edit`, `bash`, `tasks`), plugin, harness capability and MCP tool is

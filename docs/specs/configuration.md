@@ -134,8 +134,8 @@ not interrupt or retarget an in-flight script; existing sessions and their child
 agents use the new limits for subsequent invocations. Omitting the section restores
 defaults, and invalid settings leave the last accepted snapshot in place.
 
-The `tools` section selects `mode: standard` (the default), `mode: minimal`, or
-`mode: script`. Standard honors each source's compatible exposure. With the
+The `tools` section selects `mode: script` (the default), `mode: minimal`, or
+`mode: standard`. Standard honors each source's compatible exposure. With the
 shipped tools, minimal advertises only `bash`, `write`, `read`, `edit`, `tasks`
 and `script`, while `script` advertises only `script` itself; all other
 registered capabilities remain available inside `script`, with the same

@@ -176,7 +176,12 @@ async fn exercise_prompts(
 #[tokio::test]
 async fn chart_prompts_are_web_only_for_roots_children_resumes_and_forks() {
     let directory = tempfile::tempdir().unwrap();
-    let hub = ConfigHub::start(MemoryLoader::new(Config::default()))
+    let hub = ConfigHub::start(MemoryLoader::new({
+        // These checks are about tools offered directly; script mode is the default.
+        let mut config = Config::default();
+        config.tools.mode = bruh_config::ToolMode::Standard;
+        config
+    }))
         .await
         .unwrap();
     for interface in [

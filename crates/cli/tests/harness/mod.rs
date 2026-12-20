@@ -12,6 +12,7 @@
 
 pub mod daemon;
 pub mod pty;
+pub mod tool_mode;
 pub mod vt;
 
 use std::process::Command;
@@ -51,6 +52,24 @@ thread_local! {
 /// is over and `std::thread::panicking` no longer says so.
 fn keep_scratch() {
     let _ = SCRATCH.try_with(|scratch| scratch.keep.set(true));
+}
+
+/// The configuration a harness session runs with: the case's own, plus the
+/// defaults these tests are written against unless the case sets them itself.
+///
+/// - `tui.scrollback-items: 0`: cases check that every resumed row survives
+///   rebuilds, so the whole ledger is written.
+/// - `tools.mode: standard`: see [`tool_mode`]. A case about another mode
+///   says so in its config.
+pub fn test_config(config: &str) -> String {
+    let config = if config.contains("scrollback-items") {
+        config.to_string()
+    } else if config.contains("tui:\n") {
+        config.replacen("tui:\n", "tui:\n  scrollback-items: 0\n", 1)
+    } else {
+        format!("{config}\ntui:\n  scrollback-items: 0\n")
+    };
+    tool_mode::with_standard_tools(&config)
 }
 
 /// Bytes for the keys a test needs to press.
@@ -245,13 +264,7 @@ impl Session {
             None => None,
         };
         if let Some(config) = config {
-            let config = if config.contains("scrollback-items") {
-                config
-            } else if config.contains("tui:\n") {
-                config.replacen("tui:\n", "tui:\n  scrollback-items: 0\n", 1)
-            } else {
-                format!("{config}\ntui:\n  scrollback-items: 0\n")
-            };
+            let config = test_config(&config);
             std::fs::create_dir_all(config_path.parent().unwrap()).expect("config dir");
             std::fs::write(&config_path, config).expect("write config");
         }

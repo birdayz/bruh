@@ -15,7 +15,11 @@ use bruh_session_store::LocalStore;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
+#[path = "harness/tool_mode.rs"]
+mod tool_mode;
+
 fn cli(home: &Path) -> Command {
+    tool_mode::pin_standard_tools(home);
     let mut command = Command::new(env!("CARGO_BIN_EXE_bruh"));
     command
         .env("HOME", home)

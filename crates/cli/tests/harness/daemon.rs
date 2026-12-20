@@ -21,7 +21,8 @@ pub struct Daemon {
 /// What the daemon's directory holds before it starts.
 pub struct Setup<'a> {
     pub script: &'a str,
-    /// Merged as `Session` merges it: `scrollback-items: 0` unless set.
+    /// Merged as `Session` merges it (`test_config`): `scrollback-items: 0` and
+    /// `tools.mode: standard` unless set.
     pub config: Option<&'a str>,
     /// The project's `AGENTS.md`.
     pub context: Option<&'a str>,
@@ -50,14 +51,7 @@ impl Daemon {
         let dir = Session::directory();
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".bruh")).unwrap();
-        let config = setup.config.unwrap_or_default();
-        let config = if config.contains("scrollback-items") {
-            config.to_string()
-        } else if config.contains("tui:\n") {
-            config.replacen("tui:\n", "tui:\n  scrollback-items: 0\n", 1)
-        } else {
-            format!("{config}\ntui:\n  scrollback-items: 0\n")
-        };
+        let config = super::test_config(setup.config.unwrap_or_default());
         std::fs::write(dir.join(".bruh/config.yaml"), config).unwrap();
         if let Some(context) = setup.context {
             std::fs::write(dir.join("AGENTS.md"), context).unwrap();

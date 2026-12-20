@@ -7,6 +7,9 @@ use bruh_core::session::Meta;
 use bruh_core::session_store::{SessionQuery, SessionStore};
 use bruh_session_store::LocalStore;
 
+#[path = "harness/tool_mode.rs"]
+mod tool_mode;
+
 fn run(home: &Path, args: &[&str], input: &str) -> Output {
     run_script(home, args, input, r#"{"window":200000,"steps":[]}"#)
 }
@@ -25,6 +28,7 @@ fn run_script(home: &Path, args: &[&str], input: &str, script_json: &str) -> Out
 fn spawn_script(home: &Path, args: &[&str], script_json: &str) -> Child {
     let script = home.join("script.json");
     std::fs::write(&script, script_json).unwrap();
+    tool_mode::pin_standard_tools(home);
     Command::new(env!("CARGO_BIN_EXE_bruh"))
         .args([
             "--provider",

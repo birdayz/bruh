@@ -13,7 +13,7 @@ async fn timeout<T>(future: impl std::future::Future<Output = T>) -> T {
 async fn file_reload_changes_tool_exposure_without_removing_executors_or_retargeting_snapshots() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.yaml");
-    std::fs::write(&path, "version: 1\n").unwrap();
+    std::fs::write(&path, "version: 1\ntools: {mode: standard}\n").unwrap();
     let loader = FileLoader::yaml(&path);
     let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
         .await
@@ -66,11 +66,14 @@ async fn file_reload_changes_tool_exposure_without_removing_executors_or_retarge
     assert_eq!(handle.current().revision, accepted);
     assert!(!advertised(&tools, "sleep"));
 
+    // Without a file, the defaults: script mode, so only `script` is direct.
     std::fs::remove_file(&path).unwrap();
     timeout(updates.changed()).await.unwrap();
     timeout(components.runtime.settle(&handle)).await.unwrap();
-    assert!(advertised(&tools, "sleep"));
-    assert!(advertised(&tools, "late"));
+    assert!(!advertised(&tools, "sleep"));
+    assert!(!advertised(&tools, "late"));
+    assert!(advertised(&tools, "script"));
+    assert_eq!(tools.snapshot().exposure("late"), Some(Exposure::Nested));
     assert!(Arc::ptr_eq(&executor, &tools.get("sleep").unwrap()));
     components.runtime.close().await;
     hub.close().await;

@@ -78,8 +78,6 @@ selection:
   provider: { type: anthropic, name: default }
   model: claude-opus-5-5
   effort: high
-tools:
-  mode: script
 secrets:
   vaults:
     personal:
@@ -90,8 +88,9 @@ secrets:
 
 ## Script mode
 
-With `tools.mode: script`, Oxc strips the types of the model's TypeScript and
-QuickJS runs it in-process. Tools are awaited functions, so one module batches many
+Script mode is the default: the model gets one tool, `script`, and everything else
+(files, shell, tasks, browser, MCP servers) is a function inside it. Oxc strips the
+types of the model's TypeScript and QuickJS runs it in-process. Tools are awaited functions, so one module batches many
 calls into a single provider step. Asked "has Northwind paid the October invoice?",
 the model writes:
 

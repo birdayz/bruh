@@ -71,6 +71,7 @@ fn start() -> Run {
     let dir = tempfile::tempdir().unwrap();
     let script_path = dir.path().join("script.json");
     std::fs::write(&script_path, background_script(dir.path())).unwrap();
+    harness::tool_mode::pin_standard_tools(dir.path());
     let mut child = Command::new(env!("CARGO_BIN_EXE_bruh"))
         .args([
             "--provider",
@@ -228,6 +229,7 @@ fn a_detached_script_launch_outlives_the_one_shot_run() {
 fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdin: bool) -> Run {
     let script_path = marker(dir.path(), "script.json");
     std::fs::write(&script_path, script.to_string()).unwrap();
+    harness::tool_mode::pin_standard_tools(dir.path());
     let prompt = "Start the process and leave it running.";
     let mut child = Command::new(env!("CARGO_BIN_EXE_bruh"))
         .args([

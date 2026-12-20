@@ -516,6 +516,9 @@ async fn run_with_demo_mcp(
         // YAML is a superset of JSON.
         json!({
             "version": 1,
+            // The flag decides what standard mode exposes directly; script
+            // mode exposes nothing but `script` either way.
+            "tools": {"mode": "standard"},
             "featureflags": featureflags,
             "mcp": {"demo": {"stdio": {"command": "/bin/sh", "args": ["-c", DEMO_MCP]}}},
         })
