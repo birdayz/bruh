@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 13731,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"    metrics_path: /metrics/cadvisor\\n\\n    # This TLS & authorization config is used to connect to the actual scrape\\n    # endpoints for cluster components. This is separate to discovery auth\\n    # configuration because discovery & scraping are two separate concerns in\\n    # Prometheus. The discovery auth config is automatic if Prometheus runs inside\\n    # the cluster. Otherwise, more config options have to be provided within the\\n    # <kubernetes_sd_config>.\\n    tls_config:\\n      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\\n      # If your node certificates are self-signed or use a different CA to the\\n      # master CA, then disable certificate verification below. Note that\\n      # certificate verification is an integral part of a secure infrastructure\\n      # so this should only be disabled in a controlled environment. You can\\n      # disable certificate verification by uncommenting the line below.\\n      #\\n      # insecure_skip_verify: true\\n    authorization:\\n      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\",\"new\":\"    metrics_path: /metrics/cadvisor\\n\\n    # This TLS & authorization config is used to connect to the actual scrape\\n    # endpoints for cluster components. This is separate to discovery auth\\n    # configuration because discovery & scraping are two separate concerns in\\n    # Prometheus. The discovery auth config is automatic if Prometheus runs inside\\n    # the cluster. Otherwise, more config options have to be provided within the\\n    # <kubernetes_sd_config>.\\n    tls_config:\\n      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\\n      # If your node certificates are self-signed or use a different CA to the\\n      # master CA, then disable certificate verification below. Note that\\n      # certificate verification is an integral part of a secure infrastructure\\n      # so this should only be disabled in a controlled environment. You can\\n      # disable certificate verification by uncommenting the line below.\\n      #\\n      # insecure_skip_verify: true\\n    authorization:\\n      credentials_file: /etc/prometheus/cadvisor-token\"}]}",
+  "usage": {
+   "input": 4827,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 767,
+   "reasoning": 286,
+   "elapsed_ms": 3356,
+   "ttft_ms": 1317
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "udiff",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10464,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- tools/legacy/friction_run.py\n+++ tools/legacy/friction_run.py\n@@ ... @@\n-def grade(case, script, files, exit_code, stderr, wall): \n-    row = {\"id\": case[\"id\"], \"category\": case[\"category\"], \"wall_s\": wall}   \n-    if script is None or script[\"output\"] is None:\n-        return {**row, \"verdict\": \"harness\", \"detail\": (stderr or \"\")[-1500:], \"exit\": exit_code}\n-    out, is_err = script[\"output\"], bool(script[\"is_error\"])\n-    row.update({\"is_error\": is_err, \"output\": out[-2500:]})\n-    exp = case[\"expect\"]\n-    ok = True \n-    reasons = []\n-    if \"works\" in exp:\n-        if is_err:\n-            ok = False\n-            reasons.append(\"errored\")\n-        for frag in exp[\"works\"]:\n-            if not matches(frag, out):\n-                ok = False\n-                reasons.append(f\"missing {frag!r}\")\n-        for frag in exp.get(\"absent\", []):\n-            if matches(frag, out):\n-                ok = False\n-                reasons.append(f\"unexpected {frag!r}\")\n-        for rel, frags in exp.get(\"files\", {}).items():\n-            text = files.get(rel)\n-            for frag in frags:\n-                if text is None or not matches(frag, text):\n-                    ok = False\n-                    reasons.append(f\"{rel} missing {frag!r}\")\n-    if \"hint\" in exp:\n-        if not is_err and not exp.get(\"hint_in_output\"):\n-            ok = False\n-            reasons.append(\"expected a failure with a hint\")\n-        for frag in exp[\"hint\"]:\n-            if not matches(frag, out):\n-                ok = False\n-                reasons.append(f\"hint lacks {frag!r}\")\n-    return {**row, \"verdict\": \"pass\" if ok else \"fail\", \"reasons\": reasons}\n+def grade(case, script, files, exit_code, stderr, wall): \n+    \"\"\"Grade one case's result against its expectation.\"\"\"\n+    row = {\"id\": case[\"id\"], \"category\": case[\"category\"], \"wall_s\": wall}   \n+    if script is None or script[\"output\"] is None:\n+        return {**row, \"verdict\": \"harness\", \"detail\": (stderr or \"\")[-1500:], \"exit\": exit_code}\n+    out, is_err = script[\"output\"], bool(script[\"is_error\"])\n+    row.update({\"is_error\": is_err, \"output\": out[-2500:]})\n+    exp = case[\"expect\"]\n+    ok = True \n+    reasons = []\n+    if \"works\" in exp:\n+        if is_err:\n+            ok = False\n+            reasons.append(\"errored\")\n+        for frag in exp[\"works\"]:\n+            if not matches(frag, out):\n+                ok = False\n+                reasons.append(f\"missing {frag!r}\")\n+        for frag in exp.get(\"absent\", []):\n+            if matches(frag, out):\n+                ok = False\n+                reasons.append(f\"unexpected {frag!r}\")\n+        for rel, frags in exp.get(\"files\", {}).items():\n+            text = files.get(rel)\n+            for frag in frags:\n+                if text is None or not matches(frag, text):\n+                    ok = False\n+                    reasons.append(f\"{rel} missing {frag!r}\")\n+    if \"hint\" in exp:\n+        if not is_err and not exp.get(\"hint_in_output\"):\n+            ok = False\n+            reasons.append(\"expected a failure with a hint\")\n+        for frag in exp[\"hint\"]:\n+            if not matches(frag, out):\n+                ok = False\n+                reasons.append(f\"hint lacks {frag!r}\")\n+    return {**row, \"verdict\": \"pass\" if ok else \"fail\", \"reasons\": reasons}\n```",
+  "usage": {
+   "input": 3807,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 885,
+   "reasoning": 0,
+   "elapsed_ms": 18639,
+   "ttft_ms": 1085
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 19.2
+ },
+ "retry": null
+}

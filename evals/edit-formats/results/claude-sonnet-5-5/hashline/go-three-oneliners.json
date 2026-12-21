@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "hashline",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 78040,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1802:2b\n\treturn c.PersistentFlags().HasAvailableFlags()\nend\n\nreplace 1807:79\n\treturn c.LocalFlags().HasAvailableFlags()\nend\n\nreplace 1812:80\n\treturn c.InheritedFlags().HasAvailableFlags()\nend",
+  "usage": {
+   "input": 80751,
+   "cached_input": 40889,
+   "cache_write": 39856,
+   "output": 193,
+   "reasoning": 0,
+   "elapsed_ms": 2965,
+   "ttft_ms": 2749
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

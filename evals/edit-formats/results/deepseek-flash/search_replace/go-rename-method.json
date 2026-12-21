@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "search_replace",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63204,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n\t// Now that all commands have been created, let's make sure all groups\n\t// are properly created also\n\tc.checkCommandGroups()\n=======\n\t// Now that all commands have been created, let's make sure all groups\n\t// are properly created also\n\tc.validateCommandGroups()\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\n// checkCommandGroups checks if a command has been added to a group that does not exists.\n// If so, we panic because it indicates a coding error that should be corrected.\nfunc (c *Command) checkCommandGroups() {\n\tfor _, sub := range c.commands {\n\t\t// if Group is not defined let the developer know right away\n\t\tif sub.GroupID != \"\" && !c.ContainsGroup(sub.GroupID) {\n\t\t\tpanic(fmt.Sprintf(\"group id '%s' is not defined for subcommand '%s'\", sub.GroupID, sub.CommandPath()))\n\t\t}\n\n\t\tsub.checkCommandGroups()\n\t}\n}\n=======\n// validateCommandGroups checks if a command has been added to a group that does not exists.\n// If so, we panic because it indicates a coding error that should be corrected.\nfunc (c *Command) validateCommandGroups() {\n\tfor _, sub := range c.commands {\n\t\t// if Group is not defined let the developer know right away\n\t\tif sub.GroupID != \"\" && !c.ContainsGroup(sub.GroupID) {\n\t\t\tpanic(fmt.Sprintf(\"group id '%s' is not defined for subcommand '%s'\", sub.GroupID, sub.CommandPath()))\n\t\t}\n\n\t\tsub.validateCommandGroups()\n\t}\n}\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 18880,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 533,
+   "reasoning": 168,
+   "elapsed_ms": 2153,
+   "ttft_ms": 853
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

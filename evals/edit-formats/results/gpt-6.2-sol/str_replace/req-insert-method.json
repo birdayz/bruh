@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 35728,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"\\n    def prepare_request(\",\"new\":\"\\n    def __repr__(self) -> str:\\n        return f\\\"<Session adapters={list(self.adapters)}>\\\"\\n\\n    def prepare_request(\"}]}",
+  "usage": {
+   "input": 8954,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 55,
+   "reasoning": 0,
+   "elapsed_ms": 2483,
+   "ttft_ms": 1534
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.0
+ },
+ "retry": null
+}

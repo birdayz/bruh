@@ -1,0 +1,26 @@
+{
+ "case": "tsx-rename-const",
+ "format": "line_range",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12682,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 8:8\nconst PREVIEW_LINE_LIMIT = 120;\nend_edit\nedit 183:184\n  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\nend_edit",
+  "usage": {
+   "input": 4658,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 2878,
+   "ttft_ms": 1251
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "apply_patch",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4010,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n       - \"assets/brand/**\"\n       - \"docs/*.md\"\n+      - \"docs/specs/**\"\n       - \"docs/images/**\"\n*** End Patch",
+  "usage": {
+   "input": 3581,
+   "cached_input": 597,
+   "cache_write": 2980,
+   "output": 86,
+   "reasoning": 0,
+   "elapsed_ms": 1157,
+   "ttft_ms": 730
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

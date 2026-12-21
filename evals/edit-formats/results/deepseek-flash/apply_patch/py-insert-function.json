@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10785,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n def matches(frag, text):\n     if frag.startswith(\"re:\"):\n         return re.search(frag[3:], text) is not None\n     return frag in text\n \n \n+def truncate(text, limit=1500):\n+    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n+    if text is None:\n+        return \"\"\n+    return text[-limit:]\n+\n+\n def main():\n     ap = argparse.ArgumentParser()\n*** End Patch",
+  "usage": {
+   "input": 4309,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 1007,
+   "reasoning": 884,
+   "elapsed_ms": 4103,
+   "ttft_ms": 439
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.6
+ },
+ "retry": null
+}

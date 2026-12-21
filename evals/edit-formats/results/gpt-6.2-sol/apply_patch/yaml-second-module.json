@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 14679,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: documentation/examples/prometheus-kubernetes.yml\n@@   - job_name: \"kubernetes-ingresses\"\n \n     metrics_path: /probe\n     params:\n-      module: [http_2xx]\n+      module: [http_2xx, tcp_connect]\n \n     kubernetes_sd_configs:\n       - role: ingress\n*** End Patch",
+  "usage": {
+   "input": 4593,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 83,
+   "reasoning": 0,
+   "elapsed_ms": 2638,
+   "ttft_ms": 1097
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

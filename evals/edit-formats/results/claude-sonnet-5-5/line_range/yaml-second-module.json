@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 14767,
+ "view_chars": 13535,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 232:232\n      module: [http_2xx, tcp_connect]\nend_edit",
+  "usage": {
+   "input": 7730,
+   "cached_input": 597,
+   "cache_write": 7129,
+   "output": 31,
+   "reasoning": 0,
+   "elapsed_ms": 1053,
+   "ttft_ms": 950
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

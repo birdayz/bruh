@@ -1,0 +1,26 @@
+{
+ "case": "go-two-messages",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5934,
+ "view_chars": 4663,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 77:77\n\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\nend_edit\nedit 87:87\n\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\nend_edit",
+  "usage": {
+   "input": 3248,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 905,
+   "ttft_ms": 392
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "udiff",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 36378,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- src/requests/sessions.py\n+++ src/requests/sessions.py\n@@\n-        kwargs.setdefault(\"allow_redirects\", True)\n+        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n@@\n-        kwargs.setdefault(\"allow_redirects\", True)\n+        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n```",
+  "usage": {
+   "input": 9965,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 428,
+   "reasoning": 340,
+   "elapsed_ms": 2648,
+   "ttft_ms": 1199
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

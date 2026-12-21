@@ -1,0 +1,26 @@
+{
+ "case": "make-new-target",
+ "format": "line_range",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4957,
+ "view_chars": 3596,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1:1\n.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json test-all\nend_edit\ninsert 35\ntest-all: test bench-simple\n\t@echo \"all tests done\"\n\nend_edit",
+  "usage": {
+   "input": 2772,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 52,
+   "reasoning": 0,
+   "elapsed_ms": 2183,
+   "ttft_ms": 1278
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

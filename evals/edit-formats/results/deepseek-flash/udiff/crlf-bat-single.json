@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-single",
+ "format": "udiff",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5049,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- gradlew.bat\n+++ gradlew.bat\n@@\n-set DEFAULT_JVM_OPTS=\"-Xmx64m\" \"-Xms64m\"\n+set DEFAULT_JVM_OPTS=\"-Xmx512m\" \"-Xms64m\"\n```",
+  "usage": {
+   "input": 2977,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 119,
+   "reasoning": 60,
+   "elapsed_ms": 1160,
+   "ttft_ms": 767
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

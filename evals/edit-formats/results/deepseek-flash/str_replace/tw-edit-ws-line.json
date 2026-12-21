@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "str_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 9713,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"    if frag.startswith(\\\"re:\\\"):  \",\"new\":\"    if frag.startswith(\\\"regex:\\\"):  \"},{\"old\":\"        return re.search(frag[3:], text) is not None\",\"new\":\"        return re.search(frag[6:], text) is not None\"}]}",
+  "usage": {
+   "input": 4081,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 335,
+   "reasoning": 260,
+   "elapsed_ms": 1739,
+   "ttft_ms": 765
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

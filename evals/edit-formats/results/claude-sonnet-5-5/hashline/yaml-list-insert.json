@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "hashline",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3524,
+ "view_chars": 2022,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 10:01\n      - \"docs/specs/**\"\nend",
+  "usage": {
+   "input": 3581,
+   "cached_input": 597,
+   "cache_write": 2980,
+   "output": 24,
+   "reasoning": 0,
+   "elapsed_ms": 1049,
+   "ttft_ms": 920
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

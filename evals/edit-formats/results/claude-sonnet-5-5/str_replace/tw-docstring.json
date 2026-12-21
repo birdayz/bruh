@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "str_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 9743,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"def grade(case, script, files, exit_code, stderr, wall): \\n\", \"new\": \"def grade(case, script, files, exit_code, stderr, wall): \\n    \\\"\\\"\\\"Grade one case's result against its expectation.\\\"\\\"\\\"\\n\"}]}",
+  "usage": {
+   "input": 5753,
+   "cached_input": 597,
+   "cache_write": 5152,
+   "output": 98,
+   "reasoning": 0,
+   "elapsed_ms": 1215,
+   "ttft_ms": 814
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

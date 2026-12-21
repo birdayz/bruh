@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8328,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: docs/specs/context.md\n@@\n A missing file is normal. A discovered file that cannot be read as UTF-8 is a\n startup error rather than silently running without instructions the user\n expected to apply.\n \n+## Limits\n+\n+**implemented.** A context file larger than 64 KiB is truncated with a note\n+saying so; the rest of the prompt is unaffected.\n+\n ## Lifetime\n*** End Patch",
+  "usage": {
+   "input": 4779,
+   "cached_input": 597,
+   "cache_write": 4178,
+   "output": 159,
+   "reasoning": 0,
+   "elapsed_ms": 1534,
+   "ttft_ms": 815
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

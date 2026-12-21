@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "search_replace",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6234,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\ntype PositionalArgs func(cmd *Command, args []string) error\n=======\ntype ArgsValidator func(cmd *Command, args []string) error\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\nfunc MinimumNArgs(n int) PositionalArgs {\n=======\nfunc MinimumNArgs(n int) ArgsValidator {\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\nfunc MaximumNArgs(n int) PositionalArgs {\n=======\nfunc MaximumNArgs(n int) ArgsValidator {\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\nfunc ExactArgs(n int) PositionalArgs {\n=======\nfunc ExactArgs(n int) ArgsValidator {\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\nfunc RangeArgs(min int, max int) PositionalArgs {\n=======\nfunc RangeArgs(min int, max int) ArgsValidator {\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\n// MatchAll allows combining several PositionalArgs to work in concert.\nfunc MatchAll(pargs ...PositionalArgs) PositionalArgs {\n=======\n// MatchAll allows combining several ArgsValidator to work in concert.\nfunc MatchAll(pargs ...ArgsValidator) ArgsValidator {\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\nfunc ExactValidArgs(n int) PositionalArgs {\n=======\nfunc ExactValidArgs(n int) ArgsValidator {\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2737,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 304,
+   "reasoning": 0,
+   "elapsed_ms": 7429,
+   "ttft_ms": 1495
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 7.8
+ },
+ "retry": null
+}

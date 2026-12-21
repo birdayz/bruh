@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 8211,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: docs/specs/context.md\n@@\n 1. `AGENTS.override.md`\n 2. `AGENTS.md`\n 3. `CLAUDE.md`\n+4. `GEMINI.md`\n \n The first file present in a directory wins there. An override replaces only the\n file in its own directory; it does not suppress instructions from ancestors.\n*** End Patch",
+  "usage": {
+   "input": 3073,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 89,
+   "reasoning": 0,
+   "elapsed_ms": 3083,
+   "ttft_ms": 1446
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.5
+ },
+ "retry": null
+}

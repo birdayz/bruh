@@ -1,0 +1,28 @@
+{
+ "case": "py-insert-function",
+ "format": "hashline",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 11286,
+ "view_chars": 9613,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "   with open(Path(args.out) / \"results.jsonl\", \"w\") as sink:\n            for r in rows:\n                sink.write(json.dumps(r) + \"\\n\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+  "diff": "--- expected\n+++ result\n@@ -155,4 +155,4 @@\n     return frag in text\n-\n-\n+<blank>\n+<blank>\n def truncate(text, limit=1500):\n@@ -164,2 +164,9 @@\n \n+def truncate(text, limit=1500):\n+    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n+    if text is None:\n+        return \"\"\n+    return text[-limit:]\n+<blank>\n+<blank>\n def main():\n",
+  "answer": "insert_after 155:02\n<blank>\n<blank>\ndef truncate(text, limit=1500):\n    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n    if text is None:\n        return \"\"\n    return text[-limit:]\nend\n\nWait, the file has two blank lines (156, 157) after `matches` already, then `main`. I'll insert after line 157 instead, so the function sits between them with two blank lines on each side.\n\ninsert_after 157:00\ndef truncate(text, limit=1500):\n    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n    if text is None:\n        return \"\"\n    return text[-limit:]\n<blank>\n<blank>\nend",
+  "usage": {
+   "input": 6782,
+   "cached_input": 597,
+   "cache_write": 6181,
+   "output": 220,
+   "reasoning": 0,
+   "elapsed_ms": 1900,
+   "ttft_ms": 579
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

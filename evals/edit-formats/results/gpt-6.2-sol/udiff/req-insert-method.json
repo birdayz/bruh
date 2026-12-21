@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "udiff",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 36449,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- src/requests/sessions.py\n+++ src/requests/sessions.py\n@@ ... @@\n     def __exit__(self, *args: Any) -> None:\n         self.close()\n \n+    def __repr__(self) -> str:\n+        return f\"<Session adapters={list(self.adapters)}>\"\n+\n     def prepare_request(self, request: Request) -> PreparedRequest:\n```",
+  "usage": {
+   "input": 9125,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 87,
+   "reasoning": 0,
+   "elapsed_ms": 2899,
+   "ttft_ms": 1316
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 14830,
+ "view_chars": 13535,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 138:138\n      credentials_file: /etc/prometheus/cadvisor-token\nend_edit",
+  "usage": {
+   "input": 5493,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 94,
+   "reasoning": 70,
+   "elapsed_ms": 931,
+   "ttft_ms": 593
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

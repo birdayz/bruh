@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2989,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"    timeout-minutes: 10\\n    permissions:\", \"new\": \"    timeout-minutes: 5\\n    permissions:\"}]}",
+  "usage": {
+   "input": 3235,
+   "cached_input": 597,
+   "cache_write": 2634,
+   "output": 58,
+   "reasoning": 0,
+   "elapsed_ms": 1212,
+   "ttft_ms": 981
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

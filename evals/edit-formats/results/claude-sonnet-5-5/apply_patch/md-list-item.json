@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8211,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: docs/specs/context.md\n@@\n 3. `CLAUDE.md`\n+4. `GEMINI.md`\n \n*** End Patch",
+  "usage": {
+   "input": 4753,
+   "cached_input": 597,
+   "cache_write": 4152,
+   "output": 65,
+   "reasoning": 0,
+   "elapsed_ms": 1127,
+   "ttft_ms": 771
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "hashline",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6654,
+ "view_chars": 4948,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 102:00\n// AtMostOneArg returns an error if more than one arg is given.\nfunc AtMostOneArg(cmd *Command, args []string) error {\n\treturn MaximumNArgs(1)(cmd, args)\n}\n\nend",
+  "usage": {
+   "input": 3211,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 55,
+   "reasoning": 0,
+   "elapsed_ms": 2186,
+   "ttft_ms": 1916
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

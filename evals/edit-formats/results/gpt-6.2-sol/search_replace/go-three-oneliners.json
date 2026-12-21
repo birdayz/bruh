@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "search_replace",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63211,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\nfunc (c *Command) HasPersistentFlags() bool {\n\treturn c.PersistentFlags().HasFlags()\n}\n=======\nfunc (c *Command) HasPersistentFlags() bool {\n\treturn c.PersistentFlags().HasAvailableFlags()\n}\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\nfunc (c *Command) HasLocalFlags() bool {\n\treturn c.LocalFlags().HasFlags()\n}\n=======\nfunc (c *Command) HasLocalFlags() bool {\n\treturn c.LocalFlags().HasAvailableFlags()\n}\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\nfunc (c *Command) HasInheritedFlags() bool {\n\treturn c.InheritedFlags().HasFlags()\n}\n=======\nfunc (c *Command) HasInheritedFlags() bool {\n\treturn c.InheritedFlags().HasAvailableFlags()\n}\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 17466,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 182,
+   "reasoning": 0,
+   "elapsed_ms": 5512,
+   "ttft_ms": 1958
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 7.1
+ },
+ "retry": null
+}

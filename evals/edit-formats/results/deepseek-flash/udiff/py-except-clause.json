@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10435,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@\n         except subprocess.TimeoutExpired:\n             exit_code, stderr = None, \"timeout\"\n+        except OSError as e:\n+            exit_code, stderr = None, f\"spawn failed: {e}\"\n         wall = round(time.monotonic() - started, 2)\n```",
+  "usage": {
+   "input": 4250,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 398,
+   "reasoning": 302,
+   "elapsed_ms": 1826,
+   "ttft_ms": 726
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

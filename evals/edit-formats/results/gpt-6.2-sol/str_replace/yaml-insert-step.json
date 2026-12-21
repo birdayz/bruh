@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "str_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3101,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"          enable-cache: false\\n\",\"new\":\"          enable-cache: false\\n      - name: Show uv version\\n        run: uv --version\\n\"}]}",
+  "usage": {
+   "input": 2026,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 43,
+   "reasoning": 0,
+   "elapsed_ms": 2369,
+   "ttft_ms": 1125
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

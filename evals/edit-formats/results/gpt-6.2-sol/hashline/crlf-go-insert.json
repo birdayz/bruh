@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-insert",
+ "format": "hashline",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6825,
+ "view_chars": 5079,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 72:00\n// AnyArgs is an alias of ArbitraryArgs.\r\nfunc AnyArgs(cmd *Command, args []string) error {\r\n\treturn ArbitraryArgs(cmd, args)\r\n}\r\n\r\nend",
+  "usage": {
+   "input": 3239,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 45,
+   "reasoning": 0,
+   "elapsed_ms": 1867,
+   "ttft_ms": 1653
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

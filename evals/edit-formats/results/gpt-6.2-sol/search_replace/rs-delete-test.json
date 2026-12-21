@@ -1,0 +1,26 @@
+{
+ "case": "rs-delete-test",
+ "format": "search_replace",
+ "category": "delete",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 38581,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n    #[tokio::test]\n    async fn accepts_edits_sent_as_a_json_string() {\n        let (_d, ctx) = fixture();\n        write(&ctx, \"m.rs\", SRC);\n\n        // Models do this. Refusing it costs a round trip to report something\n        // the model can already see.\n        let out = run(\n            &Edit,\n            &ctx,\n            json!({\n                \"path\": \"m.rs\",\n                \"edits\": \"[{\\\"old\\\": \\\"println!(\\\\\\\"a\\\\\\\")\\\", \\\"new\\\": \\\"println!(\\\\\\\"x\\\\\\\")\\\"}]\",\n            }),\n        )\n        .await;\n\n        assert!(!out.is_error, \"{}\", out.text);\n        assert_eq!(\n            read(&ctx, \"m.rs\"),\n            \"fn main() {\\n    println!(\\\"x\\\");\\n    println!(\\\"b\\\");\\n}\\n\"\n        );\n    }\n\n    #[tokio::test]\n    async fn refuses_both_shapes_at_once_and_changes_nothing() {\n=======\n    #[tokio::test]\n    async fn refuses_both_shapes_at_once_and_changes_nothing() {\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 10659,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 258,
+   "reasoning": 0,
+   "elapsed_ms": 6581,
+   "ttft_ms": 1562
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 7.2
+ },
+ "retry": null
+}

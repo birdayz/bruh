@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6664,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n \t\tif len(args) != n {\n \t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\n \t\t}\n \t\treturn nil\n \t}\n }\n \n+// AtMostOneArg returns an error if more than one arg is given.\n+func AtMostOneArg(cmd *Command, args []string) error {\n+\treturn MaximumNArgs(1)(cmd, args)\n+}\n+\n // RangeArgs returns an error if the number of args is not within the expected range.\n*** End Patch",
+  "usage": {
+   "input": 4631,
+   "cached_input": 597,
+   "cache_write": 4030,
+   "output": 195,
+   "reasoning": 0,
+   "elapsed_ms": 1746,
+   "ttft_ms": 797
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

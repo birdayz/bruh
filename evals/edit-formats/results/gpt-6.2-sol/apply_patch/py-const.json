@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "apply_patch",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10576,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n from cases import CASES  # noqa: E402\n from heldout import HELDOUT  # noqa: E402\n \n-TIMEOUT = 120\n+TIMEOUT = 300\n CONFIG = '{\"version\": 1, \"tools\": {\"mode\": \"script\"}}\\n'\n \n \n*** End Patch",
+  "usage": {
+   "input": 3816,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 86,
+   "reasoning": 0,
+   "elapsed_ms": 2775,
+   "ttft_ms": 1206
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

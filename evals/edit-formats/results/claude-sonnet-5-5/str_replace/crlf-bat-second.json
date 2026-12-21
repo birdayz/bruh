@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "str_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4484,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"invalid directory: %JAVA_HOME% 1>&2\\r\\necho. 1>&2\\r\\necho Please set the JAVA_HOME variable in your environment to match the 1>&2\\r\\necho location of your Java installation. 1>&2\", \"new\": \"invalid directory: %JAVA_HOME% 1>&2\\r\\necho. 1>&2\\r\\necho Please set the JAVA_HOME variable in your environment to match the 1>&2\\r\\necho location of your Java installation, without quotes. 1>&2\"}]}",
+  "usage": {
+   "input": 8145,
+   "cached_input": 4583,
+   "cache_write": 3556,
+   "output": 466,
+   "reasoning": 181,
+   "elapsed_ms": 5050,
+   "ttft_ms": 4855
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 5.4
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10609,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "justfile\n```\n<<<<<<< SEARCH\n        mv \"$dst.new\" \"$dst\"\n    done\n=======\n        mv \"$dst.new\" \"$dst\"\n        chmod -R u+w \"$dst\"\n    done\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6774,
+   "cached_input": 597,
+   "cache_write": 6173,
+   "output": 91,
+   "reasoning": 0,
+   "elapsed_ms": 1275,
+   "ttft_ms": 860
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 72670,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1660:1661\n\tfor _, child := range c.commands {\n\t\tif child.IsAvailableCommand() {\nend_edit",
+  "usage": {
+   "input": 36032,
+   "cached_input": 597,
+   "cache_write": 35431,
+   "output": 44,
+   "reasoning": 0,
+   "elapsed_ms": 1445,
+   "ttft_ms": 1239
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

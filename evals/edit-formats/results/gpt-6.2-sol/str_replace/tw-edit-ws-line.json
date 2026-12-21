@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "str_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 9713,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"\\\"re:\\\"\",\"new\":\"\\\"regex:\\\"\"},{\"old\":\"frag[3:]\",\"new\":\"frag[6:]\"}]}",
+  "usage": {
+   "input": 3626,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 36,
+   "reasoning": 0,
+   "elapsed_ms": 1847,
+   "ttft_ms": 1273
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

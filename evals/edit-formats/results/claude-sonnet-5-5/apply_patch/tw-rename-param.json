@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "apply_patch",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10716,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: tools/legacy/friction_run.py\n@@\n-def merge(base, extra): \n+def merge(target, extra): \n     for k, v in extra.items():    \n-        if isinstance(v, dict) and isinstance(base.get(k), dict):\n-            merge(base[k], v)\n+        if isinstance(v, dict) and isinstance(target.get(k), dict):\n+            merge(target[k], v)\n         else: \n-            base[k] = v\n+            target[k] = v\n*** End Patch",
+  "usage": {
+   "input": 12348,
+   "cached_input": 6669,
+   "cache_write": 5673,
+   "output": 429,
+   "reasoning": 126,
+   "elapsed_ms": 3887,
+   "ttft_ms": 3574
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 4.1
+ },
+ "retry": null
+}

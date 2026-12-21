@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4665,
+ "view_chars": 3281,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 66:66\r\necho location of your Java installation, without quotes. 1>&2\r\nend_edit",
+  "usage": {
+   "input": 2529,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 27,
+   "reasoning": 0,
+   "elapsed_ms": 3292,
+   "ttft_ms": 2520
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.7
+ },
+ "retry": null
+}

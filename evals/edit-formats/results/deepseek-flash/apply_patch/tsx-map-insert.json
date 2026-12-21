@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12674,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/web/ui/src/components/diff-view.tsx\n@@\n   zig: \"zig\",\n   lua: \"lua\",\n+  vue: \"vue\",\n+  dart: \"dart\",\n };\n*** End Patch",
+  "usage": {
+   "input": 4661,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 56,
+   "reasoning": 0,
+   "elapsed_ms": 945,
+   "ttft_ms": 853
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

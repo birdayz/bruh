@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 38575,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@ ... @@\n-    async fn handles_absolute_paths_and_utf8() {\n-        let (_d, ctx) = fixture();\n-        write(&ctx, \"m.txt\", \"héllo 🦀 wörld\");\n-        let abs = ctx.cwd.join(\"m.txt\");\n-\n-        let out = run(\n-            &Edit,\n-            &ctx,\n-            json!({ \"path\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n-        )\n-        .await;\n-\n-        assert!(!out.is_error, \"{}\", out.text);\n-        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n-    }\n+    async fn handles_absolute_paths_and_utf8() {\n+        let (_d, ctx) = fixture();\n+        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\n+        let abs = ctx.cwd.join(\"m.txt\");\n+\n+        let out = run(\n+            &Edit,\n+            &ctx,\n+            json!({ \"path\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n+        )\n+        .await;\n+\n+        assert!(!out.is_error, \"{}\", out.text);\n+        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\n+    }\n```",
+  "usage": {
+   "input": 10675,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 330,
+   "reasoning": 0,
+   "elapsed_ms": 7732,
+   "ttft_ms": 1259
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 8.2
+ },
+ "retry": null
+}

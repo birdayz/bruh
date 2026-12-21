@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "hashline",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 11028,
+ "view_chars": 9470,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 40:ec\n        chmod -R u+w \"$dst\"\nend",
+  "usage": {
+   "input": 5004,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 80,
+   "reasoning": 60,
+   "elapsed_ms": 1129,
+   "ttft_ms": 739
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

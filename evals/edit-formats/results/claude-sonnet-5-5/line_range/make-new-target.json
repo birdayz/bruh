@@ -1,0 +1,26 @@
+{
+ "case": "make-new-target",
+ "format": "line_range",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4957,
+ "view_chars": 3596,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1:1\n.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json test-all\nend_edit\n\ninsert 35\ntest-all: test bench-simple\n\t@echo \"all tests done\"\n\nend_edit",
+  "usage": {
+   "input": 4529,
+   "cached_input": 597,
+   "cache_write": 3928,
+   "output": 79,
+   "reasoning": 0,
+   "elapsed_ms": 1325,
+   "ttft_ms": 1023
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

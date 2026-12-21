@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "udiff",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63167,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-func (c *Command) ValidateRequiredFlags() error {\n-\tif c.DisableFlagParsing {\n-\t\treturn nil\n-\t}\n-\n-\tflags := c.Flags()\n-\tmissingFlagNames := []string{}\n-\tflags.VisitAll(func(pflag *flag.Flag) {\n-\t\trequiredAnnotation, found := pflag.Annotations[BashCompOneRequiredFlag]\n-\t\tif !found {\n-\t\t\treturn\n-\t\t}\n-\t\tif (requiredAnnotation[0] == \"true\") && !pflag.Changed {\n-\t\t\tmissingFlagNames = append(missingFlagNames, pflag.Name)\n-\t\t}\n-\t})\n-\n-\tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n-\t}\n-\treturn nil\n-}\n+func (c *Command) ValidateRequiredFlags() error {\n+\tif c.DisableFlagParsing {\n+\t\treturn nil\n+\t}\n+\n+\tflags := c.Flags()\n+\tmissingFlagNames := []string{}\n+\tflags.VisitAll(func(pflag *flag.Flag) {\n+\t\trequiredAnnotation, found := pflag.Annotations[BashCompOneRequiredFlag]\n+\t\tif !found {\n+\t\t\treturn\n+\t\t}\n+\t\tif (requiredAnnotation[0] == \"true\") && !pflag.Changed {\n+\t\t\tmissingFlagNames = append(missingFlagNames, pflag.Name)\n+\t\t}\n+\t})\n+\n+\tif len(missingFlagNames) > 0 {\n+\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\n+\t}\n+\treturn nil\n+}\n```",
+  "usage": {
+   "input": 17453,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 380,
+   "reasoning": 0,
+   "elapsed_ms": 8745,
+   "ttft_ms": 1336
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 9.2
+ },
+ "retry": null
+}

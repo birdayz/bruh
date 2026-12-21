@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "udiff",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10388,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n-    ap.add_argument(\"--workers\", type=int, default=6)\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n@@ ... @@\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n```",
+  "usage": {
+   "input": 5743,
+   "cached_input": 597,
+   "cache_write": 5142,
+   "output": 156,
+   "reasoning": 0,
+   "elapsed_ms": 1508,
+   "ttft_ms": 805
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

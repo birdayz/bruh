@@ -1,0 +1,26 @@
+{
+ "case": "tsx-delete-jsx",
+ "format": "line_range",
+ "category": "delete",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12763,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 207:217\nend_edit",
+  "usage": {
+   "input": 5074,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 119,
+   "reasoning": 109,
+   "elapsed_ms": 1244,
+   "ttft_ms": 713
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

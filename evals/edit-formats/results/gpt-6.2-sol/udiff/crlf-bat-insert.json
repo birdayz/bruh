@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "udiff",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5126,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- gradlew.bat\n+++ gradlew.bat\n@@ ... @@\n @rem Setup the command line\r\n+set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n```",
+  "usage": {
+   "input": 2503,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 53,
+   "reasoning": 0,
+   "elapsed_ms": 2073,
+   "ttft_ms": 1221
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

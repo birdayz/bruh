@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2380,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"Mit ⌘K öffnest\", \"new\": \"Mit Strg+K öffnest\"}]}",
+  "usage": {
+   "input": 3021,
+   "cached_input": 597,
+   "cache_write": 2420,
+   "output": 46,
+   "reasoning": 0,
+   "elapsed_ms": 941,
+   "ttft_ms": 574
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

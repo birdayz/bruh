@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38575,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@\n-        write(&ctx, \"m.txt\", \"héllo 🦀 wörld\");\n+        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\n@@\n-        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n+        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\n```",
+  "usage": {
+   "input": 11366,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 298,
+   "reasoning": 184,
+   "elapsed_ms": 2017,
+   "ttft_ms": 899
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

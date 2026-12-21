@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2385,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 13:13\n    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\nend_edit",
+  "usage": {
+   "input": 3066,
+   "cached_input": 597,
+   "cache_write": 2465,
+   "output": 47,
+   "reasoning": 0,
+   "elapsed_ms": 1291,
+   "ttft_ms": 1123
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

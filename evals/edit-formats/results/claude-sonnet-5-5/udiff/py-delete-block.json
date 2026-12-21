@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "udiff",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10404,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n         print(f\"{mark:<8} {r['category']:<12} {r['id']:<34} {'; '.join(r.get('reasons', []))[:150]}\")\n-        if args.verbose and r[\"verdict\"] != \"pass\":\n-            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n     print()\n```",
+  "usage": {
+   "input": 6011,
+   "cached_input": 597,
+   "cache_write": 5410,
+   "output": 167,
+   "reasoning": 0,
+   "elapsed_ms": 1249,
+   "ttft_ms": 543
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

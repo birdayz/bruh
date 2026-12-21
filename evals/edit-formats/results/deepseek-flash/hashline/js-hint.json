@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "hashline",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 98482,
+ "view_chars": 96930,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 194:ce\n    return \"tools.search('\" + name + \"') lists tools whose names match\";\nend",
+  "usage": {
+   "input": 33213,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 197,
+   "reasoning": 171,
+   "elapsed_ms": 2133,
+   "ttft_ms": 1414
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

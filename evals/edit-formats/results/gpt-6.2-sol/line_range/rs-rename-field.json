@@ -1,0 +1,26 @@
+{
+ "case": "rs-rename-field",
+ "format": "line_range",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 43142,
+ "view_chars": 41802,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 55:55\n    edit: usize,\nend_edit\nedit 217:217\n                    edit: i,\nend_edit\nedit 232:233\n                    a.edit,\n                    b.edit\nend_edit\nedit 244:244\n                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\nend_edit\nedit 254:254\n            updated.replace_range(s.start..s.end, &edits[s.edit].new);\nend_edit",
+  "usage": {
+   "input": 13781,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 111,
+   "reasoning": 0,
+   "elapsed_ms": 3220,
+   "ttft_ms": 1141
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 7974,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@ ... @@\n-Status markers: **implemented** — the code does this and there is a test.\n+Status markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\n```",
+  "usage": {
+   "input": 3024,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 72,
+   "reasoning": 0,
+   "elapsed_ms": 2817,
+   "ttft_ms": 1493
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.5
+ },
+ "retry": null
+}

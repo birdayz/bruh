@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "hashline",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 11255,
+ "view_chars": 9627,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 114:ac\n    \"\"\"Grade one case's result against its expectation.\"\"\"\nend",
+  "usage": {
+   "input": 6775,
+   "cached_input": 597,
+   "cache_write": 6174,
+   "output": 30,
+   "reasoning": 0,
+   "elapsed_ms": 1152,
+   "ttft_ms": 818
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

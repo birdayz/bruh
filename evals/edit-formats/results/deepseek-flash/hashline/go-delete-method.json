@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-method",
+ "format": "hashline",
+ "category": "delete",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 78004,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 1676:bd..1680:00",
+  "usage": {
+   "input": 28493,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 122,
+   "reasoning": 110,
+   "elapsed_ms": 3184,
+   "ttft_ms": 2251
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.2
+ },
+ "retry": null
+}

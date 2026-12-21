@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "udiff",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10464,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- tools/legacy/friction_run.py\n+++ tools/legacy/friction_run.py\n@@ ... @@\n-def grade(case, script, files, exit_code, stderr, wall): \n+def grade(case, script, files, exit_code, stderr, wall): \n+    \"\"\"Grade one case's result against its expectation.\"\"\"\n```",
+  "usage": {
+   "input": 4248,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 1444,
+   "reasoning": 1365,
+   "elapsed_ms": 7727,
+   "ttft_ms": 1866
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 8.2
+ },
+ "retry": null
+}

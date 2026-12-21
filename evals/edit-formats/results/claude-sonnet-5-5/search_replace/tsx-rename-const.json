@@ -1,0 +1,42 @@
+{
+ "case": "tsx-rename-const",
+ "format": "search_replace",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12403,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 1 SEARCH/REPLACE block failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in crates/web/ui/src/components/diff-view.tsx\n<<<<<<< SEARCH\nMath.min(diff.lines.length, DIFF_PREVIEW_LINES);\n  const hasMore = diff.lines.length > DIFF_PREVIEW_LINES;\n=======\nMath.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\n>>>>>>> REPLACE\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\nconst DIFF_PREVIEW_LINES = 120;\n=======\nconst PREVIEW_LINE_LIMIT = 120;\n>>>>>>> REPLACE\n```\n\ncrates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\nMath.min(diff.lines.length, DIFF_PREVIEW_LINES);\n  const hasMore = diff.lines.length > DIFF_PREVIEW_LINES;\n=======\nMath.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6891,
+   "cached_input": 597,
+   "cache_write": 6290,
+   "output": 284,
+   "reasoning": 0,
+   "elapsed_ms": 1772,
+   "ttft_ms": 600
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\nconst DIFF_PREVIEW_LINES = 120;\n=======\nconst PREVIEW_LINE_LIMIT = 120;\n>>>>>>> REPLACE\n```\n\ncrates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, DIFF_PREVIEW_LINES);\n  const hasMore = diff.lines.length > DIFF_PREVIEW_LINES;\n=======\n  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 7526,
+   "cached_input": 597,
+   "cache_write": 6925,
+   "output": 326,
+   "reasoning": 0,
+   "elapsed_ms": 2187,
+   "ttft_ms": 851
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ }
+}

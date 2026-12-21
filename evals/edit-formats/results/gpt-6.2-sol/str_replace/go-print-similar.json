@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 62388,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"c.PrintErr(fmt.Sprintln(i...))\",\"new\":\"fmt.Fprintln(c.ErrOrStderr(), i...)\"}]}",
+  "usage": {
+   "input": 17267,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 36,
+   "reasoning": 0,
+   "elapsed_ms": 1957,
+   "ttft_ms": 1388
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

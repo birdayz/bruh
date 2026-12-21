@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "hashline",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 78040,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1802:2b\n\treturn c.PersistentFlags().HasAvailableFlags()\nend\nreplace 1807:79\n\treturn c.LocalFlags().HasAvailableFlags()\nend\nreplace 1812:80\n\treturn c.InheritedFlags().HasAvailableFlags()\nend",
+  "usage": {
+   "input": 26969,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 59,
+   "reasoning": 0,
+   "elapsed_ms": 2484,
+   "ttft_ms": 1452
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-deep-message",
+ "format": "str_replace",
+ "category": "single-line",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 35659,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"f\\\"No connection adapters were found for {url!r}\\\"\",\"new\":\"f\\\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\\\"\"}]}",
+  "usage": {
+   "input": 8934,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 51,
+   "reasoning": 0,
+   "elapsed_ms": 2158,
+   "ttft_ms": 1281
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

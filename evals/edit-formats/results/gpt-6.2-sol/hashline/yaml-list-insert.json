@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "hashline",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3524,
+ "view_chars": 2022,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 10:01\n      - \"docs/specs/**\"\nend",
+  "usage": {
+   "input": 2300,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 20,
+   "reasoning": 0,
+   "elapsed_ms": 1350,
+   "ttft_ms": 1091
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

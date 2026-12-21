@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "str_replace",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 9565,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"TIMEOUT = 120\",\"new\":\"TIMEOUT = 300\"}]}",
+  "usage": {
+   "input": 4034,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 26,
+   "reasoning": 0,
+   "elapsed_ms": 672,
+   "ttft_ms": 615
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

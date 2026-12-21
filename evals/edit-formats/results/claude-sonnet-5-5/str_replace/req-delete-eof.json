@@ -1,0 +1,26 @@
+{
+ "case": "req-delete-eof",
+ "format": "str_replace",
+ "category": "delete",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 35716,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"            setattr(self, attr, value)\\n\\n\\ndef session() -> Session:\\n    \\\"\\\"\\\"\\n    Returns a :class:`Session` for context-management.\\n\\n    .. deprecated:: 1.0.0\\n\\n        This method has been deprecated since version 1.0.0 and is only kept for\\n        backwards compatibility. New code should use :class:`~requests.sessions.Session`\\n        to create a session. This may be removed at a future date.\\n\\n    :rtype: Session\\n    \\\"\\\"\\\"\\n    return Session()\\n\", \"new\": \"            setattr(self, attr, value)\\n\"}]}",
+  "usage": {
+   "input": 14583,
+   "cached_input": 597,
+   "cache_write": 13982,
+   "output": 216,
+   "reasoning": 0,
+   "elapsed_ms": 1582,
+   "ttft_ms": 638
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

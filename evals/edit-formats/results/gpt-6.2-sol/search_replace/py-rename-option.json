@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "search_replace",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10459,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    ap.add_argument(\"--workers\", type=int, default=6)\n=======\n    ap.add_argument(\"--jobs\", type=int, default=8)\n>>>>>>> REPLACE\n```\n\nevals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    with futures.ThreadPoolExecutor(args.workers) as pool:\n=======\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3812,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 98,
+   "reasoning": 0,
+   "elapsed_ms": 3957,
+   "ttft_ms": 2178
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.4
+ },
+ "retry": null
+}

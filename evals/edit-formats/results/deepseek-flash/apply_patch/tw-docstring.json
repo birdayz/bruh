@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "apply_patch",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10754,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: tools/legacy/friction_run.py\n@@\n def grade(case, script, files, exit_code, stderr, wall): \n+    \"\"\"Grade one case's result against its expectation.\"\"\"\n*** End Patch",
+  "usage": {
+   "input": 4297,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 1164,
+   "reasoning": 1111,
+   "elapsed_ms": 5378,
+   "ttft_ms": 875
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.8
+ },
+ "retry": null
+}

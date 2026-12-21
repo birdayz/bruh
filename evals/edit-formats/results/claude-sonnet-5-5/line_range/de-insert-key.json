@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2357,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 24\n    depth: \"Tiefe\"\nend_edit",
+  "usage": {
+   "input": 3045,
+   "cached_input": 597,
+   "cache_write": 2444,
+   "output": 23,
+   "reasoning": 0,
+   "elapsed_ms": 1018,
+   "ttft_ms": 890
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

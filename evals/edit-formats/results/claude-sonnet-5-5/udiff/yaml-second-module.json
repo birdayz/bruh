@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 14389,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- documentation/examples/prometheus-kubernetes.yml\n+++ documentation/examples/prometheus-kubernetes.yml\n@@ ... @@\n   - job_name: \"kubernetes-ingresses\"\n \n     metrics_path: /probe\n     params:\n-      module: [http_2xx]\n+      module: [http_2xx, tcp_connect]\n \n     kubernetes_sd_configs:\n       - role: ingress\n```",
+  "usage": {
+   "input": 7323,
+   "cached_input": 597,
+   "cache_write": 6722,
+   "output": 153,
+   "reasoning": 0,
+   "elapsed_ms": 1395,
+   "ttft_ms": 756
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

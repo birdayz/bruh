@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "udiff",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 36449,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- src/requests/sessions.py\n+++ src/requests/sessions.py\n@@ ... @@\n     def __exit__(self, *args: Any) -> None:\n         self.close()\n \n+    def __repr__(self) -> str:\n+        return f\"<Session adapters={list(self.adapters)}>\"\n+\n     def prepare_request(self, request: Request) -> PreparedRequest:\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 14876,
+   "cached_input": 597,
+   "cache_write": 14275,
+   "output": 155,
+   "reasoning": 0,
+   "elapsed_ms": 1532,
+   "ttft_ms": 891
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

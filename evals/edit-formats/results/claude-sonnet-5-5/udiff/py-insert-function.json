@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "udiff",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10495,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n     return frag in text\n \n \n+def truncate(text, limit=1500):\n+    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n+    if text is None:\n+        return \"\"\n+    return text[-limit:]\n+\n+\n def main():\n     ap = argparse.ArgumentParser()\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 6034,
+   "cached_input": 597,
+   "cache_write": 5433,
+   "output": 162,
+   "reasoning": 0,
+   "elapsed_ms": 1306,
+   "ttft_ms": 568
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

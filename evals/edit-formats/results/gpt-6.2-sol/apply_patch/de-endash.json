@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3398,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     next: \"Weiter →\"\n     loading: \"Wird geladen …\"\n   errors:\n-    not_found: \"Seite nicht gefunden – bitte prüfe die Adresse.\"\n+    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\n     forbidden: \"Zugriff verweigert.\"\n     too_large: \"Die Datei ist zu groß (max. %{size} MB).\"\n     network: \"Netzwerkfehler. Bitte später erneut versuchen.\"\n*** End Patch",
+  "usage": {
+   "input": 1859,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 122,
+   "reasoning": 0,
+   "elapsed_ms": 3662,
+   "ttft_ms": 1392
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.2
+ },
+ "retry": null
+}

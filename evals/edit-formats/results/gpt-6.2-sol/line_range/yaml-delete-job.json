@@ -1,0 +1,26 @@
+{
+ "case": "yaml-delete-job",
+ "format": "line_range",
+ "category": "delete",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 14874,
+ "view_chars": 13535,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 224:261\nend_edit",
+  "usage": {
+   "input": 5049,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 12,
+   "reasoning": 0,
+   "elapsed_ms": 1551,
+   "ttft_ms": 1476
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

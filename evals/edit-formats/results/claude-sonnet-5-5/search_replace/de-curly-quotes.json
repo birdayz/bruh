@@ -1,0 +1,42 @@
+{
+ "case": "de-curly-quotes",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3172,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 1 SEARCH/REPLACE block failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in config/locales/de.yml\n<<<<<<< SEARCH\nMit ⌘K öffnest\n=======\nMit Strg+K öffnest\n>>>>>>> REPLACE\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\nMit ⌘K öffnest\n=======\nMit Strg+K öffnest\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3393,
+   "cached_input": 597,
+   "cache_write": 2792,
+   "output": 73,
+   "reasoning": 0,
+   "elapsed_ms": 997,
+   "ttft_ms": 526
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n=======\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3709,
+   "cached_input": 597,
+   "cache_write": 3108,
+   "output": 119,
+   "reasoning": 0,
+   "elapsed_ms": 1146,
+   "ttft_ms": 597
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ }
+}

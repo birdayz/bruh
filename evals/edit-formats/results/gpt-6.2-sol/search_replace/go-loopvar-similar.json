@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63228,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\nfunc (c *Command) HasAvailableSubCommands() bool {\n\t// return true on the first found available (non deprecated/help/hidden)\n\t// sub command\n\tfor _, sub := range c.commands {\n\t\tif sub.IsAvailableCommand() {\n=======\nfunc (c *Command) HasAvailableSubCommands() bool {\n\t// return true on the first found available (non deprecated/help/hidden)\n\t// sub command\n\tfor _, child := range c.commands {\n\t\tif child.IsAvailableCommand() {\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 17295,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 119,
+   "reasoning": 0,
+   "elapsed_ms": 3468,
+   "ttft_ms": 1199
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.0
+ },
+ "retry": null
+}

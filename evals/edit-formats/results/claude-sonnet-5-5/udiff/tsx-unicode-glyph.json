@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12317,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/web/ui/src/components/diff-view.tsx\n+++ crates/web/ui/src/components/diff-view.tsx\n@@ ... @@\n                       <span className=\"diff-gutter-num\" aria-hidden>\n-                        ⋮\n+                        ⋯\n                       </span>\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 6784,
+   "cached_input": 597,
+   "cache_write": 6183,
+   "output": 125,
+   "reasoning": 0,
+   "elapsed_ms": 1367,
+   "ttft_ms": 832
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

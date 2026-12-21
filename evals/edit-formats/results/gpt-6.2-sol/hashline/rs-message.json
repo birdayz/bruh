@@ -1,0 +1,26 @@
+{
+ "case": "rs-message",
+ "format": "hashline",
+ "category": "single-line",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 45502,
+ "view_chars": 43923,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 205:b4\n                    return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\nend",
+  "usage": {
+   "input": 14977,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 44,
+   "reasoning": 0,
+   "elapsed_ms": 2042,
+   "ttft_ms": 1273
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "str_replace",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 9683,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"        if args.verbose and r[\\\"verdict\\\"] != \\\"pass\\\":\\n            print(\\\"    \\\" + (r.get(\\\"output\\\") or r.get(\\\"detail\\\") or \\\"\\\").replace(\\\"\\\\n\\\", \\\"\\\\n    \\\")[:1200])\\n\", \"new\": \"\"}]}",
+  "usage": {
+   "input": 5735,
+   "cached_input": 597,
+   "cache_write": 5134,
+   "output": 109,
+   "reasoning": 0,
+   "elapsed_ms": 1298,
+   "ttft_ms": 832
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

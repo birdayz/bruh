@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63447,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@ func (c *Command) HasAvailableSubCommands() bool {\n \t// return true on the first found available (non deprecated/help/hidden)\n \t// sub command\n-\tfor _, sub := range c.commands {\n-\t\tif sub.IsAvailableCommand() {\n+\tfor _, child := range c.commands {\n+\t\tif child.IsAvailableCommand() {\n \t\t\treturn true\n \t\t}\n \t}\n*** End Patch",
+  "usage": {
+   "input": 18887,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 326,
+   "reasoning": 225,
+   "elapsed_ms": 1876,
+   "ttft_ms": 999
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

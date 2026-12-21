@@ -1,0 +1,26 @@
+{
+ "case": "rs-delete-test",
+ "format": "hashline",
+ "category": "delete",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 45482,
+ "view_chars": 43923,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 982:f4..1005:00",
+  "usage": {
+   "input": 15834,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 106,
+   "reasoning": 95,
+   "elapsed_ms": 1036,
+   "ttft_ms": 633
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

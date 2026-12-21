@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2740,
+ "view_chars": 1236,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 24:3f\n    depth: \"Tiefe\"\nend",
+  "usage": {
+   "input": 2355,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 57,
+   "reasoning": 38,
+   "elapsed_ms": 583,
+   "ttft_ms": 409
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

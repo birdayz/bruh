@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 72622,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1450:1452\nfunc (c *Command) PrintErrln(i ...interface{}) {\n\tfmt.Fprintln(c.ErrOrStderr(), i...)\n}\nend_edit",
+  "usage": {
+   "input": 24827,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 130,
+   "reasoning": 89,
+   "elapsed_ms": 1234,
+   "ttft_ms": 782
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

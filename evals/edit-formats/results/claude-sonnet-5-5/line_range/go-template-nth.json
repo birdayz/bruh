@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 72642,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1947:1947\nCommands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\nend_edit",
+  "usage": {
+   "input": 36017,
+   "cached_input": 597,
+   "cache_write": 35416,
+   "output": 56,
+   "reasoning": 0,
+   "elapsed_ms": 1745,
+   "ttft_ms": 1381
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

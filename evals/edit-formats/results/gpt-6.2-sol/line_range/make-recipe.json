@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "line_range",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4825,
+ "view_chars": 3596,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 49:49\n\tgit checkout main\nend_edit",
+  "usage": {
+   "input": 2737,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 17,
+   "reasoning": 0,
+   "elapsed_ms": 1598,
+   "ttft_ms": 1438
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

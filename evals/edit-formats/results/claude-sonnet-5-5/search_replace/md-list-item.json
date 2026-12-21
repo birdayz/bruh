@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 7992,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "docs/specs/context.md\n```\n<<<<<<< SEARCH\n3. `CLAUDE.md`\n=======\n3. `CLAUDE.md`\n4. `GEMINI.md`\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4787,
+   "cached_input": 597,
+   "cache_write": 4186,
+   "output": 82,
+   "reasoning": 0,
+   "elapsed_ms": 1037,
+   "ttft_ms": 583
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

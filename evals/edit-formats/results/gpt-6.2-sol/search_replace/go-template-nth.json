@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63200,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\nAvailable Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n=======\nCommands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 17465,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 2296,
+   "ttft_ms": 1133
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "udiff",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63133,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-\tc.checkCommandGroups()\n+\tc.validateCommandGroups()\n@@ ... @@\n-// checkCommandGroups checks if a command has been added to a group that does not exists.\n+// validateCommandGroups checks if a command has been added to a group that does not exists.\n // If so, we panic because it indicates a coding error that should be corrected.\n-func (c *Command) checkCommandGroups() {\n+func (c *Command) validateCommandGroups() {\n@@ ... @@\n-\t\tsub.checkCommandGroups()\n+\t\tsub.validateCommandGroups()\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 29863,
+   "cached_input": 597,
+   "cache_write": 29262,
+   "output": 239,
+   "reasoning": 0,
+   "elapsed_ms": 2077,
+   "ttft_ms": 1072
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

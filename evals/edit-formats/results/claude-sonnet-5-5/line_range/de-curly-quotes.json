@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2378,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 28:28\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\nend_edit",
+  "usage": {
+   "input": 3057,
+   "cached_input": 597,
+   "cache_write": 2456,
+   "output": 49,
+   "reasoning": 0,
+   "elapsed_ms": 940,
+   "ttft_ms": 562
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

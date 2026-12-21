@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3361,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n-    loading: \"Wird geladen …\"\n+    loading: \"Lädt …\"\n*** End Patch",
+  "usage": {
+   "input": 2382,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 42,
+   "reasoning": 0,
+   "elapsed_ms": 1089,
+   "ttft_ms": 996
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

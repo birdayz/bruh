@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5495,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n echo ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME% 1>&2\n echo. 1>&2\n echo Please set the JAVA_HOME variable in your environment to match the 1>&2\n-echo location of your Java installation. 1>&2\n+echo location of your Java installation, without quotes. 1>&2\n*** End Patch",
+  "usage": {
+   "input": 8832,
+   "cached_input": 4917,
+   "cache_write": 3909,
+   "output": 270,
+   "reasoning": 0,
+   "elapsed_ms": 2906,
+   "ttft_ms": 2758
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

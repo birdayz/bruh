@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63129,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@\n-Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n+Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n```",
+  "usage": {
+   "input": 18833,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 244,
+   "reasoning": 177,
+   "elapsed_ms": 2039,
+   "ttft_ms": 1259
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

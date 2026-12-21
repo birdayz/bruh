@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "str_replace",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 62419,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"return c.PersistentFlags().HasFlags()\", \"new\": \"return c.PersistentFlags().HasAvailableFlags()\"}, {\"old\": \"return c.LocalFlags().HasFlags()\", \"new\": \"return c.LocalFlags().HasAvailableFlags()\"}, {\"old\": \"return c.InheritedFlags().HasFlags()\", \"new\": \"return c.InheritedFlags().HasAvailableFlags()\"}]}",
+  "usage": {
+   "input": 29611,
+   "cached_input": 597,
+   "cache_write": 29010,
+   "output": 160,
+   "reasoning": 0,
+   "elapsed_ms": 1769,
+   "ttft_ms": 1103
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

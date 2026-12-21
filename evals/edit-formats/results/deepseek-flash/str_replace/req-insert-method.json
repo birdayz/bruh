@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 35728,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"    def __exit__(self, *args: Any) -> None:\\n        self.close()\\n\\n    def prepare_request(self, request: Request) -> PreparedRequest:\",\"new\":\"    def __exit__(self, *args: Any) -> None:\\n        self.close()\\n\\n    def __repr__(self) -> str:\\n        return f\\\"<Session adapters={list(self.adapters)}>\\\"\\n\\n    def prepare_request(self, request: Request) -> PreparedRequest:\"}]}",
+  "usage": {
+   "input": 9807,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 234,
+   "reasoning": 116,
+   "elapsed_ms": 1392,
+   "ttft_ms": 842
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

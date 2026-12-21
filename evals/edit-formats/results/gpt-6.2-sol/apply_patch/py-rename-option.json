@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "apply_patch",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10678,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n     ap = argparse.ArgumentParser()\n     ap.add_argument(\"--bruh\", default=os.environ.get(\"BRUH\", str(HERE.parent.parent / \"target/debug/bruh\")))\n     ap.add_argument(\"--cases\", help=\"comma-separated case ids or categories\")\n-    ap.add_argument(\"--workers\", type=int, default=6)\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n     ap.add_argument(\"--out\")\n     ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n     args = ap.parse_args()\n@@\n         chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n     bruh = str(Path(args.bruh).resolve())\n     rows = []\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n         jobs = {pool.submit(run_case, bruh, c): c for c in chosen}\n         for f in futures.as_completed(jobs):\n             c = jobs[f]\n*** End Patch",
+  "usage": {
+   "input": 3845,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 245,
+   "reasoning": 0,
+   "elapsed_ms": 6334,
+   "ttft_ms": 1579
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.8
+ },
+ "retry": null
+}

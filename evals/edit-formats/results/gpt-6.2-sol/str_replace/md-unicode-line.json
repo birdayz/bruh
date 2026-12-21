@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 7253,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"there is a test.\",\"new\":\"there is a test; **planned** — specified, not yet built.\"}]}",
+  "usage": {
+   "input": 2850,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 35,
+   "reasoning": 0,
+   "elapsed_ms": 1789,
+   "ttft_ms": 1250
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

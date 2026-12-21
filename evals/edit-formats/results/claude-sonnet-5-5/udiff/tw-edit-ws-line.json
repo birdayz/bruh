@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "udiff",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10434,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- tools/legacy/friction_run.py\n+++ tools/legacy/friction_run.py\n@@ ... @@\n-    if frag.startswith(\"re:\"):  \n-        return re.search(frag[3:], text) is not None\n+    if frag.startswith(\"regex:\"):  \n+        return re.search(frag[6:], text) is not None\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 6036,
+   "cached_input": 597,
+   "cache_write": 5435,
+   "output": 137,
+   "reasoning": 0,
+   "elapsed_ms": 1336,
+   "ttft_ms": 767
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

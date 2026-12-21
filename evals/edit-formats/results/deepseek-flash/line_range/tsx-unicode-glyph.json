@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12667,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 230:230\n                        ⋯\nend_edit",
+  "usage": {
+   "input": 5061,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 21,
+   "reasoning": 7,
+   "elapsed_ms": 2744,
+   "ttft_ms": 2585
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

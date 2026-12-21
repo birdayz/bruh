@@ -1,0 +1,26 @@
+{
+ "case": "yaml-delete-job",
+ "format": "line_range",
+ "category": "delete",
+ "file": "prometheus-kubernetes.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 14874,
+ "view_chars": 13535,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 224:261\nend_edit",
+  "usage": {
+   "input": 5496,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 168,
+   "reasoning": 158,
+   "elapsed_ms": 1398,
+   "ttft_ms": 788
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

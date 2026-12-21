@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10566,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    return frag in text\n\n\ndef main():\n=======\n    return frag in text\n\n\ndef truncate(text, limit=1500):\n    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n    if text is None:\n        return \"\"\n    return text[-limit:]\n\n\ndef main():\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6131,
+   "cached_input": 597,
+   "cache_write": 5530,
+   "output": 127,
+   "reasoning": 0,
+   "elapsed_ms": 1182,
+   "ttft_ms": 574
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

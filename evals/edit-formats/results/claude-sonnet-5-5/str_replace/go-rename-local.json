@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 62361,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"\\tmissingFlagNames := []string{}\", \"new\": \"\\tmissing := []string{}\"}, {\"old\": \"\\t\\t\\tmissingFlagNames = append(missingFlagNames, pflag.Name)\", \"new\": \"\\t\\t\\tmissing = append(missing, pflag.Name)\"}, {\"old\": \"\\tif len(missingFlagNames) > 0 {\\n\\t\\treturn fmt.Errorf(`required flag(s) \\\"%s\\\" not set`, strings.Join(missingFlagNames, `\\\", \\\"`))\", \"new\": \"\\tif len(missing) > 0 {\\n\\t\\treturn fmt.Errorf(`required flag(s) \\\"%s\\\" not set`, strings.Join(missing, `\\\", \\\"`))\"}]}",
+  "usage": {
+   "input": 29566,
+   "cached_input": 597,
+   "cache_write": 28965,
+   "output": 263,
+   "reasoning": 0,
+   "elapsed_ms": 2164,
+   "ttft_ms": 1078
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

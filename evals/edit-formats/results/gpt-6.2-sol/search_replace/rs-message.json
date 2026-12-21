@@ -1,0 +1,26 @@
+{
+ "case": "rs-message",
+ "format": "search_replace",
+ "category": "single-line",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 38601,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n                    return ToolOut::err(format!(\"{}{}: `old` not found\", at(i), path.display()));\n=======\n                    return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 10664,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 80,
+   "reasoning": 0,
+   "elapsed_ms": 2721,
+   "ttft_ms": 1286
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "line_range",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 7672,
+ "view_chars": 6331,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 54\n## Limits\n\n**implemented.** A context file larger than 64 KiB is truncated with a note\nsaying so; the rest of the prompt is unaffected.\n\nend_edit",
+  "usage": {
+   "input": 4745,
+   "cached_input": 597,
+   "cache_write": 4144,
+   "output": 61,
+   "reasoning": 0,
+   "elapsed_ms": 1229,
+   "ttft_ms": 986
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

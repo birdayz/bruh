@@ -1,0 +1,26 @@
+{
+ "case": "go-two-messages",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5511,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"requires at least %d arg(s), only received %d\", \"new\": \"requires at least %d argument(s), only received %d\"}, {\"old\": \"accepts at most %d arg(s), received %d\", \"new\": \"accepts at most %d argument(s), received %d\"}]}",
+  "usage": {
+   "input": 4250,
+   "cached_input": 597,
+   "cache_write": 3649,
+   "output": 95,
+   "reasoning": 0,
+   "elapsed_ms": 1189,
+   "ttft_ms": 799
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

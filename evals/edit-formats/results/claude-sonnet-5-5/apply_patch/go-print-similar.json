@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63399,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n func (c *Command) PrintErrln(i ...interface{}) {\n-\tc.PrintErr(fmt.Sprintln(i...))\n+\tfmt.Fprintln(c.ErrOrStderr(), i...)\n }\n*** End Patch",
+  "usage": {
+   "input": 29942,
+   "cached_input": 597,
+   "cache_write": 29341,
+   "output": 110,
+   "reasoning": 0,
+   "elapsed_ms": 1853,
+   "ttft_ms": 1300
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

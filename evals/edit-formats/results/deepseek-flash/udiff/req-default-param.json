@@ -1,0 +1,26 @@
+{
+ "case": "req-default-param",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 36347,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- src/requests/sessions.py\n+++ src/requests/sessions.py\n@@ -71 +71 @@\n-    request_setting: Any, session_setting: Any, dict_class: type = OrderedDict\n+    request_setting: Any, session_setting: Any, dict_class: type = dict\n```",
+  "usage": {
+   "input": 9959,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 126,
+   "reasoning": 54,
+   "elapsed_ms": 1513,
+   "ttft_ms": 1087
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

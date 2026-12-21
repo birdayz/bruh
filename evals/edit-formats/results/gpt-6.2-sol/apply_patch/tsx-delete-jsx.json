@@ -1,0 +1,26 @@
+{
+ "case": "tsx-delete-jsx",
+ "format": "apply_patch",
+ "category": "delete",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12703,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/web/ui/src/components/diff-view.tsx\n@@\n           </span>\n           <ChevronDownIcon className={`diff-card-chevron${open ? \" is-open\" : \"\"}`} aria-hidden />\n         </button>\n-        <button\n-          type=\"button\"\n-          className=\"text-button diff-card-copy\"\n-          aria-label={`Copy changes to ${titlePath}`}\n-          onClick={async () => {\n-            setCopyState((await copyText(rawUnified)) ? \"Copied\" : \"Copy unavailable\");\n-          }}\n-        >\n-          Copy\n-        </button>\n-        {copyState && <span className=\"diff-copy-status\" role=\"status\">{copyState}</span>}\n       </div>\n       {open && (\n         <>\n*** End Patch",
+  "usage": {
+   "input": 4245,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 174,
+   "reasoning": 0,
+   "elapsed_ms": 4917,
+   "ttft_ms": 1562
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.4
+ },
+ "retry": null
+}

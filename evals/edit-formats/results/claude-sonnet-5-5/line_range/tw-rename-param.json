@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "line_range",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10420,
+ "view_chars": 9123,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 106:111\ndef merge(target, extra): \n    for k, v in extra.items():    \n        if isinstance(v, dict) and isinstance(target.get(k), dict):\n            merge(target[k], v)\n        else: \n            target[k] = v\nend_edit",
+  "usage": {
+   "input": 6221,
+   "cached_input": 597,
+   "cache_write": 5620,
+   "output": 89,
+   "reasoning": 0,
+   "elapsed_ms": 1227,
+   "ttft_ms": 814
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

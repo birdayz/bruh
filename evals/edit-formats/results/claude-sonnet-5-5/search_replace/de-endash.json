@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3179,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    not_found: \"Seite nicht gefunden – bitte prüfe die Adresse.\"\n=======\n    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3400,
+   "cached_input": 597,
+   "cache_write": 2799,
+   "output": 112,
+   "reasoning": 0,
+   "elapsed_ms": 1219,
+   "ttft_ms": 783
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

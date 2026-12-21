@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 7317,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"## Lifetime\\n\", \"new\": \"## Limits\\n\\n**implemented.** A context file larger than 64 KiB is truncated with a note\\nsaying so; the rest of the prompt is unaffected.\\n\\n## Lifetime\\n\"}]}",
+  "usage": {
+   "input": 4439,
+   "cached_input": 597,
+   "cache_write": 3838,
+   "output": 96,
+   "reasoning": 0,
+   "elapsed_ms": 1064,
+   "ttft_ms": 538
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

@@ -1,0 +1,28 @@
+{
+ "case": "req-insert-method",
+ "format": "line_range",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 39307,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "  backwards compatibility. New code should use :class:`~requests.sessions.Session`\n        to create a session. This may be removed at a future date.\n\n    :rtype: Session\n    \"\"\"\n    return Session()\n",
+  "diff": "--- expected\n+++ result\n@@ -508,3 +508,2 @@\n     def __exit__(self, *args: Any) -> None:\n-        self.close()\n \n",
+  "answer": "edit 509:510\n\n    def __repr__(self) -> str:\n        return f\"<Session adapters={list(self.adapters)}>\"\n\nend_edit",
+  "usage": {
+   "input": 11704,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 37,
+   "reasoning": 0,
+   "elapsed_ms": 1938,
+   "ttft_ms": 1827
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

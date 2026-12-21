@@ -1,0 +1,42 @@
+{
+ "case": "go-three-oneliners",
+ "format": "hashline",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 78040,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "anchor_mismatch",
+  "error": "`replace 1802:b8`: anchor 1802:b8 does not match the file; around line 1802 the anchors are:\n1800:34|// HasPersistentFlags checks if the command contains persistent flags.\n1801:b8|func (c *Command) HasPersistentFlags() bool {\n1802:2b|\treturn c.PersistentFlags().HasFlags()\n1803:0c|}\n1804:00|",
+  "answer": "replace 1802:b8\n\treturn c.PersistentFlags().HasAvailableFlags()\nend\n\nreplace 1807:79\n\treturn c.LocalFlags().HasAvailableFlags()\nend\n\nreplace 1812:80\n\treturn c.InheritedFlags().HasAvailableFlags()\nend",
+  "usage": {
+   "input": 28509,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 86,
+   "reasoning": 28,
+   "elapsed_ms": 1667,
+   "ttft_ms": 1400
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "replace 1802:2b\n\treturn c.PersistentFlags().HasAvailableFlags()\nend\n\nreplace 1807:79\n\treturn c.LocalFlags().HasAvailableFlags()\nend\n\nreplace 1812:80\n\treturn c.InheritedFlags().HasAvailableFlags()\nend",
+  "usage": {
+   "input": 28731,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 151,
+   "reasoning": 92,
+   "elapsed_ms": 1618,
+   "ttft_ms": 1120
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ }
+}

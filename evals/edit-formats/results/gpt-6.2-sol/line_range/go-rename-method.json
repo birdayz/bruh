@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "line_range",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 72646,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1117:1117\n\tc.validateCommandGroups()\nend_edit\nedit 1203:1205\n// validateCommandGroups checks if a command has been added to a group that does not exists.\n// If so, we panic because it indicates a coding error that should be corrected.\nfunc (c *Command) validateCommandGroups() {\nend_edit\nedit 1212:1212\n\t\tsub.validateCommandGroups()\nend_edit",
+  "usage": {
+   "input": 23551,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 93,
+   "reasoning": 0,
+   "elapsed_ms": 2928,
+   "ttft_ms": 1210
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.5
+ },
+ "retry": null
+}

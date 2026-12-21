@@ -1,0 +1,26 @@
+{
+ "case": "go-two-messages",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6522,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n-\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n+\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\n@@\n-\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n+\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\n*** End Patch",
+  "usage": {
+   "input": 4585,
+   "cached_input": 597,
+   "cache_write": 3984,
+   "output": 173,
+   "reasoning": 0,
+   "elapsed_ms": 1582,
+   "ttft_ms": 797
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

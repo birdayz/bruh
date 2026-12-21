@@ -1,0 +1,28 @@
+{
+ "case": "req-deep-message",
+ "format": "apply_patch",
+ "category": "single-line",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 36670,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "  backwards compatibility. New code should use :class:`~requests.sessions.Session`\n        to create a session. This may be removed at a future date.\n\n    :rtype: Session\n    \"\"\"\n    return Session()\n",
+  "diff": "--- expected\n+++ result\n@@ -880,3 +880,5 @@\n         # Nothing matches :-/\n-        raise InvalidSchema(f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\")\n+        raise InvalidSchema(\n+            f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\"\n+        )\n \n",
+  "answer": "*** Begin Patch\n*** Update File: src/requests/sessions.py\n@@\n                 return adapter\n \n         # Nothing matches :-/\n-        raise InvalidSchema(f\"No connection adapters were found for {url!r}\")\n+        raise InvalidSchema(\n+            f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\"\n+        )\n \n     def close(self) -> None:\n         \"\"\"Closes all adapters and as such the session\"\"\"\n*** End Patch",
+  "usage": {
+   "input": 9153,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 104,
+   "reasoning": 0,
+   "elapsed_ms": 3180,
+   "ttft_ms": 1259
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

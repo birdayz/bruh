@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "search_replace",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5436,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "Makefile\n```makefile\n<<<<<<< SEARCH\n\tgit checkout master\n=======\n\tgit checkout main\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3169,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 84,
+   "reasoning": 50,
+   "elapsed_ms": 1093,
+   "ttft_ms": 820
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

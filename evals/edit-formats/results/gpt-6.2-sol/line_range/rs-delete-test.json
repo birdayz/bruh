@@ -1,0 +1,26 @@
+{
+ "case": "rs-delete-test",
+ "format": "line_range",
+ "category": "delete",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 43068,
+ "view_chars": 41802,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 982:1005\nend_edit",
+  "usage": {
+   "input": 13761,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 13,
+   "reasoning": 0,
+   "elapsed_ms": 1511,
+   "ttft_ms": 1381
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

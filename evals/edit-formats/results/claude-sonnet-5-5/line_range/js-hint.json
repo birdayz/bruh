@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "line_range",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 94415,
+ "view_chars": 93156,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 194:194\n    return \"tools.search('\" + name + \"') lists tools whose names match\";\nend_edit",
+  "usage": {
+   "input": 42732,
+   "cached_input": 597,
+   "cache_write": 42131,
+   "output": 37,
+   "reasoning": 0,
+   "elapsed_ms": 1442,
+   "ttft_ms": 1300
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2348,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 11:11\n    loading: \"Lädt …\"\nend_edit",
+  "usage": {
+   "input": 2197,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 19,
+   "reasoning": 0,
+   "elapsed_ms": 669,
+   "ttft_ms": 509
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

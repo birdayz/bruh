@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "line_range",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10458,
+ "view_chars": 9123,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 114\n    \"\"\"Grade one case's result against its expectation.\"\"\"\nend_edit",
+  "usage": {
+   "input": 4545,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 113,
+   "reasoning": 94,
+   "elapsed_ms": 985,
+   "ttft_ms": 467
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

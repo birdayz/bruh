@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3370,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     size: \"Größe\"\n     width: \"Breite\"\n     height: \"Höhe\"\n+    depth: \"Tiefe\"\n     temperature: \"Temperatur (°C)\"\n     distance: \"Entfernung (km)\"\n   quotes:\n*** End Patch",
+  "usage": {
+   "input": 2022,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 76,
+   "reasoning": 0,
+   "elapsed_ms": 2586,
+   "ttft_ms": 1171
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

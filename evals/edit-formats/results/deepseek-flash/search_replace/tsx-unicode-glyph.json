@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12388,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n                        ⋮\n=======\n                        ⋯\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4635,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 62,
+   "reasoning": 21,
+   "elapsed_ms": 943,
+   "ttft_ms": 724
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-single",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5339,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n-set DEFAULT_JVM_OPTS=\"-Xmx64m\" \"-Xms64m\"\n+set DEFAULT_JVM_OPTS=\"-Xmx512m\" \"-Xms64m\"\n*** End Patch",
+  "usage": {
+   "input": 4278,
+   "cached_input": 597,
+   "cache_write": 3677,
+   "output": 104,
+   "reasoning": 0,
+   "elapsed_ms": 1273,
+   "ttft_ms": 807
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

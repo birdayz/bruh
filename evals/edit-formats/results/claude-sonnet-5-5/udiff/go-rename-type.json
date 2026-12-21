@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "udiff",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6163,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- args.go\n+++ args.go\n@@ ... @@\n-type PositionalArgs func(cmd *Command, args []string) error\n+type ArgsValidator func(cmd *Command, args []string) error\n@@ ... @@\n-func MinimumNArgs(n int) PositionalArgs {\n+func MinimumNArgs(n int) ArgsValidator {\n@@ ... @@\n-func MaximumNArgs(n int) PositionalArgs {\n+func MaximumNArgs(n int) ArgsValidator {\n@@ ... @@\n-func ExactArgs(n int) PositionalArgs {\n+func ExactArgs(n int) ArgsValidator {\n@@ ... @@\n-func RangeArgs(min int, max int) PositionalArgs {\n+func RangeArgs(min int, max int) ArgsValidator {\n@@ ... @@\n-// MatchAll allows combining several PositionalArgs to work in concert.\n-func MatchAll(pargs ...PositionalArgs) PositionalArgs {\n+// MatchAll allows combining several ArgsValidator to work in concert.\n+func MatchAll(pargs ...ArgsValidator) ArgsValidator {\n@@ ... @@\n-func ExactValidArgs(n int) PositionalArgs {\n+func ExactValidArgs(n int) ArgsValidator {\n```",
+  "usage": {
+   "input": 4486,
+   "cached_input": 597,
+   "cache_write": 3885,
+   "output": 464,
+   "reasoning": 0,
+   "elapsed_ms": 2757,
+   "ttft_ms": 818
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.0
+ },
+ "retry": null
+}

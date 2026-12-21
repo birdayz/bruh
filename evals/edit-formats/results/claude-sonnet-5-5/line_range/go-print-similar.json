@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 72622,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1451:1451\n\tfmt.Fprintln(c.ErrOrStderr(), i...)\nend_edit",
+  "usage": {
+   "input": 36030,
+   "cached_input": 597,
+   "cache_write": 35429,
+   "output": 42,
+   "reasoning": 0,
+   "elapsed_ms": 1277,
+   "ttft_ms": 903
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

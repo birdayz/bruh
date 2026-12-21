@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "str_replace",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 62419,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"return c.PersistentFlags().HasFlags()\",\"new\":\"return c.PersistentFlags().HasAvailableFlags()\"},{\"old\":\"return c.LocalFlags().HasFlags()\",\"new\":\"return c.LocalFlags().HasAvailableFlags()\"},{\"old\":\"return c.InheritedFlags().HasFlags()\",\"new\":\"return c.InheritedFlags().HasAvailableFlags()\"}]}",
+  "usage": {
+   "input": 17274,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 81,
+   "reasoning": 0,
+   "elapsed_ms": 3021,
+   "ttft_ms": 1477
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.7
+ },
+ "retry": null
+}

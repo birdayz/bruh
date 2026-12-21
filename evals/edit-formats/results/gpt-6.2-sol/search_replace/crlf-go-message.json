@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "search_replace",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6455,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\r\n=======\n\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\r\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2768,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 62,
+   "reasoning": 0,
+   "elapsed_ms": 2236,
+   "ttft_ms": 1143
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

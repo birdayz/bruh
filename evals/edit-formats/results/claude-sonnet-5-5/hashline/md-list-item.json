@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "hashline",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8082,
+ "view_chars": 6565,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 20:38\n4. `GEMINI.md`\nend",
+  "usage": {
+   "input": 5026,
+   "cached_input": 597,
+   "cache_write": 4425,
+   "output": 24,
+   "reasoning": 0,
+   "elapsed_ms": 855,
+   "ttft_ms": 549
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

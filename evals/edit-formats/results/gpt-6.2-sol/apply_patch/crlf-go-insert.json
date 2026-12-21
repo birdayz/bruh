@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-insert",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6835,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n \treturn nil\r\n }\r\n \r\n+// AnyArgs is an alias of ArbitraryArgs.\r\n+func AnyArgs(cmd *Command, args []string) error {\r\n+\treturn ArbitraryArgs(cmd, args)\r\n+}\r\n+\r\n // MinimumNArgs returns an error if there is not at least N args.\r\n func MinimumNArgs(n int) PositionalArgs {\r\n \treturn func(cmd *Command, args []string) error {\r\n*** End Patch",
+  "usage": {
+   "input": 2829,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 105,
+   "reasoning": 0,
+   "elapsed_ms": 3387,
+   "ttft_ms": 1475
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.8
+ },
+ "retry": null
+}

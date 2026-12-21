@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3361,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n-    loading: \"Wird geladen …\"\n+    loading: \"Lädt …\"\n*** End Patch",
+  "usage": {
+   "input": 3355,
+   "cached_input": 597,
+   "cache_write": 2754,
+   "output": 64,
+   "reasoning": 0,
+   "elapsed_ms": 1143,
+   "ttft_ms": 764
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-rewrite-body",
+ "format": "line_range",
+ "category": "block-rewrite",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 39348,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 893:897\n        self.adapters[prefix] = adapter\n        ordered = sorted(self.adapters.items(), key=lambda kv: len(kv[0]), reverse=True)\n        self.adapters = OrderedDict(ordered)\nend_edit",
+  "usage": {
+   "input": 11714,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 180,
+   "reasoning": 125,
+   "elapsed_ms": 1477,
+   "ttft_ms": 926
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

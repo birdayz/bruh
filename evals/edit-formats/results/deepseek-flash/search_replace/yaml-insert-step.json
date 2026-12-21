@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3893,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n        with:\n          enable-cache: false\n      # Builds target/site/bruh, then checks every local link and fragment.\n=======\n        with:\n          enable-cache: false\n      - name: Show uv version\n        run: uv --version\n      # Builds target/site/bruh, then checks every local link and fragment.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2590,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 202,
+   "reasoning": 101,
+   "elapsed_ms": 1664,
+   "ttft_ms": 1032
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "tsx-delete-jsx",
+ "format": "search_replace",
+ "category": "delete",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12484,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n        <button\n          type=\"button\"\n          className=\"text-button diff-card-copy\"\n          aria-label={`Copy changes to ${titlePath}`}\n          onClick={async () => {\n            setCopyState((await copyText(rawUnified)) ? \"Copied\" : \"Copy unavailable\");\n          }}\n        >\n          Copy\n        </button>\n        {copyState && <span className=\"diff-copy-status\" role=\"status\">{copyState}</span>}\n      </div>\n=======\n      </div>\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6901,
+   "cached_input": 597,
+   "cache_write": 6300,
+   "output": 212,
+   "reasoning": 0,
+   "elapsed_ms": 1759,
+   "ttft_ms": 889
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 14679,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: documentation/examples/prometheus-kubernetes.yml\n@@\n   - job_name: \"kubernetes-ingresses\"\n \n     metrics_path: /probe\n     params:\n-      module: [http_2xx]\n+      module: [http_2xx, tcp_connect]\n*** End Patch",
+  "usage": {
+   "input": 7387,
+   "cached_input": 597,
+   "cache_write": 6786,
+   "output": 114,
+   "reasoning": 0,
+   "elapsed_ms": 1356,
+   "ttft_ms": 803
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

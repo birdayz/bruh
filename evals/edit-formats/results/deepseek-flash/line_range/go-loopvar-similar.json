@@ -1,0 +1,28 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 72670,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": " two should be changed in sync.\nfunc defaultVersionFunc(w io.Writer, in interface{}) error {\n\tc := in.(*Command)\n\t_, err := fmt.Fprintf(w, \"%s version %s\\n\", c.DisplayName(), c.Version)\n\treturn err\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -1664,2 +1664,3 @@\n \t}\n+\t}\n \n",
+  "answer": "edit 1660:1663\n\tfor _, child := range c.commands {\n\t\tif child.IsAvailableCommand() {\n\t\t\treturn true\n\t\t}\n\t}\nend_edit",
+  "usage": {
+   "input": 24829,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 38,
+   "reasoning": 0,
+   "elapsed_ms": 1033,
+   "ttft_ms": 939
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

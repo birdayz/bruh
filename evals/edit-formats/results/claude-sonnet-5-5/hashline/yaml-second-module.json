@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 15852,
+ "view_chars": 14327,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 232:85\n      module: [http_2xx, tcp_connect]\nend",
+  "usage": {
+   "input": 8493,
+   "cached_input": 597,
+   "cache_write": 7892,
+   "output": 28,
+   "reasoning": 0,
+   "elapsed_ms": 1056,
+   "ttft_ms": 955
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

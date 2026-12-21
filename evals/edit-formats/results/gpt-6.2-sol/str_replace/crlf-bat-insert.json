@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "str_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4405,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"@rem Setup the command line\\r\\n\",\"new\":\"@rem Setup the command line\\r\\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\\r\\n\"}]}",
+  "usage": {
+   "input": 2333,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 54,
+   "reasoning": 0,
+   "elapsed_ms": 2273,
+   "ttft_ms": 1209
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

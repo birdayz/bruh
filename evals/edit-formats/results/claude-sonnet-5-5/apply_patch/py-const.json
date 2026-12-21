@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "apply_patch",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10576,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n-TIMEOUT = 120\n+TIMEOUT = 300\n*** End Patch",
+  "usage": {
+   "input": 6037,
+   "cached_input": 597,
+   "cache_write": 5436,
+   "output": 62,
+   "reasoning": 0,
+   "elapsed_ms": 1444,
+   "ttft_ms": 1101
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

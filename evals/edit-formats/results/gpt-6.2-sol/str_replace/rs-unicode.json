@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 37854,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"héllo 🦀 wörld\",\"new\":\"héllo 🦀 wörld ✓\"},{\"old\":\"héllo crab wörld\",\"new\":\"héllo crab wörld ✓\"}]}",
+  "usage": {
+   "input": 10497,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 52,
+   "reasoning": 0,
+   "elapsed_ms": 2242,
+   "ttft_ms": 1405
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

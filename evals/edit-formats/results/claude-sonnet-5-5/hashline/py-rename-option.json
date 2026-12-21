@@ -1,0 +1,42 @@
+{
+ "case": "py-rename-option",
+ "format": "hashline",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 11179,
+ "view_chars": 9613,
+ "first": {
+  "outcome": "anchor_mismatch",
+  "error": "`replace 15:3f`: anchor 15:3f does not match the file; around line 15 the anchors are:\n13:f6|import concurrent.futures as futures\n14:db|import json\n15:f5|import os\n16:b8|import re\n17:7f|import subprocess",
+  "answer": "replace 15:3f\n    ap.add_argument(\"--jobs\", type=int, default=8)\nend\n\nreplace 172:f3\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\nend\n\nOops, anchors must match the file exactly; I used the wrong hashes. Corrected:\n\nreplace 162:15\n    ap.add_argument(\"--jobs\", type=int, default=8)\nend\n\nreplace 172:f3\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\nend",
+  "usage": {
+   "input": 6748,
+   "cached_input": 597,
+   "cache_write": 6147,
+   "output": 173,
+   "reasoning": 0,
+   "elapsed_ms": 1536,
+   "ttft_ms": 610
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "replace 162:15\n    ap.add_argument(\"--jobs\", type=int, default=8)\nend\n\nreplace 172:f3\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\nend",
+  "usage": {
+   "input": 7065,
+   "cached_input": 597,
+   "cache_write": 6464,
+   "output": 71,
+   "reasoning": 0,
+   "elapsed_ms": 1094,
+   "ttft_ms": 647
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ }
+}

@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "udiff",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8038,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@ ... @@\n expected to apply.\n \n+## Limits\n+\n+**implemented.** A context file larger than 64 KiB is truncated with a note\n+saying so; the rest of the prompt is unaffected.\n+\n ## Lifetime\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 4711,
+   "cached_input": 597,
+   "cache_write": 4110,
+   "output": 134,
+   "reasoning": 0,
+   "elapsed_ms": 1227,
+   "ttft_ms": 567
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

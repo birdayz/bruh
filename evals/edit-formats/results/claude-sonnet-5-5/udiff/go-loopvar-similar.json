@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63157,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n \t// return true on the first found available (non deprecated/help/hidden)\n \t// sub command\n-\tfor _, sub := range c.commands {\n-\t\tif sub.IsAvailableCommand() {\n+\tfor _, child := range c.commands {\n+\t\tif child.IsAvailableCommand() {\n \t\t\treturn true\n \t\t}\n \t}\n \n \t// the command either has no sub commands, or no available (non deprecated/help/hidden)\n```",
+  "usage": {
+   "input": 29868,
+   "cached_input": 597,
+   "cache_write": 29267,
+   "output": 168,
+   "reasoning": 0,
+   "elapsed_ms": 1832,
+   "ttft_ms": 1093
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

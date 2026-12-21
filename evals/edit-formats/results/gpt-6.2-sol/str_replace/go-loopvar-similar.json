@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 62436,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"for _, sub := range c.commands {\\n\\t\\tif sub.IsAvailableCommand() {\",\"new\":\"for _, child := range c.commands {\\n\\t\\tif child.IsAvailableCommand() {\"}]}",
+  "usage": {
+   "input": 17276,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 52,
+   "reasoning": 0,
+   "elapsed_ms": 3184,
+   "ttft_ms": 1890
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

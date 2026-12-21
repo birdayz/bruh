@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2380,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"    tip: \\\"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\\\"\", \"new\": \"    tip: \\\"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\\\"\"}]}",
+  "usage": {
+   "input": 2163,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 68,
+   "reasoning": 0,
+   "elapsed_ms": 996,
+   "ttft_ms": 856
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "rs-rename-field",
+ "format": "hashline",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 45556,
+ "view_chars": 43923,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 55:05\n    edit: usize,\nend\n\nreplace 217:55\n                    edit: i,\nend\n\nreplace 232:65\n                    a.edit,\nend\n\nreplace 233:73\n                    b.edit\nend\n\nreplace 244:e5\n                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\nend\n\nreplace 254:45\n            updated.replace_range(s.start..s.end, &edits[s.edit].new);\nend",
+  "usage": {
+   "input": 43104,
+   "cached_input": 22045,
+   "cache_write": 21053,
+   "output": 275,
+   "reasoning": 0,
+   "elapsed_ms": 3081,
+   "ttft_ms": 2827
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

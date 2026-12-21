@@ -1,0 +1,42 @@
+{
+ "case": "yaml-third-token",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 15915,
+ "view_chars": 14327,
+ "first": {
+  "outcome": "anchor_mismatch",
+  "error": "`replace 138:fe`: anchor 138:fe does not match the file; around line 138 the anchors are:\n136:48|      # insecure_skip_verify: true\n137:fe|    authorization:\n138:34|      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n139:00|\n140:17|    kubernetes_sd_configs:",
+  "answer": "replace 138:fe\n      credentials_file: /etc/prometheus/cadvisor-token\nend",
+  "usage": {
+   "input": 6161,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 107,
+   "reasoning": 85,
+   "elapsed_ms": 861,
+   "ttft_ms": 519
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "replace 138:34\n      credentials_file: /etc/prometheus/cadvisor-token\nend",
+  "usage": {
+   "input": 6394,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 58,
+   "reasoning": 36,
+   "elapsed_ms": 1159,
+   "ttft_ms": 957
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ }
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3108,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- config/locales/de.yml\n+++ config/locales/de.yml\n@@\n-    not_found: \"Seite nicht gefunden – bitte prüfe die Adresse.\"\n+    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\n```",
+  "usage": {
+   "input": 2343,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 95,
+   "reasoning": 27,
+   "elapsed_ms": 1281,
+   "ttft_ms": 1041
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

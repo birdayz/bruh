@@ -1,0 +1,26 @@
+{
+ "case": "make-new-target",
+ "format": "udiff",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5497,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- Makefile\n+++ Makefile\n@@ ... @@\n-.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json\n+.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json test-all\n@@ ... @@\n test-purego:\n \tgo test -race -tags purego ./...\n \n+test-all: test bench-simple\n+\t@echo \"all tests done\"\n+\n $(benchstat):\n```",
+  "usage": {
+   "input": 4613,
+   "cached_input": 597,
+   "cache_write": 4012,
+   "output": 164,
+   "reasoning": 0,
+   "elapsed_ms": 1287,
+   "ttft_ms": 544
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

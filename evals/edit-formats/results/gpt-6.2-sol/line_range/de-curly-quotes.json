@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 2378,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 28:28\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\nend_edit",
+  "usage": {
+   "input": 1677,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 36,
+   "reasoning": 0,
+   "elapsed_ms": 1929,
+   "ttft_ms": 1140
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

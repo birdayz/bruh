@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "udiff",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10286,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n-TIMEOUT = 120\n+TIMEOUT = 300\n```",
+  "usage": {
+   "input": 5967,
+   "cached_input": 597,
+   "cache_write": 5366,
+   "output": 68,
+   "reasoning": 0,
+   "elapsed_ms": 1051,
+   "ttft_ms": 599
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "line_range",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6076,
+ "view_chars": 4663,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 101\n\n// AtMostOneArg returns an error if more than one arg is given.\nfunc AtMostOneArg(cmd *Command, args []string) error {\n\treturn MaximumNArgs(1)(cmd, args)\n}\nend_edit",
+  "usage": {
+   "input": 4616,
+   "cached_input": 597,
+   "cache_write": 4015,
+   "output": 81,
+   "reasoning": 0,
+   "elapsed_ms": 1124,
+   "ttft_ms": 745
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

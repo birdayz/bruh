@@ -1,0 +1,42 @@
+{
+ "case": "go-two-messages",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6303,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 2 SEARCH/REPLACE blocks failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in args.go\n<<<<<<< SEARCH\n\"requires at least %d arg(s), only received %d\"\n=======\n\"requires at least %d argument(s), only received %d\"\n>>>>>>> REPLACE\n\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in args.go\n<<<<<<< SEARCH\n\"accepts at most %d arg(s), received %d\"\n=======\n\"accepts at most %d argument(s), received %d\"\n>>>>>>> REPLACE\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n\"requires at least %d arg(s), only received %d\"\n=======\n\"requires at least %d argument(s), only received %d\"\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\n\"accepts at most %d arg(s), received %d\"\n=======\n\"accepts at most %d argument(s), received %d\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4622,
+   "cached_input": 597,
+   "cache_write": 4021,
+   "output": 149,
+   "reasoning": 0,
+   "elapsed_ms": 1170,
+   "ttft_ms": 562
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n=======\n\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\n\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n=======\n\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 5122,
+   "cached_input": 597,
+   "cache_write": 4521,
+   "output": 213,
+   "reasoning": 0,
+   "elapsed_ms": 1435,
+   "ttft_ms": 566
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ }
+}

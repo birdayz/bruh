@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 7253,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"Status markers: **implemented** — the code does this and there is a test.\",\"new\":\"Status markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\"}]}",
+  "usage": {
+   "input": 3189,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 59,
+   "reasoning": 0,
+   "elapsed_ms": 636,
+   "ttft_ms": 570
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

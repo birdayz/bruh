@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3822,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- .github/workflows/pages.yml\n+++ .github/workflows/pages.yml\n@@\n       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5\n         with:\n           enable-cache: false\n+      - name: Show uv version\n+        run: uv --version\n       # Builds target/site/bruh, then checks every local link and fragment.\n```",
+  "usage": {
+   "input": 2540,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 120,
+   "reasoning": 0,
+   "elapsed_ms": 1288,
+   "ttft_ms": 1034
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

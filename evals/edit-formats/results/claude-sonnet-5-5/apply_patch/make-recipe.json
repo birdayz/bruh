@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "apply_patch",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5655,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: Makefile\n@@\n \tgit stash\n-\tgit checkout master\n+\tgit checkout main\n \t@go test -v -run '^$$' -bench /codeResponse -benchmem -benchtime 3s -cpu 1 ./json -count 8 | tee /tmp/segmentio-encoding-json-master.txt\n*** End Patch",
+  "usage": {
+   "input": 4634,
+   "cached_input": 597,
+   "cache_write": 4033,
+   "output": 128,
+   "reasoning": 0,
+   "elapsed_ms": 1445,
+   "ttft_ms": 828
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

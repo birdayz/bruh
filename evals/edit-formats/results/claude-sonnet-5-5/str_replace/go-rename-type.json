@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5442,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"type PositionalArgs func\",\"new\":\"type ArgsValidator func\"},{\"old\":\"func MinimumNArgs(n int) PositionalArgs {\",\"new\":\"func MinimumNArgs(n int) ArgsValidator {\"},{\"old\":\"func MaximumNArgs(n int) PositionalArgs {\",\"new\":\"func MaximumNArgs(n int) ArgsValidator {\"},{\"old\":\"func ExactArgs(n int) PositionalArgs {\",\"new\":\"func ExactArgs(n int) ArgsValidator {\"},{\"old\":\"func RangeArgs(min int, max int) PositionalArgs {\",\"new\":\"func RangeArgs(min int, max int) ArgsValidator {\"},{\"old\":\"// MatchAll allows combining several PositionalArgs to work in concert.\\nfunc MatchAll(pargs ...PositionalArgs) PositionalArgs {\",\"new\":\"// MatchAll allows combining several ArgsValidator to work in concert.\\nfunc MatchAll(pargs ...ArgsValidator) ArgsValidator {\"},{\"old\":\"func ExactValidArgs(n int) PositionalArgs {\",\"new\":\"func ExactValidArgs(n int) ArgsValidator {\"}]}",
+  "usage": {
+   "input": 4214,
+   "cached_input": 597,
+   "cache_write": 3613,
+   "output": 425,
+   "reasoning": 0,
+   "elapsed_ms": 2581,
+   "ttft_ms": 777
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

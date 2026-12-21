@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "line_range",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 72653,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1802:1802\n\treturn c.PersistentFlags().HasAvailableFlags()\nend_edit\n\nedit 1807:1807\n\treturn c.LocalFlags().HasAvailableFlags()\nend_edit\n\nedit 1812:1812\n\treturn c.InheritedFlags().HasAvailableFlags()\nend_edit",
+  "usage": {
+   "input": 24835,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 168,
+   "reasoning": 101,
+   "elapsed_ms": 1295,
+   "ttft_ms": 822
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

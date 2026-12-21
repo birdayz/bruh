@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10609,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "justfile\n```just\n<<<<<<< SEARCH\n        cp -R \"$src\" \"$dst.new\"\n        rm -rf \"$dst\"\n        mv \"$dst.new\" \"$dst\"\n=======\n        cp -R \"$src\" \"$dst.new\"\n        rm -rf \"$dst\"\n        mv \"$dst.new\" \"$dst\"\n        chmod -R u+w \"$dst\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4491,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 512,
+   "reasoning": 425,
+   "elapsed_ms": 2019,
+   "ttft_ms": 520
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

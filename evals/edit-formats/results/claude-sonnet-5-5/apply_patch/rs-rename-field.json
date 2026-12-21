@@ -1,0 +1,42 @@
+{
+ "case": "rs-rename-field",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38874,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "malformed",
+  "error": "invalid patch: The last line of the patch must be '*** End Patch'",
+  "answer": "Uses of the field: the struct definition, the construction `from: i`, `a.from`/`b.from` in the overlap error, `s.from == i` in first_lines, and `edits[s.from]` in the apply loop. The text \"from {} edits\" is a string and stays unchanged.\n\n*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n     /// Which `edits[i]` produced it — an error has to be able to say.\n-    from: usize,\n+    edit: usize,\n }\n@@\n                     end: start + e.old.len(),\n-                    from: i,\n+                    edit: i,\n                 })),\n@@\n                     a.from,\n-                    b.from\n+                    b.edit\n                 ));\n*** End Patch\n\nThat patch is wrong: it leaves `a.from` unchanged. Corrected patch:\n\n*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n     /// Which `edits[i]` produced it — an error has to be able to say.\n-    from: usize,\n+    edit: usize,\n }\n@@\n                     end: start + e.old.len(),\n-                    from: i,\n+                    edit: i,\n                 })),\n@@\n                     path.display(),\n-                    a.from,\n-                    b.from\n+                    a.edit,\n+                    b.edit\n                 ));\n@@\n-                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\n+                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\n@@\n-            updated.replace_range(s.start..s.end, &edits[s.from].new);\n+            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n*** End Patch",
+  "usage": {
+   "input": 16569,
+   "cached_input": 597,
+   "cache_write": 15968,
+   "output": 590,
+   "reasoning": 0,
+   "elapsed_ms": 3990,
+   "ttft_ms": 915
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.1
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n     /// Which `edits[i]` produced it — an error has to be able to say.\n-    from: usize,\n+    edit: usize,\n }\n@@\n                     end: start + e.old.len(),\n-                    from: i,\n+                    edit: i,\n                 })),\n@@\n                     path.display(),\n-                    a.from,\n-                    b.from\n+                    a.edit,\n+                    b.edit\n                 ));\n@@\n-                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\n+                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\n@@\n-            updated.replace_range(s.start..s.end, &edits[s.from].new);\n+            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n*** End Patch",
+  "usage": {
+   "input": 17239,
+   "cached_input": 597,
+   "cache_write": 16638,
+   "output": 313,
+   "reasoning": 0,
+   "elapsed_ms": 2201,
+   "ttft_ms": 898
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ }
+}

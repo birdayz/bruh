@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10785,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n     if frag.startswith(\"re:\"):\n         return re.search(frag[3:], text) is not None\n     return frag in text\n \n \n+def truncate(text, limit=1500):\n+    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n+    if text is None:\n+        return \"\"\n+    return text[-limit:]\n+\n+\n def main():\n*** End Patch",
+  "usage": {
+   "input": 6098,
+   "cached_input": 597,
+   "cache_write": 5497,
+   "output": 153,
+   "reasoning": 0,
+   "elapsed_ms": 1556,
+   "ttft_ms": 826
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

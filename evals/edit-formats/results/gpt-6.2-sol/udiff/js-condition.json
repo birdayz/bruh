@@ -1,0 +1,26 @@
+{
+ "case": "js-condition",
+ "format": "udiff",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 87100,
+ "view_chars": 85021,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/script/src/bootstrap.js\n+++ crates/script/src/bootstrap.js\n@@ ... @@\n-  function lastDot(path) {\n-    let depth = 0;\n-    for (let i = path.length - 1; i >= 0; i--) {\n-      const c = path[i];\n-      if (c === ']') depth++;\n-      else if (c === '[') { depth--; if (depth === 0 && i > 0) return i; }\n-      else if (c === '.' && depth === 0) return i;\n-    }\n-    return -1;\n-  }\n+  function lastDot(path) {\n+    let depth = 0;\n+    for (let i = path.length - 1; i >= 0; i--) {\n+      const c = path[i];\n+      if (c === ']') depth++;\n+      else if (c === '[') { depth--; if (depth === 0 && i > 0) return i; }\n+      else if ((c === '.' || c === '/') && depth === 0) return i;\n+    }\n+    return -1;\n+  }\n```",
+  "usage": {
+   "input": 24458,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 254,
+   "reasoning": 0,
+   "elapsed_ms": 6256,
+   "ttft_ms": 1315
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.7
+ },
+ "retry": null
+}

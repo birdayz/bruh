@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 13731,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\n  \"edits\": [\n    {\n      \"old\": \"credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\\n\\n    kubernetes_sd_configs:\\n      - role: node\\n\\n    relabel_configs:\\n      - action: labelmap\\n        regex: __meta_kubernetes_node_label_(.+)\\n\\n  # Example\",\n      \"new\": \"credentials_file: /etc/prometheus/cadvisor-token\\n\\n    kubernetes_sd_configs:\\n      - role: node\\n\\n    relabel_configs:\\n      - action: labelmap\\n        regex: __meta_kubernetes_node_label_(.+)\\n\\n  # Example\"\n    }\n  ]\n}",
+  "usage": {
+   "input": 4367,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 148,
+   "reasoning": 0,
+   "elapsed_ms": 3952,
+   "ttft_ms": 1042
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.4
+ },
+ "retry": null
+}

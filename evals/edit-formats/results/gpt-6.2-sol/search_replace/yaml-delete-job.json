@@ -1,0 +1,42 @@
+{
+ "case": "yaml-delete-job",
+ "format": "search_replace",
+ "category": "delete",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 14567,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 1 SEARCH/REPLACE block failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in documentation/examples/prometheus-kubernetes.yml\n<<<<<<< SEARCH\n  # Example scrape config for probing ingresses via the Blackbox Exporter.\n  #\n  # The relabeling allows the actual service scrape endpoint to be configured\n  # for all or only some services.\n  - job_name: \"kubernetes-ingresses\"\n\n    metrics_path: /probe\n    params:\n      module: [http_2xx]\n\n    kubernetes_sd_configs:\n      - role: ingress\n\n    relabel_configs:\n      # Example relabel to probe only some ingresses that have \"example.io/should_be_probed = true\" annotation\n      #  - source_labels: [__meta_kubernetes_ingress_annotation_example_io_should_be_probed]\n      #    action: keep\n      #    regex: true\n      - source_labels:\n          [\n            __meta_kubernetes_ingress_scheme,\n            __address__,\n            __meta_kubernetes_ingress_path,\n          ]\n        regex: (.+);(.+);(.+)\n        replacement: ${1}://${2}${3}\n        target_label: __param_target\n      - target_label: __address__\n        replacement: blackbox-exporter.example.com:9115\n      - source_labels: [__param_target]\n        target_label: instance\n      - action: labelmap\n        regex: __meta_kubernetes_ingress_label_(.+)\n      - source_labels: [__meta_kubernetes_namespace]\n        target_label: namespace\n      - source_labels: [__meta_kubernetes_ingress_name]\n        target_label: ingress\n\n=======\n>>>>>>> REPLACE\n\nDid you mean to match some of these actual lines from documentation/examples/prometheus-kubernetes.yml?\n\n```\n  # Example scrape config for probing ingresses via the Blackbox Exporter.\n  #\n  # The relabeling allows the actual ingress scrape endpoint to be configured\n  # for all or only some services.\n  - job_name: \"kubernetes-ingresses\"\n\n    metrics_path: /probe\n    params:\n      module: [http_2xx]\n\n    kubernetes_sd_configs:\n      - role: ingress\n\n    relabel_configs:\n      # Example relabel to probe only some ingresses that have \"example.io/should_be_probed = true\" annotation\n      #  - source_labels: [__meta_kubernetes_ingress_annotation_example_io_should_be_probed]\n      #    action: keep\n      #    regex: true\n      - source_labels:\n          [\n            __meta_kubernetes_ingress_scheme,\n            __address__,\n            __meta_kubernetes_ingress_path,\n          ]\n        regex: (.+);(.+);(.+)\n        replacement: ${1}://${2}${3}\n        target_label: __param_target\n      - target_label: __address__\n        replacement: blackbox-exporter.example.com:9115\n      - source_labels: [__param_target]\n        target_label: instance\n      - action: labelmap\n        regex: __meta_kubernetes_ingress_label_(.+)\n      - source_labels: [__meta_kubernetes_namespace]\n        target_label: namespace\n      - source_labels: [__meta_kubernetes_ingress_name]\n        target_label: ingress\n\n```\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "documentation/examples/prometheus-kubernetes.yml\n```yaml\n<<<<<<< SEARCH\n  # Example scrape config for probing ingresses via the Blackbox Exporter.\n  #\n  # The relabeling allows the actual service scrape endpoint to be configured\n  # for all or only some services.\n  - job_name: \"kubernetes-ingresses\"\n\n    metrics_path: /probe\n    params:\n      module: [http_2xx]\n\n    kubernetes_sd_configs:\n      - role: ingress\n\n    relabel_configs:\n      # Example relabel to probe only some ingresses that have \"example.io/should_be_probed = true\" annotation\n      #  - source_labels: [__meta_kubernetes_ingress_annotation_example_io_should_be_probed]\n      #    action: keep\n      #    regex: true\n      - source_labels:\n          [\n            __meta_kubernetes_ingress_scheme,\n            __address__,\n            __meta_kubernetes_ingress_path,\n          ]\n        regex: (.+);(.+);(.+)\n        replacement: ${1}://${2}${3}\n        target_label: __param_target\n      - target_label: __address__\n        replacement: blackbox-exporter.example.com:9115\n      - source_labels: [__param_target]\n        target_label: instance\n      - action: labelmap\n        regex: __meta_kubernetes_ingress_label_(.+)\n      - source_labels: [__meta_kubernetes_namespace]\n        target_label: namespace\n      - source_labels: [__meta_kubernetes_ingress_name]\n        target_label: ingress\n\n=======\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4567,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 334,
+   "reasoning": 0,
+   "elapsed_ms": 8120,
+   "ttft_ms": 1558
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 8.7
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "documentation/examples/prometheus-kubernetes.yml\n```yaml\n<<<<<<< SEARCH\n  # Example scrape config for probing ingresses via the Blackbox Exporter.\n  #\n  # The relabeling allows the actual ingress scrape endpoint to be configured\n  # for all or only some services.\n  - job_name: \"kubernetes-ingresses\"\n\n    metrics_path: /probe\n    params:\n      module: [http_2xx]\n\n    kubernetes_sd_configs:\n      - role: ingress\n\n    relabel_configs:\n      # Example relabel to probe only some ingresses that have \"example.io/should_be_probed = true\" annotation\n      #  - source_labels: [__meta_kubernetes_ingress_annotation_example_io_should_be_probed]\n      #    action: keep\n      #    regex: true\n      - source_labels:\n          [\n            __meta_kubernetes_ingress_scheme,\n            __address__,\n            __meta_kubernetes_ingress_path,\n          ]\n        regex: (.+);(.+);(.+)\n        replacement: ${1}://${2}${3}\n        target_label: __param_target\n      - target_label: __address__\n        replacement: blackbox-exporter.example.com:9115\n      - source_labels: [__param_target]\n        target_label: instance\n      - action: labelmap\n        regex: __meta_kubernetes_ingress_label_(.+)\n      - source_labels: [__meta_kubernetes_namespace]\n        target_label: namespace\n      - source_labels: [__meta_kubernetes_ingress_name]\n        target_label: ingress\n\n  # Example scrape config for pods\n=======\n  # Example scrape config for pods\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 5672,
+   "cached_input": 4564,
+   "cache_write": 0,
+   "output": 350,
+   "reasoning": 0,
+   "elapsed_ms": 8843,
+   "ttft_ms": 1919
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 9.3
+ }
+}

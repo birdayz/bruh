@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 78057,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1660:bb\n\tfor _, child := range c.commands {\nend\n\nreplace 1661:c9\n\t\tif child.IsAvailableCommand() {\nend",
+  "usage": {
+   "input": 28508,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 157,
+   "reasoning": 122,
+   "elapsed_ms": 2260,
+   "ttft_ms": 1737
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

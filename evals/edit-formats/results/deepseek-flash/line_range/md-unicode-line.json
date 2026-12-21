@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 7608,
+ "view_chars": 6331,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 10:10\nStatus markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\nend_edit",
+  "usage": {
+   "input": 3481,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 106,
+   "reasoning": 68,
+   "elapsed_ms": 1010,
+   "ttft_ms": 714
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

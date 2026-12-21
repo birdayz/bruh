@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 2348,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 11:11\n    loading: \"Lädt …\"\nend_edit",
+  "usage": {
+   "input": 1843,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 20,
+   "reasoning": 0,
+   "elapsed_ms": 1559,
+   "ttft_ms": 1307
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3080,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- config/locales/de.yml\n+++ config/locales/de.yml\n@@\n     height: \"Höhe\"\n+    depth: \"Tiefe\"\n     temperature: \"Temperatur (°C)\"\n```",
+  "usage": {
+   "input": 2332,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 430,
+   "reasoning": 379,
+   "elapsed_ms": 2193,
+   "ttft_ms": 900
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

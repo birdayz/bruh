@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 7974,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@\n-Status markers: **implemented** — the code does this and there is a test.\n+Status markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\n```",
+  "usage": {
+   "input": 3369,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 166,
+   "reasoning": 92,
+   "elapsed_ms": 1394,
+   "ttft_ms": 934
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

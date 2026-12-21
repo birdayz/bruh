@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8109,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "docs/specs/context.md\n```\n<<<<<<< SEARCH\n## Lifetime\n=======\n## Limits\n\n**implemented.** A context file larger than 64 KiB is truncated with a note\nsaying so; the rest of the prompt is unaffected.\n\n## Lifetime\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4816,
+   "cached_input": 597,
+   "cache_write": 4215,
+   "output": 108,
+   "reasoning": 0,
+   "elapsed_ms": 1058,
+   "ttft_ms": 525
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

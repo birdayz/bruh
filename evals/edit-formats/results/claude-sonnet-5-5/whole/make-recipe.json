@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "whole",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4006,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "<file path=\"Makefile\">\n.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json\n\ngolang.version ?= 1.21\ngolang.tmp.root := /tmp/golang$(golang.version)\ngolang.tmp.json.root := $(golang.tmp.root)/go-go$(golang.version)/src/encoding/json\ngolang.test.files := $(wildcard json/golang_*_test.go)\nbenchstat := ${GOPATH}/bin/benchstat\ngo-fuzz := ${GOPATH}/bin/go-fuzz\ngo-fuzz-build := ${GOPATH}/bin/go-fuzz-build\ngo-fuzz-corpus := ${GOPATH}/src/github.com/dvyukov/go-fuzz-corpus\ngo-fuzz-dep := ${GOPATH}/src/github.com/dvyukov/go-fuzz/go-fuzz-dep\n\ntest: test-ascii test-json test-json-bugs test-proto test-iso8601 test-thrift test-purego\n\ntest-ascii:\n\tgo test -cover -race ./ascii\n\ntest-json:\n\tgo test -cover -race ./json\n\ntest-json-bugs:\n\tgo test -race ./json/bugs/...\n\ntest-proto:\n\tgo test -cover -race ./proto\n\ntest-iso8601:\n\tgo test -cover -race ./iso8601\n\ntest-thrift:\n\tgo test -cover -race ./thrift\n\ntest-purego:\n\tgo test -race -tags purego ./...\n\n$(benchstat):\n\tGO111MODULE=off go get -u golang.org/x/perf/cmd/benchstat\n\n# This compares segmentio/encoding/json to the standard golang encoding/json;\n# for more in-depth benchmarks, see the `benchmarks` directory.\ncount ?= 5\nbench-simple: $(benchstat)\n\t@go test -v -run '^$$' -bench '(Marshal|Unmarshal)$$/codeResponse' -benchmem -cpu 1 -count $(count) ./json -package encoding/json | tee /tmp/encoding-json.txt\n\t@go test -v -run '^$$' -bench '(Marshal|Unmarshal)$$/codeResponse' -benchmem -cpu 1 -count $(count) ./json | tee /tmp/segmentio-encoding-json.txt\n\tbenchstat /tmp/encoding-json.txt /tmp/segmentio-encoding-json.txt\n\nbench-master: $(benchstat)\n\tgit stash\n\tgit checkout main\n\t@go test -v -run '^$$' -bench /codeResponse -benchmem -benchtime 3s -cpu 1 ./json -count 8 | tee /tmp/segmentio-encoding-json-master.txt\n\tgit checkout -\n\tgit stash pop\n\t@go test -v -run '^$$' -bench /codeResponse -benchmem -benchtime 3s -cpu 1 ./json -count 8 | tee /tmp/segmentio-encoding-json.txt\n\tbenchstat /tmp/segmentio-encoding-json-master.txt /tmp/segmentio-encoding-json.txt\n\nupdate-golang-test: $(golang.test.files)\n\t@echo \"updated golang tests to $(golang.version)\"\n\njson/golang_%_test.go: $(golang.tmp.json.root)/%_test.go $(golang.tmp.json.root)\n\t@echo \"updating $@ with $<\"\n\tcp $< $@\n\tsed -i '' -E '/(import)?[ \\t]*\"internal\\/.*\".*/d' $@\n\n$(golang.tmp.json.root): $(golang.tmp.root)\n\tcurl -L \"https://github.com/golang/go/archive/go${golang.version}.tar.gz\" | tar xz -C \"$</\"\n\n$(golang.tmp.root):\n\tmkdir -p \"$@\"\n\n$(go-fuzz):\n\tGO111MODULE=off go install github.com/dvyukov/go-fuzz/go-fuzz\n\n$(go-fuzz-build):\n\tGO111MODULE=off go install github.com/dvyukov/go-fuzz/go-fuzz-build\n\n$(go-fuzz-corpus):\n\tGO111MODULE=off go get github.com/dvyukov/go-fuzz-corpus\n\n$(go-fuzz-dep):\n\tGO111MODULE=off go get github.com/dvyukov/go-fuzz/go-fuzz-dep\n\njson/fuzz/corpus: $(go-fuzz-corpus)\n\tcp -r $(go-fuzz-corpus)/json/corpus json/fuzz/corpus\n\njson/fuzz/json-fuzz.zip: $(go-fuzz-build) $(go-fuzz-corpus) $(go-fuzz-dep) $(wildcard ./json/fuzz/corpus/*)\n\tcd json/fuzz && GO111MODULE=off go-fuzz-build -o json-fuzz.zip\n\nfuzz: fuzz-json\n\nfuzz-json: $(go-fuzz) $(wildcard json/fuzz/*.go) json/fuzz/json-fuzz.zip\n\tcd json/fuzz && GO111MODULE=off go-fuzz -bin json-fuzz.zip\n\nclean:\n\trm -rf $(golang.tmp.root) json/fuzz/{crashers,corpus,suppressions,json-fuzz.zip} *json.txt\n</file>",
+  "usage": {
+   "input": 4066,
+   "cached_input": 597,
+   "cache_write": 3465,
+   "output": 1811,
+   "reasoning": 0,
+   "elapsed_ms": 8399,
+   "ttft_ms": 857
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 8.5
+ },
+ "retry": null
+}

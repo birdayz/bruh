@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3781,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n  deploy:\n    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n    needs: build\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n=======\n  deploy:\n    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n    needs: build\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2559,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 167,
+   "reasoning": 41,
+   "elapsed_ms": 961,
+   "ttft_ms": 483
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

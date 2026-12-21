@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5416,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n \r\n :execute\r\n @rem Setup the command line\r\n+set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n \r\n set CLASSPATH=%APP_HOME%\\gradle\\wrapper\\gradle-wrapper.jar\r\n \r\n*** End Patch",
+  "usage": {
+   "input": 2553,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 75,
+   "reasoning": 0,
+   "elapsed_ms": 2495,
+   "ttft_ms": 1115
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

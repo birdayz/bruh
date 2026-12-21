@@ -1,0 +1,28 @@
+{
+ "case": "rs-rename-field",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38874,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n        )\n        .await;\n\n        assert!(!out.is_error, \"{}\", out.text);\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n    }\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -253,3 +253,3 @@\n         for s in spans.iter().rev() {\n-            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n+            updated.replace_range(s.start..s.end, &edits[s.from].new);\n         }\n",
+  "answer": "*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n struct Span {\n     start: usize,\n     end: usize,\n     /// Which `edits[i]` produced it — an error has to be able to say.\n-    from: usize,\n+    edit: usize,\n }\n@@\n                 _ => spans.extend(hits.into_iter().map(|start| Span {\n                     start,\n                     end: start + e.old.len(),\n-                    from: i,\n+                    edit: i,\n                 })),\n@@\n                     \"{}: edits[{}] and edits[{}] overlap; the result would depend on \\\n                      which was applied first\",\n                     path.display(),\n-                    a.from,\n-                    b.from\n+                    a.edit,\n+                    b.edit\n                 ));\n@@\n         let first_lines: Vec<usize> = (0..edits.len())\n             .map(|i| {\n-                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\n+                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\n                 content[..start].matches('\\n').count() + 1\n             })\n*** End Patch",
+  "usage": {
+   "input": 11398,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 644,
+   "reasoning": 370,
+   "elapsed_ms": 2872,
+   "ttft_ms": 800
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.9
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2350,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"    loading: \\\"Wird geladen …\\\"\",\"new\":\"    loading: \\\"Lädt …\\\"\"}]}",
+  "usage": {
+   "input": 2153,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 33,
+   "reasoning": 0,
+   "elapsed_ms": 815,
+   "ttft_ms": 732
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

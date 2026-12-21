@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "search_replace",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 87173,
+ "view_chars": 85021,
+ "first": {
+  "outcome": "exact",
+  "answer": "```javascript\ncrates/script/src/bootstrap.js\n```javascript\n<<<<<<< SEARCH\n    return \"tools.search('\" + name + \"') finds tools by name\";\n=======\n    return \"tools.search('\" + name + \"') lists tools whose names match\";\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 25850,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 76,
+   "reasoning": 10,
+   "elapsed_ms": 903,
+   "ttft_ms": 675
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "str_replace",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 9565,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"TIMEOUT = 120\", \"new\": \"TIMEOUT = 300\"}]}",
+  "usage": {
+   "input": 5700,
+   "cached_input": 597,
+   "cache_write": 5099,
+   "output": 42,
+   "reasoning": 0,
+   "elapsed_ms": 1122,
+   "ttft_ms": 957
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

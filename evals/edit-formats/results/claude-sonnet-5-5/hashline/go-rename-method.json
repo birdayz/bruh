@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "hashline",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 78033,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1117:e8\n\tc.validateCommandGroups()\nend\n\nreplace 1203:ae\n// validateCommandGroups checks if a command has been added to a group that does not exists.\nend\n\nreplace 1205:46\nfunc (c *Command) validateCommandGroups() {\nend\n\nreplace 1212:47\n\t\tsub.validateCommandGroups()\nend",
+  "usage": {
+   "input": 40265,
+   "cached_input": 597,
+   "cache_write": 39664,
+   "output": 115,
+   "reasoning": 0,
+   "elapsed_ms": 1741,
+   "ttft_ms": 1145
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

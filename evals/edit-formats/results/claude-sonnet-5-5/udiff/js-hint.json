@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "udiff",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 87102,
+ "view_chars": 85021,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/script/src/bootstrap.js\n+++ crates/script/src/bootstrap.js\n@@ ... @@\n-    return \"tools.search('\" + name + \"') finds tools by name\";\n+    return \"tools.search('\" + name + \"') lists tools whose names match\";\n</parameter>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n</invoke>\n```",
+  "usage": {
+   "input": 38129,
+   "cached_input": 597,
+   "cache_write": 37528,
+   "output": 629,
+   "reasoning": 0,
+   "elapsed_ms": 4237,
+   "ttft_ms": 1531
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.4
+ },
+ "retry": null
+}

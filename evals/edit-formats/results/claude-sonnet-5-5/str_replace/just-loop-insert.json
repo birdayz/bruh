@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "str_replace",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 9817,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"        mv \\\"$dst.new\\\" \\\"$dst\\\"\\n    done\", \"new\": \"        mv \\\"$dst.new\\\" \\\"$dst\\\"\\n        chmod -R u+w \\\"$dst\\\"\\n    done\"}]}",
+  "usage": {
+   "input": 6398,
+   "cached_input": 597,
+   "cache_write": 5797,
+   "output": 86,
+   "reasoning": 0,
+   "elapsed_ms": 1223,
+   "ttft_ms": 822
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

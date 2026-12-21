@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-method",
+ "format": "udiff",
+ "category": "delete",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63104,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n-func (c *Command) GlobalNormalizationFunc() func(f *flag.FlagSet, name string) flag.NormalizedName {\n-\treturn c.globNormFunc\n-}\n-\n // Flags returns the complete FlagSet that applies\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 29843,
+   "cached_input": 597,
+   "cache_write": 29242,
+   "output": 165,
+   "reasoning": 0,
+   "elapsed_ms": 1862,
+   "ttft_ms": 1125
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

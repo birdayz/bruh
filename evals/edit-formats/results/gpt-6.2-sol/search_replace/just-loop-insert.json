@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10609,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "justfile\n```just\n<<<<<<< SEARCH\n        rm -rf \"$dst\"\n        mv \"$dst.new\" \"$dst\"\n    done\n=======\n        rm -rf \"$dst\"\n        mv \"$dst.new\" \"$dst\"\n        chmod -R u+w \"$dst\"\n    done\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3973,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 2501,
+   "ttft_ms": 1329
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.0
+ },
+ "retry": null
+}

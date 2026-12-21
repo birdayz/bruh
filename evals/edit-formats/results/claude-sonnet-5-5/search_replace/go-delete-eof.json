@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-eof",
+ "format": "search_replace",
+ "category": "delete",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6340,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n}\n\n// ExactValidArgs returns an error if there are not exactly N positional args OR\n// there are any positional args that are not in the `ValidArgs` field of `Command`\n//\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\nfunc ExactValidArgs(n int) PositionalArgs {\n\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\n}\n=======\n}\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4607,
+   "cached_input": 597,
+   "cache_write": 4006,
+   "output": 187,
+   "reasoning": 0,
+   "elapsed_ms": 1578,
+   "ttft_ms": 796
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

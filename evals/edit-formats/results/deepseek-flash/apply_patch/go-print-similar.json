@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63399,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n // PrintErrln is a convenience method to Println to the defined Err output, fallback to Stderr if not set.\n func (c *Command) PrintErrln(i ...interface{}) {\n-\tc.PrintErr(fmt.Sprintln(i...))\n+\tfmt.Fprintln(c.ErrOrStderr(), i...)\n }\n*** End Patch",
+  "usage": {
+   "input": 18884,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 84,
+   "reasoning": 0,
+   "elapsed_ms": 1456,
+   "ttft_ms": 1286
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

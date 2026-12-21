@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "line_range",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10280,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 28:28\nTIMEOUT = 300\nend_edit",
+  "usage": {
+   "input": 4505,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 24,
+   "reasoning": 7,
+   "elapsed_ms": 707,
+   "ttft_ms": 594
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "hashline",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 78067,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1198:31\n\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\nend",
+  "usage": {
+   "input": 40307,
+   "cached_input": 597,
+   "cache_write": 39706,
+   "output": 53,
+   "reasoning": 0,
+   "elapsed_ms": 1393,
+   "ttft_ms": 962
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

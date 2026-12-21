@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 8135,
+ "view_chars": 6565,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 10:b6\nStatus markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\nend",
+  "usage": {
+   "input": 3395,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 38,
+   "reasoning": 0,
+   "elapsed_ms": 1919,
+   "ttft_ms": 1401
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

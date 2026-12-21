@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "str_replace",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 9714,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"        except subprocess.TimeoutExpired:\\n            exit_code, stderr = None, \\\"timeout\\\"\\n        wall = round(time.monotonic() - started, 2)\", \"new\": \"        except subprocess.TimeoutExpired:\\n            exit_code, stderr = None, \\\"timeout\\\"\\n        except OSError as e:\\n            exit_code, stderr = None, f\\\"spawn failed: {e}\\\"\\n        wall = round(time.monotonic() - started, 2)\"}]}",
+  "usage": {
+   "input": 4076,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 286,
+   "reasoning": 159,
+   "elapsed_ms": 2177,
+   "ttft_ms": 1459
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

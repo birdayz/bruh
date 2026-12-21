@@ -1,0 +1,26 @@
+{
+ "case": "req-default-param",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 39205,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 77:77\n    request_setting: Any, session_setting: Any, dict_class: type = dict\nend_edit",
+  "usage": {
+   "input": 11688,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 30,
+   "reasoning": 0,
+   "elapsed_ms": 778,
+   "ttft_ms": 695
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

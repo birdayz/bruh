@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3172,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n=======\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2003,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 70,
+   "reasoning": 0,
+   "elapsed_ms": 2752,
+   "ttft_ms": 1503
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

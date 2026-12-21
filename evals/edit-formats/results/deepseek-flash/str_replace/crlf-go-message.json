@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "str_replace",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5663,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"\\t\\treturn fmt.Errorf(\\\"unknown command %q for %q\\\", args[0], cmd.CommandPath())\",\"new\":\"\\t\\treturn fmt.Errorf(\\\"%q accepts no arguments, got %q\\\", cmd.CommandPath(), args[0])\"}]}",
+  "usage": {
+   "input": 3158,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 273,
+   "reasoning": 210,
+   "elapsed_ms": 1407,
+   "ttft_ms": 368
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

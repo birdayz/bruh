@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6445,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n\t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n=======\n\t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// AtMostOneArg returns an error if more than one arg is given.\nfunc AtMostOneArg(cmd *Command, args []string) error {\n\treturn MaximumNArgs(1)(cmd, args)\n}\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4654,
+   "cached_input": 597,
+   "cache_write": 4053,
+   "output": 199,
+   "reasoning": 0,
+   "elapsed_ms": 1408,
+   "ttft_ms": 566
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

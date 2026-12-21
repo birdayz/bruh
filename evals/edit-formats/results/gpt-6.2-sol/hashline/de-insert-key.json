@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 2740,
+ "view_chars": 1236,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 24:3f\n    depth: \"Tiefe\"\nend",
+  "usage": {
+   "input": 2005,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 20,
+   "reasoning": 0,
+   "elapsed_ms": 2001,
+   "ttft_ms": 1985
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

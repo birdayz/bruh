@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "str_replace",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 9817,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\n  \"edits\": [\n    {\n      \"old\": \"        mv \\\"$dst.new\\\" \\\"$dst\\\"\",\n      \"new\": \"        mv \\\"$dst.new\\\" \\\"$dst\\\"\\n        chmod -R u+w \\\"$dst\\\"\"\n    }\n  ]\n}",
+  "usage": {
+   "input": 3774,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 58,
+   "reasoning": 0,
+   "elapsed_ms": 2042,
+   "ttft_ms": 934
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

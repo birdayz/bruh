@@ -1,0 +1,26 @@
+{
+ "case": "rs-rename-field",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 37863,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "Uses of the field: the struct definition, `from: i` in the span construction, `s.from == i`, `&edits[s.from].new`, and `a.from` and `b.from` in the overlap error.\n\nThe text \"String::from_utf8\" is not a field use, so it stays. The doc comment on the field, \"Which `edits[i]` produced it\", also stays.\n{\"edits\": [{\"old\": \"    from: usize,\\n}\", \"new\": \"    edit: usize,\\n}\"}, {\"old\": \"                    from: i,\\n\", \"new\": \"                    edit: i,\\n\"}, {\"old\": \"s.from == i\", \"new\": \"s.edit == i\"}, {\"old\": \"edits[s.from].new\", \"new\": \"edits[s.edit].new\"}, {\"old\": \"                    a.from,\\n                    b.from\\n\", \"new\": \"                    a.edit,\\n                    b.edit\\n\"}]}",
+  "usage": {
+   "input": 32627,
+   "cached_input": 16824,
+   "cache_write": 15797,
+   "output": 308,
+   "reasoning": 0,
+   "elapsed_ms": 3861,
+   "ttft_ms": 2797
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 4.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4586,
+ "view_chars": 3281,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 71\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\nend_edit",
+  "usage": {
+   "input": 2518,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 31,
+   "reasoning": 0,
+   "elapsed_ms": 2081,
+   "ttft_ms": 1650
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

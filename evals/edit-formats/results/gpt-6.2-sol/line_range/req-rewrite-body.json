@@ -1,0 +1,26 @@
+{
+ "case": "req-rewrite-body",
+ "format": "line_range",
+ "category": "block-rewrite",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 39348,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 893:897\n        self.adapters[prefix] = adapter\n        ordered = sorted(self.adapters.items(), key=lambda kv: len(kv[0]), reverse=True)\n        self.adapters = OrderedDict(ordered)\nend_edit",
+  "usage": {
+   "input": 10868,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 51,
+   "reasoning": 0,
+   "elapsed_ms": 2286,
+   "ttft_ms": 1350
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

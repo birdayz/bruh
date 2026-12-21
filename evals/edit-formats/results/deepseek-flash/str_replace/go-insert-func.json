@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5653,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"}\\n\\n// RangeArgs returns an error if the number of args is not within the expected range.\",\"new\":\"}\\n\\n// AtMostOneArg returns an error if more than one arg is given.\\nfunc AtMostOneArg(cmd *Command, args []string) error {\\n\\treturn MaximumNArgs(1)(cmd, args)\\n}\\n\\n// RangeArgs returns an error if the number of args is not within the expected range.\"}]}",
+  "usage": {
+   "input": 2947,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 363,
+   "reasoning": 258,
+   "elapsed_ms": 2477,
+   "ttft_ms": 1362
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "rs-delete-test",
+ "format": "line_range",
+ "category": "delete",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 43068,
+ "view_chars": 41802,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 982:1005\nend_edit",
+  "usage": {
+   "input": 19507,
+   "cached_input": 597,
+   "cache_write": 18906,
+   "output": 14,
+   "reasoning": 0,
+   "elapsed_ms": 1377,
+   "ttft_ms": 1324
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

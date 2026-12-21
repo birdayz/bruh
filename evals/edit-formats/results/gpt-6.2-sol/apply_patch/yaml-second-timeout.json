@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4000,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n     needs: build\n     runs-on: ubuntu-24.04\n-    timeout-minutes: 10\n+    timeout-minutes: 5\n     permissions:\n       pages: write\n       id-token: write\n*** End Patch",
+  "usage": {
+   "input": 2221,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 92,
+   "reasoning": 0,
+   "elapsed_ms": 2983,
+   "ttft_ms": 1283
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 78029,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1947:5d\nCommands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\nend",
+  "usage": {
+   "input": 40283,
+   "cached_input": 597,
+   "cache_write": 39682,
+   "output": 53,
+   "reasoning": 0,
+   "elapsed_ms": 1660,
+   "ttft_ms": 1395
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

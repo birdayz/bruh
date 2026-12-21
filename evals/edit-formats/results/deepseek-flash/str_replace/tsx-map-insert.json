@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 11663,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"  lua: \\\"lua\\\",\\n};\",\"new\":\"  lua: \\\"lua\\\",\\n  vue: \\\"vue\\\",\\n  dart: \\\"dart\\\",\\n};\"}]}",
+  "usage": {
+   "input": 4430,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 87,
+   "reasoning": 34,
+   "elapsed_ms": 940,
+   "ttft_ms": 639
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

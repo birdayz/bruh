@@ -1,0 +1,26 @@
+{
+ "case": "rs-delete-test",
+ "format": "apply_patch",
+ "category": "delete",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38800,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n         assert!(out.text.contains(\"3 replacements\"), \"{}\", out.text);\n     }\n \n-    #[tokio::test]\n-    async fn accepts_edits_sent_as_a_json_string() {\n-        let (_d, ctx) = fixture();\n-        write(&ctx, \"m.rs\", SRC);\n-\n-        // Models do this. Refusing it costs a round trip to report something\n-        // the model can already see.\n-        let out = run(\n-            &Edit,\n-            &ctx,\n-            json!({\n-                \"path\": \"m.rs\",\n-                \"edits\": \"[{\\\"old\\\": \\\"println!(\\\\\\\"a\\\\\\\")\\\", \\\"new\\\": \\\"println!(\\\\\\\"x\\\\\\\")\\\"}]\",\n-            }),\n-        )\n-        .await;\n-\n-        assert!(!out.is_error, \"{}\", out.text);\n-        assert_eq!(\n-            read(&ctx, \"m.rs\"),\n-            \"fn main() {\\n    println!(\\\"x\\\");\\n    println!(\\\"b\\\");\\n}\\n\"\n-        );\n-    }\n-\n     #[tokio::test]\n     async fn refuses_both_shapes_at_once_and_changes_nothing() {\n*** End Patch",
+  "usage": {
+   "input": 11383,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 662,
+   "reasoning": 372,
+   "elapsed_ms": 2827,
+   "ttft_ms": 954
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

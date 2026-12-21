@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "apply_patch",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10694,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n         d[0] += r[\"verdict\"] == \"pass\"\n         mark = \"PASS\" if r[\"verdict\"] == \"pass\" else r[\"verdict\"].upper()\n         print(f\"{mark:<8} {r['category']:<12} {r['id']:<34} {'; '.join(r.get('reasons', []))[:150]}\")\n-        if args.verbose and r[\"verdict\"] != \"pass\":\n-            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n     print()\n     for cat, (p, n) in sorted(by_cat.items()):\n         print(f\"  {cat:<12} {p}/{n}\")\n*** End Patch",
+  "usage": {
+   "input": 3843,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 185,
+   "reasoning": 0,
+   "elapsed_ms": 4983,
+   "ttft_ms": 1470
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.6
+ },
+ "retry": null
+}

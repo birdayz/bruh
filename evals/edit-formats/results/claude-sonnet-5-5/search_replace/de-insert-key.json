@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3151,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    height: \"Höhe\"\n=======\n    height: \"Höhe\"\n    depth: \"Tiefe\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3381,
+   "cached_input": 597,
+   "cache_write": 2780,
+   "output": 79,
+   "reasoning": 0,
+   "elapsed_ms": 1418,
+   "ttft_ms": 1086
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

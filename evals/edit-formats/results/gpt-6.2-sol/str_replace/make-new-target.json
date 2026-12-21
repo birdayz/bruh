@@ -1,0 +1,26 @@
+{
+ "case": "make-new-target",
+ "format": "str_replace",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4776,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\n  \"edits\": [\n    {\n      \"old\": \"fuzz fuzz-json\\n\",\n      \"new\": \"fuzz fuzz-json test-all\\n\"\n    },\n    {\n      \"old\": \"\\tgo test -race -tags purego ./...\\n\",\n      \"new\": \"\\tgo test -race -tags purego ./...\\n\\ntest-all: test bench-simple\\n\\t@echo \\\"all tests done\\\"\\n\"\n    }\n  ]\n}",
+  "usage": {
+   "input": 2613,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 100,
+   "reasoning": 0,
+   "elapsed_ms": 3331,
+   "ttft_ms": 1504
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.7
+ },
+ "retry": null
+}

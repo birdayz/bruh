@@ -1,0 +1,26 @@
+{
+ "case": "req-rewrite-body",
+ "format": "apply_patch",
+ "category": "block-rewrite",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 36780,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: src/requests/sessions.py\n@@\n         Adapters are sorted in descending order by prefix length.\n         \"\"\"\n         self.adapters[prefix] = adapter\n-        keys_to_move = [k for k in self.adapters if len(k) < len(prefix)]\n-\n-        for key in keys_to_move:\n-            self.adapters[key] = self.adapters.pop(key)\n+        ordered = sorted(self.adapters.items(), key=lambda kv: len(kv[0]), reverse=True)\n+        self.adapters = OrderedDict(ordered)\n \n     def __getstate__(self) -> dict[str, Any]:\n         state = {attr: getattr(self, attr, None) for attr in self.__attrs__}\n*** End Patch",
+  "usage": {
+   "input": 9176,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 158,
+   "reasoning": 0,
+   "elapsed_ms": 4045,
+   "ttft_ms": 1588
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.6
+ },
+ "retry": null
+}

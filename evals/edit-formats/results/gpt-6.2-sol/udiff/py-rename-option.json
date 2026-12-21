@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "udiff",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10388,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n-def main():\n-    ap = argparse.ArgumentParser()\n-    ap.add_argument(\"--bruh\", default=os.environ.get(\"BRUH\", str(HERE.parent.parent / \"target/debug/bruh\")))\n-    ap.add_argument(\"--cases\", help=\"comma-separated case ids or categories\")\n-    ap.add_argument(\"--workers\", type=int, default=6)\n-    ap.add_argument(\"--out\")\n-    ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n-    args = ap.parse_args()\n-    chosen = CASES + HELDOUT\n-    if args.cases:\n-        want = set(args.cases.split(\",\"))\n-        chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n-    bruh = str(Path(args.bruh).resolve())\n-    rows = []\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n-        jobs = {pool.submit(run_case, bruh, c): c for c in chosen}\n-        for f in futures.as_completed(jobs):\n-            c = jobs[f]\n-            try:\n-                rows.append(f.result())\n-            except Exception as e:  # infrastructure, not a grade\n-                rows.append({\"id\": c[\"id\"], \"category\": c[\"category\"], \"verdict\": \"harness\", \"detail\": repr(e)})\n-    rows.sort(key=lambda r: (r[\"category\"], r[\"id\"]))\n-    by_cat = {}\n-    for r in rows:\n-        d = by_cat.setdefault(r[\"category\"], [0, 0])\n-        d[1] += 1\n-        d[0] += r[\"verdict\"] == \"pass\"\n-        mark = \"PASS\" if r[\"verdict\"] == \"pass\" else r[\"verdict\"].upper()\n-        print(f\"{mark:<8} {r['category']:<12} {r['id']:<34} {'; '.join(r.get('reasons', []))[:150]}\")\n-        if args.verbose and r[\"verdict\"] != \"pass\":\n-            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n-    print()\n-    for cat, (p, n) in sorted(by_cat.items()):\n-        print(f\"  {cat:<12} {p}/{n}\")\n-    passed = sum(r[\"verdict\"] == \"pass\" for r in rows)\n-    print(f\"{passed}/{len(rows)} pass\")\n-    if args.out:\n-        Path(args.out).mkdir(parents=True, exist_ok=True)\n-        with open(Path(args.out) / \"results.jsonl\", \"w\") as sink:\n-            for r in rows:\n-                sink.write(json.dumps(r) + \"\\n\")\n-    return 0\n+def main():\n+    ap = argparse.ArgumentParser()\n+    ap.add_argument(\"--bruh\", default=os.environ.get(\"BRUH\", str(HERE.parent.parent / \"target/debug/bruh\")))\n+    ap.add_argument(\"--cases\", help=\"comma-separated case ids or categories\")\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n+    ap.add_argument(\"--out\")\n+    ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n+    args = ap.parse_args()\n+    chosen = CASES + HELDOUT\n+    if args.cases:\n+        want = set(args.cases.split(\",\"))\n+        chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n+    bruh = str(Path(args.bruh).resolve())\n+    rows = []\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n+        jobs = {pool.submit(run_case, bruh, c): c for c in chosen}\n+        for f in futures.as_completed(jobs):\n+            c = jobs[f]\n+            try:\n+                rows.append(f.result())\n+            except Exception as e:  # infrastructure, not a grade\n+                rows.append({\"id\": c[\"id\"], \"category\": c[\"category\"], \"verdict\": \"harness\", \"detail\": repr(e)})\n+    rows.sort(key=lambda r: (r[\"category\"], r[\"id\"]))\n+    by_cat = {}\n+    for r in rows:\n+        d = by_cat.setdefault(r[\"category\"], [0, 0])\n+        d[1] += 1\n+        d[0] += r[\"verdict\"] == \"pass\"\n+        mark = \"PASS\" if r[\"verdict\"] == \"pass\" else r[\"verdict\"].upper()\n+        print(f\"{mark:<8} {r['category']:<12} {r['id']:<34} {'; '.join(r.get('reasons', []))[:150]}\")\n+        if args.verbose and r[\"verdict\"] != \"pass\":\n+            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n+    print()\n+    for cat, (p, n) in sorted(by_cat.items()):\n+        print(f\"  {cat:<12} {p}/{n}\")\n+    passed = sum(r[\"verdict\"] == \"pass\" for r in rows)\n+    print(f\"{passed}/{len(rows)} pass\")\n+    if args.out:\n+        Path(args.out).mkdir(parents=True, exist_ok=True)\n+        with open(Path(args.out) / \"results.jsonl\", \"w\") as sink:\n+            for r in rows:\n+                sink.write(json.dumps(r) + \"\\n\")\n+    return 0\n```",
+  "usage": {
+   "input": 3618,
+   "cached_input": 3615,
+   "cache_write": 0,
+   "output": 1254,
+   "reasoning": 0,
+   "elapsed_ms": 26577,
+   "ttft_ms": 1493
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 27.1
+ },
+ "retry": null
+}

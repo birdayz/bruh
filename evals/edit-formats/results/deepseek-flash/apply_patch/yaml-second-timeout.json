@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 4000,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n     needs: build\n     runs-on: ubuntu-24.04\n-    timeout-minutes: 10\n+    timeout-minutes: 5\n     permissions:\n       pages: write\n       id-token: write\n*** End Patch",
+  "usage": {
+   "input": 2563,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 195,
+   "reasoning": 124,
+   "elapsed_ms": 1328,
+   "ttft_ms": 788
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

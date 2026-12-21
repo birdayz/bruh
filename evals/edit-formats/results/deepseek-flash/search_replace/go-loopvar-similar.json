@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63228,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\nfunc (c *Command) HasAvailableSubCommands() bool {\n\t// return true on the first found available (non deprecated/help/hidden)\n\t// sub command\n\tfor _, sub := range c.commands {\n\t\tif sub.IsAvailableCommand() {\n\t\t\treturn true\n\t\t}\n\t}\n=======\nfunc (c *Command) HasAvailableSubCommands() bool {\n\t// return true on the first found available (non deprecated/help/hidden)\n\t// sub command\n\tfor _, child := range c.commands {\n\t\tif child.IsAvailableCommand() {\n\t\t\treturn true\n\t\t}\n\t}\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 18884,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 145,
+   "reasoning": 0,
+   "elapsed_ms": 1273,
+   "ttft_ms": 967
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

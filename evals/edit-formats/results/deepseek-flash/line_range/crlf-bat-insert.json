@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 4586,
+ "view_chars": 3281,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 71\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\nend_edit",
+  "usage": {
+   "input": 2983,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 82,
+   "reasoning": 50,
+   "elapsed_ms": 2836,
+   "ttft_ms": 2484
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

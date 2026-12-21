@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "search_replace",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63238,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n=======\n\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 29993,
+   "cached_input": 597,
+   "cache_write": 29392,
+   "output": 127,
+   "reasoning": 0,
+   "elapsed_ms": 1389,
+   "ttft_ms": 826
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

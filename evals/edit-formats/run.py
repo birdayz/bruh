@@ -31,7 +31,7 @@ import cases as corpus  # noqa: E402
 import formats  # noqa: E402
 
 TIMEOUT = 900
-RATE_LIMIT_MARKERS = ("429", "rate limit", "rate_limit", "too many requests", "overloaded", "529", "usage limit")
+RATE_LIMIT_MARKERS = ("429", "403 forbidden", "rate limit", "rate_limit", "too many requests", "overloaded", "529", "usage limit")
 
 ISOLATED_CONFIG = """version: 1
 tools:
@@ -103,13 +103,14 @@ class Runner:
         parts = args.model.split(":")
         self.provider, self.model = parts[0], parts[1]
         self.effort = parts[2] if len(parts) > 2 else None
-        self.out = Path(args.out)
+        self.out = Path(args.out).resolve()  # bruh runs in a temp cwd
         self.sessions = self.out / "sessions"
         self.sessions.mkdir(parents=True, exist_ok=True)
         self.env = {**os.environ}
         self.env.pop("BRUH_FIREFOX_PROFILE", None)
         if args.home:
             self.env["HOME"] = str(make_home(Path(args.home).resolve()))
+        self.session_of = {}  # thread -> the session file its current job ended up in
         self.pause_until = 0.0
         self.lock = threading.Lock()
 
@@ -132,13 +133,16 @@ class Runner:
 
     def turn(self, prompt: str, session: Path, resume: bool, index: int):
         """One model turn, retried on infrastructure failures with backoff."""
-        last = None
-        for attempt in range(6):
+        last, limited = None, False
+        for attempt in range(6 if not resume else 4):
             wait = self.pause_until - time.time()
             if wait > 0:
                 time.sleep(wait)
-            if not resume and session.exists():
-                session.unlink()
+            if not resume and attempt:
+                # A fresh file: bruh ties a session path to its scratchpad owner.
+                session.unlink(missing_ok=True)
+                session = session.with_name(f"{session.name.split('.')[0]}.{attempt}.jsonl")
+                self.session_of[threading.get_ident()] = session
             code, err, wall = self.bruh(prompt, session, resume)
             turns = read_journal(session)
             if len(turns) > index and turns[index]["text"].strip():
@@ -157,9 +161,15 @@ class Runner:
                 backup = session.with_suffix(".turn1.jsonl")
                 if backup.exists():
                     session.write_text(backup.read_text())
-        raise RuntimeError(f"no answer after retries: {last}")
+        if limited:
+            raise RuntimeError(f"no answer after retries: {last}")
+        # The model keeps producing no usable turn (e.g. Anthropic stops for tool_use
+        # without a tool block when the model writes a tool call as text): score it.
+        return {"text": "", "usage": {}, "tool_calls": 0, "requests": 0, "wall_s": 0, "no_answer": last}
 
     def attempt(self, fmt, case, answer):
+        if not answer.strip():
+            return {"outcome": "no_answer"}, formats.EditError("malformed", "Your reply was empty or could not be read.")
         try:
             result = fmt.apply(case["path"], case["original"], answer)
         except formats.EditError as e:
@@ -179,7 +189,12 @@ class Runner:
             return json.loads(dest.read_text())
         session = self.sessions / f"{fmt.name}__{case['id']}.jsonl"
         prompt = formats.prompt(fmt, case["path"], case["original"], case["instruction"])
+        for old in self.sessions.glob(f"{fmt.name}__{case['id']}.*jsonl"):
+            if old.is_file():
+                old.unlink()
+        self.session_of[threading.get_ident()] = session
         t1 = self.turn(prompt, session, False, 0)
+        session = self.session_of[threading.get_ident()]
         a1, err = self.attempt(fmt, case, t1["text"])
         row = {
             "case": case["id"], "format": fmt.name, "category": case["category"], "file": case["file"],

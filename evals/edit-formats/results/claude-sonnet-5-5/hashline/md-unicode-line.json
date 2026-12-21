@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8135,
+ "view_chars": 6565,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 10:b6\nStatus markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\nend",
+  "usage": {
+   "input": 5024,
+   "cached_input": 597,
+   "cache_write": 4423,
+   "output": 46,
+   "reasoning": 0,
+   "elapsed_ms": 1091,
+   "ttft_ms": 921
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "line_range",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10398,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 188:189\nend_edit",
+  "usage": {
+   "input": 6227,
+   "cached_input": 597,
+   "cache_write": 5626,
+   "output": 13,
+   "reasoning": 0,
+   "elapsed_ms": 937,
+   "ttft_ms": 613
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

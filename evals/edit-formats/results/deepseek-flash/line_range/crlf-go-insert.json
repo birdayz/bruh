@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-insert",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6247,
+ "view_chars": 4794,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 72\n// AnyArgs is an alias of ArbitraryArgs.\nfunc AnyArgs(cmd *Command, args []string) error {\n\treturn ArbitraryArgs(cmd, args)\n}\n\nend_edit",
+  "usage": {
+   "input": 3507,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 422,
+   "reasoning": 379,
+   "elapsed_ms": 2107,
+   "ttft_ms": 521
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

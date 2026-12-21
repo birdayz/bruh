@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6674,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n func NoArgs(cmd *Command, args []string) error {\n \tif len(args) > 0 {\n-\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\n+\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\n \t}\n \treturn nil\n }\n*** End Patch",
+  "usage": {
+   "input": 4601,
+   "cached_input": 597,
+   "cache_write": 4000,
+   "output": 157,
+   "reasoning": 0,
+   "elapsed_ms": 1433,
+   "ttft_ms": 762
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

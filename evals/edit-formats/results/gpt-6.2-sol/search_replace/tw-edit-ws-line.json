@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "search_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10505,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "tools/legacy/friction_run.py\n```python\n<<<<<<< SEARCH\n    if frag.startswith(\"re:\"):  \n        return re.search(frag[3:], text) is not None\n=======\n    if frag.startswith(\"regex:\"):  \n        return re.search(frag[6:], text) is not None\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3827,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 72,
+   "reasoning": 0,
+   "elapsed_ms": 2986,
+   "ttft_ms": 1708
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

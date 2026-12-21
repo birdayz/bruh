@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "apply_patch",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10828,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: justfile\n@@\n         rm -rf \"$dst\"\n         mv \"$dst.new\" \"$dst\"\n+        chmod -R u+w \"$dst\"\n     done\n \n # Vendor Node's JavaScript library (lib/ and the deps it bundles as\n*** End Patch",
+  "usage": {
+   "input": 6744,
+   "cached_input": 597,
+   "cache_write": 6143,
+   "output": 109,
+   "reasoning": 0,
+   "elapsed_ms": 1379,
+   "ttft_ms": 831
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

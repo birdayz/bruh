@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4586,
+ "view_chars": 3281,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 71:71\n@rem Setup the command line\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\nend_edit",
+  "usage": {
+   "input": 8486,
+   "cached_input": 4743,
+   "cache_write": 3737,
+   "output": 248,
+   "reasoning": 69,
+   "elapsed_ms": 3606,
+   "ttft_ms": 3476
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 4.7
+ },
+ "retry": null
+}

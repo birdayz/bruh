@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "search_replace",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10475,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n        if args.verbose and r[\"verdict\"] != \"pass\":\n            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n    print()\n=======\n    print()\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4285,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 175,
+   "reasoning": 90,
+   "elapsed_ms": 1853,
+   "ttft_ms": 1349
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

@@ -94,12 +94,12 @@ def main(dirs):
         p("")
         p("First-answer failure classes (whitespace = right edit, wrong trailing whitespace or line endings):\n")
         p("| format | " + " | ".join(["no_match", "ambiguous", "anchor_mismatch", "out_of_range", "overlap",
-                                       "malformed", "wrong_content", "whitespace"]) + " |")
-        p("|---|" + "---|" * 8)
+                                       "malformed", "no_answer", "wrong_content", "whitespace"]) + " |")
+        p("|---|" + "---|" * 9)
         for fmt, c in fails.items():
             p(f"| {fmt} | " + " | ".join(str(c.get(k, 0)) for k in
                                          ["no_match", "ambiguous", "anchor_mismatch", "out_of_range", "overlap",
-                                          "malformed", "wrong_content", "whitespace"]) + " |")
+                                          "malformed", "no_answer", "wrong_content", "whitespace"]) + " |")
         p("")
         cats = sorted({r["category"] for r in rs})
         fmts = [f for f in ORDER if any(r["format"] == f for r in rs)]

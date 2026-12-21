@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "apply_patch",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10754,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: tools/legacy/friction_run.py\n@@\n \n \n def grade(case, script, files, exit_code, stderr, wall): \n+    \"\"\"Grade one case's result against its expectation.\"\"\"\n     row = {\"id\": case[\"id\"], \"category\": case[\"category\"], \"wall_s\": wall}   \n     if script is None or script[\"output\"] is None:\n         return {**row, \"verdict\": \"harness\", \"detail\": (stderr or \"\")[-1500:], \"exit\": exit_code}\n*** End Patch",
+  "usage": {
+   "input": 3855,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 122,
+   "reasoning": 0,
+   "elapsed_ms": 3589,
+   "ttft_ms": 2353
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.0
+ },
+ "retry": null
+}

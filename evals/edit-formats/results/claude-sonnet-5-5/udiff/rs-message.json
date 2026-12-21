@@ -1,0 +1,28 @@
+{
+ "case": "rs-message",
+ "format": "udiff",
+ "category": "single-line",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38530,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n        )\n        .await;\n\n        assert!(!out.is_error, \"{}\", out.text);\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n    }\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -204,3 +204,7 @@\n                 0 => {\n-                    return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\n+                    return ToolOut::err(format!(\n+                        \"{}{}: `old` not found; read the file again and copy the text exactly\",\n+                        at(i),\n+                        path.display()\n+                    ));\n                 }\n",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@ ... @@\n-                    return ToolOut::err(format!(\"{}{}: `old` not found\", at(i), path.display()));\n+                    return ToolOut::err(format!(\n+                        \"{}{}: `old` not found; read the file again and copy the text exactly\",\n+                        at(i),\n+                        path.display()\n+                    ));\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 16475,
+   "cached_input": 597,
+   "cache_write": 15874,
+   "output": 173,
+   "reasoning": 0,
+   "elapsed_ms": 1809,
+   "ttft_ms": 1011
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

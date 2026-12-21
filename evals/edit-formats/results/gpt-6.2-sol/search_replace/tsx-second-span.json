@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12452,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n                    <div key={idx} className=\"diff-row diff-row-summary\">\n                      <span className=\"diff-gutter-num\" aria-hidden />\n                      <span className=\"diff-gutter-sign\" aria-hidden />\n                      <span className=\"diff-code\">{line.text}</span>\n=======\n                    <div key={idx} className=\"diff-row diff-row-summary\">\n                      <span className=\"diff-gutter-num\" aria-hidden />\n                      <span className=\"diff-gutter-sign\" aria-hidden />\n                      <span className=\"diff-code\">{line.text.trim()}</span>\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4213,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 145,
+   "reasoning": 0,
+   "elapsed_ms": 3924,
+   "ttft_ms": 1180
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.4
+ },
+ "retry": null
+}

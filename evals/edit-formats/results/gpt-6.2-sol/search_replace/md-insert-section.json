@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 8109,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "docs/specs/context.md\n```markdown\n<<<<<<< SEARCH\n## Lifetime\n=======\n## Limits\n\n**implemented.** A context file larger than 64 KiB is truncated with a note\nsaying so; the rest of the prompt is unaffected.\n\n## Lifetime\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3065,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 62,
+   "reasoning": 0,
+   "elapsed_ms": 2283,
+   "ttft_ms": 1203
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

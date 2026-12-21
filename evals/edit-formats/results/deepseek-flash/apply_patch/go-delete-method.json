@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-method",
+ "format": "apply_patch",
+ "category": "delete",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63394,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n-// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n-func (c *Command) GlobalNormalizationFunc() func(f *flag.FlagSet, name string) flag.NormalizedName {\n-\treturn c.globNormFunc\n-}\n-\n // Flags returns the complete FlagSet that applies\n // to this command (local and persistent declared here and by all parents).\n func (c *Command) Flags() *flag.FlagSet {\n*** End Patch",
+  "usage": {
+   "input": 18878,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 235,
+   "reasoning": 121,
+   "elapsed_ms": 1528,
+   "ttft_ms": 978
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

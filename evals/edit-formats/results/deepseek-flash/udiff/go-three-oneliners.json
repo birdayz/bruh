@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "udiff",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63140,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-\treturn c.PersistentFlags().HasFlags()\n+\treturn c.PersistentFlags().HasAvailableFlags()\n@@ ... @@\n-\treturn c.LocalFlags().HasFlags()\n+\treturn c.LocalFlags().HasAvailableFlags()\n@@ ... @@\n-\treturn c.InheritedFlags().HasFlags()\n+\treturn c.InheritedFlags().HasAvailableFlags()\n```",
+  "usage": {
+   "input": 18837,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 656,
+   "reasoning": 565,
+   "elapsed_ms": 3322,
+   "ttft_ms": 1023
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.7
+ },
+ "retry": null
+}

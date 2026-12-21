@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-insert",
+ "format": "str_replace",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5824,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"func ArbitraryArgs(cmd *Command, args []string) error {\\r\\n\\treturn nil\\r\\n}\\r\\n\", \"new\": \"func ArbitraryArgs(cmd *Command, args []string) error {\\r\\n\\treturn nil\\r\\n}\\r\\n\\r\\n// AnyArgs is an alias of ArbitraryArgs.\\r\\nfunc AnyArgs(cmd *Command, args []string) error {\\r\\n\\treturn ArbitraryArgs(cmd, args)\\r\\n}\\r\\n\"}]}",
+  "usage": {
+   "input": 4312,
+   "cached_input": 597,
+   "cache_write": 3711,
+   "output": 194,
+   "reasoning": 0,
+   "elapsed_ms": 1621,
+   "ttft_ms": 773
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

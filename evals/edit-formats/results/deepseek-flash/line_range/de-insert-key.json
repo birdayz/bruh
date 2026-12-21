@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2357,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 24:24\n    height: \"Höhe\"\n    depth: \"Tiefe\"\nend_edit",
+  "usage": {
+   "input": 2195,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 26,
+   "reasoning": 0,
+   "elapsed_ms": 1384,
+   "ttft_ms": 1296
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

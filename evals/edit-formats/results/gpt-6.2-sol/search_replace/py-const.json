@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "search_replace",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10357,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\nTIMEOUT = 120\n=======\nTIMEOUT = 300\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3783,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 36,
+   "reasoning": 0,
+   "elapsed_ms": 2139,
+   "ttft_ms": 1559
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

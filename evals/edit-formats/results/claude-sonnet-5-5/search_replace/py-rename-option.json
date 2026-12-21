@@ -1,0 +1,42 @@
+{
+ "case": "py-rename-option",
+ "format": "search_replace",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10459,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 1 SEARCH/REPLACE block failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in evals/script-friction/run.py\n<<<<<<< SEARCH\nThreadPoolExecutor(args.workers)\n=======\nThreadPoolExecutor(args.jobs)\n>>>>>>> REPLACE\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    ap.add_argument(\"--workers\", type=int, default=6)\n=======\n    ap.add_argument(\"--jobs\", type=int, default=8)\n>>>>>>> REPLACE\n```\n\nevals/script-friction/run.py\n```python\n<<<<<<< SEARCH\nThreadPoolExecutor(args.workers)\n=======\nThreadPoolExecutor(args.jobs)\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6099,
+   "cached_input": 597,
+   "cache_write": 5498,
+   "output": 175,
+   "reasoning": 0,
+   "elapsed_ms": 1560,
+   "ttft_ms": 824
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    ap.add_argument(\"--workers\", type=int, default=6)\n=======\n    ap.add_argument(\"--jobs\", type=int, default=8)\n>>>>>>> REPLACE\n```\n\nevals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    with futures.ThreadPoolExecutor(args.workers) as pool:\n=======\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6528,
+   "cached_input": 597,
+   "cache_write": 5927,
+   "output": 193,
+   "reasoning": 0,
+   "elapsed_ms": 1645,
+   "ttft_ms": 844
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ }
+}

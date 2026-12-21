@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "apply_patch",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63430,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \n // HasPersistentFlags checks if the command contains persistent flags.\n func (c *Command) HasPersistentFlags() bool {\n-\treturn c.PersistentFlags().HasFlags()\n+\treturn c.PersistentFlags().HasAvailableFlags()\n }\n \n // HasLocalFlags checks if the command has flags specifically declared locally.\n func (c *Command) HasLocalFlags() bool {\n-\treturn c.LocalFlags().HasFlags()\n+\treturn c.LocalFlags().HasAvailableFlags()\n }\n \n // HasInheritedFlags checks if the command has flags inherited from its parent command.\n func (c *Command) HasInheritedFlags() bool {\n-\treturn c.InheritedFlags().HasFlags()\n+\treturn c.InheritedFlags().HasAvailableFlags()\n }\n \n // HasAvailableFlags checks if the command contains any flags (local plus persistent from the entire\n*** End Patch",
+  "usage": {
+   "input": 17493,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 183,
+   "reasoning": 0,
+   "elapsed_ms": 4836,
+   "ttft_ms": 1315
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.2
+ },
+ "retry": null
+}

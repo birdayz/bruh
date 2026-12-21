@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "str_replace",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 4644,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"\\tgit checkout master\\n\",\"new\":\"\\tgit checkout main\\n\"}]}",
+  "usage": {
+   "input": 2939,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 26,
+   "reasoning": 0,
+   "elapsed_ms": 1511,
+   "ttft_ms": 1458
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

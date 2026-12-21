@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 4665,
+ "view_chars": 3281,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 66:66\necho location of your Java installation, without quotes. 1>&2\nend_edit",
+  "usage": {
+   "input": 2994,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 83,
+   "reasoning": 58,
+   "elapsed_ms": 1063,
+   "ttft_ms": 705
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

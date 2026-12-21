@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "hashline",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6443,
+ "view_chars": 4948,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 22:f8\ntype ArgsValidator func(cmd *Command, args []string) error\nend\n\nreplace 74:12\nfunc MinimumNArgs(n int) ArgsValidator {\nend\n\nreplace 84:00\nfunc MaximumNArgs(n int) ArgsValidator {\nend\n\nreplace 94:75\nfunc ExactArgs(n int) ArgsValidator {\nend\n\nreplace 104:6f\nfunc RangeArgs(min int, max int) ArgsValidator {\nend\n\nreplace 113:86\n// MatchAll allows combining several ArgsValidator to work in concert.\nend\n\nreplace 114:2d\nfunc MatchAll(pargs ...ArgsValidator) ArgsValidator {\nend\n\nreplace 129:55\nfunc ExactValidArgs(n int) ArgsValidator {\nend",
+  "usage": {
+   "input": 3500,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 479,
+   "reasoning": 321,
+   "elapsed_ms": 3580,
+   "ttft_ms": 1878
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.1
+ },
+ "retry": null
+}

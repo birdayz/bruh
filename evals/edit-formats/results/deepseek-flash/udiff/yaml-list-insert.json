@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3720,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- .github/workflows/pages.yml\n+++ .github/workflows/pages.yml\n@@\n       - \"docs/*.md\"\n+      - \"docs/specs/**\"\n       - \"docs/images/**\"\n```",
+  "usage": {
+   "input": 2522,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 51,
+   "reasoning": 0,
+   "elapsed_ms": 506,
+   "ttft_ms": 397
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 0.9
+ },
+ "retry": null
+}

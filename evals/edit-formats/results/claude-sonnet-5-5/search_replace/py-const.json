@@ -1,0 +1,26 @@
+{
+ "case": "py-const",
+ "format": "search_replace",
+ "category": "single-line",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10357,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\nTIMEOUT = 120\n=======\nTIMEOUT = 300\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6072,
+   "cached_input": 597,
+   "cache_write": 5471,
+   "output": 69,
+   "reasoning": 0,
+   "elapsed_ms": 983,
+   "ttft_ms": 572
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3172,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n=======\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2388,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 78,
+   "reasoning": 0,
+   "elapsed_ms": 988,
+   "ttft_ms": 838
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

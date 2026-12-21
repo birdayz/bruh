@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "str_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 9705,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"def merge(base, extra):\", \"new\": \"def merge(target, extra):\"}, {\"old\": \"isinstance(base.get(k), dict):\\n            merge(base[k], v)\", \"new\": \"isinstance(target.get(k), dict):\\n            merge(target[k], v)\"}, {\"old\": \"base[k] = v\", \"new\": \"target[k] = v\"}]}",
+  "usage": {
+   "input": 5740,
+   "cached_input": 597,
+   "cache_write": 5139,
+   "output": 451,
+   "reasoning": 321,
+   "elapsed_ms": 3448,
+   "ttft_ms": 2137
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.7
+ },
+ "retry": null
+}

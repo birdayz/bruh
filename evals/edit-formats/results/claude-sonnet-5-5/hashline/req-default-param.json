@@ -1,0 +1,26 @@
+{
+ "case": "req-default-param",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 42150,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 77:17\n    request_setting: Any, session_setting: Any, dict_class: type = dict\nend",
+  "usage": {
+   "input": 18959,
+   "cached_input": 597,
+   "cache_write": 18358,
+   "output": 37,
+   "reasoning": 0,
+   "elapsed_ms": 1330,
+   "ttft_ms": 1120
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12731,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 237:245\n                if (line.kind === \"summary\") {\n                  return (\n                    <div key={idx} className=\"diff-row diff-row-summary\">\n                      <span className=\"diff-gutter-num\" aria-hidden />\n                      <span className=\"diff-gutter-sign\" aria-hidden />\n                      <span className=\"diff-code\">{line.text.trim()}</span>\n                    </div>\n                  );\n                }\nend_edit",
+  "usage": {
+   "input": 5074,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 90,
+   "reasoning": 0,
+   "elapsed_ms": 874,
+   "ttft_ms": 682
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

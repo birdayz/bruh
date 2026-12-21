@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "search_replace",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63153,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n\tmissingFlagNames := []string{}\n=======\n\tmissing := []string{}\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\n\t\t\tmissingFlagNames = append(missingFlagNames, pflag.Name)\n=======\n\t\t\tmissing = append(missing, pflag.Name)\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\n\tif len(missingFlagNames) > 0 {\n\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n=======\n\tif len(missing) > 0 {\n\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missing, `\", \"`))\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 17447,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 163,
+   "reasoning": 0,
+   "elapsed_ms": 4541,
+   "ttft_ms": 1408
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.1
+ },
+ "retry": null
+}

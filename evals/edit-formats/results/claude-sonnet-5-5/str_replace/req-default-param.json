@@ -1,0 +1,26 @@
+{
+ "case": "req-default-param",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 35626,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"def merge_setting(\\n    request_setting: Any, session_setting: Any, dict_class: type = OrderedDict\\n) -> Any:\", \"new\": \"def merge_setting(\\n    request_setting: Any, session_setting: Any, dict_class: type = dict\\n) -> Any:\"}]}",
+  "usage": {
+   "input": 14573,
+   "cached_input": 597,
+   "cache_write": 13972,
+   "output": 112,
+   "reasoning": 0,
+   "elapsed_ms": 1677,
+   "ttft_ms": 1245
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

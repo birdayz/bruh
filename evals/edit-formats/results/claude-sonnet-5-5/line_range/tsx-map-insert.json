@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "line_range",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12734,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 54\n  vue: \"vue\",\n  dart: \"dart\",\nend_edit",
+  "usage": {
+   "input": 7186,
+   "cached_input": 597,
+   "cache_write": 6585,
+   "output": 29,
+   "reasoning": 0,
+   "elapsed_ms": 1136,
+   "ttft_ms": 984
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

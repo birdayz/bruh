@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 37854,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"write(&ctx, \\\"m.txt\\\", \\\"héllo 🦀 wörld\\\");\", \"new\": \"write(&ctx, \\\"m.txt\\\", \\\"héllo 🦀 wörld ✓\\\");\"}, {\"old\": \"assert_eq!(read(&ctx, \\\"m.txt\\\"), \\\"héllo crab wörld\\\");\", \"new\": \"assert_eq!(read(&ctx, \\\"m.txt\\\"), \\\"héllo crab wörld ✓\\\");\"}]}",
+  "usage": {
+   "input": 16256,
+   "cached_input": 597,
+   "cache_write": 15655,
+   "output": 171,
+   "reasoning": 0,
+   "elapsed_ms": 1594,
+   "ttft_ms": 893
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "search_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10497,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "tools/legacy/friction_run.py\n```python\n<<<<<<< SEARCH\ndef merge(base, extra): \n    for k, v in extra.items():    \n        if isinstance(v, dict) and isinstance(base.get(k), dict):\n            merge(base[k], v)\n        else: \n            base[k] = v\n=======\ndef merge(target, extra): \n    for k, v in extra.items():    \n        if isinstance(v, dict) and isinstance(target.get(k), dict):\n            merge(target[k], v)\n        else: \n            target[k] = v\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6111,
+   "cached_input": 597,
+   "cache_write": 5510,
+   "output": 201,
+   "reasoning": 0,
+   "elapsed_ms": 1736,
+   "ttft_ms": 900
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2989,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"    needs: build\\n    runs-on: ubuntu-24.04\\n    timeout-minutes: 10\",\"new\":\"    needs: build\\n    runs-on: ubuntu-24.04\\n    timeout-minutes: 5\"}]}",
+  "usage": {
+   "input": 2339,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 135,
+   "reasoning": 75,
+   "elapsed_ms": 1442,
+   "ttft_ms": 993
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

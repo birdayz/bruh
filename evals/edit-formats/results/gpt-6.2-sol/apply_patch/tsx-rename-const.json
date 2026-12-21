@@ -1,0 +1,26 @@
+{
+ "case": "tsx-rename-const",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12622,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/web/ui/src/components/diff-view.tsx\n@@\n import { unifiedDiff, type FileDiff } from \"@/lib/chat\";\n import { copyText } from \"@/lib/clipboard\";\n \n-const DIFF_PREVIEW_LINES = 120;\n+const PREVIEW_LINE_LIMIT = 120;\n \n const EXT_LANGUAGES: Record<string, BundledLanguage> = {\n   ts: \"typescript\",\n@@\n   const removedTokens = useSideTokens(removedSource, open ? language : null);\n   const currentTokens = useSideTokens(currentSource, open ? language : null);\n \n-  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, DIFF_PREVIEW_LINES);\n-  const hasMore = diff.lines.length > DIFF_PREVIEW_LINES;\n+  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n+  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\n   const rawUnified = useMemo(() => unifiedDiff(diff), [diff]);\n \n   let hunks = 0;\n*** End Patch",
+  "usage": {
+   "input": 4218,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 238,
+   "reasoning": 0,
+   "elapsed_ms": 5818,
+   "ttft_ms": 1200
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.9
+ },
+ "retry": null
+}

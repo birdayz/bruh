@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "hashline",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 98482,
+ "view_chars": 96930,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 194:ce\n    return \"tools.search('\" + name + \"') lists tools whose names match\";\nend",
+  "usage": {
+   "input": 31865,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 27,
+   "reasoning": 0,
+   "elapsed_ms": 1671,
+   "ttft_ms": 1261
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

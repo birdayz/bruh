@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "apply_patch",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 87392,
+ "view_chars": 85021,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/script/src/bootstrap.js\n@@\n-    return \"tools.search('\" + name + \"') finds tools by name\";\n+    return \"tools.search('\" + name + \"') lists tools whose names match\";\n*** End Patch",
+  "usage": {
+   "input": 25861,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 162,
+   "reasoning": 103,
+   "elapsed_ms": 1465,
+   "ttft_ms": 638
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

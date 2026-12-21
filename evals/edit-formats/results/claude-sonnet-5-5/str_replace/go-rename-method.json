@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 62412,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"\\tc.checkCommandGroups()\\n\\n\\tvar flags\", \"new\": \"\\tc.validateCommandGroups()\\n\\n\\tvar flags\"}, {\"old\": \"// checkCommandGroups checks if a command has been added to a group that does not exists.\", \"new\": \"// validateCommandGroups checks if a command has been added to a group that does not exists.\"}, {\"old\": \"func (c *Command) checkCommandGroups() {\", \"new\": \"func (c *Command) validateCommandGroups() {\"}, {\"old\": \"\\t\\tsub.checkCommandGroups()\", \"new\": \"\\t\\tsub.validateCommandGroups()\"}]}",
+  "usage": {
+   "input": 29586,
+   "cached_input": 597,
+   "cache_write": 28985,
+   "output": 224,
+   "reasoning": 0,
+   "elapsed_ms": 2100,
+   "ttft_ms": 1119
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "line_range",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10429,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 95\n        except OSError as e:\n            exit_code, stderr = None, f\"spawn failed: {e}\"\nend_edit",
+  "usage": {
+   "input": 6236,
+   "cached_input": 597,
+   "cache_write": 5635,
+   "output": 45,
+   "reasoning": 0,
+   "elapsed_ms": 940,
+   "ttft_ms": 576
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

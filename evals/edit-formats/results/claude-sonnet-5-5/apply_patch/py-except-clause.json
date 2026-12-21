@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "apply_patch",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10725,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n         except subprocess.TimeoutExpired:\n             exit_code, stderr = None, \"timeout\"\n+        except OSError as e:\n+            exit_code, stderr = None, f\"spawn failed: {e}\"\n         wall = round(time.monotonic() - started, 2)\n*** End Patch",
+  "usage": {
+   "input": 6097,
+   "cached_input": 597,
+   "cache_write": 5496,
+   "output": 129,
+   "reasoning": 0,
+   "elapsed_ms": 1411,
+   "ttft_ms": 814
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

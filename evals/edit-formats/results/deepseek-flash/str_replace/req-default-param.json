@@ -1,0 +1,26 @@
+{
+ "case": "req-default-param",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 35626,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"def merge_setting(\\n    request_setting: Any, session_setting: Any, dict_class: type = OrderedDict\\n) -> Any:\",\"new\":\"def merge_setting(\\n    request_setting: Any, session_setting: Any, dict_class: type = dict\\n) -> Any:\"}]}",
+  "usage": {
+   "input": 9784,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 140,
+   "reasoning": 66,
+   "elapsed_ms": 1017,
+   "ttft_ms": 607
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

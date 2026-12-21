@@ -1,0 +1,26 @@
+{
+ "case": "yaml-delete-job",
+ "format": "udiff",
+ "category": "delete",
+ "file": "prometheus-kubernetes.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 14496,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- documentation/examples/prometheus-kubernetes.yml\n+++ documentation/examples/prometheus-kubernetes.yml\n@@\n-  # Example scrape config for probing ingresses via the Blackbox Exporter.\n-  #\n-  # The relabeling allows the actual ingress scrape endpoint to be configured\n-  # for all or only some services.\n-  - job_name: \"kubernetes-ingresses\"\n-\n-    metrics_path: /probe\n-    params:\n-      module: [http_2xx]\n-\n-    kubernetes_sd_configs:\n-      - role: ingress\n-\n-    relabel_configs:\n-      # Example relabel to probe only some ingresses that have \"example.io/should_be_probed = true\" annotation\n-      #  - source_labels: [__meta_kubernetes_ingress_annotation_example_io_should_be_probed]\n-      #    action: keep\n-      #    regex: true\n-      - source_labels:\n-          [\n-            __meta_kubernetes_ingress_scheme,\n-            __address__,\n-            __meta_kubernetes_ingress_path,\n-          ]\n-        regex: (.+);(.+);(.+)\n-        replacement: ${1}://${2}${3}\n-        target_label: __param_target\n-      - target_label: __address__\n-        replacement: blackbox-exporter.example.com:9115\n-      - source_labels: [__param_target]\n-        target_label: instance\n-      - action: labelmap\n-        regex: __meta_kubernetes_ingress_label_(.+)\n-      - source_labels: [__meta_kubernetes_namespace]\n-        target_label: namespace\n-      - source_labels: [__meta_kubernetes_ingress_name]\n-        target_label: ingress\n-\n```",
+  "usage": {
+   "input": 5010,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 674,
+   "reasoning": 270,
+   "elapsed_ms": 2749,
+   "ttft_ms": 805
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

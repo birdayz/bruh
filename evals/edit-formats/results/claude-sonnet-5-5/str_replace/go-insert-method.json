@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 62543,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"func (c *Command) HasParent() bool {\\n\\treturn c.parent != nil\\n}\\n\", \"new\": \"func (c *Command) HasParent() bool {\\n\\treturn c.parent != nil\\n}\\n\\n// IsHidden reports whether the command is hidden from help output.\\nfunc (c *Command) IsHidden() bool {\\n\\treturn c.Hidden\\n}\\n\"}]}",
+  "usage": {
+   "input": 29636,
+   "cached_input": 597,
+   "cache_write": 29035,
+   "output": 147,
+   "reasoning": 0,
+   "elapsed_ms": 1718,
+   "ttft_ms": 1115
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

@@ -1,0 +1,28 @@
+{
+ "case": "rs-rename-field",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 37863,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n        )\n        .await;\n\n        assert!(!out.is_error, \"{}\", out.text);\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n    }\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -253,3 +253,3 @@\n         for s in spans.iter().rev() {\n-            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n+            updated.replace_range(s.start..s.end, &edits[s.from].new);\n         }\n",
+  "answer": "{\"edits\":[{\"old\":\"    from: usize,\",\"new\":\"    edit: usize,\"},{\"old\":\"                    end: start + e.old.len(),\\n                    from: i,\",\"new\":\"                    end: start + e.old.len(),\\n                    edit: i,\"},{\"old\":\"                    a.from,\\n                    b.from\",\"new\":\"                    a.edit,\\n                    b.edit\"},{\"old\":\"let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\",\"new\":\"let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\"}]}",
+  "usage": {
+   "input": 11173,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 567,
+   "reasoning": 422,
+   "elapsed_ms": 3301,
+   "ttft_ms": 1555
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.8
+ },
+ "retry": null
+}

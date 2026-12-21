@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "str_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 9705,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"def merge(base\",\"new\":\"def merge(target\"},{\"old\":\"base.get(k)\",\"new\":\"target.get(k)\"},{\"old\":\"merge(base[k]\",\"new\":\"merge(target[k]\"},{\"old\":\"base[k] = v\",\"new\":\"target[k] = v\"}]}",
+  "usage": {
+   "input": 3628,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 2541,
+   "ttft_ms": 1370
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

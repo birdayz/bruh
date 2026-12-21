@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "search_replace",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63211,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n\treturn c.PersistentFlags().HasFlags()\n=======\n\treturn c.PersistentFlags().HasAvailableFlags()\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\n\treturn c.LocalFlags().HasFlags()\n=======\n\treturn c.LocalFlags().HasAvailableFlags()\n>>>>>>> REPLACE\n```\n\ncommand.go\n```go\n<<<<<<< SEARCH\n\treturn c.InheritedFlags().HasFlags()\n=======\n\treturn c.InheritedFlags().HasAvailableFlags()\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 60144,
+   "cached_input": 30576,
+   "cache_write": 29562,
+   "output": 351,
+   "reasoning": 0,
+   "elapsed_ms": 3374,
+   "ttft_ms": 3257
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

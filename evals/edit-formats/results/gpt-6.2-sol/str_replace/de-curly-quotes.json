@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 2380,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"⌘K\",\"new\":\"Strg+K\"}]}",
+  "usage": {
+   "input": 1810,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 23,
+   "reasoning": 0,
+   "elapsed_ms": 1507,
+   "ttft_ms": 1235
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

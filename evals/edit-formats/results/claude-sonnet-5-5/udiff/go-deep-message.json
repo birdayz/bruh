@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "udiff",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63167,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\n```",
+  "usage": {
+   "input": 29897,
+   "cached_input": 597,
+   "cache_write": 29296,
+   "output": 118,
+   "reasoning": 0,
+   "elapsed_ms": 1508,
+   "ttft_ms": 1034
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

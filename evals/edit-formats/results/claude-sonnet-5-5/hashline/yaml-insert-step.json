@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "hashline",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3626,
+ "view_chars": 2022,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 36:d1\n      - name: Show uv version\n        run: uv --version\nend",
+  "usage": {
+   "input": 3598,
+   "cached_input": 597,
+   "cache_write": 2997,
+   "output": 31,
+   "reasoning": 0,
+   "elapsed_ms": 898,
+   "ttft_ms": 550
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

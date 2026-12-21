@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 14460,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "documentation/examples/prometheus-kubernetes.yml\n```yaml\n<<<<<<< SEARCH\n  - job_name: \"kubernetes-ingresses\"\n\n    metrics_path: /probe\n    params:\n      module: [http_2xx]\n=======\n  - job_name: \"kubernetes-ingresses\"\n\n    metrics_path: /probe\n    params:\n      module: [http_2xx, tcp_connect]\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4561,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 87,
+   "reasoning": 0,
+   "elapsed_ms": 3197,
+   "ttft_ms": 1630
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

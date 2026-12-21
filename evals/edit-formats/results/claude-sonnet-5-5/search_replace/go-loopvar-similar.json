@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63228,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n\t// sub command\n\tfor _, sub := range c.commands {\n\t\tif sub.IsAvailableCommand() {\n=======\n\t// sub command\n\tfor _, child := range c.commands {\n\t\tif child.IsAvailableCommand() {\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 29968,
+   "cached_input": 597,
+   "cache_write": 29367,
+   "output": 111,
+   "reasoning": 0,
+   "elapsed_ms": 1518,
+   "ttft_ms": 1005
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

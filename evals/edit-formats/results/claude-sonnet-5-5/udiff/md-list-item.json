@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "udiff",
+ "category": "insert",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 7921,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@ ... @@\n 3. `CLAUDE.md`\n+4. `GEMINI.md`\n```",
+  "usage": {
+   "input": 4685,
+   "cached_input": 597,
+   "cache_write": 4084,
+   "output": 67,
+   "reasoning": 0,
+   "elapsed_ms": 1312,
+   "ttft_ms": 1043
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

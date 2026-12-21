@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6445,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n// RangeArgs returns an error if the number of args is not within the expected range.\n=======\n// AtMostOneArg returns an error if more than one arg is given.\nfunc AtMostOneArg(cmd *Command, args []string) error {\n\treturn MaximumNArgs(1)(cmd, args)\n}\n\n// RangeArgs returns an error if the number of args is not within the expected range.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2789,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 97,
+   "reasoning": 0,
+   "elapsed_ms": 3296,
+   "ttft_ms": 1520
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.9
+ },
+ "retry": null
+}

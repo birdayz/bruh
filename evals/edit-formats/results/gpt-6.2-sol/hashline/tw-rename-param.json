@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "hashline",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 11217,
+ "view_chars": 9627,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 106:bc\ndef merge(target, extra): \nend\nreplace 108:e9..109:62\n        if isinstance(v, dict) and isinstance(target.get(k), dict):\n            merge(target[k], v)\nend\nreplace 111:a4\n            target[k] = v\nend",
+  "usage": {
+   "input": 4548,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 67,
+   "reasoning": 0,
+   "elapsed_ms": 2442,
+   "ttft_ms": 1254
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

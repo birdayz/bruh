@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 15915,
+ "view_chars": 14327,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 138:34\n      credentials_file: /etc/prometheus/cadvisor-token\nend",
+  "usage": {
+   "input": 8508,
+   "cached_input": 597,
+   "cache_write": 7907,
+   "output": 34,
+   "reasoning": 0,
+   "elapsed_ms": 1186,
+   "ttft_ms": 1051
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

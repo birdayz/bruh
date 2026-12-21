@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "apply_patch",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10828,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: justfile\n@@ install-skills root=env_var(\"HOME\"):\n         cp -R \"$src\" \"$dst.new\"\n         rm -rf \"$dst\"\n         mv \"$dst.new\" \"$dst\"\n+        chmod -R u+w \"$dst\"\n     done\n*** End Patch",
+  "usage": {
+   "input": 4499,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 138,
+   "reasoning": 71,
+   "elapsed_ms": 1006,
+   "ttft_ms": 572
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

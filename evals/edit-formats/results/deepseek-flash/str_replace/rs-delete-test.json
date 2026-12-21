@@ -1,0 +1,26 @@
+{
+ "case": "rs-delete-test",
+ "format": "str_replace",
+ "category": "delete",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 37789,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"    #[tokio::test]\\n    async fn accepts_edits_sent_as_a_json_string() {\\n        let (_d, ctx) = fixture();\\n        write(&ctx, \\\"m.rs\\\", SRC);\\n\\n        // Models do this. Refusing it costs a round trip to report something\\n        // the model can already see.\\n        let out = run(\\n            &Edit,\\n            &ctx,\\n            json!({\\n                \\\"path\\\": \\\"m.rs\\\",\\n                \\\"edits\\\": \\\"[{\\\\\\\"old\\\\\\\": \\\\\\\"println!(\\\\\\\\\\\\\\\"a\\\\\\\\\\\\\\\")\\\\\\\", \\\\\\\"new\\\\\\\": \\\\\\\"println!(\\\\\\\\\\\\\\\"x\\\\\\\\\\\\\\\")\\\\\\\"}]\\\",\\n            }),\\n        )\\n        .await;\\n\\n        assert!(!out.is_error, \\\"{}\\\", out.text);\\n        assert_eq!(\\n            read(&ctx, \\\"m.rs\\\"),\\n            \\\"fn main() {\\\\n    println!(\\\\\\\"x\\\\\\\");\\\\n    println!(\\\\\\\"b\\\\\\\");\\\\n}\\\\n\\\"\\n        );\\n    }\\n\\n\", \"new\": \"\"}]}",
+  "usage": {
+   "input": 11160,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 656,
+   "reasoning": 389,
+   "elapsed_ms": 2623,
+   "ttft_ms": 915
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

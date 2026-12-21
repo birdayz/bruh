@@ -1,0 +1,26 @@
+{
+ "case": "req-delete-eof",
+ "format": "hashline",
+ "category": "delete",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 42240,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 906:00..920:36",
+  "usage": {
+   "input": 18972,
+   "cached_input": 597,
+   "cache_write": 18371,
+   "output": 12,
+   "reasoning": 0,
+   "elapsed_ms": 1094,
+   "ttft_ms": 1040
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

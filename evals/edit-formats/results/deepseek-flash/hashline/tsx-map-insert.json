@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "hashline",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 13798,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 54:69\n  lua: \"lua\",\n  vue: \"vue\",\n  dart: \"dart\",\nend",
+  "usage": {
+   "input": 5743,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 29,
+   "reasoning": 0,
+   "elapsed_ms": 838,
+   "ttft_ms": 760
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

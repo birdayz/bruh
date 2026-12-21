@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "line_range",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 39307,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 509\n\n    def __repr__(self) -> str:\n        return f\"<Session adapters={list(self.adapters)}>\"\nend_edit",
+  "usage": {
+   "input": 10856,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 32,
+   "reasoning": 0,
+   "elapsed_ms": 1896,
+   "ttft_ms": 1395
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

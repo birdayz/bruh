@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "apply_patch",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 36668,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: src/requests/sessions.py\n@@\n         :rtype: requests.Response\n         \"\"\"\n \n-        kwargs.setdefault(\"allow_redirects\", True)\n+        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n         return self.request(\"GET\", url, params=params, **kwargs)\n \n     def options(self, url: _t.UriType, **kwargs: Unpack[_t.RequestKwargs]) -> Response:\n@@\n         :rtype: requests.Response\n         \"\"\"\n \n-        kwargs.setdefault(\"allow_redirects\", True)\n+        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n         return self.request(\"OPTIONS\", url, **kwargs)\n \n     def head(self, url: _t.UriType, **kwargs: Unpack[_t.RequestKwargs]) -> Response:\n*** End Patch",
+  "usage": {
+   "input": 9157,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 177,
+   "reasoning": 0,
+   "elapsed_ms": 4725,
+   "ttft_ms": 1361
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.3
+ },
+ "retry": null
+}

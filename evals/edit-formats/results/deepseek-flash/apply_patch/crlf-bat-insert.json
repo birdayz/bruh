@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5416,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n :execute\n @rem Setup the command line\n+set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\n \n set CLASSPATH=%APP_HOME%\\gradle\\wrapper\\gradle-wrapper.jar\n*** End Patch",
+  "usage": {
+   "input": 3051,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 531,
+   "reasoning": 457,
+   "elapsed_ms": 2552,
+   "ttft_ms": 483
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

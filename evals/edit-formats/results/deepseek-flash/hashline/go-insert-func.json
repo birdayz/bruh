@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "hashline",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6654,
+ "view_chars": 4948,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 101:0c\n\n// AtMostOneArg returns an error if more than one arg is given.\nfunc AtMostOneArg(cmd *Command, args []string) error {\n\treturn MaximumNArgs(1)(cmd, args)\n}\nend",
+  "usage": {
+   "input": 3552,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 420,
+   "reasoning": 365,
+   "elapsed_ms": 3052,
+   "ttft_ms": 1446
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

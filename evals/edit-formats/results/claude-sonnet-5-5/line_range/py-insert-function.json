@@ -1,0 +1,28 @@
+{
+ "case": "py-insert-function",
+ "format": "line_range",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10489,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "   with open(Path(args.out) / \"results.jsonl\", \"w\") as sink:\n            for r in rows:\n                sink.write(json.dumps(r) + \"\\n\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+  "diff": "--- expected\n+++ result\n@@ -155,3 +155,4 @@\n     return frag in text\n-\n+<replacement lines>\n+</replacement lines>\n \n@@ -162,2 +163,3 @@\n     return text[-limit:]\n+\n \n",
+  "answer": "insert 155\n<replacement lines>\n</replacement lines>\nend_edit\n\nWait, correct format:\n\ninsert 156\ndef truncate(text, limit=1500):\n    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n    if text is None:\n        return \"\"\n    return text[-limit:]\n\n\nend_edit",
+  "usage": {
+   "input": 6247,
+   "cached_input": 597,
+   "cache_write": 5646,
+   "output": 104,
+   "reasoning": 0,
+   "elapsed_ms": 1450,
+   "ttft_ms": 899
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-similar-docstring",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 42271,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 735:8f\n            object to send in the body of the PATCH :class:`Request`.\nend",
+  "usage": {
+   "input": 18992,
+   "cached_input": 597,
+   "cache_write": 18391,
+   "output": 33,
+   "reasoning": 0,
+   "elapsed_ms": 1221,
+   "ttft_ms": 1058
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

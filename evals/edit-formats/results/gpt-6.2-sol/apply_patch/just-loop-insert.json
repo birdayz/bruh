@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "apply_patch",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10828,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: justfile\n@@\n         cp -R \"$src\" \"$dst.new\"\n         rm -rf \"$dst\"\n         mv \"$dst.new\" \"$dst\"\n+        chmod -R u+w \"$dst\"\n     done\n \n # Vendor Node's JavaScript library (lib/ and the deps it bundles as\n*** End Patch",
+  "usage": {
+   "input": 4007,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 77,
+   "reasoning": 0,
+   "elapsed_ms": 2875,
+   "ttft_ms": 1483
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

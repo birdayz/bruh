@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "hashline",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 11286,
+ "view_chars": 9613,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 157:00\ndef truncate(text, limit=1500):\n    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n    if text is None:\n        return \"\"\n    return text[-limit:]\n\n\nend",
+  "usage": {
+   "input": 4564,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 54,
+   "reasoning": 0,
+   "elapsed_ms": 2335,
+   "ttft_ms": 1401
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

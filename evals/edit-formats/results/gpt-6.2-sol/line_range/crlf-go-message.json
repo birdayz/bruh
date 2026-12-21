@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6086,
+ "view_chars": 4794,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 44:44\n\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\r\nend_edit",
+  "usage": {
+   "input": 2941,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 34,
+   "reasoning": 0,
+   "elapsed_ms": 1792,
+   "ttft_ms": 1291
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

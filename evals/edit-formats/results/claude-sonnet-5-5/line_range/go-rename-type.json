@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "line_range",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5865,
+ "view_chars": 4663,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 22:22\ntype ArgsValidator func(cmd *Command, args []string) error\nend_edit\n\nedit 74:74\nfunc MinimumNArgs(n int) ArgsValidator {\nend_edit\n\nedit 84:84\nfunc MaximumNArgs(n int) ArgsValidator {\nend_edit\n\nedit 94:94\nfunc ExactArgs(n int) ArgsValidator {\nend_edit\n\nedit 104:104\nfunc RangeArgs(min int, max int) ArgsValidator {\nend_edit\n\nedit 113:114\n// MatchAll allows combining several ArgsValidator to work in concert.\nfunc MatchAll(pargs ...ArgsValidator) ArgsValidator {\nend_edit\n\nedit 129:129\nfunc ExactValidArgs(n int) ArgsValidator {\nend_edit",
+  "usage": {
+   "input": 4542,
+   "cached_input": 597,
+   "cache_write": 3941,
+   "output": 271,
+   "reasoning": 0,
+   "elapsed_ms": 1955,
+   "ttft_ms": 788
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

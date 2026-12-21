@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "udiff",
+ "category": "insert",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 7921,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@\n 3. `CLAUDE.md`\n+4. `GEMINI.md`\n```",
+  "usage": {
+   "input": 3363,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 47,
+   "reasoning": 3,
+   "elapsed_ms": 763,
+   "ttft_ms": 561
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

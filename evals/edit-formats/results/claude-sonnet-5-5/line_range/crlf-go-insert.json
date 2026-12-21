@@ -1,0 +1,28 @@
+{
+ "case": "crlf-go-insert",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6247,
+ "view_chars": 4794,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "he `ValidArgs` field of `Command`\r\n//\r\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\r\nfunc ExactValidArgs(n int) PositionalArgs {\r\n\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\r\n}\r\n",
+  "diff": "--- expected\n+++ result\n@@ -71,3 +71,3 @@\n }\r\n-\r\n+​\r\n // AnyArgs is an alias of ArbitraryArgs.\r\n",
+  "answer": "insert 71\n​\n// AnyArgs is an alias of ArbitraryArgs.\nfunc AnyArgs(cmd *Command, args []string) error {\n\treturn ArbitraryArgs(cmd, args)\n}\nend_edit",
+  "usage": {
+   "input": 9466,
+   "cached_input": 5238,
+   "cache_write": 4222,
+   "output": 190,
+   "reasoning": 0,
+   "elapsed_ms": 2439,
+   "ttft_ms": 2315
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

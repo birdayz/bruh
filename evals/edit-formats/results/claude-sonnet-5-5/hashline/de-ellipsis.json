@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2731,
+ "view_chars": 1236,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 11:f5\n    loading: \"Lädt …\"\nend",
+  "usage": {
+   "input": 3247,
+   "cached_input": 597,
+   "cache_write": 2646,
+   "output": 23,
+   "reasoning": 0,
+   "elapsed_ms": 1768,
+   "ttft_ms": 1627
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3514,
+ "view_chars": 2022,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 48:c8\n    timeout-minutes: 5\nend",
+  "usage": {
+   "input": 2640,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 157,
+   "reasoning": 141,
+   "elapsed_ms": 1094,
+   "ttft_ms": 477
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

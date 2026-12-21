@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "search_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10497,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "tools/legacy/friction_run.py\n```python\n<<<<<<< SEARCH\ndef merge(base, extra): \n=======\ndef merge(target, extra): \n>>>>>>> REPLACE\n```\n\ntools/legacy/friction_run.py\n```python\n<<<<<<< SEARCH\n        if isinstance(v, dict) and isinstance(base.get(k), dict):\n            merge(base[k], v)\n        else: \n            base[k] = v\n=======\n        if isinstance(v, dict) and isinstance(target.get(k), dict):\n            merge(target[k], v)\n        else: \n            target[k] = v\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4287,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 425,
+   "reasoning": 288,
+   "elapsed_ms": 2033,
+   "ttft_ms": 747
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

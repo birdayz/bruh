@@ -1,0 +1,26 @@
+{
+ "case": "req-default-param",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 36637,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: src/requests/sessions.py\n@@\n \n \n def merge_setting(\n-    request_setting: Any, session_setting: Any, dict_class: type = OrderedDict\n+    request_setting: Any, session_setting: Any, dict_class: type = dict\n ) -> Any:\n     \"\"\"Determines appropriate setting for a given request, taking into account\n     the explicit setting on that request, and the setting in the session. If a\n*** End Patch",
+  "usage": {
+   "input": 9153,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 105,
+   "reasoning": 0,
+   "elapsed_ms": 3201,
+   "ttft_ms": 1990
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

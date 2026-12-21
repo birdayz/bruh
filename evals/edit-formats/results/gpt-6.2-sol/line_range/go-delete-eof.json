@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-eof",
+ "format": "line_range",
+ "category": "delete",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5971,
+ "view_chars": 4663,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 124:131\nend_edit",
+  "usage": {
+   "input": 2735,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 12,
+   "reasoning": 0,
+   "elapsed_ms": 1570,
+   "ttft_ms": 1497
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

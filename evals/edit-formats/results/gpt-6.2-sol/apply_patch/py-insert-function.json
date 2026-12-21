@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10785,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n     return frag in text\n \n \n+def truncate(text, limit=1500):\n+    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n+    if text is None:\n+        return \"\"\n+    return text[-limit:]\n+\n+\n def main():\n     ap = argparse.ArgumentParser()\n     ap.add_argument(\"--bruh\", default=os.environ.get(\"BRUH\", str(HERE.parent.parent / \"target/debug/bruh\")))\n*** End Patch",
+  "usage": {
+   "input": 3866,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 118,
+   "reasoning": 0,
+   "elapsed_ms": 3652,
+   "ttft_ms": 1433
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.1
+ },
+ "retry": null
+}

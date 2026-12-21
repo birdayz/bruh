@@ -1,0 +1,26 @@
+{
+ "case": "rs-insert-test",
+ "format": "udiff",
+ "category": "insert",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38883,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@ ... @@\n             json!({ \"path\": \"m.txt\", \"old\": \"abc\", \"new\": \"abc\" }),\n         )\n         .await;\n \n         assert!(out.is_error);\n         assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n     }\n+\n+    #[tokio::test]\n+    async fn refuses_a_no_op_in_a_batch() {\n+        let (_d, ctx) = fixture();\n+        write(&ctx, \"m.txt\", \"abc\");\n+\n+        let out = run(\n+            &Edit,\n+            &ctx,\n+            json!({ \"path\": \"m.txt\", \"edits\": [{ \"old\": \"abc\", \"new\": \"abc\" }] }),\n+        )\n+        .await;\n+\n+        assert!(out.is_error);\n+        assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n+    }\n \n     #[tokio::test]\n     async fn reports_a_missing_file_as_an_error_not_a_panic() {\n```",
+  "usage": {
+   "input": 16634,
+   "cached_input": 597,
+   "cache_write": 16033,
+   "output": 370,
+   "reasoning": 0,
+   "elapsed_ms": 2246,
+   "ttft_ms": 705
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

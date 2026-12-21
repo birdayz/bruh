@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 7317,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"## Lifetime\",\"new\":\"## Limits\\n\\n**implemented.** A context file larger than 64 KiB is truncated with a note\\nsaying so; the rest of the prompt is unaffected.\\n\\n## Lifetime\"}]}",
+  "usage": {
+   "input": 2872,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 57,
+   "reasoning": 0,
+   "elapsed_ms": 2987,
+   "ttft_ms": 1711
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

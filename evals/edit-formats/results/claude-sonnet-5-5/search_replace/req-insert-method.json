@@ -1,0 +1,42 @@
+{
+ "case": "req-insert-method",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 36520,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 1 SEARCH/REPLACE block failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in src/requests/sessions.py\n<<<<<<< SEARCH\n        self.close()\n\n    def prepare_request(\n=======\n        self.close()\n\n    def __repr__(self) -> str:\n        return f\"<Session adapters={list(self.adapters)}>\"\n\n    def prepare_request(\n>>>>>>> REPLACE\n\nDid you mean to match some of these actual lines from src/requests/sessions.py?\n\n```\n        self.mount(\"http://\", HTTPAdapter())\n\n    def __enter__(self) -> Self:\n        return self\n\n    def __exit__(self, *args: Any) -> None:\n        self.close()\n\n    def prepare_request(self, request: Request) -> PreparedRequest:\n        \"\"\"Constructs a :class:`PreparedRequest <PreparedRequest>` for\n        transmission and returns it. The :class:`PreparedRequest` has settings\n        merged from the :class:`Request <Request>` instance and those of the\n        :class:`Session`.\n```\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "src/requests/sessions.py\n```python\n<<<<<<< SEARCH\n        self.close()\n\n    def prepare_request(\n=======\n        self.close()\n\n    def __repr__(self) -> str:\n        return f\"<Session adapters={list(self.adapters)}>\"\n\n    def prepare_request(\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 14979,
+   "cached_input": 597,
+   "cache_write": 14378,
+   "output": 113,
+   "reasoning": 0,
+   "elapsed_ms": 1424,
+   "ttft_ms": 855
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "src/requests/sessions.py\n```python\n<<<<<<< SEARCH\n    def __exit__(self, *args: Any) -> None:\n        self.close()\n\n    def prepare_request(self, request: Request) -> PreparedRequest:\n=======\n    def __exit__(self, *args: Any) -> None:\n        self.close()\n\n    def __repr__(self) -> str:\n        return f\"<Session adapters={list(self.adapters)}>\"\n\n    def prepare_request(self, request: Request) -> PreparedRequest:\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 15583,
+   "cached_input": 597,
+   "cache_write": 14982,
+   "output": 187,
+   "reasoning": 0,
+   "elapsed_ms": 1727,
+   "ttft_ms": 958
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ }
+}

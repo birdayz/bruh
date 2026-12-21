@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "udiff",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63082,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-\tmissingFlagNames := []string{}\n+\tmissing := []string{}\n \tflags.VisitAll(func(pflag *flag.Flag) {\n \t\trequiredAnnotation, found := pflag.Annotations[BashCompOneRequiredFlag]\n \t\tif !found {\n \t\t\treturn\n \t\t}\n \t\tif (requiredAnnotation[0] == \"true\") && !pflag.Changed {\n-\t\t\tmissingFlagNames = append(missingFlagNames, pflag.Name)\n+\t\t\tmissing = append(missing, pflag.Name)\n \t\t}\n \t})\n \n-\tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\tif len(missing) > 0 {\n+\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missing, `\", \"`))\n \t}\n```",
+  "usage": {
+   "input": 29840,
+   "cached_input": 597,
+   "cache_write": 29239,
+   "output": 343,
+   "reasoning": 0,
+   "elapsed_ms": 2524,
+   "ttft_ms": 1052
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

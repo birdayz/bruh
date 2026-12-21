@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3791,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n      - \"docs/*.md\"\n      - \"docs/images/**\"\n=======\n      - \"docs/*.md\"\n      - \"docs/specs/**\"\n      - \"docs/images/**\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2566,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 251,
+   "reasoning": 184,
+   "elapsed_ms": 1500,
+   "ttft_ms": 665
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

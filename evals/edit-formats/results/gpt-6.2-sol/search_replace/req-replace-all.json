@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "search_replace",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 36449,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "src/requests/sessions.py\n```python\n<<<<<<< SEARCH\n        kwargs.setdefault(\"allow_redirects\", True)\n        return self.request(\"GET\", url, params=params, **kwargs)\n=======\n        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n        return self.request(\"GET\", url, params=params, **kwargs)\n>>>>>>> REPLACE\n```\n\nsrc/requests/sessions.py\n```python\n<<<<<<< SEARCH\n        kwargs.setdefault(\"allow_redirects\", True)\n        return self.request(\"OPTIONS\", url, **kwargs)\n=======\n        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n        return self.request(\"OPTIONS\", url, **kwargs)\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 9122,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 143,
+   "reasoning": 0,
+   "elapsed_ms": 4044,
+   "ttft_ms": 1328
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.6
+ },
+ "retry": null
+}

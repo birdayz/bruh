@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "hashline",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 11286,
+ "view_chars": 9613,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_before 158:cd\ndef truncate(text, limit=1500):\n    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n    if text is None:\n        return \"\"\n    return text[-limit:]\n\n\nend",
+  "usage": {
+   "input": 5009,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 401,
+   "reasoning": 348,
+   "elapsed_ms": 1819,
+   "ttft_ms": 664
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

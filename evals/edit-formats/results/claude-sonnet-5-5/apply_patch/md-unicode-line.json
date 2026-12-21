@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8264,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: docs/specs/context.md\n@@\n-Status markers: **implemented** — the code does this and there is a test.\n+Status markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\n*** End Patch",
+  "usage": {
+   "input": 4748,
+   "cached_input": 597,
+   "cache_write": 4147,
+   "output": 95,
+   "reasoning": 0,
+   "elapsed_ms": 1333,
+   "ttft_ms": 850
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

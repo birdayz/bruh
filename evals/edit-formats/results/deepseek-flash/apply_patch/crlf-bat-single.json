@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-single",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5339,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n @rem Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.\n-set DEFAULT_JVM_OPTS=\"-Xmx64m\" \"-Xms64m\"\n+set DEFAULT_JVM_OPTS=\"-Xmx512m\" \"-Xms64m\"\n \n @rem Find java.exe\n if defined JAVA_HOME goto findJavaFromJavaHome\n*** End Patch",
+  "usage": {
+   "input": 3023,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 940,
+   "reasoning": 830,
+   "elapsed_ms": 3877,
+   "ttft_ms": 659
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.3
+ },
+ "retry": null
+}

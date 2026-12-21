@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "str_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3101,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"          enable-cache: false\\n      # Builds target/site/bruh, then checks every local link and fragment.\",\"new\":\"          enable-cache: false\\n      - name: Show uv version\\n        run: uv --version\\n      # Builds target/site/bruh, then checks every local link and fragment.\"}]}",
+  "usage": {
+   "input": 2366,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 179,
+   "reasoning": 99,
+   "elapsed_ms": 1428,
+   "ttft_ms": 823
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

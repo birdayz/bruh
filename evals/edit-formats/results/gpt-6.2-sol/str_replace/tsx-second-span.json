@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 11660,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"<span className=\\\"diff-gutter-num\\\" aria-hidden />\\n                      <span className=\\\"diff-gutter-sign\\\" aria-hidden />\\n                      <span className=\\\"diff-code\\\">{line.text}</span>\",\"new\":\"<span className=\\\"diff-gutter-num\\\" aria-hidden />\\n                      <span className=\\\"diff-gutter-sign\\\" aria-hidden />\\n                      <span className=\\\"diff-code\\\">{line.text.trim()}</span>\"}]}",
+  "usage": {
+   "input": 4021,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 109,
+   "reasoning": 0,
+   "elapsed_ms": 3519,
+   "ttft_ms": 1496
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.1
+ },
+ "retry": null
+}

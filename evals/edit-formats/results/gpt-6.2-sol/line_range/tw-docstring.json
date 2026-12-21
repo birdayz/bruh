@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "line_range",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10458,
+ "view_chars": 9123,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 114\n    \"\"\"Grade one case's result against its expectation.\"\"\"\nend_edit",
+  "usage": {
+   "input": 4117,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 21,
+   "reasoning": 0,
+   "elapsed_ms": 1542,
+   "ttft_ms": 1236
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

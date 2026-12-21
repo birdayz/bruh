@@ -1,0 +1,26 @@
+{
+ "case": "req-deep-message",
+ "format": "hashline",
+ "category": "single-line",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 42183,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 881:f7\n        raise InvalidSchema(f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\")\nend",
+  "usage": {
+   "input": 13701,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 251,
+   "reasoning": 216,
+   "elapsed_ms": 1496,
+   "ttft_ms": 603
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

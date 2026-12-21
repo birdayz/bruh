@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "apply_patch",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4112,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5\n         with:\n           enable-cache: false\n+      - name: Show uv version\n+        run: uv --version\n       # Builds target/site/bruh, then checks every local link and fragment.\n*** End Patch",
+  "usage": {
+   "input": 3610,
+   "cached_input": 597,
+   "cache_write": 3009,
+   "output": 153,
+   "reasoning": 0,
+   "elapsed_ms": 1522,
+   "ttft_ms": 792
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

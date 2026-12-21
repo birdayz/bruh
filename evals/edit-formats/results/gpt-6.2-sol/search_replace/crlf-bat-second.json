@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "search_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5276,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "gradlew.bat\n```bat\n<<<<<<< SEARCH\necho ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME% 1>&2\r\necho. 1>&2\r\necho Please set the JAVA_HOME variable in your environment to match the 1>&2\r\necho location of your Java installation. 1>&2\r\n=======\necho ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME% 1>&2\r\necho. 1>&2\r\necho Please set the JAVA_HOME variable in your environment to match the 1>&2\r\necho location of your Java installation, without quotes. 1>&2\r\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2539,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 140,
+   "reasoning": 0,
+   "elapsed_ms": 4106,
+   "ttft_ms": 1443
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.5
+ },
+ "retry": null
+}

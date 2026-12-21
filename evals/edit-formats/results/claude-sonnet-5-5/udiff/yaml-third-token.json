@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 14452,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- documentation/examples/prometheus-kubernetes.yml\n+++ documentation/examples/prometheus-kubernetes.yml\n@@ ... @@\n     metrics_path: /metrics/cadvisor\n \n     # This TLS & authorization config is used to connect to the actual scrape\n     # endpoints for cluster components. This is separate to discovery auth\n     # configuration because discovery & scraping are two separate concerns in\n     # Prometheus. The discovery auth config is automatic if Prometheus runs inside\n     # the cluster. Otherwise, more config options have to be provided within the\n     # <kubernetes_sd_config>.\n     tls_config:\n       ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n       # If your node certificates are self-signed or use a different CA to the\n       # master CA, then disable certificate verification below. Note that\n       # certificate verification is an integral part of a secure infrastructure\n       # so this should only be disabled in a controlled environment. You can\n       # disable certificate verification by uncommenting the line below.\n       #\n       # insecure_skip_verify: true\n     authorization:\n-      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n+      credentials_file: /etc/prometheus/cadvisor-token\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 7333,
+   "cached_input": 597,
+   "cache_write": 6732,
+   "output": 469,
+   "reasoning": 0,
+   "elapsed_ms": 2898,
+   "ttft_ms": 886
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3710,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- .github/workflows/pages.yml\n+++ .github/workflows/pages.yml\n@@ ... @@\n     needs: build\n     runs-on: ubuntu-24.04\n-    timeout-minutes: 10\n+    timeout-minutes: 5\n     permissions:\n```",
+  "usage": {
+   "input": 2177,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 64,
+   "reasoning": 0,
+   "elapsed_ms": 2487,
+   "ttft_ms": 1415
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

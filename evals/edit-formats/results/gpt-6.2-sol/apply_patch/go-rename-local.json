@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63372,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \t}\n \n \tflags := c.Flags()\n-\tmissingFlagNames := []string{}\n+\tmissing := []string{}\n \tflags.VisitAll(func(pflag *flag.Flag) {\n \t\trequiredAnnotation, found := pflag.Annotations[BashCompOneRequiredFlag]\n \t\tif !found {\n \t\t\treturn\n \t\t}\n \t\tif (requiredAnnotation[0] == \"true\") && !pflag.Changed {\n-\t\t\tmissingFlagNames = append(missingFlagNames, pflag.Name)\n+\t\t\tmissing = append(missing, pflag.Name)\n \t\t}\n \t})\n \n-\tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\tif len(missing) > 0 {\n+\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missing, `\", \"`))\n \t}\n \treturn nil\n }\n*** End Patch",
+  "usage": {
+   "input": 17480,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 224,
+   "reasoning": 0,
+   "elapsed_ms": 6011,
+   "ttft_ms": 1163
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.4
+ },
+ "retry": null
+}

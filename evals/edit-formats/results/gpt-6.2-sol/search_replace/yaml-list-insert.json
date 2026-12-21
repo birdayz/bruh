@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3791,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n      - \"docs/*.md\"\n      - \"docs/images/**\"\n=======\n      - \"docs/*.md\"\n      - \"docs/specs/**\"\n      - \"docs/images/**\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2194,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 58,
+   "reasoning": 0,
+   "elapsed_ms": 2446,
+   "ttft_ms": 1438
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "make-new-target",
+ "format": "str_replace",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 4776,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\".PHONY: test bench-simple clean update-golang-test fuzz fuzz-json\",\"new\":\".PHONY: test bench-simple clean update-golang-test fuzz fuzz-json test-all\"},{\"old\":\"test-purego:\\n\\tgo test -race -tags purego ./...\\n\\n$(benchstat):\",\"new\":\"test-purego:\\n\\tgo test -race -tags purego ./...\\n\\ntest-all: test bench-simple\\n\\t@echo \\\"all tests done\\\"\\n\\n$(benchstat):\"}]}",
+  "usage": {
+   "input": 2984,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 545,
+   "reasoning": 416,
+   "elapsed_ms": 1985,
+   "ttft_ms": 495
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

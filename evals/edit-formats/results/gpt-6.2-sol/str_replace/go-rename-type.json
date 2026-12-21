@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5442,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"PositionalArgs\",\"new\":\"ArgsValidator\",\"replace_all\":true}]}",
+  "usage": {
+   "input": 2540,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 26,
+   "reasoning": 0,
+   "elapsed_ms": 1790,
+   "ttft_ms": 1403
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

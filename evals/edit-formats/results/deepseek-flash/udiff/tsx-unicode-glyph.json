@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12317,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/web/ui/src/components/diff-view.tsx\n+++ crates/web/ui/src/components/diff-view.tsx\n@@\n                       <span className=\"diff-gutter-num\" aria-hidden>\n-                        ⋮\n+                        ⋯\n                       </span>\n```",
+  "usage": {
+   "input": 4591,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 67,
+   "reasoning": 5,
+   "elapsed_ms": 1654,
+   "ttft_ms": 1454
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

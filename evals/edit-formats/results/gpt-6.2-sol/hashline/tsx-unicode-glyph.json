@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 13731,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 230:ad\n                        ⋯\nend",
+  "usage": {
+   "input": 5316,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 15,
+   "reasoning": 0,
+   "elapsed_ms": 1376,
+   "ttft_ms": 1222
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

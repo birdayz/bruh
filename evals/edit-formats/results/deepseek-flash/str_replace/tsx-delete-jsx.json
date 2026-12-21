@@ -1,0 +1,26 @@
+{
+ "case": "tsx-delete-jsx",
+ "format": "str_replace",
+ "category": "delete",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 11692,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"        <button\\n          type=\\\"button\\\"\\n          className=\\\"text-button diff-card-copy\\\"\\n          aria-label={`Copy changes to ${titlePath}`}\\n          onClick={async () => {\\n            setCopyState((await copyText(rawUnified)) ? \\\"Copied\\\" : \\\"Copy unavailable\\\");\\n          }}\\n        >\\n          Copy\\n        </button>\\n        {copyState && <span className=\\\"diff-copy-status\\\" role=\\\"status\\\">{copyState}</span>}\\n\",\"new\":\"\"}]}",
+  "usage": {
+   "input": 4426,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 424,
+   "reasoning": 299,
+   "elapsed_ms": 1800,
+   "ttft_ms": 460
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "rs-message",
+ "format": "udiff",
+ "category": "single-line",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38530,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@\n-                    return ToolOut::err(format!(\"{}{}: `old` not found\", at(i), path.display()));\n+                    return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\n```",
+  "usage": {
+   "input": 11336,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 959,
+   "reasoning": 873,
+   "elapsed_ms": 4308,
+   "ttft_ms": 814
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.8
+ },
+ "retry": null
+}

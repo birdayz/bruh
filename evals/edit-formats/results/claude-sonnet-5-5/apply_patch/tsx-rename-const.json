@@ -1,0 +1,26 @@
+{
+ "case": "tsx-rename-const",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12622,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/web/ui/src/components/diff-view.tsx\n@@\n-const DIFF_PREVIEW_LINES = 120;\n+const PREVIEW_LINE_LIMIT = 120;\n@@\n-  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, DIFF_PREVIEW_LINES);\n-  const hasMore = diff.lines.length > DIFF_PREVIEW_LINES;\n+  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n+  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\n*** End Patch",
+  "usage": {
+   "input": 6860,
+   "cached_input": 597,
+   "cache_write": 6259,
+   "output": 267,
+   "reasoning": 0,
+   "elapsed_ms": 2074,
+   "ttft_ms": 889
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

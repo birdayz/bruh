@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "hashline",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 77982,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1186:5a\n\tmissing := []string{}\nend\nreplace 1193:12\n\t\t\tmissing = append(missing, pflag.Name)\nend\nreplace 1197:df..1198:31\n\tif len(missing) > 0 {\n\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missing, `\", \"`))\nend",
+  "usage": {
+   "input": 27123,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 87,
+   "reasoning": 0,
+   "elapsed_ms": 2836,
+   "ttft_ms": 1253
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.6
+ },
+ "retry": null
+}

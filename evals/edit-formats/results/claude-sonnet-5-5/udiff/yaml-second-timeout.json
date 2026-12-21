@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3710,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- .github/workflows/pages.yml\n+++ .github/workflows/pages.yml\n@@ ... @@\n     needs: build\n     runs-on: ubuntu-24.04\n-    timeout-minutes: 10\n+    timeout-minutes: 5\n     permissions:\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 3249,
+   "cached_input": 597,
+   "cache_write": 2648,
+   "output": 118,
+   "reasoning": 0,
+   "elapsed_ms": 1295,
+   "ttft_ms": 795
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

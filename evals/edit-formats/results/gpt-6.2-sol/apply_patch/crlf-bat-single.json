@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-single",
+ "format": "apply_patch",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5339,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n for %%i in (\"%APP_HOME%\") do set APP_HOME=%%~fi\r\n \r\n @rem Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.\r\n-set DEFAULT_JVM_OPTS=\"-Xmx64m\" \"-Xms64m\"\r\n+set DEFAULT_JVM_OPTS=\"-Xmx512m\" \"-Xms64m\"\r\n \r\n @rem Find java.exe\r\n if defined JAVA_HOME goto findJavaFromJavaHome\r\n*** End Patch",
+  "usage": {
+   "input": 2535,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 125,
+   "reasoning": 0,
+   "elapsed_ms": 3926,
+   "ttft_ms": 1573
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.6
+ },
+ "retry": null
+}

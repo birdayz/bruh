@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "search_replace",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12452,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n                    <div key={idx} className=\"diff-row diff-row-summary\">\n                      <span className=\"diff-gutter-num\" aria-hidden />\n                      <span className=\"diff-gutter-sign\" aria-hidden />\n                      <span className=\"diff-code\">{line.text}</span>\n=======\n                    <div key={idx} className=\"diff-row diff-row-summary\">\n                      <span className=\"diff-gutter-num\" aria-hidden />\n                      <span className=\"diff-gutter-sign\" aria-hidden />\n                      <span className=\"diff-code\">{line.text.trim()}</span>\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6902,
+   "cached_input": 597,
+   "cache_write": 6301,
+   "output": 244,
+   "reasoning": 0,
+   "elapsed_ms": 1598,
+   "ttft_ms": 590
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

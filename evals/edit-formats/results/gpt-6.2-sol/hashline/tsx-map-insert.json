@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "hashline",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 13798,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 54:69\n  vue: \"vue\",\n  dart: \"dart\",\nend",
+  "usage": {
+   "input": 5335,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 24,
+   "reasoning": 0,
+   "elapsed_ms": 1878,
+   "ttft_ms": 1536
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

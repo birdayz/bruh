@@ -1,0 +1,26 @@
+{
+ "case": "rs-insert-test",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38954,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n        assert!(out.is_error);\n        assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n    }\n\n    #[tokio::test]\n    async fn reports_a_missing_file_as_an_error_not_a_panic() {\n=======\n        assert!(out.is_error);\n        assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n    }\n\n    #[tokio::test]\n    async fn refuses_a_no_op_in_a_batch() {\n        let (_d, ctx) = fixture();\n        write(&ctx, \"m.txt\", \"abc\");\n\n        let out = run(\n            &Edit,\n            &ctx,\n            json!({ \"path\": \"m.txt\", \"edits\": [{ \"old\": \"abc\", \"new\": \"abc\" }] }),\n        )\n        .await;\n\n        assert!(out.is_error);\n        assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n    }\n\n    #[tokio::test]\n    async fn reports_a_missing_file_as_an_error_not_a_panic() {\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 11478,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 458,
+   "reasoning": 214,
+   "elapsed_ms": 2230,
+   "ttft_ms": 1009
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

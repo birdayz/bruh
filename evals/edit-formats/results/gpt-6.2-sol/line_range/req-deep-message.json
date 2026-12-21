@@ -1,0 +1,26 @@
+{
+ "case": "req-deep-message",
+ "format": "line_range",
+ "category": "single-line",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 39238,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 881:881\n        raise InvalidSchema(f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\")\nend_edit",
+  "usage": {
+   "input": 10839,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 37,
+   "reasoning": 0,
+   "elapsed_ms": 2048,
+   "ttft_ms": 1458
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

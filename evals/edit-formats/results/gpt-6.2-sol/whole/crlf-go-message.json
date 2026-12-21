@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "whole",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5025,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "<file path=\"args.go\">\n// Copyright 2013-2023 The Cobra Authors\r\n//\r\n// Licensed under the Apache License, Version 2.0 (the \"License\");\r\n// you may not use this file except in compliance with the License.\r\n// You may obtain a copy of the License at\r\n//\r\n//      http://www.apache.org/licenses/LICENSE-2.0\r\n//\r\n// Unless required by applicable law or agreed to in writing, software\r\n// distributed under the License is distributed on an \"AS IS\" BASIS,\r\n// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\r\n// See the License for the specific language governing permissions and\r\n// limitations under the License.\r\n\r\npackage cobra\r\n\r\nimport (\r\n\t\"fmt\"\r\n\t\"strings\"\r\n)\r\n\r\ntype PositionalArgs func(cmd *Command, args []string) error\r\n\r\n// legacyArgs validation has the following behaviour:\r\n// - root commands with no subcommands can take arbitrary arguments\r\n// - root commands with subcommands will do subcommand validity checking\r\n// - subcommands will always accept arbitrary arguments\r\nfunc legacyArgs(cmd *Command, args []string) error {\r\n\t// no subcommand, always take args\r\n\tif !cmd.HasSubCommands() {\r\n\t\treturn nil\r\n\t}\r\n\r\n\t// root command with subcommands, do subcommand checking.\r\n\tif !cmd.HasParent() && len(args) > 0 {\r\n\t\treturn fmt.Errorf(\"unknown command %q for %q%s\", args[0], cmd.CommandPath(), cmd.findSuggestions(args[0]))\r\n\t}\r\n\treturn nil\r\n}\r\n\r\n// NoArgs returns an error if any args are included.\r\nfunc NoArgs(cmd *Command, args []string) error {\r\n\tif len(args) > 0 {\r\n\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\r\n\t}\r\n\treturn nil\r\n}\r\n\r\n// OnlyValidArgs returns an error if there are any positional args that are not in\r\n// the `ValidArgs` field of `Command`\r\nfunc OnlyValidArgs(cmd *Command, args []string) error {\r\n\tif len(cmd.ValidArgs) > 0 {\r\n\t\t// Remove any description that may be included in ValidArgs.\r\n\t\t// A description is following a tab character.\r\n\t\tvalidArgs := make([]string, 0, len(cmd.ValidArgs))\r\n\t\tfor _, v := range cmd.ValidArgs {\r\n\t\t\tvalidArgs = append(validArgs, strings.SplitN(v, \"\\t\", 2)[0])\r\n\t\t}\r\n\t\tfor _, v := range args {\r\n\t\t\tif !stringInSlice(v, validArgs) {\r\n\t\t\t\treturn fmt.Errorf(\"invalid argument %q for %q%s\", v, cmd.CommandPath(), cmd.findSuggestions(args[0]))\r\n\t\t\t}\r\n\t\t}\r\n\t}\r\n\treturn nil\r\n}\r\n\r\n// ArbitraryArgs never returns an error.\r\nfunc ArbitraryArgs(cmd *Command, args []string) error {\r\n\treturn nil\r\n}\r\n\r\n// MinimumNArgs returns an error if there is not at least N args.\r\nfunc MinimumNArgs(n int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) < n {\r\n\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// MaximumNArgs returns an error if there are more than N args.\r\nfunc MaximumNArgs(n int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) > n {\r\n\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// ExactArgs returns an error if there are not exactly n args.\r\nfunc ExactArgs(n int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) != n {\r\n\t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// RangeArgs returns an error if the number of args is not within the expected range.\r\nfunc RangeArgs(min int, max int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) < min || len(args) > max {\r\n\t\t\treturn fmt.Errorf(\"accepts between %d and %d arg(s), received %d\", min, max, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// MatchAll allows combining several PositionalArgs to work in concert.\r\nfunc MatchAll(pargs ...PositionalArgs) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tfor _, parg := range pargs {\r\n\t\t\tif err := parg(cmd, args); err != nil {\r\n\t\t\t\treturn err\r\n\t\t\t}\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// ExactValidArgs returns an error if there are not exactly N positional args OR\r\n// there are any positional args that are not in the `ValidArgs` field of `Command`\r\n//\r\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\r\nfunc ExactValidArgs(n int) PositionalArgs {\r\n\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\r\n}\r\n</file>",
+  "usage": {
+   "input": 2238,
+   "cached_input": 2235,
+   "cache_write": 0,
+   "output": 1063,
+   "reasoning": 0,
+   "elapsed_ms": 22482,
+   "ttft_ms": 1377
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 22.8
+ },
+ "retry": null
+}

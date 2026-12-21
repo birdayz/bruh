@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "str_replace",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 35657,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "Two places have this exact text: `get` and `options`. Each one needs a unique `old`, so I add the following line to each.\n\n{\"edits\": [{\"old\": \"        kwargs.setdefault(\\\"allow_redirects\\\", True)\\n        return self.request(\\\"GET\\\"\", \"new\": \"        kwargs.setdefault(\\\"allow_redirects\\\", self.follow_redirects)\\n        return self.request(\\\"GET\\\"\"}, {\"old\": \"        kwargs.setdefault(\\\"allow_redirects\\\", True)\\n        return self.request(\\\"OPTIONS\\\"\", \"new\": \"        kwargs.setdefault(\\\"allow_redirects\\\", self.follow_redirects)\\n        return self.request(\\\"OPTIONS\\\"\"}]}",
+  "usage": {
+   "input": 14588,
+   "cached_input": 597,
+   "cache_write": 13987,
+   "output": 242,
+   "reasoning": 0,
+   "elapsed_ms": 2171,
+   "ttft_ms": 877
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "str_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 4484,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"echo location of your Java installation. 1>&2\\r\\n\\r\\ngoto fail\\r\\n\\r\\n:execute\",\"new\":\"echo location of your Java installation, without quotes. 1>&2\\r\\n\\r\\ngoto fail\\r\\n\\r\\n:execute\"}]}",
+  "usage": {
+   "input": 2340,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 67,
+   "reasoning": 0,
+   "elapsed_ms": 2541,
+   "ttft_ms": 1353
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

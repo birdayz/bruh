@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 62436,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"\\tfor _, sub := range c.commands {\\n\\t\\tif sub.IsAvailableCommand() {\",\"new\":\"\\tfor _, child := range c.commands {\\n\\t\\tif child.IsAvailableCommand() {\"}]}",
+  "usage": {
+   "input": 18665,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 321,
+   "reasoning": 266,
+   "elapsed_ms": 1663,
+   "ttft_ms": 644
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

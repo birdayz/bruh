@@ -1,0 +1,26 @@
+{
+ "case": "req-similar-docstring",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 35747,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"    def patch(\\n        self, url: _t.UriType, data: _t.DataType = None, **kwargs: Unpack[_t.DataKwargs]\\n    ) -> Response:\\n        r\\\"\\\"\\\"Sends a PATCH request. Returns :class:`Response` object.\\n\\n        :param url: URL for the new :class:`Request` object.\\n        :param data: (optional) Dictionary, list of tuples, bytes, or file-like\\n            object to send in the body of the :class:`Request`.\",\"new\":\"    def patch(\\n        self, url: _t.UriType, data: _t.DataType = None, **kwargs: Unpack[_t.DataKwargs]\\n    ) -> Response:\\n        r\\\"\\\"\\\"Sends a PATCH request. Returns :class:`Response` object.\\n\\n        :param url: URL for the new :class:`Request` object.\\n        :param data: (optional) Dictionary, list of tuples, bytes, or file-like\\n            object to send in the body of the PATCH :class:`Request`.\"}]}",
+  "usage": {
+   "input": 9809,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 697,
+   "reasoning": 449,
+   "elapsed_ms": 2615,
+   "ttft_ms": 654
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.1
+ },
+ "retry": null
+}

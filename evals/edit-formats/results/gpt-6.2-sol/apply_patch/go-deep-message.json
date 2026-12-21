@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "apply_patch",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63457,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \t})\n \n \tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\n \t}\n \treturn nil\n }\n*** End Patch",
+  "usage": {
+   "input": 17499,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 96,
+   "reasoning": 0,
+   "elapsed_ms": 3410,
+   "ttft_ms": 1651
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.1
+ },
+ "retry": null
+}

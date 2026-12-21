@@ -1,0 +1,26 @@
+{
+ "case": "req-rewrite-body",
+ "format": "search_replace",
+ "category": "block-rewrite",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 36561,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "src/requests/sessions.py\n```python\n<<<<<<< SEARCH\n        self.adapters[prefix] = adapter\n        keys_to_move = [k for k in self.adapters if len(k) < len(prefix)]\n\n        for key in keys_to_move:\n            self.adapters[key] = self.adapters.pop(key)\n=======\n        self.adapters[prefix] = adapter\n        ordered = sorted(self.adapters.items(), key=lambda kv: len(kv[0]), reverse=True)\n        self.adapters = OrderedDict(ordered)\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 15001,
+   "cached_input": 597,
+   "cache_write": 14400,
+   "output": 204,
+   "reasoning": 0,
+   "elapsed_ms": 1934,
+   "ttft_ms": 1099
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

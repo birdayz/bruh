@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-eof",
+ "format": "str_replace",
+ "category": "delete",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5548,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\n  \"edits\": [\n    {\n      \"old\": \"\\n// ExactValidArgs returns an error if there are not exactly N positional args OR\\n// there are any positional args that are not in the `ValidArgs` field of `Command`\\n//\\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\\nfunc ExactValidArgs(n int) PositionalArgs {\\n\\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\\n}\\n\",\n      \"new\": \"\"\n    }\n  ]\n}",
+  "usage": {
+   "input": 2563,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 116,
+   "reasoning": 0,
+   "elapsed_ms": 3369,
+   "ttft_ms": 1099
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.9
+ },
+ "retry": null
+}

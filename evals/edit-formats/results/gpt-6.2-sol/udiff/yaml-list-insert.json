@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3720,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- .github/workflows/pages.yml\n+++ .github/workflows/pages.yml\n@@ ... @@\n       - \"docs/*.md\"\n+      - \"docs/specs/**\"\n```",
+  "usage": {
+   "input": 2171,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 44,
+   "reasoning": 0,
+   "elapsed_ms": 2074,
+   "ttft_ms": 1322
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 8328,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: docs/specs/context.md\n@@\n expected to apply.\n \n+## Limits\n+\n+**implemented.** A context file larger than 64 KiB is truncated with a note\n+saying so; the rest of the prompt is unaffected.\n+\n ## Lifetime\n*** End Patch",
+  "usage": {
+   "input": 3430,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 67,
+   "reasoning": 0,
+   "elapsed_ms": 745,
+   "ttft_ms": 576
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "apply_patch",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10678,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n-    ap.add_argument(\"--workers\", type=int, default=6)\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n@@\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n*** End Patch",
+  "usage": {
+   "input": 6065,
+   "cached_input": 597,
+   "cache_write": 5464,
+   "output": 145,
+   "reasoning": 0,
+   "elapsed_ms": 1468,
+   "ttft_ms": 784
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

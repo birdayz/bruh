@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "line_range",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10398,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 188:189\nend_edit",
+  "usage": {
+   "input": 4537,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 23,
+   "reasoning": 13,
+   "elapsed_ms": 642,
+   "ttft_ms": 519
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-deep-message",
+ "format": "str_replace",
+ "category": "single-line",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 35659,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"f\\\"No connection adapters were found for {url!r}\\\"\", \"new\": \"f\\\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\\\"\"}]}",
+  "usage": {
+   "input": 14580,
+   "cached_input": 597,
+   "cache_write": 13979,
+   "output": 80,
+   "reasoning": 0,
+   "elapsed_ms": 5332,
+   "ttft_ms": 4961
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.5
+ },
+ "retry": null
+}

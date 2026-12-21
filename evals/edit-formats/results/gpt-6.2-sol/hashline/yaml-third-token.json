@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 15915,
+ "view_chars": 14327,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 138:34\n      credentials_file: /etc/prometheus/cadvisor-token\nend",
+  "usage": {
+   "input": 5699,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 23,
+   "reasoning": 0,
+   "elapsed_ms": 2252,
+   "ttft_ms": 2006
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

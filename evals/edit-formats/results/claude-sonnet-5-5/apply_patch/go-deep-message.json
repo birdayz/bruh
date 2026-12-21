@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "apply_patch",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63457,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\n \t}\n*** End Patch",
+  "usage": {
+   "input": 29960,
+   "cached_input": 597,
+   "cache_write": 29359,
+   "output": 143,
+   "reasoning": 0,
+   "elapsed_ms": 1723,
+   "ttft_ms": 1088
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

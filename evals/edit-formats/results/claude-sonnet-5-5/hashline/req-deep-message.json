@@ -1,0 +1,28 @@
+{
+ "case": "req-deep-message",
+ "format": "hashline",
+ "category": "single-line",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 42183,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "  backwards compatibility. New code should use :class:`~requests.sessions.Session`\n        to create a session. This may be removed at a future date.\n\n    :rtype: Session\n    \"\"\"\n    return Session()\n",
+  "diff": "--- expected\n+++ result\n@@ -880,3 +880,5 @@\n         # Nothing matches :-/\n-        raise InvalidSchema(f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\")\n+        raise InvalidSchema(\n+            f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\"\n+        )\n \n",
+  "answer": "replace 881:f7\n        raise InvalidSchema(\n            f\"No connection adapter is mounted for {url!r}; mounted prefixes: {list(self.adapters)}\"\n        )\nend",
+  "usage": {
+   "input": 18967,
+   "cached_input": 597,
+   "cache_write": 18366,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 1451,
+   "ttft_ms": 1185
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

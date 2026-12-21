@@ -1,0 +1,42 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63447,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "no_match",
+  "error": "Failed to find expected lines in command.go:\n// need to be shown in the usage/help default template under 'available commands'.\nfunc (c *Command) HasAvailableSubCommands() bool {\n\t// return true on the first found available (non deprecated/help/hidden)\n\tfor _, sub := range c.commands {\n\t\tif sub.IsAvailableCommand() {\n\t\t\treturn true\n\t\t}\n\t}",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n // need to be shown in the usage/help default template under 'available commands'.\n func (c *Command) HasAvailableSubCommands() bool {\n \t// return true on the first found available (non deprecated/help/hidden)\n-\tfor _, sub := range c.commands {\n-\t\tif sub.IsAvailableCommand() {\n+\tfor _, child := range c.commands {\n+\t\tif child.IsAvailableCommand() {\n \t\t\treturn true\n \t\t}\n \t}\n*** End Patch",
+  "usage": {
+   "input": 17493,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 112,
+   "reasoning": 0,
+   "elapsed_ms": 3424,
+   "ttft_ms": 1954
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.9
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@ func (c *Command) HasAvailableSubCommands() bool {\n-\tfor _, sub := range c.commands {\n-\t\tif sub.IsAvailableCommand() {\n+\tfor _, child := range c.commands {\n+\t\tif child.IsAvailableCommand() {\n*** End Patch",
+  "usage": {
+   "input": 17727,
+   "cached_input": 17491,
+   "cache_write": 0,
+   "output": 145,
+   "reasoning": 75,
+   "elapsed_ms": 7867,
+   "ttft_ms": 7758
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 8.3
+ }
+}

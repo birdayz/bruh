@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 62408,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"{{if eq (len .Groups) 0}}\\n\\nAvailable Commands:{{range $cmds}}\", \"new\": \"{{if eq (len .Groups) 0}}\\n\\nCommands:{{range $cmds}}\"}]}",
+  "usage": {
+   "input": 29597,
+   "cached_input": 597,
+   "cache_write": 28996,
+   "output": 92,
+   "reasoning": 0,
+   "elapsed_ms": 1525,
+   "ttft_ms": 1113
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

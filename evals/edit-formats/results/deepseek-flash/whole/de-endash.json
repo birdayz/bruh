@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "whole",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 1749,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "<file path=\"config/locales/de.yml\">\n# Deutsche Übersetzungen für die Weboberfläche.\n# Schlüssel sind englisch, Werte deutsch. Platzhalter: %{name}.\nde:\n  common:\n    save: \"Speichern\"\n    cancel: \"Abbrechen\"\n    delete: \"Löschen\"\n    close: \"Schließen\"\n    back: \"Zurück\"\n    next: \"Weiter →\"\n    loading: \"Wird geladen …\"\n  errors:\n    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\n    forbidden: \"Zugriff verweigert.\"\n    too_large: \"Die Datei ist zu groß (max. %{size} MB).\"\n    network: \"Netzwerkfehler. Bitte später erneut versuchen.\"\n  greetings:\n    morning: \"Guten Morgen, %{name}! ☀️\"\n    evening: \"Guten Abend, %{name}! 🌙\"\n    welcome: \"Willkommen zurück – schön, dass du da bist.\"\n  units:\n    size: \"Größe\"\n    width: \"Breite\"\n    height: \"Höhe\"\n    temperature: \"Temperatur (°C)\"\n    distance: \"Entfernung (km)\"\n  quotes:\n    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n    note: \"Hinweis: Änderungen werden automatisch gespeichert.\"\n  ja:\n    hello: \"こんにちは\"\n    thanks: \"ありがとうございます\"\n    settings: \"設定\"\n</file>",
+  "usage": {
+   "input": 2002,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 383,
+   "reasoning": 24,
+   "elapsed_ms": 1806,
+   "ttft_ms": 840
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

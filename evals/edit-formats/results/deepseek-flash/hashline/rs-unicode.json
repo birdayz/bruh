@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 45547,
+ "view_chars": 43923,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1063:b9\n        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\nend\n\nreplace 1074:63\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\nend",
+  "usage": {
+   "input": 15864,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 107,
+   "reasoning": 48,
+   "elapsed_ms": 996,
+   "ttft_ms": 638
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

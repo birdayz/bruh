@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "apply_patch",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63554,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n func (c *Command) HasParent() bool {\n \treturn c.parent != nil\n }\n \n+// IsHidden reports whether the command is hidden from help output.\n+func (c *Command) IsHidden() bool {\n+\treturn c.Hidden\n+}\n+\n // GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n*** End Patch",
+  "usage": {
+   "input": 29976,
+   "cached_input": 597,
+   "cache_write": 29375,
+   "output": 153,
+   "reasoning": 0,
+   "elapsed_ms": 1951,
+   "ttft_ms": 1284
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

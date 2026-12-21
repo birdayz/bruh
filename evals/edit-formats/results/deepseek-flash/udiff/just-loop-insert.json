@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10538,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- justfile\n+++ justfile\n@@\n         rm -rf \"$dst\"\n         mv \"$dst.new\" \"$dst\"\n+        chmod -R u+w \"$dst\"\n     done\n```",
+  "usage": {
+   "input": 4449,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 49,
+   "reasoning": 3,
+   "elapsed_ms": 854,
+   "ttft_ms": 709
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

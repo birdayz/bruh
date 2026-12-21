@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2359,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"    height: \\\"Höhe\\\"\\n\", \"new\": \"    height: \\\"Höhe\\\"\\n    depth: \\\"Tiefe\\\"\\n\"}]}",
+  "usage": {
+   "input": 3010,
+   "cached_input": 597,
+   "cache_write": 2409,
+   "output": 63,
+   "reasoning": 0,
+   "elapsed_ms": 1263,
+   "ttft_ms": 998
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

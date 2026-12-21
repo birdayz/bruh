@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38865,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n     async fn handles_absolute_paths_and_utf8() {\n         let (_d, ctx) = fixture();\n-        write(&ctx, \"m.txt\", \"héllo 🦀 wörld\");\n+        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\n         let abs = ctx.cwd.join(\"m.txt\");\n \n         let out = run(\n@@\n         .await;\n \n         assert!(!out.is_error, \"{}\", out.text);\n-        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n+        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\n     }\n }\n*** End Patch",
+  "usage": {
+   "input": 11415,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 266,
+   "reasoning": 92,
+   "elapsed_ms": 2916,
+   "ttft_ms": 2326
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

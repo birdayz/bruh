@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3370,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     height: \"Höhe\"\n+    depth: \"Tiefe\"\n     temperature: \"Temperatur (°C)\"\n*** End Patch",
+  "usage": {
+   "input": 3346,
+   "cached_input": 597,
+   "cache_write": 2745,
+   "output": 76,
+   "reasoning": 0,
+   "elapsed_ms": 1164,
+   "ttft_ms": 739
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

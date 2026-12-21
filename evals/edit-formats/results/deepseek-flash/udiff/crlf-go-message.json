@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "udiff",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6384,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- args.go\n+++ args.go\n@@\n func NoArgs(cmd *Command, args []string) error {\n \tif len(args) > 0 {\n-\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\n+\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\n \t}\n \treturn nil\n }\n```",
+  "usage": {
+   "input": 3338,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 383,
+   "reasoning": 291,
+   "elapsed_ms": 1667,
+   "ttft_ms": 436
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

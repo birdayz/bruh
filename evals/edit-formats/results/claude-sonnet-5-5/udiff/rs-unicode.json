@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38575,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@ ... @@\n-        write(&ctx, \"m.txt\", \"héllo 🦀 wörld\");\n+        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\n@@ ... @@\n-        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n+        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\n```",
+  "usage": {
+   "input": 16523,
+   "cached_input": 597,
+   "cache_write": 15922,
+   "output": 192,
+   "reasoning": 0,
+   "elapsed_ms": 1916,
+   "ttft_ms": 1079
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

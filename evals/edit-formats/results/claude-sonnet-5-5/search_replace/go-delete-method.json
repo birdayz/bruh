@@ -1,0 +1,28 @@
+{
+ "case": "go-delete-method",
+ "format": "search_replace",
+ "category": "delete",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63175,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": " two should be changed in sync.\nfunc defaultVersionFunc(w io.Writer, in interface{}) error {\n\tc := in.(*Command)\n\t_, err := fmt.Fprintf(w, \"%s version %s\\n\", c.DisplayName(), c.Version)\n\treturn err\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -1675,2 +1675,3 @@\n \n+\n // Flags returns the complete FlagSet that applies\n",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\nfunc (c *Command) GlobalNormalizationFunc() func(f *flag.FlagSet, name string) flag.NormalizedName {\n\treturn c.globNormFunc\n}\n\n=======\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 29953,
+   "cached_input": 597,
+   "cache_write": 29352,
+   "output": 133,
+   "reasoning": 0,
+   "elapsed_ms": 1815,
+   "ttft_ms": 1238
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

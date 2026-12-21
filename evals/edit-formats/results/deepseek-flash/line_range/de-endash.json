@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2385,
+ "view_chars": 1146,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 13:13\n    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\nend_edit",
+  "usage": {
+   "input": 2204,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 31,
+   "reasoning": 0,
+   "elapsed_ms": 776,
+   "ttft_ms": 425
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

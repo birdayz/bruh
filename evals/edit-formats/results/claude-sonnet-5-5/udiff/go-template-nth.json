@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63129,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n+Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 29869,
+   "cached_input": 597,
+   "cache_write": 29268,
+   "output": 132,
+   "reasoning": 0,
+   "elapsed_ms": 2092,
+   "ttft_ms": 1521
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

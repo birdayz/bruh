@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "str_replace",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 62419,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"func (c *Command) HasPersistentFlags() bool {\\n\\treturn c.PersistentFlags().HasFlags()\\n}\",\"new\":\"func (c *Command) HasPersistentFlags() bool {\\n\\treturn c.PersistentFlags().HasAvailableFlags()\\n}\"},{\"old\":\"func (c *Command) HasLocalFlags() bool {\\n\\treturn c.LocalFlags().HasFlags()\\n}\",\"new\":\"func (c *Command) HasLocalFlags() bool {\\n\\treturn c.LocalFlags().HasAvailableFlags()\\n}\"},{\"old\":\"func (c *Command) HasInheritedFlags() bool {\\n\\treturn c.InheritedFlags().HasFlags()\\n}\",\"new\":\"func (c *Command) HasInheritedFlags() bool {\\n\\treturn c.InheritedFlags().HasAvailableFlags()\\n}\"}]}",
+  "usage": {
+   "input": 18665,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 300,
+   "reasoning": 108,
+   "elapsed_ms": 1790,
+   "ttft_ms": 1039
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

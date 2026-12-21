@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12731,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 242:242\n                      <span className=\"diff-code\">{line.text.trim()}</span>\nend_edit",
+  "usage": {
+   "input": 4680,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 27,
+   "reasoning": 0,
+   "elapsed_ms": 1640,
+   "ttft_ms": 1174
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

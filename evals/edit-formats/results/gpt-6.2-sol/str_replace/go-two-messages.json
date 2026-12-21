@@ -1,0 +1,26 @@
+{
+ "case": "go-two-messages",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5511,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"at least %d arg(s)\",\"new\":\"at least %d argument(s)\"},{\"old\":\"at most %d arg(s)\",\"new\":\"at most %d argument(s)\"}]}",
+  "usage": {
+   "input": 2568,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 50,
+   "reasoning": 0,
+   "elapsed_ms": 2165,
+   "ttft_ms": 1309
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

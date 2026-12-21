@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3893,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n          enable-cache: false\n      # Builds target/site/bruh, then checks every local link and fragment.\n=======\n          enable-cache: false\n      - name: Show uv version\n        run: uv --version\n      # Builds target/site/bruh, then checks every local link and fragment.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2223,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 81,
+   "reasoning": 0,
+   "elapsed_ms": 2896,
+   "ttft_ms": 1369
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

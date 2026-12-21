@@ -1,0 +1,26 @@
+{
+ "case": "rs-insert-test",
+ "format": "line_range",
+ "category": "insert",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 43441,
+ "view_chars": 41802,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 801\n    #[tokio::test]\n    async fn refuses_a_no_op_in_a_batch() {\n        let (_d, ctx) = fixture();\n        write(&ctx, \"m.txt\", \"abc\");\n\n        let out = run(\n            &Edit,\n            &ctx,\n            json!({ \"path\": \"m.txt\", \"edits\": [{ \"old\": \"abc\", \"new\": \"abc\" }] }),\n        )\n        .await;\n\n        assert!(out.is_error);\n        assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n    }\n\nend_edit",
+  "usage": {
+   "input": 13864,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 125,
+   "reasoning": 0,
+   "elapsed_ms": 3861,
+   "ttft_ms": 1468
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.3
+ },
+ "retry": null
+}

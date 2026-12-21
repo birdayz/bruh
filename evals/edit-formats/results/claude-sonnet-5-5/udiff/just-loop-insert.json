@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10538,
+ "view_chars": 8451,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- justfile\n+++ justfile\n@@ ... @@\n         rm -rf \"$dst\"\n         mv \"$dst.new\" \"$dst\"\n+        chmod -R u+w \"$dst\"\n \n # Vendor Node's JavaScript library (lib/ and the deps it bundles as\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 6677,
+   "cached_input": 597,
+   "cache_write": 6076,
+   "output": 122,
+   "reasoning": 0,
+   "elapsed_ms": 1292,
+   "ttft_ms": 760
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

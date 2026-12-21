@@ -1,0 +1,26 @@
+{
+ "case": "req-similar-docstring",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 42271,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 735:8f\n            object to send in the body of the PATCH :class:`Request`.\nend",
+  "usage": {
+   "input": 13723,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 540,
+   "reasoning": 515,
+   "elapsed_ms": 2622,
+   "ttft_ms": 902
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

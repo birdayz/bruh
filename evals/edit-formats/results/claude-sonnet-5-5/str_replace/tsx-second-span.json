@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 11660,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"                      <span className=\\\"diff-gutter-num\\\" aria-hidden />\\n                      <span className=\\\"diff-gutter-sign\\\" aria-hidden />\\n                      <span className=\\\"diff-code\\\">{line.text}</span>\", \"new\": \"                      <span className=\\\"diff-gutter-num\\\" aria-hidden />\\n                      <span className=\\\"diff-gutter-sign\\\" aria-hidden />\\n                      <span className=\\\"diff-code\\\">{line.text.trim()}</span>\"}]}",
+  "usage": {
+   "input": 6530,
+   "cached_input": 597,
+   "cache_write": 5929,
+   "output": 180,
+   "reasoning": 0,
+   "elapsed_ms": 1613,
+   "ttft_ms": 832
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

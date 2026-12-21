@@ -1,0 +1,26 @@
+{
+ "case": "tsx-rename-const",
+ "format": "hashline",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 13746,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 8:e4\nconst PREVIEW_LINE_LIMIT = 120;\nend\n\nreplace 183:79\n  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\nend\n\nreplace 184:03\n  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\nend",
+  "usage": {
+   "input": 7962,
+   "cached_input": 597,
+   "cache_write": 7361,
+   "output": 136,
+   "reasoning": 0,
+   "elapsed_ms": 1488,
+   "ttft_ms": 858
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

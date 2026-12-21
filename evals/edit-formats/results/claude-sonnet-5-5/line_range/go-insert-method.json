@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "line_range",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 72777,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 1674\n\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\nend_edit",
+  "usage": {
+   "input": 36068,
+   "cached_input": 597,
+   "cache_write": 35467,
+   "output": 62,
+   "reasoning": 0,
+   "elapsed_ms": 1677,
+   "ttft_ms": 1400
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

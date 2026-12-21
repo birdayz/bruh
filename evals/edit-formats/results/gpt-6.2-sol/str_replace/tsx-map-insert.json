@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 11663,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"  lua: \\\"lua\\\",\",\"new\":\"  lua: \\\"lua\\\",\\n  vue: \\\"vue\\\",\\n  dart: \\\"dart\\\",\"}]}",
+  "usage": {
+   "input": 4025,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 43,
+   "reasoning": 0,
+   "elapsed_ms": 1744,
+   "ttft_ms": 1021
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

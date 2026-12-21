@@ -1,0 +1,26 @@
+{
+ "case": "py-delete-block",
+ "format": "udiff",
+ "category": "delete",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10404,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@\n         mark = \"PASS\" if r[\"verdict\"] == \"pass\" else r[\"verdict\"].upper()\n         print(f\"{mark:<8} {r['category']:<12} {r['id']:<34} {'; '.join(r.get('reasons', []))[:150]}\")\n-        if args.verbose and r[\"verdict\"] != \"pass\":\n-            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n     print()\n```",
+  "usage": {
+   "input": 4243,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 220,
+   "reasoning": 71,
+   "elapsed_ms": 1597,
+   "ttft_ms": 1074
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

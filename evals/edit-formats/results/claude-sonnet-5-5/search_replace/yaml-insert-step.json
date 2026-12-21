@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3893,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n          enable-cache: false\n      # Builds target/site/bruh, then checks every local link and fragment.\n=======\n          enable-cache: false\n      - name: Show uv version\n        run: uv --version\n      # Builds target/site/bruh, then checks every local link and fragment.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3638,
+   "cached_input": 597,
+   "cache_write": 3037,
+   "output": 136,
+   "reasoning": 0,
+   "elapsed_ms": 1203,
+   "ttft_ms": 588
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

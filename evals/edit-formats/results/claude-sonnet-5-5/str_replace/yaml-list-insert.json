@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "str_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 2999,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"      - \\\"docs/*.md\\\"\\n\", \"new\": \"      - \\\"docs/*.md\\\"\\n      - \\\"docs/specs/**\\\"\\n\"}]}",
+  "usage": {
+   "input": 3239,
+   "cached_input": 597,
+   "cache_write": 2638,
+   "output": 65,
+   "reasoning": 0,
+   "elapsed_ms": 980,
+   "ttft_ms": 539
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10435,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n         except subprocess.TimeoutExpired:\n             exit_code, stderr = None, \"timeout\"\n+        except OSError as e:\n+            exit_code, stderr = None, f\"spawn failed: {e}\"\n         wall = round(time.monotonic() - started, 2)\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 6026,
+   "cached_input": 597,
+   "cache_write": 5425,
+   "output": 153,
+   "reasoning": 0,
+   "elapsed_ms": 1231,
+   "ttft_ms": 564
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "line_range",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 72777,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 1674\n\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\nend_edit",
+  "usage": {
+   "input": 23585,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 40,
+   "reasoning": 0,
+   "elapsed_ms": 1779,
+   "ttft_ms": 1103
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

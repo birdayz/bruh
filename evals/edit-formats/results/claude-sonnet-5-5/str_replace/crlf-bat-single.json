@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-single",
+ "format": "str_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4328,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"set DEFAULT_JVM_OPTS=\\\"-Xmx64m\\\" \\\"-Xms64m\\\"\", \"new\": \"set DEFAULT_JVM_OPTS=\\\"-Xmx512m\\\" \\\"-Xms64m\\\"\"}]}",
+  "usage": {
+   "input": 3937,
+   "cached_input": 597,
+   "cache_write": 3336,
+   "output": 97,
+   "reasoning": 0,
+   "elapsed_ms": 1257,
+   "ttft_ms": 856
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

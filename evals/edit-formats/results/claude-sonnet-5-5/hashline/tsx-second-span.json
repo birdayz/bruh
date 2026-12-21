@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 13795,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 242:2f\n                      <span className=\"diff-code\">{line.text.trim()}</span>\nend",
+  "usage": {
+   "input": 7966,
+   "cached_input": 597,
+   "cache_write": 7365,
+   "output": 35,
+   "reasoning": 0,
+   "elapsed_ms": 1424,
+   "ttft_ms": 1282
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

@@ -1,0 +1,28 @@
+{
+ "case": "req-similar-docstring",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 39326,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "  backwards compatibility. New code should use :class:`~requests.sessions.Session`\n        to create a session. This may be removed at a future date.\n\n    :rtype: Session\n    \"\"\"\n    return Session()\n",
+  "diff": "--- expected\n+++ result\n@@ -733,4 +733,4 @@\n         :param url: URL for the new :class:`Request` object.\n-        :param data: (optional) Dictionary, list of tuples, bytes, or file-like\n             object to send in the body of the PATCH :class:`Request`.\n+            object to send in the body of the :class:`Request`.\n         :param \\*\\*kwargs: Optional arguments that ``request`` takes.\n",
+  "answer": "edit 734:734\n            object to send in the body of the PATCH :class:`Request`.\nend_edit",
+  "usage": {
+   "input": 11715,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 100,
+   "reasoning": 74,
+   "elapsed_ms": 1378,
+   "ttft_ms": 1055
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

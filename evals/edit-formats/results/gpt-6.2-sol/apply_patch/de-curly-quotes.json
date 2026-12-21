@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3391,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     temperature: \"Temperatur (°C)\"\n     distance: \"Entfernung (km)\"\n   quotes:\n-    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n+    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n     note: \"Hinweis: Änderungen werden automatisch gespeichert.\"\n   ja:\n     hello: \"こんにちは\"\n*** End Patch",
+  "usage": {
+   "input": 2033,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 117,
+   "reasoning": 0,
+   "elapsed_ms": 3529,
+   "ttft_ms": 1345
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.9
+ },
+ "retry": null
+}

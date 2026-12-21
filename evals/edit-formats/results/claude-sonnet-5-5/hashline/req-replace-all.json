@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "hashline",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 42181,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 670:1b\n        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\nend\n\nreplace 681:1b\n        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\nend",
+  "usage": {
+   "input": 18962,
+   "cached_input": 597,
+   "cache_write": 18361,
+   "output": 77,
+   "reasoning": 0,
+   "elapsed_ms": 1937,
+   "ttft_ms": 1637
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

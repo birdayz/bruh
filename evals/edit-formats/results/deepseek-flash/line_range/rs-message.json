@@ -1,0 +1,28 @@
+{
+ "case": "rs-message",
+ "format": "line_range",
+ "category": "single-line",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 43088,
+ "view_chars": 41802,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n        )\n        .await;\n\n        assert!(!out.is_error, \"{}\", out.text);\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n    }\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -204,3 +204,3 @@\n                 0 => {\n-                    return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\n+                return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\n                 }\n",
+  "answer": "edit 205:205\n                return ToolOut::err(format!(\"{}{}: `old` not found; read the file again and copy the text exactly\", at(i), path.display()));\nend_edit",
+  "usage": {
+   "input": 14350,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 244,
+   "reasoning": 201,
+   "elapsed_ms": 2295,
+   "ttft_ms": 1543
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

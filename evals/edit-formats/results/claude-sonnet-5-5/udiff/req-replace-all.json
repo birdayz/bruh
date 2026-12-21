@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "udiff",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 36378,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- src/requests/sessions.py\n+++ src/requests/sessions.py\n@@ ... @@\n         :rtype: requests.Response\n         \"\"\"\n \n-        kwargs.setdefault(\"allow_redirects\", True)\n+        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n         return self.request(\"GET\", url, params=params, **kwargs)\n@@ ... @@\n         :rtype: requests.Response\n         \"\"\"\n \n-        kwargs.setdefault(\"allow_redirects\", True)\n+        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\n         return self.request(\"OPTIONS\", url, **kwargs)\n```",
+  "usage": {
+   "input": 14602,
+   "cached_input": 597,
+   "cache_write": 14001,
+   "output": 230,
+   "reasoning": 0,
+   "elapsed_ms": 1861,
+   "ttft_ms": 861
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

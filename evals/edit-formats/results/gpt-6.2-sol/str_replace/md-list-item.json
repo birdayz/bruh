@@ -1,0 +1,26 @@
+{
+ "case": "md-list-item",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 7200,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"3. `CLAUDE.md`\",\"new\":\"3. `CLAUDE.md`\\n4. `GEMINI.md`\"}]}",
+  "usage": {
+   "input": 2847,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 41,
+   "reasoning": 0,
+   "elapsed_ms": 2380,
+   "ttft_ms": 2173
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

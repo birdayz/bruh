@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12455,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n  lua: \"lua\",\n=======\n  lua: \"lua\",\n  vue: \"vue\",\n  dart: \"dart\",\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6902,
+   "cached_input": 597,
+   "cache_write": 6301,
+   "output": 94,
+   "reasoning": 0,
+   "elapsed_ms": 1427,
+   "ttft_ms": 1048
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

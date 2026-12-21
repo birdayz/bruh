@@ -1,0 +1,26 @@
+{
+ "case": "tsx-map-insert",
+ "format": "udiff",
+ "category": "insert",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12384,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/web/ui/src/components/diff-view.tsx\n+++ crates/web/ui/src/components/diff-view.tsx\n@@ ... @@\n   lua: \"lua\",\n+  vue: \"vue\",\n+  dart: \"dart\",\n```",
+  "usage": {
+   "input": 4192,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 56,
+   "reasoning": 0,
+   "elapsed_ms": 2255,
+   "ttft_ms": 1289
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

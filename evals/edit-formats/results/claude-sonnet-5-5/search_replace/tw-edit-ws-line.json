@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "search_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10505,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "tools/legacy/friction_run.py\n```python\n<<<<<<< SEARCH\n    if frag.startswith(\"re:\"):  \n        return re.search(frag[3:], text) is not None\n=======\n    if frag.startswith(\"regex:\"):  \n        return re.search(frag[6:], text) is not None\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6130,
+   "cached_input": 597,
+   "cache_write": 5529,
+   "output": 116,
+   "reasoning": 0,
+   "elapsed_ms": 1230,
+   "ttft_ms": 762
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 72642,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1947:1947\nCommands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\nend_edit",
+  "usage": {
+   "input": 23556,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 37,
+   "reasoning": 0,
+   "elapsed_ms": 1945,
+   "ttft_ms": 1345
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

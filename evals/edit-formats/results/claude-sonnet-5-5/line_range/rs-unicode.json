@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 43133,
+ "view_chars": 41802,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1063:1063\n        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\nend_edit\n\nedit 1074:1074\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\nend_edit",
+  "usage": {
+   "input": 19550,
+   "cached_input": 597,
+   "cache_write": 18949,
+   "output": 96,
+   "reasoning": 0,
+   "elapsed_ms": 1587,
+   "ttft_ms": 1029
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

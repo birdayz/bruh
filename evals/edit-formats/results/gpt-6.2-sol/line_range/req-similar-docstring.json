@@ -1,0 +1,26 @@
+{
+ "case": "req-similar-docstring",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 39326,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 735:735\n            object to send in the body of the PATCH :class:`Request`.\nend_edit",
+  "usage": {
+   "input": 10865,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 27,
+   "reasoning": 0,
+   "elapsed_ms": 2064,
+   "ttft_ms": 1787
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

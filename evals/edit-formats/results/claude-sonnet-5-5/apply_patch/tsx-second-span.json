@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12671,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/web/ui/src/components/diff-view.tsx\n@@\n                     <div key={idx} className=\"diff-row diff-row-summary\">\n                       <span className=\"diff-gutter-num\" aria-hidden />\n                       <span className=\"diff-gutter-sign\" aria-hidden />\n-                      <span className=\"diff-code\">{line.text}</span>\n+                      <span className=\"diff-code\">{line.text.trim()}</span>\n                     </div>\n*** End Patch",
+  "usage": {
+   "input": 6861,
+   "cached_input": 597,
+   "cache_write": 6260,
+   "output": 170,
+   "reasoning": 0,
+   "elapsed_ms": 1664,
+   "ttft_ms": 849
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

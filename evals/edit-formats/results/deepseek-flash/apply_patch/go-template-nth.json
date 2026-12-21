@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63419,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n-Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n+Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n*** End Patch",
+  "usage": {
+   "input": 18881,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 304,
+   "reasoning": 236,
+   "elapsed_ms": 1975,
+   "ttft_ms": 1020
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

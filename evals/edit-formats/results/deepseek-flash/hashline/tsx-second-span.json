@@ -1,0 +1,26 @@
+{
+ "case": "tsx-second-span",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 13795,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 242:2f\n                      <span className=\"diff-code\">{line.text.trim()}</span>\nend",
+  "usage": {
+   "input": 5733,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 135,
+   "reasoning": 111,
+   "elapsed_ms": 1466,
+   "ttft_ms": 876
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

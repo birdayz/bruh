@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "hashline",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 77982,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1186:5a\n\tmissing := []string{}\nend\n\nreplace 1193:12\n\t\t\tmissing = append(missing, pflag.Name)\nend\n\nreplace 1197:df..1198:31\n\tif len(missing) > 0 {\n\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missing, `\", \"`))\nend",
+  "usage": {
+   "input": 40250,
+   "cached_input": 597,
+   "cache_write": 39649,
+   "output": 117,
+   "reasoning": 0,
+   "elapsed_ms": 1733,
+   "ttft_ms": 1127
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

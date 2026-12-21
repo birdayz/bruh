@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 38646,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n        write(&ctx, \"m.txt\", \"héllo 🦀 wörld\");\n=======\n        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n=======\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 11411,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 229,
+   "reasoning": 92,
+   "elapsed_ms": 1210,
+   "ttft_ms": 591
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": null
+}

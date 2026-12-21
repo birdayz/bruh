@@ -1,0 +1,42 @@
+{
+ "case": "rs-rename-field",
+ "format": "search_replace",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38655,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 2 SEARCH/REPLACE blocks failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in crates/core/src/tools/edit.rs\n<<<<<<< SEARCH\nspans.iter().find(|s| s.from == i)\n=======\nspans.iter().find(|s| s.edit == i)\n>>>>>>> REPLACE\n\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in crates/core/src/tools/edit.rs\n<<<<<<< SEARCH\n&edits[s.from].new\n=======\n&edits[s.edit].new\n>>>>>>> REPLACE\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "crates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n    from: usize,\n}\n\npub struct Edit;\n=======\n    edit: usize,\n}\n\npub struct Edit;\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n                    end: start + e.old.len(),\n                    from: i,\n=======\n                    end: start + e.old.len(),\n                    edit: i,\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n                    a.from,\n                    b.from\n=======\n                    a.edit,\n                    b.edit\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\nspans.iter().find(|s| s.from == i)\n=======\nspans.iter().find(|s| s.edit == i)\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n&edits[s.from].new\n=======\n&edits[s.edit].new\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 16604,
+   "cached_input": 597,
+   "cache_write": 16003,
+   "output": 422,
+   "reasoning": 0,
+   "elapsed_ms": 2693,
+   "ttft_ms": 892
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "crates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n    from: usize,\n}\n\npub struct Edit;\n=======\n    edit: usize,\n}\n\npub struct Edit;\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n                    end: start + e.old.len(),\n                    from: i,\n=======\n                    end: start + e.old.len(),\n                    edit: i,\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n                    a.from,\n                    b.from\n=======\n                    a.edit,\n                    b.edit\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\n=======\n                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\n>>>>>>> REPLACE\n```\n\ncrates/core/src/tools/edit.rs\n```rust\n<<<<<<< SEARCH\n            updated.replace_range(s.start..s.end, &edits[s.from].new);\n=======\n            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 17385,
+   "cached_input": 597,
+   "cache_write": 16784,
+   "output": 492,
+   "reasoning": 0,
+   "elapsed_ms": 3167,
+   "ttft_ms": 1130
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ }
+}

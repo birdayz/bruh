@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "line_range",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10382,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 162:162\n    ap.add_argument(\"--jobs\", type=int, default=8)\nend_edit\n\nedit 172:172\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\nend_edit",
+  "usage": {
+   "input": 4532,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 48,
+   "reasoning": 0,
+   "elapsed_ms": 1047,
+   "ttft_ms": 931
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

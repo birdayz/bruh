@@ -1,0 +1,42 @@
+{
+ "case": "md-list-item",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 7992,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "no_match",
+  "error": "# 1 SEARCH/REPLACE block failed to match!\n\n## SearchReplaceNoExactMatch: This SEARCH block failed to exactly match lines in docs/specs/context.md\n<<<<<<< SEARCH\n2. `AGENTS.md`\n3. `CLAUDE.md`\n\nThe first file present in a directory wins there.\n=======\n2. `AGENTS.md`\n3. `CLAUDE.md`\n4. `GEMINI.md`\n\nThe first file present in a directory wins there.\n>>>>>>> REPLACE\n\nDid you mean to match some of these actual lines from docs/specs/context.md?\n\n```\n\n**implemented.** Starting at the session working directory, walk through every\nancestor to the filesystem root. Load one context file from each directory,\nordered from the broadest directory to the working directory:\n\n1. `AGENTS.override.md`\n2. `AGENTS.md`\n3. `CLAUDE.md`\n\nThe first file present in a directory wins there. An override replaces only the\nfile in its own directory; it does not suppress instructions from ancestors.\nThis gives more specific instructions the last word without hiding repository\nor organization-wide rules.\n\n```\n\nThe SEARCH section must exactly match an existing block of lines including all white space, comments, indentation, docstrings, etc\nNo blocks were applied; the file is unchanged. Reply with all blocks again.\n",
+  "answer": "docs/specs/context.md\n```markdown\n<<<<<<< SEARCH\n2. `AGENTS.md`\n3. `CLAUDE.md`\n\nThe first file present in a directory wins there.\n=======\n2. `AGENTS.md`\n3. `CLAUDE.md`\n4. `GEMINI.md`\n\nThe first file present in a directory wins there.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3400,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 165,
+   "reasoning": 78,
+   "elapsed_ms": 1207,
+   "ttft_ms": 709
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "docs/specs/context.md\n```markdown\n<<<<<<< SEARCH\n1. `AGENTS.override.md`\n2. `AGENTS.md`\n3. `CLAUDE.md`\n=======\n1. `AGENTS.override.md`\n2. `AGENTS.md`\n3. `CLAUDE.md`\n4. `GEMINI.md`\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3897,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 159,
+   "reasoning": 74,
+   "elapsed_ms": 1284,
+   "ttft_ms": 725
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ }
+}

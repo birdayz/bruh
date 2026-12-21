@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "line_range",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10382,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 162:162\n    ap.add_argument(\"--jobs\", type=int, default=8)\nend_edit\nedit 172:172\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\nend_edit",
+  "usage": {
+   "input": 4096,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 47,
+   "reasoning": 0,
+   "elapsed_ms": 2402,
+   "ttft_ms": 1537
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

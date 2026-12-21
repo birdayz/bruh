@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "hashline",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 11028,
+ "view_chars": 9470,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 40:ec\n        chmod -R u+w \"$dst\"\nend",
+  "usage": {
+   "input": 4517,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 21,
+   "reasoning": 0,
+   "elapsed_ms": 1515,
+   "ttft_ms": 1244
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

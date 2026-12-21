@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-insert",
+ "format": "search_replace",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6616,
+ "view_chars": 4270,
+ "first": {
+  "outcome": "exact",
+  "answer": "args.go\n```go\n<<<<<<< SEARCH\n// ArbitraryArgs never returns an error.\nfunc ArbitraryArgs(cmd *Command, args []string) error {\n\treturn nil\n}\n\n// MinimumNArgs returns an error if there is not at least N args.\n=======\n// ArbitraryArgs never returns an error.\nfunc ArbitraryArgs(cmd *Command, args []string) error {\n\treturn nil\n}\n\n// AnyArgs is an alias of ArbitraryArgs.\nfunc AnyArgs(cmd *Command, args []string) error {\n\treturn ArbitraryArgs(cmd, args)\n}\n\n// MinimumNArgs returns an error if there is not at least N args.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3419,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 1402,
+   "reasoning": 1256,
+   "elapsed_ms": 6691,
+   "ttft_ms": 507
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 7.2
+ },
+ "retry": null
+}

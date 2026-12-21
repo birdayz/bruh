@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 6453,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n \t\"strings\"\n )\n \n-type PositionalArgs func(cmd *Command, args []string) error\n+type ArgsValidator func(cmd *Command, args []string) error\n \n // legacyArgs validation has the following behaviour:\n // - root commands with no subcommands can take arbitrary arguments\n@@\n }\n \n // MinimumNArgs returns an error if there is not at least N args.\n-func MinimumNArgs(n int) PositionalArgs {\n+func MinimumNArgs(n int) ArgsValidator {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) < n {\n \t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n@@\n }\n \n // MaximumNArgs returns an error if there are more than N args.\n-func MaximumNArgs(n int) PositionalArgs {\n+func MaximumNArgs(n int) ArgsValidator {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) > n {\n \t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n@@\n }\n \n // ExactArgs returns an error if there are not exactly n args.\n-func ExactArgs(n int) PositionalArgs {\n+func ExactArgs(n int) ArgsValidator {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) != n {\n \t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\n@@\n }\n \n // RangeArgs returns an error if the number of args is not within the expected range.\n-func RangeArgs(min int, max int) PositionalArgs {\n+func RangeArgs(min int, max int) ArgsValidator {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) < min || len(args) > max {\n \t\t\treturn fmt.Errorf(\"accepts between %d and %d arg(s), received %d\", min, max, len(args))\n@@\n \t}\n }\n \n-// MatchAll allows combining several PositionalArgs to work in concert.\n-func MatchAll(pargs ...PositionalArgs) PositionalArgs {\n+// MatchAll allows combining several ArgsValidator to work in concert.\n+func MatchAll(pargs ...ArgsValidator) ArgsValidator {\n \treturn func(cmd *Command, args []string) error {\n \t\tfor _, parg := range pargs {\n \t\t\tif err := parg(cmd, args); err != nil {\n@@\n // there are any positional args that are not in the `ValidArgs` field of `Command`\n //\n // Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\n-func ExactValidArgs(n int) PositionalArgs {\n+func ExactValidArgs(n int) ArgsValidator {\n \treturn MatchAll(ExactArgs(n), OnlyValidArgs)\n }\n*** End Patch",
+  "usage": {
+   "input": 2763,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 613,
+   "reasoning": 0,
+   "elapsed_ms": 13310,
+   "ttft_ms": 1191
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 13.7
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-delete-eof",
+ "format": "hashline",
+ "category": "delete",
+ "file": "requests_sessions.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 42240,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 906:00..920:36",
+  "usage": {
+   "input": 12864,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 13,
+   "reasoning": 0,
+   "elapsed_ms": 1439,
+   "ttft_ms": 1322
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

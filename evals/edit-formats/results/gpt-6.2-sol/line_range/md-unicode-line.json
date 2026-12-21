@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 7608,
+ "view_chars": 6331,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 10:10\nStatus markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\nend_edit",
+  "usage": {
+   "input": 3159,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 39,
+   "reasoning": 0,
+   "elapsed_ms": 1761,
+   "ttft_ms": 1124
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

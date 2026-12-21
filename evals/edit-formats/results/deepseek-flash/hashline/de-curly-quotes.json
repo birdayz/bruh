@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 2761,
+ "view_chars": 1236,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 28:7c\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\nend",
+  "usage": {
+   "input": 2366,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 97,
+   "reasoning": 63,
+   "elapsed_ms": 879,
+   "ttft_ms": 557
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

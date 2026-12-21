@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63335,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\n// HasParent determines if the command is a child command.\nfunc (c *Command) HasParent() bool {\n\treturn c.parent != nil\n}\n\n// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n=======\n// HasParent determines if the command is a child command.\nfunc (c *Command) HasParent() bool {\n\treturn c.parent != nil\n}\n\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\n\n// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 18907,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 252,
+   "reasoning": 103,
+   "elapsed_ms": 1366,
+   "ttft_ms": 678
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

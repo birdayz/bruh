@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "udiff",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5365,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- Makefile\n+++ Makefile\n@@ ... @@\n-\tgit checkout master\n+\tgit checkout main\n```",
+  "usage": {
+   "input": 2746,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 32,
+   "reasoning": 0,
+   "elapsed_ms": 1890,
+   "ttft_ms": 1396
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

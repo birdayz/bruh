@@ -1,0 +1,26 @@
+{
+ "case": "req-replace-all",
+ "format": "line_range",
+ "category": "multi-occurrence",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 39236,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 670:670\n        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\nend_edit\n\nedit 681:681\n        kwargs.setdefault(\"allow_redirects\", self.follow_redirects)\nend_edit",
+  "usage": {
+   "input": 11685,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 135,
+   "reasoning": 81,
+   "elapsed_ms": 1166,
+   "ttft_ms": 729
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 62388,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"func (c *Command) PrintErrln(i ...interface{}) {\\n\\tc.PrintErr(fmt.Sprintln(i...))\\n}\",\"new\":\"func (c *Command) PrintErrln(i ...interface{}) {\\n\\tfmt.Fprintln(c.ErrOrStderr(), i...)\\n}\"}]}",
+  "usage": {
+   "input": 18658,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 78,
+   "reasoning": 4,
+   "elapsed_ms": 1084,
+   "ttft_ms": 891
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

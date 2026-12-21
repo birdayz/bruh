@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "udiff",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10388,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@\n-    ap.add_argument(\"--workers\", type=int, default=6)\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n@@\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n```",
+  "usage": {
+   "input": 4241,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 92,
+   "reasoning": 0,
+   "elapsed_ms": 1958,
+   "ttft_ms": 1778
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

@@ -1,0 +1,28 @@
+{
+ "case": "js-hint",
+ "format": "line_range",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 94415,
+ "view_chars": 93156,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "f (exitCode != null) hide(error, 'details', { exitCode });\n      if (reportedOne) reportedExitOne.add(error);\n      error.stack = String(error) + entry.stack;\n      entry.reject(error);\n    }\n  };\n})\n",
+  "diff": "--- expected\n+++ result\n@@ -193,3 +193,3 @@\n     if (near.length) return 'did you mean ' + near.map(n => \"'\" + n + \"'\").join(' or ') + '?';\n-    return \"tools.search('\" + name + \"') lists tools whose names match\";\n+    return \"tools.search('\" + name + \"') lists tools whose names match '\" + name + \"'\";\n   }\n",
+  "answer": "edit 194:194\n    return \"tools.search('\" + name + \"') lists tools whose names match '\" + name + \"'\";\nend_edit",
+  "usage": {
+   "input": 30468,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 39,
+   "reasoning": 6,
+   "elapsed_ms": 1032,
+   "ttft_ms": 766
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

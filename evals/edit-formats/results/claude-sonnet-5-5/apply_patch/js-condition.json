@@ -1,0 +1,26 @@
+{
+ "case": "js-condition",
+ "format": "apply_patch",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 87390,
+ "view_chars": 85021,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/script/src/bootstrap.js\n@@\n-      else if (c === '.' && depth === 0) return i;\n+      else if ((c === '.' || c === '/') && depth === 0) return i;\n*** End Patch",
+  "usage": {
+   "input": 38206,
+   "cached_input": 597,
+   "cache_write": 37605,
+   "output": 90,
+   "reasoning": 0,
+   "elapsed_ms": 1668,
+   "ttft_ms": 1155
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

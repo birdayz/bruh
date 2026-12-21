@@ -1,0 +1,26 @@
+{
+ "case": "js-hint",
+ "format": "udiff",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 87102,
+ "view_chars": 85021,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/script/src/bootstrap.js\n+++ crates/script/src/bootstrap.js\n@@ ... @@\n-  function unknownToolHint(name) {\n-    const ops = catalog.filter(o => !o.alias);\n-    const foreign = foreignNames[name];\n-    if (foreign && named(foreign[0].split('.')[0]) || foreign && ops.some(o => o.name === foreign[0])) {\n-      return \"this harness's tool is '\" + foreign[0] + \"': \" + foreign[1] + \"; tools.describe('\" + foreign[0] + \"') shows its arguments\";\n-    }\n-    const members = ops.filter(o => o.name.startsWith(name + '.')).map(o => o.name);\n-    if (members.length) return \"'\" + name + \"' is a namespace, not a tool: \" + members.join(', ');\n-    const near = closest(name, ops.map(o => o.name));\n-    if (near.length) return 'did you mean ' + near.map(n => \"'\" + n + \"'\").join(' or ') + '?';\n-    return \"tools.search('\" + name + \"') finds tools by name\";\n-  }\n+  function unknownToolHint(name) {\n+    const ops = catalog.filter(o => !o.alias);\n+    const foreign = foreignNames[name];\n+    if (foreign && named(foreign[0].split('.')[0]) || foreign && ops.some(o => o.name === foreign[0])) {\n+      return \"this harness's tool is '\" + foreign[0] + \"': \" + foreign[1] + \"; tools.describe('\" + foreign[0] + \"') shows its arguments\";\n+    }\n+    const members = ops.filter(o => o.name.startsWith(name + '.')).map(o => o.name);\n+    if (members.length) return \"'\" + name + \"' is a namespace, not a tool: \" + members.join(', ');\n+    const near = closest(name, ops.map(o => o.name));\n+    if (near.length) return 'did you mean ' + near.map(n => \"'\" + n + \"'\").join(' or ') + '?';\n+    return \"tools.search('\" + name + \"') lists tools whose names match\";\n+  }\n```",
+  "usage": {
+   "input": 24453,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 469,
+   "reasoning": 0,
+   "elapsed_ms": 10553,
+   "ttft_ms": 1254
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 11.1
+ },
+ "retry": null
+}

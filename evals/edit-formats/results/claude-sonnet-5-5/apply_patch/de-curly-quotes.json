@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3391,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n-    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n+    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n*** End Patch",
+  "usage": {
+   "input": 3363,
+   "cached_input": 597,
+   "cache_write": 2762,
+   "output": 110,
+   "reasoning": 0,
+   "elapsed_ms": 1300,
+   "ttft_ms": 778
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

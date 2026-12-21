@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63423,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \t// Now that all commands have been created, let's make sure all groups\n \t// are properly created also\n-\tc.checkCommandGroups()\n+\tc.validateCommandGroups()\n@@\n-// checkCommandGroups checks if a command has been added to a group that does not exists.\n+// validateCommandGroups checks if a command has been added to a group that does not exists.\n // If so, we panic because it indicates a coding error that should be corrected.\n-func (c *Command) checkCommandGroups() {\n+func (c *Command) validateCommandGroups() {\n \tfor _, sub := range c.commands {\n@@\n-\t\tsub.checkCommandGroups()\n+\t\tsub.validateCommandGroups()\n \t}\n }\n*** End Patch",
+  "usage": {
+   "input": 29926,
+   "cached_input": 597,
+   "cache_write": 29325,
+   "output": 266,
+   "reasoning": 0,
+   "elapsed_ms": 2346,
+   "ttft_ms": 1061
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "search_replace",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63335,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "command.go\n```go\n<<<<<<< SEARCH\nfunc (c *Command) HasParent() bool {\n\treturn c.parent != nil\n}\n\n// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n=======\nfunc (c *Command) HasParent() bool {\n\treturn c.parent != nil\n}\n\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\n\n// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 17483,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 113,
+   "reasoning": 0,
+   "elapsed_ms": 3467,
+   "ttft_ms": 1343
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.9
+ },
+ "retry": null
+}

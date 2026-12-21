@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-method",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63423,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \t// Now that all commands have been created, let's make sure all groups\n \t// are properly created also\n-\tc.checkCommandGroups()\n+\tc.validateCommandGroups()\n@@\n-// checkCommandGroups checks if a command has been added to a group that does not exists.\n+// validateCommandGroups checks if a command has been added to a group that does not exists.\n // If so, we panic because it indicates a coding error that should be corrected.\n-func (c *Command) checkCommandGroups() {\n+func (c *Command) validateCommandGroups() {\n \tfor _, sub := range c.commands {\n \t\t// if Group is not defined let the developer know right away\n \t\tif sub.GroupID != \"\" && !c.ContainsGroup(sub.GroupID) {\n \t\t\tpanic(fmt.Sprintf(\"group id '%s' is not defined for subcommand '%s'\", sub.GroupID, sub.CommandPath()))\n \t\t}\n \n-\t\tsub.checkCommandGroups()\n+\t\tsub.validateCommandGroups()\n \t}\n }\n*** End Patch",
+  "usage": {
+   "input": 18882,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 464,
+   "reasoning": 230,
+   "elapsed_ms": 2219,
+   "ttft_ms": 1078
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.7
+ },
+ "retry": null
+}

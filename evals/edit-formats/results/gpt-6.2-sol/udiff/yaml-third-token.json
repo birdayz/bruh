@@ -1,0 +1,26 @@
+{
+ "case": "yaml-third-token",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 14452,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- documentation/examples/prometheus-kubernetes.yml\n+++ documentation/examples/prometheus-kubernetes.yml\n@@ ... @@\n     authorization:\n-      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n+      credentials_file: /etc/prometheus/cadvisor-token\n \n     kubernetes_sd_configs:\n       - role: node\n \n     relabel_configs:\n       - action: labelmap\n         regex: __meta_kubernetes_node_label_(.+)\n \n   # Example scrape config for service endpoints.\n```",
+  "usage": {
+   "input": 4545,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 150,
+   "reasoning": 38,
+   "elapsed_ms": 6055,
+   "ttft_ms": 5381
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.6
+ },
+ "retry": null
+}

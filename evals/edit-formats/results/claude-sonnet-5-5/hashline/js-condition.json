@@ -1,0 +1,26 @@
+{
+ "case": "js-condition",
+ "format": "hashline",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 98480,
+ "view_chars": 96930,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1288:71\n      else if ((c === '.' || c === '/') && depth === 0) return i;\nend",
+  "usage": {
+   "input": 46094,
+   "cached_input": 597,
+   "cache_write": 45493,
+   "output": 38,
+   "reasoning": 0,
+   "elapsed_ms": 1677,
+   "ttft_ms": 1414
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

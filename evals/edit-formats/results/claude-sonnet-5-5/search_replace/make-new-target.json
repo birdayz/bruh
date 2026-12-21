@@ -1,0 +1,26 @@
+{
+ "case": "make-new-target",
+ "format": "search_replace",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5568,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "Makefile\n```\n<<<<<<< SEARCH\n.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json\n=======\n.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json test-all\n>>>>>>> REPLACE\n```\n\nMakefile\n```\n<<<<<<< SEARCH\n\tgo test -race -tags purego ./...\n\n=======\n\tgo test -race -tags purego ./...\n\ntest-all: test bench-simple\n\t@echo \"all tests done\"\n\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4716,
+   "cached_input": 597,
+   "cache_write": 4115,
+   "output": 192,
+   "reasoning": 0,
+   "elapsed_ms": 1618,
+   "ttft_ms": 798
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

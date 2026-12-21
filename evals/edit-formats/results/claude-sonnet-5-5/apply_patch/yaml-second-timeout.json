@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4000,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n     needs: build\n     runs-on: ubuntu-24.04\n-    timeout-minutes: 10\n+    timeout-minutes: 5\n     permissions:\n       pages: write\n*** End Patch",
+  "usage": {
+   "input": 3571,
+   "cached_input": 597,
+   "cache_write": 2970,
+   "output": 99,
+   "reasoning": 0,
+   "elapsed_ms": 1320,
+   "ttft_ms": 804
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

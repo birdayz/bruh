@@ -1,0 +1,26 @@
+{
+ "case": "req-delete-eof",
+ "format": "apply_patch",
+ "category": "delete",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 36727,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: src/requests/sessions.py\n@@\n     def __setstate__(self, state: dict[str, Any]) -> None:\n         for attr, value in state.items():\n             setattr(self, attr, value)\n-\n-\n-def session() -> Session:\n-    \"\"\"\n-    Returns a :class:`Session` for context-management.\n-\n-    .. deprecated:: 1.0.0\n-\n-        This method has been deprecated since version 1.0.0 and is only kept for\n-        backwards compatibility. New code should use :class:`~requests.sessions.Session`\n-        to create a session. This may be removed at a future date.\n-\n-    :rtype: Session\n-    \"\"\"\n-    return Session()\n*** End Patch",
+  "usage": {
+   "input": 14928,
+   "cached_input": 597,
+   "cache_write": 14327,
+   "output": 243,
+   "reasoning": 0,
+   "elapsed_ms": 2027,
+   "ttft_ms": 944
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

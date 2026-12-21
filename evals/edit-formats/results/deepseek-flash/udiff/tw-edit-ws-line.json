@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "udiff",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10434,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- tools/legacy/friction_run.py\n+++ tools/legacy/friction_run.py\n@@\n-    if frag.startswith(\"re:\"):  \n-        return re.search(frag[3:], text) is not None\n+    if frag.startswith(\"regex:\"):  \n+        return re.search(frag[6:], text) is not None\n```",
+  "usage": {
+   "input": 4260,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 630,
+   "reasoning": 546,
+   "elapsed_ms": 2809,
+   "ttft_ms": 735
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.2
+ },
+ "retry": null
+}

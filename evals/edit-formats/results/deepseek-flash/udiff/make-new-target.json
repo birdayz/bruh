@@ -1,0 +1,28 @@
+{
+ "case": "make-new-target",
+ "format": "udiff",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5497,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "&& GO111MODULE=off go-fuzz -bin json-fuzz.zip\n\nclean:\n\trm -rf $(golang.tmp.root) json/fuzz/{crashers,corpus,suppressions,json-fuzz.zip} *json.txt\ntest-all: test bench-simple\n\t@echo \"all tests done\"\n\n\n",
+  "diff": "--- expected\n+++ result\n@@ -34,5 +34,2 @@\n \tgo test -race -tags purego ./...\n-\n-test-all: test bench-simple\n-\t@echo \"all tests done\"\n \n@@ -97 +94,5 @@\n \trm -rf $(golang.tmp.root) json/fuzz/{crashers,corpus,suppressions,json-fuzz.zip} *json.txt\n+test-all: test bench-simple\n+\t@echo \"all tests done\"\n+\n+\n",
+  "answer": "```diff\n--- Makefile\n+++ Makefile\n@@ -1 +1 @@\n-.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json\n+.PHONY: test bench-simple clean update-golang-test fuzz fuzz-json test-all\n@@ -29,0 +30,4 @@\n+test-all: test bench-simple\n+\t@echo \"all tests done\"\n+\n+\n```",
+  "usage": {
+   "input": 3159,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 94,
+   "reasoning": 0,
+   "elapsed_ms": 1315,
+   "ttft_ms": 1027
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "line_range",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6086,
+ "view_chars": 4794,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 44:44\n\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\nend_edit",
+  "usage": {
+   "input": 3471,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 130,
+   "reasoning": 98,
+   "elapsed_ms": 1116,
+   "ttft_ms": 717
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

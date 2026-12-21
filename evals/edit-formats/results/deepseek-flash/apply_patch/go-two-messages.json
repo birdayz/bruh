@@ -1,0 +1,26 @@
+{
+ "case": "go-two-messages",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6522,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: args.go\n@@ func MinimumNArgs(n int) PositionalArgs {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) < n {\n-\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n+\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\n \t\t}\n \t\treturn nil\n \t}\n }\n@@ func MaximumNArgs(n int) PositionalArgs {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) > n {\n-\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n+\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\n \t\t}\n \t\treturn nil\n \t}\n }\n*** End Patch",
+  "usage": {
+   "input": 3147,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 201,
+   "reasoning": 0,
+   "elapsed_ms": 1215,
+   "ttft_ms": 845
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "tsx-delete-jsx",
+ "format": "udiff",
+ "category": "delete",
+ "file": "diff-view.tsx",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 12413,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/web/ui/src/components/diff-view.tsx\n+++ crates/web/ui/src/components/diff-view.tsx\n@@ ... @@\n-        <button\n-          type=\"button\"\n-          className=\"text-button diff-card-copy\"\n-          aria-label={`Copy changes to ${titlePath}`}\n-          onClick={async () => {\n-            setCopyState((await copyText(rawUnified)) ? \"Copied\" : \"Copy unavailable\");\n-          }}\n-        >\n-          Copy\n-        </button>\n-        {copyState && <span className=\"diff-copy-status\" role=\"status\">{copyState}</span>}\n```",
+  "usage": {
+   "input": 4192,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 139,
+   "reasoning": 0,
+   "elapsed_ms": 3738,
+   "ttft_ms": 1093
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.1
+ },
+ "retry": null
+}

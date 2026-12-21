@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "str_replace",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 62446,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"\\t\\treturn fmt.Errorf(`required flag(s) \\\"%s\\\" not set`, strings.Join(missingFlagNames, `\\\", \\\"`))\",\"new\":\"\\t\\treturn fmt.Errorf(\\\"required flag(s) not set: %s\\\", strings.Join(missingFlagNames, \\\", \\\"))\"}]}",
+  "usage": {
+   "input": 18666,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 73,
+   "reasoning": 0,
+   "elapsed_ms": 844,
+   "ttft_ms": 732
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

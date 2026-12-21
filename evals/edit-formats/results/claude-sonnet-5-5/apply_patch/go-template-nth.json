@@ -1,0 +1,42 @@
+{
+ "case": "go-template-nth",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63419,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "no_match",
+  "error": "Failed to find expected lines in command.go:\n{{if eq (len .Groups) 0}}\n\nAvailable Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n-{{if eq (len .Groups) 0}}\n-\n-Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n+{{if eq (len .Groups) 0}}\n+\n+Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n*** End Patch",
+  "usage": {
+   "input": 29933,
+   "cached_input": 597,
+   "cache_write": 29332,
+   "output": 156,
+   "reasoning": 0,
+   "elapsed_ms": 7059,
+   "ttft_ms": 6276
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 7.2
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n {{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}{{if eq (len .Groups) 0}}\n \n-Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n+Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}\n*** End Patch",
+  "usage": {
+   "input": 30220,
+   "cached_input": 597,
+   "cache_write": 29619,
+   "output": 230,
+   "reasoning": 0,
+   "elapsed_ms": 2108,
+   "ttft_ms": 1009
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ }
+}

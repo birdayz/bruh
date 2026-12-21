@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "hashline",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5231,
+ "view_chars": 3554,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 66:6e\necho location of your Java installation, without quotes. 1>&2\nend",
+  "usage": {
+   "input": 4493,
+   "cached_input": 597,
+   "cache_write": 3892,
+   "output": 32,
+   "reasoning": 0,
+   "elapsed_ms": 984,
+   "ttft_ms": 880
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

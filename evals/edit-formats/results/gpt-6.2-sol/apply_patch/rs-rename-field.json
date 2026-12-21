@@ -1,0 +1,26 @@
+{
+ "case": "rs-rename-field",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 38874,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n     start: usize,\n     end: usize,\n     /// Which `edits[i]` produced it — an error has to be able to say.\n-    from: usize,\n+    edit: usize,\n }\n \n pub struct Edit;\n@@\n                 _ => spans.extend(hits.into_iter().map(|start| Span {\n                     start,\n                     end: start + e.old.len(),\n-                    from: i,\n+                    edit: i,\n                 })),\n             }\n         }\n@@\n                     \"{}: edits[{}] and edits[{}] overlap; the result would depend on \\\n                      which was applied first\",\n                     path.display(),\n-                    a.from,\n-                    b.from\n+                    a.edit,\n+                    b.edit\n                 ));\n             }\n         }\n@@\n         // lines it shows.\n         let first_lines: Vec<usize> = (0..edits.len())\n             .map(|i| {\n-                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\n+                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\n                 content[..start].matches('\\n').count() + 1\n             })\n             .collect();\n@@\n         let replacements = spans.len();\n         let mut updated = content;\n         for s in spans.iter().rev() {\n-            updated.replace_range(s.start..s.end, &edits[s.from].new);\n+            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n         }\n \n         match computer.write(&path, updated.as_bytes()).await {\n*** End Patch",
+  "usage": {
+   "input": 10711,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 368,
+   "reasoning": 0,
+   "elapsed_ms": 8441,
+   "ttft_ms": 1212
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 10.1
+ },
+ "retry": null
+}

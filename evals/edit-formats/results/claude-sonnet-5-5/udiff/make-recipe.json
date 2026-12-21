@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "udiff",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5365,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- Makefile\n+++ Makefile\n@@ ... @@\n-\tgit checkout master\n+\tgit checkout main\n```",
+  "usage": {
+   "input": 4560,
+   "cached_input": 597,
+   "cache_write": 3959,
+   "output": 46,
+   "reasoning": 0,
+   "elapsed_ms": 1207,
+   "ttft_ms": 1049
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3080,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- config/locales/de.yml\n+++ config/locales/de.yml\n@@ ... @@\n     height: \"Höhe\"\n+    depth: \"Tiefe\"\n     temperature: \"Temperatur (°C)\"\n```",
+  "usage": {
+   "input": 3282,
+   "cached_input": 597,
+   "cache_write": 2681,
+   "output": 80,
+   "reasoning": 0,
+   "elapsed_ms": 1089,
+   "ttft_ms": 575
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

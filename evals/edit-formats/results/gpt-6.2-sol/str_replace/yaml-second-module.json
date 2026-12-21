@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 13668,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"      module: [http_2xx]\\n\\n    kubernetes_sd_configs:\\n      - role: ingress\",\"new\":\"      module: [http_2xx, tcp_connect]\\n\\n    kubernetes_sd_configs:\\n      - role: ingress\"}]}",
+  "usage": {
+   "input": 4367,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 67,
+   "reasoning": 0,
+   "elapsed_ms": 2337,
+   "ttft_ms": 1144
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.0
+ },
+ "retry": null
+}

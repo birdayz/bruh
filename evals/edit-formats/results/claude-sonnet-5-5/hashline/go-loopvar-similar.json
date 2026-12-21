@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 78057,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1660:bb..1661:c9\n\tfor _, child := range c.commands {\n\t\tif child.IsAvailableCommand() {\nend",
+  "usage": {
+   "input": 40272,
+   "cached_input": 597,
+   "cache_write": 39671,
+   "output": 47,
+   "reasoning": 0,
+   "elapsed_ms": 1770,
+   "ttft_ms": 1506
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

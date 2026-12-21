@@ -1,0 +1,26 @@
+{
+ "case": "tsx-rename-const",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 11611,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"const DIFF_PREVIEW_LINES = 120;\", \"new\": \"const PREVIEW_LINE_LIMIT = 120;\"}, {\"old\": \"Math.min(diff.lines.length, DIFF_PREVIEW_LINES);\", \"new\": \"Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\"}, {\"old\": \"diff.lines.length > DIFF_PREVIEW_LINES;\", \"new\": \"diff.lines.length > PREVIEW_LINE_LIMIT;\"}]}",
+  "usage": {
+   "input": 6516,
+   "cached_input": 597,
+   "cache_write": 5915,
+   "output": 197,
+   "reasoning": 0,
+   "elapsed_ms": 1687,
+   "ttft_ms": 806
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

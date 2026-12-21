@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "udiff",
+ "category": "insert",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 8038,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@\n+## Limits\n+\n+**implemented.** A context file larger than 64 KiB is truncated with a note\n+saying so; the rest of the prompt is unaffected.\n+\n ## Lifetime\n```",
+  "usage": {
+   "input": 3375,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 977,
+   "reasoning": 911,
+   "elapsed_ms": 4810,
+   "ttft_ms": 587
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 5.2
+ },
+ "retry": null
+}

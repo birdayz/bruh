@@ -1,0 +1,26 @@
+{
+ "case": "rs-unicode",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38865,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/core/src/tools/edit.rs\n@@\n-        write(&ctx, \"m.txt\", \"héllo 🦀 wörld\");\n+        write(&ctx, \"m.txt\", \"héllo 🦀 wörld ✓\");\n         let abs = ctx.cwd.join(\"m.txt\");\n@@\n-        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n+        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld ✓\");\n*** End Patch",
+  "usage": {
+   "input": 16590,
+   "cached_input": 597,
+   "cache_write": 15989,
+   "output": 198,
+   "reasoning": 0,
+   "elapsed_ms": 1779,
+   "ttft_ms": 873
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

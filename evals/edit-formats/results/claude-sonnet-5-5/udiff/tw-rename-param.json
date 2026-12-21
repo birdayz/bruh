@@ -1,0 +1,42 @@
+{
+ "case": "tw-rename-param",
+ "format": "udiff",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10426,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "no_match",
+  "error": "UnifiedDiffNoMatch: hunk failed to apply!\n\ntools/legacy/friction_run.py does not contain lines that match the diff you provided!\nTry again.\nDO NOT skip blank lines, comments, docstrings, etc!\nThe diff needs to apply cleanly to the lines in tools/legacy/friction_run.py!\n\ntools/legacy/friction_run.py does not contain these 4 exact lines in a row:\n```\ndef merge(base, extra): \n        if isinstance(v, dict) and isinstance(base.get(k), dict):\n            merge(base[k], v)\n            base[k] = v\n```\n\nNo hunks were applied; the file is unchanged.",
+  "answer": "```diff\n--- tools/legacy/friction_run.py\n+++ tools/legacy/friction_run.py\n@@ ... @@\n-def merge(base, extra): \n+def merge(target, extra): \n-        if isinstance(v, dict) and isinstance(base.get(k), dict):\n-            merge(base[k], v)\n+        if isinstance(v, dict) and isinstance(target.get(k), dict):\n+            merge(target[k], v)\n-            base[k] = v\n+            target[k] = v\n```",
+  "usage": {
+   "input": 6016,
+   "cached_input": 597,
+   "cache_write": 5415,
+   "output": 172,
+   "reasoning": 0,
+   "elapsed_ms": 1583,
+   "ttft_ms": 818
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "```diff\n--- tools/legacy/friction_run.py\n+++ tools/legacy/friction_run.py\n@@ ... @@\n-def merge(base, extra): \n-    for k, v in extra.items():    \n-        if isinstance(v, dict) and isinstance(base.get(k), dict):\n-            merge(base[k], v)\n-        else: \n-            base[k] = v\n+def merge(target, extra): \n+    for k, v in extra.items():    \n+        if isinstance(v, dict) and isinstance(target.get(k), dict):\n+            merge(target[k], v)\n+        else: \n+            target[k] = v\n```",
+  "usage": {
+   "input": 6468,
+   "cached_input": 597,
+   "cache_write": 5867,
+   "output": 212,
+   "reasoning": 0,
+   "elapsed_ms": 1798,
+   "ttft_ms": 866
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ }
+}

@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "line_range",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10360,
+ "view_chars": 9095,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 40\n        chmod -R u+w \"$dst\"\nend_edit",
+  "usage": {
+   "input": 6797,
+   "cached_input": 597,
+   "cache_write": 6196,
+   "output": 26,
+   "reasoning": 0,
+   "elapsed_ms": 1620,
+   "ttft_ms": 1457
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "yaml-list-insert",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3791,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n      - \"docs/*.md\"\n=======\n      - \"docs/*.md\"\n      - \"docs/specs/**\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3606,
+   "cached_input": 597,
+   "cache_write": 3005,
+   "output": 84,
+   "reasoning": 0,
+   "elapsed_ms": 1011,
+   "ttft_ms": 536
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

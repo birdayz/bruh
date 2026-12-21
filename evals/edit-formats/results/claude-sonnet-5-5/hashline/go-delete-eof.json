@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-eof",
+ "format": "hashline",
+ "category": "delete",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6549,
+ "view_chars": 4948,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 124:00..131:0c",
+  "usage": {
+   "input": 4913,
+   "cached_input": 597,
+   "cache_write": 4312,
+   "output": 13,
+   "reasoning": 0,
+   "elapsed_ms": 874,
+   "ttft_ms": 569
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.0
+ },
+ "retry": null
+}

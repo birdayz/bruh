@@ -1,0 +1,26 @@
+{
+ "case": "py-insert-function",
+ "format": "udiff",
+ "category": "insert",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10495,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- evals/script-friction/run.py\n+++ evals/script-friction/run.py\n@@ ... @@\n     return frag in text\n \n \n+def truncate(text, limit=1500):\n+    \"\"\"The last `limit` characters of `text`, or all of it.\"\"\"\n+    if text is None:\n+        return \"\"\n+    return text[-limit:]\n+\n+\n def main():\n```",
+  "usage": {
+   "input": 3815,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 88,
+   "reasoning": 0,
+   "elapsed_ms": 2854,
+   "ttft_ms": 1239
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.4
+ },
+ "retry": null
+}

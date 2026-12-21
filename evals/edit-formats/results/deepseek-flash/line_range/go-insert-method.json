@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "line_range",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 72777,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 1675\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\n\nend_edit",
+  "usage": {
+   "input": 24854,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 129,
+   "reasoning": 90,
+   "elapsed_ms": 1327,
+   "ttft_ms": 837
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "rs-rename-field",
+ "format": "udiff",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38584,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- crates/core/src/tools/edit.rs\n+++ crates/core/src/tools/edit.rs\n@@ ... @@\n-    from: usize,\n+    edit: usize,\n@@ ... @@\n-                    from: i,\n+                    edit: i,\n@@ ... @@\n-                    a.from,\n-                    b.from\n+                    a.edit,\n+                    b.edit\n@@ ... @@\n-                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);\n+                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\n@@ ... @@\n-            updated.replace_range(s.start..s.end, &edits[s.from].new);\n+            updated.replace_range(s.start..s.end, &edits[s.edit].new);\n```",
+  "usage": {
+   "input": 16507,
+   "cached_input": 597,
+   "cache_write": 15906,
+   "output": 282,
+   "reasoning": 0,
+   "elapsed_ms": 2313,
+   "ttft_ms": 1042
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ },
+ "retry": null
+}

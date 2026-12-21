@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "line_range",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12667,
+ "view_chars": 11479,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 230:230\n                        ⋯\nend_edit",
+  "usage": {
+   "input": 7164,
+   "cached_input": 597,
+   "cache_write": 6563,
+   "output": 20,
+   "reasoning": 0,
+   "elapsed_ms": 910,
+   "ttft_ms": 581
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

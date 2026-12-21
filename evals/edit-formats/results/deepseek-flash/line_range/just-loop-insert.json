@@ -1,0 +1,26 @@
+{
+ "case": "just-loop-insert",
+ "format": "line_range",
+ "category": "indentation",
+ "file": "justfile",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10360,
+ "view_chars": 9095,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 40:40\n        mv \"$dst.new\" \"$dst\"\n        chmod -R u+w \"$dst\"\nend_edit",
+  "usage": {
+   "input": 4656,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 49,
+   "reasoning": 20,
+   "elapsed_ms": 948,
+   "ttft_ms": 729
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

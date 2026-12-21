@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-single",
+ "format": "search_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 5120,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "gradlew.bat\n```bat\n<<<<<<< SEARCH\nset DEFAULT_JVM_OPTS=\"-Xmx64m\" \"-Xms64m\"\r\n=======\nset DEFAULT_JVM_OPTS=\"-Xmx512m\" \"-Xms64m\"\r\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 2507,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 57,
+   "reasoning": 0,
+   "elapsed_ms": 2435,
+   "ttft_ms": 1380
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

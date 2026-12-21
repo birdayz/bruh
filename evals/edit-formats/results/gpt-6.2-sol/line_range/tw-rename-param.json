@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "line_range",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10420,
+ "view_chars": 9123,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 106:106\ndef merge(target, extra): \nend_edit\nedit 108:109\n        if isinstance(v, dict) and isinstance(target.get(k), dict):\n            merge(target[k], v)\nend_edit\nedit 111:111\n            target[k] = v\nend_edit",
+  "usage": {
+   "input": 4111,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 66,
+   "reasoning": 0,
+   "elapsed_ms": 2541,
+   "ttft_ms": 1367
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

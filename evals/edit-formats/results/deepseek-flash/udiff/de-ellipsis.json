@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3071,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- config/locales/de.yml\n+++ config/locales/de.yml\n@@ -9 +9 @@\n-    loading: \"Wird geladen …\"\n+    loading: \"Lädt …\"\n```",
+  "usage": {
+   "input": 2340,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 50,
+   "reasoning": 0,
+   "elapsed_ms": 607,
+   "ttft_ms": 469
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.1
+ },
+ "retry": null
+}

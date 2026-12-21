@@ -1,0 +1,26 @@
+{
+ "case": "make-recipe",
+ "format": "str_replace",
+ "category": "tabs",
+ "file": "segmentio.Makefile",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 4644,
+ "view_chars": 3314,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"\\tgit checkout master\\n\", \"new\": \"\\tgit checkout main\\n\"}]}",
+  "usage": {
+   "input": 4294,
+   "cached_input": 597,
+   "cache_write": 3693,
+   "output": 42,
+   "reasoning": 0,
+   "elapsed_ms": 1215,
+   "ttft_ms": 1050
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

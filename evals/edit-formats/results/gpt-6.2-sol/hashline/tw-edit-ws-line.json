@@ -1,0 +1,26 @@
+{
+ "case": "tw-edit-ws-line",
+ "format": "hashline",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 11225,
+ "view_chars": 9627,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 153:97..154:81\n    if frag.startswith(\"regex:\"):  \n        return re.search(frag[6:], text) is not None\nend",
+  "usage": {
+   "input": 4551,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 39,
+   "reasoning": 0,
+   "elapsed_ms": 1942,
+   "ttft_ms": 1292
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

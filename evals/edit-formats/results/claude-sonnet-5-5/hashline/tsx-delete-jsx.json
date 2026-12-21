@@ -1,0 +1,26 @@
+{
+ "case": "tsx-delete-jsx",
+ "format": "hashline",
+ "category": "delete",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 13827,
+ "view_chars": 12250,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 207:e6..217:9d",
+  "usage": {
+   "input": 16140,
+   "cached_input": 8559,
+   "cache_write": 7575,
+   "output": 141,
+   "reasoning": 0,
+   "elapsed_ms": 1896,
+   "ttft_ms": 1634
+  },
+  "tool_calls": 1,
+  "requests": 2,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

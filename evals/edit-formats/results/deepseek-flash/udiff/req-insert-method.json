@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "udiff",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 36449,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- src/requests/sessions.py\n+++ src/requests/sessions.py\n@@\n     def __exit__(self, *args: Any) -> None:\n         self.close()\n \n+    def __repr__(self) -> str:\n+        return f\"<Session adapters={list(self.adapters)}>\"\n+\n     def prepare_request(self, request: Request) -> PreparedRequest:\n```",
+  "usage": {
+   "input": 9979,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 88,
+   "reasoning": 0,
+   "elapsed_ms": 1447,
+   "ttft_ms": 1281
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

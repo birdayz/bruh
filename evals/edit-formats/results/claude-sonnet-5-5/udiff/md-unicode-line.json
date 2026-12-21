@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 7974,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- docs/specs/context.md\n+++ docs/specs/context.md\n@@ ... @@\n-Status markers: **implemented** — the code does this and there is a test.\n+Status markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\n```",
+  "usage": {
+   "input": 4683,
+   "cached_input": 597,
+   "cache_write": 4082,
+   "output": 99,
+   "reasoning": 0,
+   "elapsed_ms": 1256,
+   "ttft_ms": 852
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.6
+ },
+ "retry": null
+}

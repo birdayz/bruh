@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 11596,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"⋮\", \"new\": \"⋯\"}]}",
+  "usage": {
+   "input": 6510,
+   "cached_input": 597,
+   "cache_write": 5909,
+   "output": 28,
+   "reasoning": 0,
+   "elapsed_ms": 1047,
+   "ttft_ms": 933
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

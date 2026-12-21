@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "line_range",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3171,
+ "view_chars": 1860,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 36\n      - name: Show uv version\n        run: uv --version\nend_edit",
+  "usage": {
+   "input": 2456,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 187,
+   "reasoning": 164,
+   "elapsed_ms": 1496,
+   "ttft_ms": 980
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

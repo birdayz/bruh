@@ -1,0 +1,26 @@
+{
+ "case": "yaml-insert-step",
+ "format": "udiff",
+ "category": "indentation",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3822,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- .github/workflows/pages.yml\n+++ .github/workflows/pages.yml\n@@ ... @@\n         with:\n           enable-cache: false\n+      - name: Show uv version\n+        run: uv --version\n       # Builds target/site/bruh, then checks every local link and fragment.\n```",
+  "usage": {
+   "input": 3280,
+   "cached_input": 597,
+   "cache_write": 2679,
+   "output": 104,
+   "reasoning": 0,
+   "elapsed_ms": 1272,
+   "ttft_ms": 805
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

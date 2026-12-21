@@ -1,0 +1,26 @@
+{
+ "case": "rs-insert-test",
+ "format": "hashline",
+ "category": "insert",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 45855,
+ "view_chars": 43923,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_after 801:00\n    #[tokio::test]\n    async fn refuses_a_no_op_in_a_batch() {\n        let (_d, ctx) = fixture();\n        write(&ctx, \"m.txt\", \"abc\");\n\n        let out = run(\n            &Edit,\n            &ctx,\n            json!({ \"path\": \"m.txt\", \"edits\": [{ \"old\": \"abc\", \"new\": \"abc\" }] }),\n        )\n        .await;\n\n        assert!(out.is_error);\n        assert!(out.text.contains(\"identical\"), \"{}\", out.text);\n    }\n\nend",
+  "usage": {
+   "input": 21589,
+   "cached_input": 597,
+   "cache_write": 20988,
+   "output": 189,
+   "reasoning": 0,
+   "elapsed_ms": 1909,
+   "ttft_ms": 1066
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

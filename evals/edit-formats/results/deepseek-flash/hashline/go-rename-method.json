@@ -1,0 +1,28 @@
+{
+ "case": "go-rename-method",
+ "format": "hashline",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 78033,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": " two should be changed in sync.\nfunc defaultVersionFunc(w io.Writer, in interface{}) error {\n\tc := in.(*Command)\n\t_, err := fmt.Fprintf(w, \"%s version %s\\n\", c.DisplayName(), c.Version)\n\treturn err\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -1211,3 +1211,3 @@\n \n-\t\tsub.validateCommandGroups()\n+\t\tsub.checkCommandGroups()\n \t}\n",
+  "answer": "replace 1117:e8\n\tc.validateCommandGroups()\nend\n\nreplace 1203:ae\n// validateCommandGroups checks if a command has been added to a group that does not exists.\nend\n\nreplace 1205:46\nfunc (c *Command) validateCommandGroups() {\nend",
+  "usage": {
+   "input": 28497,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 204,
+   "reasoning": 142,
+   "elapsed_ms": 1545,
+   "ttft_ms": 928
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

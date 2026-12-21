@@ -1,0 +1,26 @@
+{
+ "case": "de-endash",
+ "format": "hashline",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 2768,
+ "view_chars": 1236,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 13:13\n    not_found: \"Diese Seite gibt es nicht – bitte prüfe die Adresse.\"\nend",
+  "usage": {
+   "input": 2015,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 28,
+   "reasoning": 0,
+   "elapsed_ms": 1918,
+   "ttft_ms": 1476
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

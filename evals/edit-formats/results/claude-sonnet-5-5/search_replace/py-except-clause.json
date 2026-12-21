@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "search_replace",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10506,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n            exit_code, stderr = None, \"timeout\"\n=======\n            exit_code, stderr = None, \"timeout\"\n        except OSError as e:\n            exit_code, stderr = None, f\"spawn failed: {e}\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6120,
+   "cached_input": 597,
+   "cache_write": 5519,
+   "output": 117,
+   "reasoning": 0,
+   "elapsed_ms": 1074,
+   "ttft_ms": 544
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

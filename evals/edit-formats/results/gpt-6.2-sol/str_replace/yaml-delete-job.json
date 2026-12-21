@@ -1,0 +1,26 @@
+{
+ "case": "yaml-delete-job",
+ "format": "str_replace",
+ "category": "delete",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 13775,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\n  \"edits\": [\n    {\n      \"old\": \"  # Example scrape config for probing ingresses via the Blackbox Exporter.\\n  #\\n  # The relabeling allows the actual ingress scrape endpoint to be configured\\n  # for all or only some services.\\n  - job_name: \\\"kubernetes-ingresses\\\"\\n\\n    metrics_path: /probe\\n    params:\\n      module: [http_2xx]\\n\\n    kubernetes_sd_configs:\\n      - role: ingress\\n\\n    relabel_configs:\\n      # Example relabel to probe only some ingresses that have \\\"example.io/should_be_probed = true\\\" annotation\\n      #  - source_labels: [__meta_kubernetes_ingress_annotation_example_io_should_be_probed]\\n      #    action: keep\\n      #    regex: true\\n      - source_labels:\\n          [\\n            __meta_kubernetes_ingress_scheme,\\n            __address__,\\n            __meta_kubernetes_ingress_path,\\n          ]\\n        regex: (.+);(.+);(.+)\\n        replacement: ${1}://${2}${3}\\n        target_label: __param_target\\n      - target_label: __address__\\n        replacement: blackbox-exporter.example.com:9115\\n      - source_labels: [__param_target]\\n        target_label: instance\\n      - action: labelmap\\n        regex: __meta_kubernetes_ingress_label_(.+)\\n      - source_labels: [__meta_kubernetes_namespace]\\n        target_label: namespace\\n      - source_labels: [__meta_kubernetes_ingress_name]\\n        target_label: ingress\\n\\n\",\n      \"new\": \"\"\n    }\n  ]\n}",
+  "usage": {
+   "input": 4383,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 370,
+   "reasoning": 0,
+   "elapsed_ms": 8583,
+   "ttft_ms": 1326
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 9.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-local",
+ "format": "apply_patch",
+ "category": "rename",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63372,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n-\tmissingFlagNames := []string{}\n+\tmissing := []string{}\n@@\n-\t\t\tmissingFlagNames = append(missingFlagNames, pflag.Name)\n+\t\t\tmissing = append(missing, pflag.Name)\n@@\n-\tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\tif len(missing) > 0 {\n+\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missing, `\", \"`))\n*** End Patch",
+  "usage": {
+   "input": 29910,
+   "cached_input": 597,
+   "cache_write": 29309,
+   "output": 229,
+   "reasoning": 0,
+   "elapsed_ms": 2224,
+   "ttft_ms": 1092
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

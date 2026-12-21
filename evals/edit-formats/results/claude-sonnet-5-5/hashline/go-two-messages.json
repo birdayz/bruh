@@ -1,0 +1,26 @@
+{
+ "case": "go-two-messages",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6512,
+ "view_chars": 4948,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 77:ce\n\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\nend\n\nreplace 87:19\n\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\nend",
+  "usage": {
+   "input": 4920,
+   "cached_input": 597,
+   "cache_write": 4319,
+   "output": 88,
+   "reasoning": 0,
+   "elapsed_ms": 1086,
+   "ttft_ms": 567
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

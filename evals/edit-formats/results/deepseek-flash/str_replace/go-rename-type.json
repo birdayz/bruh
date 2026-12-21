@@ -1,0 +1,26 @@
+{
+ "case": "go-rename-type",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5442,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"PositionalArgs\", \"new\": \"ArgsValidator\", \"replace_all\": true}]}",
+  "usage": {
+   "input": 2896,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 164,
+   "reasoning": 136,
+   "elapsed_ms": 1240,
+   "ttft_ms": 627
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

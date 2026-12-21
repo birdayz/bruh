@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-eof",
+ "format": "udiff",
+ "category": "delete",
+ "file": "cobra_args.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 6269,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- args.go\n+++ args.go\n@@\n-\n-// ExactValidArgs returns an error if there are not exactly N positional args OR\n-// there are any positional args that are not in the `ValidArgs` field of `Command`\n-//\n-// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\n-func ExactValidArgs(n int) PositionalArgs {\n-\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\n-}\n```",
+  "usage": {
+   "input": 3094,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 447,
+   "reasoning": 341,
+   "elapsed_ms": 2019,
+   "ttft_ms": 350
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63109,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n func (c *Command) PrintErrln(i ...interface{}) {\n-\tc.PrintErr(fmt.Sprintln(i...))\n+\tfmt.Fprintln(c.ErrOrStderr(), i...)\n }\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 29877,
+   "cached_input": 597,
+   "cache_write": 29276,
+   "output": 126,
+   "reasoning": 0,
+   "elapsed_ms": 1670,
+   "ttft_ms": 1098
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.0
+ },
+ "retry": null
+}

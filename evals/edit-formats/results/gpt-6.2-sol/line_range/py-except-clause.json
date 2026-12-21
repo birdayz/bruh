@@ -1,0 +1,26 @@
+{
+ "case": "py-except-clause",
+ "format": "line_range",
+ "category": "indentation",
+ "file": "friction_run.py",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 10429,
+ "view_chars": 9109,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 95\n        except OSError as e:\n            exit_code, stderr = None, f\"spawn failed: {e}\"\nend_edit",
+  "usage": {
+   "input": 4110,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 33,
+   "reasoning": 0,
+   "elapsed_ms": 1869,
+   "ttft_ms": 1402
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "tw-rename-param",
+ "format": "str_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 9705,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"def merge(base, extra): \\n    for k, v in extra.items():    \\n        if isinstance(v, dict) and isinstance(base.get(k), dict):\\n            merge(base[k], v)\\n        else: \\n            base[k] = v\",\"new\":\"def merge(target, extra): \\n    for k, v in extra.items():    \\n        if isinstance(v, dict) and isinstance(target.get(k), dict):\\n            merge(target[k], v)\\n        else: \\n            target[k] = v\"}]}",
+  "usage": {
+   "input": 4066,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 338,
+   "reasoning": 212,
+   "elapsed_ms": 1623,
+   "ttft_ms": 743
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

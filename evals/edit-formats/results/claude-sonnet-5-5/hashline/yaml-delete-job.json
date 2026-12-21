@@ -1,0 +1,26 @@
+{
+ "case": "yaml-delete-job",
+ "format": "hashline",
+ "category": "delete",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 15959,
+ "view_chars": 14327,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 224:45..261:00",
+  "usage": {
+   "input": 8505,
+   "cached_input": 597,
+   "cache_write": 7904,
+   "output": 12,
+   "reasoning": 0,
+   "elapsed_ms": 3090,
+   "ttft_ms": 2801
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.3
+ },
+ "retry": null
+}

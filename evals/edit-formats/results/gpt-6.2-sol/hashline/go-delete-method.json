@@ -1,0 +1,26 @@
+{
+ "case": "go-delete-method",
+ "format": "hashline",
+ "category": "delete",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 78004,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "exact",
+  "answer": "delete 1676:bd..1680:00",
+  "usage": {
+   "input": 27125,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 15,
+   "reasoning": 0,
+   "elapsed_ms": 1332,
+   "ttft_ms": 1169
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.9
+ },
+ "retry": null
+}

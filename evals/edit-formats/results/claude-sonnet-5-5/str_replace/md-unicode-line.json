@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "str_replace",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 7253,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"Status markers: **implemented** — the code does this and there is a test.\", \"new\": \"Status markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\"}]}",
+  "usage": {
+   "input": 4413,
+   "cached_input": 597,
+   "cache_write": 3812,
+   "output": 76,
+   "reasoning": 0,
+   "elapsed_ms": 1331,
+   "ttft_ms": 996
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

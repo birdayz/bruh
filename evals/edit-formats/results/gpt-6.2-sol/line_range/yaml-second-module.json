@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 14767,
+ "view_chars": 13535,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 232:232\n      module: [http_2xx, tcp_connect]\nend_edit",
+  "usage": {
+   "input": 5048,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 24,
+   "reasoning": 0,
+   "elapsed_ms": 1672,
+   "ttft_ms": 1426
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.2
+ },
+ "retry": null
+}

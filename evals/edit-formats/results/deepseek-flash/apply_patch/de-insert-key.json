@@ -1,0 +1,26 @@
+{
+ "case": "de-insert-key",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3370,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     width: \"Breite\"\n     height: \"Höhe\"\n+    depth: \"Tiefe\"\n     temperature: \"Temperatur (°C)\"\n     distance: \"Entfernung (km)\"\n*** End Patch",
+  "usage": {
+   "input": 2379,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 65,
+   "reasoning": 0,
+   "elapsed_ms": 716,
+   "ttft_ms": 576
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

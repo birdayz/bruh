@@ -1,0 +1,26 @@
+{
+ "case": "de-ellipsis",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 3361,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     close: \"Schließen\"\n     back: \"Zurück\"\n     next: \"Weiter →\"\n-    loading: \"Wird geladen …\"\n+    loading: \"Lädt …\"\n   errors:\n     not_found: \"Seite nicht gefunden – bitte prüfe die Adresse.\"\n     forbidden: \"Zugriff verweigert.\"\n*** End Patch",
+  "usage": {
+   "input": 2023,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 93,
+   "reasoning": 0,
+   "elapsed_ms": 5450,
+   "ttft_ms": 3736
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.1
+ },
+ "retry": null
+}

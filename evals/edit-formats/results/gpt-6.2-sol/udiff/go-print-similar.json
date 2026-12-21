@@ -1,0 +1,26 @@
+{
+ "case": "go-print-similar",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63109,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-func (c *Command) PrintErrln(i ...interface{}) {\n-\tc.PrintErr(fmt.Sprintln(i...))\n-}\n+func (c *Command) PrintErrln(i ...interface{}) {\n+\tfmt.Fprintln(c.ErrOrStderr(), i...)\n+}\n```",
+  "usage": {
+   "input": 17446,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 76,
+   "reasoning": 0,
+   "elapsed_ms": 2595,
+   "ttft_ms": 1190
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.0
+ },
+ "retry": null
+}

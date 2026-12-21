@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-func",
+ "format": "udiff",
+ "category": "insert",
+ "file": "cobra_args.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6374,
+ "view_chars": 4139,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- args.go\n+++ args.go\n@@ ... @@\n \t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\n \t\t}\n \t\treturn nil\n \t}\n }\n \n+// AtMostOneArg returns an error if more than one arg is given.\n+func AtMostOneArg(cmd *Command, args []string) error {\n+\treturn MaximumNArgs(1)(cmd, args)\n+}\n+\n // RangeArgs returns an error if the number of args is not within the expected range.\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 4566,
+   "cached_input": 597,
+   "cache_write": 3965,
+   "output": 200,
+   "reasoning": 0,
+   "elapsed_ms": 1660,
+   "ttft_ms": 776
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

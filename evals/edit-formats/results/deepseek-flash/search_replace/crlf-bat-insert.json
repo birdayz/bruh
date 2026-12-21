@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "search_replace",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5197,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "gradlew.bat\n```bat\n<<<<<<< SEARCH\n@rem Setup the command line\n\nset CLASSPATH=%APP_HOME%\\gradle\\wrapper\\gradle-wrapper.jar\n=======\n@rem Setup the command line\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\n\nset CLASSPATH=%APP_HOME%\\gradle\\wrapper\\gradle-wrapper.jar\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 3037,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 545,
+   "reasoning": 442,
+   "elapsed_ms": 2896,
+   "ttft_ms": 1177
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.4
+ },
+ "retry": null
+}

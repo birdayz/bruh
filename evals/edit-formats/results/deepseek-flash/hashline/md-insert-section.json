@@ -1,0 +1,26 @@
+{
+ "case": "md-insert-section",
+ "format": "hashline",
+ "category": "insert",
+ "file": "context.md",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 8199,
+ "view_chars": 6565,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert_before 55:fd\n## Limits\n\n**implemented.** A context file larger than 64 KiB is truncated with a note\nsaying so; the rest of the prompt is unaffected.\n\nend",
+  "usage": {
+   "input": 3749,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 43,
+   "reasoning": 0,
+   "elapsed_ms": 1151,
+   "ttft_ms": 1051
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

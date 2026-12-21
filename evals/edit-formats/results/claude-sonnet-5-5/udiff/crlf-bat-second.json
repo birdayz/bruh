@@ -1,0 +1,26 @@
+{
+ "case": "crlf-bat-second",
+ "format": "udiff",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 5205,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- gradlew.bat\n+++ gradlew.bat\n@@ ... @@\n echo ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME% 1>&2\n echo. 1>&2\n echo Please set the JAVA_HOME variable in your environment to match the 1>&2\n-echo location of your Java installation. 1>&2\n+echo location of your Java installation, without quotes. 1>&2\n```",
+  "usage": {
+   "input": 4250,
+   "cached_input": 597,
+   "cache_write": 3649,
+   "output": 157,
+   "reasoning": 0,
+   "elapsed_ms": 1430,
+   "ttft_ms": 739
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.7
+ },
+ "retry": null
+}

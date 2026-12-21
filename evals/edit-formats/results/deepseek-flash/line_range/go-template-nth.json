@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 72642,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1947:1947\nCommands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\nend_edit",
+  "usage": {
+   "input": 24822,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 80,
+   "reasoning": 45,
+   "elapsed_ms": 1025,
+   "ttft_ms": 723
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

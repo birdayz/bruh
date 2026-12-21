@@ -1,0 +1,26 @@
+{
+ "case": "md-unicode-line",
+ "format": "search_replace",
+ "category": "unicode",
+ "file": "context.md",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 8045,
+ "view_chars": 5875,
+ "first": {
+  "outcome": "exact",
+  "answer": "docs/specs/context.md\n```markdown\n<<<<<<< SEARCH\nStatus markers: **implemented** — the code does this and there is a test.\n=======\nStatus markers: **implemented** — the code does this and there is a test; **planned** — specified, not yet built.\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4785,
+   "cached_input": 597,
+   "cache_write": 4184,
+   "output": 104,
+   "reasoning": 0,
+   "elapsed_ms": 1159,
+   "ttft_ms": 726
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

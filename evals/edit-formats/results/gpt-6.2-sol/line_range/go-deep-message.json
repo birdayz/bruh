@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "line_range",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 72680,
+ "view_chars": 71388,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 1198:1198\n\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\nend_edit",
+  "usage": {
+   "input": 23568,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 38,
+   "reasoning": 0,
+   "elapsed_ms": 1975,
+   "ttft_ms": 1354
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.3
+ },
+ "retry": null
+}

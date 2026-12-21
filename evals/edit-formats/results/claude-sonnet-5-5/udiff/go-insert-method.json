@@ -1,0 +1,26 @@
+{
+ "case": "go-insert-method",
+ "format": "udiff",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63264,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n func (c *Command) HasParent() bool {\n \treturn c.parent != nil\n }\n \n+// IsHidden reports whether the command is hidden from help output.\n+func (c *Command) IsHidden() bool {\n+\treturn c.Hidden\n+}\n+\n // GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.\n</parameter>\n</invoke>\n```",
+  "usage": {
+   "input": 29647,
+   "cached_input": 597,
+   "cache_write": 29046,
+   "output": 169,
+   "reasoning": 0,
+   "elapsed_ms": 2036,
+   "ttft_ms": 1335
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.1
+ },
+ "retry": null
+}

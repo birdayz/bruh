@@ -1,0 +1,26 @@
+{
+ "case": "tsx-rename-const",
+ "format": "search_replace",
+ "category": "rename",
+ "file": "diff-view.tsx",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 12403,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "crates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\nconst DIFF_PREVIEW_LINES = 120;\n=======\nconst PREVIEW_LINE_LIMIT = 120;\n>>>>>>> REPLACE\n```\n\ncrates/web/ui/src/components/diff-view.tsx\n```tsx\n<<<<<<< SEARCH\n  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, DIFF_PREVIEW_LINES);\n  const hasMore = diff.lines.length > DIFF_PREVIEW_LINES;\n=======\n  const visibleCount = expanded ? diff.lines.length : Math.min(diff.lines.length, PREVIEW_LINE_LIMIT);\n  const hasMore = diff.lines.length > PREVIEW_LINE_LIMIT;\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 4630,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 305,
+   "reasoning": 124,
+   "elapsed_ms": 1373,
+   "ttft_ms": 624
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

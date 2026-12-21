@@ -1,0 +1,42 @@
+{
+ "case": "go-insert-method",
+ "format": "hashline",
+ "category": "insert",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 78164,
+ "view_chars": 76482,
+ "first": {
+  "outcome": "anchor_mismatch",
+  "error": "`insert_after 1674:76`: anchor 1674:76 does not match the file; around line 1674 the anchors are:\n1672:57|func (c *Command) HasParent() bool {\n1673:76|\treturn c.parent != nil\n1674:0c|}\n1675:00|\n1676:bd|// GlobalNormalizationFunc returns the global normalization function or nil if it doesn't exist.",
+  "answer": "insert_after 1674:76\n<br>\nend\n\nWait, correct anchor is the closing brace line 1674 is `0c`, not `76`. Corrected:\n\ninsert_after 1674:0c\n\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\nend",
+  "usage": {
+   "input": 40314,
+   "cached_input": 597,
+   "cache_write": 39713,
+   "output": 117,
+   "reasoning": 0,
+   "elapsed_ms": 2590,
+   "ttft_ms": 1106
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.8
+ },
+ "retry": {
+  "outcome": "exact",
+  "answer": "insert_after 1674:0c\n\n// IsHidden reports whether the command is hidden from help output.\nfunc (c *Command) IsHidden() bool {\n\treturn c.Hidden\n}\nend",
+  "usage": {
+   "input": 40614,
+   "cached_input": 597,
+   "cache_write": 40013,
+   "output": 63,
+   "reasoning": 0,
+   "elapsed_ms": 2497,
+   "ttft_ms": 2261
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.6
+ }
+}

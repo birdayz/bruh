@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "line_range",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 39307,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "insert 510\n    def __repr__(self) -> str:\n        return f\"<Session adapters={list(self.adapters)}>\"\n\nend_edit",
+  "usage": {
+   "input": 16666,
+   "cached_input": 597,
+   "cache_write": 16065,
+   "output": 48,
+   "reasoning": 0,
+   "elapsed_ms": 1392,
+   "ttft_ms": 1096
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

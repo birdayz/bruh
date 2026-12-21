@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "whole",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 2351,
+ "view_chars": 1689,
+ "first": {
+  "outcome": "exact",
+  "answer": "<file path=\".github/workflows/pages.yml\">\n# The documentation site at https://nerden.de/bruh (site/README.md).\nname: Pages\n\non:\n  pull_request:\n    paths: &paths\n      - \".github/workflows/pages.yml\"\n      - \"site/**\"\n      - \"assets/brand/**\"\n      - \"docs/*.md\"\n      - \"docs/images/**\"\n      - \"README.md\"\n      - \"Cargo.toml\"\n  push:\n    branches: [main]\n    paths: *paths\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nconcurrency:\n  group: pages-${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5\n        with:\n          enable-cache: false\n      # Builds target/site/bruh, then checks every local link and fragment.\n      - run: uv run --locked --project site site/test.py\n      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0\n        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n        with:\n          path: target/site/bruh\n\n  deploy:\n    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n    needs: build\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      pages: write\n      id-token: write\n    environment:\n      name: github-pages\n      url: ${{ steps.deploy.outputs.page_url }}\n    steps:\n      - id: deploy\n        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1\n</file>",
+  "usage": {
+   "input": 1846,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 513,
+   "reasoning": 0,
+   "elapsed_ms": 11506,
+   "ttft_ms": 1390
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 12.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "req-insert-method",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 35728,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"        self.close()\\n\\n    def prepare_request(\", \"new\": \"        self.close()\\n\\n    def __repr__(self) -> str:\\n        return f\\\"<Session adapters={list(self.adapters)}>\\\"\\n\\n    def prepare_request(\"}]}",
+  "usage": {
+   "input": 14604,
+   "cached_input": 597,
+   "cache_write": 14003,
+   "output": 98,
+   "reasoning": 0,
+   "elapsed_ms": 1385,
+   "ttft_ms": 924
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

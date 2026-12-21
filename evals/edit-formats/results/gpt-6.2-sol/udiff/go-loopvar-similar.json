@@ -1,0 +1,26 @@
+{
+ "case": "go-loopvar-similar",
+ "format": "udiff",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63157,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n-func (c *Command) HasAvailableSubCommands() bool {\n-\t// return true on the first found available (non deprecated/help/hidden)\n-\t// sub command\n-\tfor _, sub := range c.commands {\n-\t\tif sub.IsAvailableCommand() {\n-\t\t\treturn true\n-\t\t}\n-\t}\n-\n-\t// the command either has no sub commands, or no available (non deprecated/help/hidden)\n-\t// sub commands\n-\treturn false\n-}\n+func (c *Command) HasAvailableSubCommands() bool {\n+\t// return true on the first found available (non deprecated/help/hidden)\n+\t// sub command\n+\tfor _, child := range c.commands {\n+\t\tif child.IsAvailableCommand() {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\n+\t// the command either has no sub commands, or no available (non deprecated/help/hidden)\n+\t// sub commands\n+\treturn false\n+}\n```",
+  "usage": {
+   "input": 17450,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 222,
+   "reasoning": 0,
+   "elapsed_ms": 5699,
+   "ttft_ms": 1410
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 6.2
+ },
+ "retry": null
+}

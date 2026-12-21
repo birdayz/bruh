@@ -1,0 +1,26 @@
+{
+ "case": "go-deep-message",
+ "format": "apply_patch",
+ "category": "long-file",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 63457,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n \tif len(missingFlagNames) > 0 {\n-\t\treturn fmt.Errorf(`required flag(s) \"%s\" not set`, strings.Join(missingFlagNames, `\", \"`))\n+\t\treturn fmt.Errorf(\"required flag(s) not set: %s\", strings.Join(missingFlagNames, \", \"))\n \t}\n \treturn nil\n }\n*** End Patch",
+  "usage": {
+   "input": 18896,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 197,
+   "reasoning": 107,
+   "elapsed_ms": 1543,
+   "ttft_ms": 1021
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

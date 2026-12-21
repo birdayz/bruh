@@ -1,0 +1,26 @@
+{
+ "case": "req-similar-docstring",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 35747,
+ "view_chars": 34294,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"            object to send in the body of the :class:`Request`.\\n        :param \\\\*\\\\*kwargs: Optional arguments that ``request`` takes.\\n        :rtype: requests.Response\\n        \\\"\\\"\\\"\\n\\n        return self.request(\\\"PATCH\\\"\", \"new\": \"            object to send in the body of the PATCH :class:`Request`.\\n        :param \\\\*\\\\*kwargs: Optional arguments that ``request`` takes.\\n        :rtype: requests.Response\\n        \\\"\\\"\\\"\\n\\n        return self.request(\\\"PATCH\\\"\"}]}",
+  "usage": {
+   "input": 14602,
+   "cached_input": 597,
+   "cache_write": 14001,
+   "output": 201,
+   "reasoning": 0,
+   "elapsed_ms": 1795,
+   "ttft_ms": 927
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

@@ -1,0 +1,28 @@
+{
+ "case": "rs-rename-field",
+ "format": "hashline",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 45556,
+ "view_chars": 43923,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "\": abs.to_str().unwrap(), \"old\": \"🦀\", \"new\": \"crab\" }),\n        )\n        .await;\n\n        assert!(!out.is_error, \"{}\", out.text);\n        assert_eq!(read(&ctx, \"m.txt\"), \"héllo crab wörld\");\n    }\n}\n",
+  "diff": "--- expected\n+++ result\n@@ -232,3 +232,3 @@\n                     a.edit,\n-                    b.edit\n+                    b.edit,\n                 ));\n",
+  "answer": "replace 55:05\n    edit: usize,\nend\n\nreplace 217:55\n                    edit: i,\nend\n\nreplace 232:65\n                    a.edit,\nend\n\nreplace 233:73\n                    b.edit,\nend\n\nreplace 244:e5\n                let start = spans.iter().find(|s| s.edit == i).map_or(0, |s| s.start);\nend\n\nreplace 254:45\n            updated.replace_range(s.start..s.end, &edits[s.edit].new);\nend",
+  "usage": {
+   "input": 15849,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 3249,
+   "reasoning": 3138,
+   "elapsed_ms": 10282,
+   "ttft_ms": 686
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 10.7
+ },
+ "retry": null
+}

@@ -1,0 +1,28 @@
+{
+ "case": "crlf-bat-insert",
+ "format": "udiff",
+ "category": "crlf",
+ "file": "gradlew.bat",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 5126,
+ "view_chars": 2999,
+ "first": {
+  "outcome": "wrong_content",
+  "result_tail": "set EXIT_CODE=1\r\nif not \"\"==\"%GRADLE_EXIT_CONSOLE%\" exit %EXIT_CODE%\r\nexit /b %EXIT_CODE%\r\n\r\n:mainEnd\r\nif \"%OS%\"==\"Windows_NT\" endlocal\r\n\r\n:omega\r\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n",
+  "diff": "--- expected\n+++ result\n@@ -71,3 +71,2 @@\n @rem Setup the command line\r\n-set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n \r\n@@ -95 +94,2 @@\n :omega\r\n+set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n",
+  "answer": "```diff\n--- gradlew.bat\n+++ gradlew.bat\n@@ ... @@\n+set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\n```",
+  "usage": {
+   "input": 3001,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 890,
+   "reasoning": 843,
+   "elapsed_ms": 4217,
+   "ttft_ms": 638
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.6
+ },
+ "retry": null
+}

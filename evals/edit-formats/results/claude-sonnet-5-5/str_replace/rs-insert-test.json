@@ -1,0 +1,26 @@
+{
+ "case": "rs-insert-test",
+ "format": "str_replace",
+ "category": "insert",
+ "file": "edit.rs",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 38162,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"        assert!(out.text.contains(\\\"identical\\\"), \\\"{}\\\", out.text);\\n    }\\n\", \"new\": \"        assert!(out.text.contains(\\\"identical\\\"), \\\"{}\\\", out.text);\\n    }\\n\\n    #[tokio::test]\\n    async fn refuses_a_no_op_in_a_batch() {\\n        let (_d, ctx) = fixture();\\n        write(&ctx, \\\"m.txt\\\", \\\"abc\\\");\\n\\n        let out = run(\\n            &Edit,\\n            &ctx,\\n            json!({ \\\"path\\\": \\\"m.txt\\\", \\\"edits\\\": [{ \\\"old\\\": \\\"abc\\\", \\\"new\\\": \\\"abc\\\" }] }),\\n        )\\n        .await;\\n\\n        assert!(out.is_error);\\n        assert!(out.text.contains(\\\"identical\\\"), \\\"{}\\\", out.text);\\n    }\\n\"}]}",
+  "usage": {
+   "input": 16365,
+   "cached_input": 597,
+   "cache_write": 15764,
+   "output": 311,
+   "reasoning": 0,
+   "elapsed_ms": 2199,
+   "ttft_ms": 931
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

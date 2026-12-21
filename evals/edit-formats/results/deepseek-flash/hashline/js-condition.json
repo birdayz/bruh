@@ -1,0 +1,26 @@
+{
+ "case": "js-condition",
+ "format": "hashline",
+ "category": "long-file",
+ "file": "bootstrap.js",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 98480,
+ "view_chars": 96930,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 1288:71\n      else if ((c === '.' || c === '/') && depth === 0) return i;\nend",
+  "usage": {
+   "input": 33214,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 94,
+   "reasoning": 64,
+   "elapsed_ms": 1198,
+   "ttft_ms": 894
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.8
+ },
+ "retry": null
+}

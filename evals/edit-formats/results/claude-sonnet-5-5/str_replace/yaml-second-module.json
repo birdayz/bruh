@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-module",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "prometheus-kubernetes.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 13668,
+ "view_chars": 12335,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\": [{\"old\": \"  - job_name: \\\"kubernetes-ingresses\\\"\\n\\n    metrics_path: /probe\\n    params:\\n      module: [http_2xx]\", \"new\": \"  - job_name: \\\"kubernetes-ingresses\\\"\\n\\n    metrics_path: /probe\\n    params:\\n      module: [http_2xx, tcp_connect]\"}]}",
+  "usage": {
+   "input": 7035,
+   "cached_input": 597,
+   "cache_write": 6434,
+   "output": 131,
+   "reasoning": 0,
+   "elapsed_ms": 1297,
+   "ttft_ms": 761
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.5
+ },
+ "retry": null
+}

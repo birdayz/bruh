@@ -1,0 +1,26 @@
+{
+ "case": "crlf-go-message",
+ "format": "hashline",
+ "category": "crlf",
+ "file": "cobra_args_crlf.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 6664,
+ "view_chars": 5079,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 44:de\n\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\nend",
+  "usage": {
+   "input": 4932,
+   "cached_input": 597,
+   "cache_write": 4331,
+   "output": 51,
+   "reasoning": 0,
+   "elapsed_ms": 1166,
+   "ttft_ms": 961
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.3
+ },
+ "retry": null
+}

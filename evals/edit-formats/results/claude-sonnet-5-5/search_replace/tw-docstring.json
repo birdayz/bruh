@@ -1,0 +1,26 @@
+{
+ "case": "tw-docstring",
+ "format": "search_replace",
+ "category": "trailing-ws",
+ "file": "friction_trailing.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 10535,
+ "view_chars": 8307,
+ "first": {
+  "outcome": "exact",
+  "answer": "tools/legacy/friction_run.py\n```python\n<<<<<<< SEARCH\ndef grade(case, script, files, exit_code, stderr, wall): \n=======\ndef grade(case, script, files, exit_code, stderr, wall): \n    \"\"\"Grade one case's result against its expectation.\"\"\"\n>>>>>>> REPLACE\n```",
+  "usage": {
+   "input": 6123,
+   "cached_input": 597,
+   "cache_write": 5522,
+   "output": 114,
+   "reasoning": 0,
+   "elapsed_ms": 1096,
+   "ttft_ms": 546
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

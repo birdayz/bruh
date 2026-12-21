@@ -1,0 +1,26 @@
+{
+ "case": "py-rename-option",
+ "format": "apply_patch",
+ "category": "multi-hunk",
+ "file": "friction_run.py",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 10678,
+ "view_chars": 8293,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n-    ap.add_argument(\"--workers\", type=int, default=6)\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n@@\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n*** End Patch",
+  "usage": {
+   "input": 4286,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 208,
+   "reasoning": 122,
+   "elapsed_ms": 1326,
+   "ttft_ms": 721
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

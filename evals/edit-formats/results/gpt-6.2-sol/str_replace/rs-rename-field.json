@@ -1,0 +1,26 @@
+{
+ "case": "rs-rename-field",
+ "format": "str_replace",
+ "category": "rename",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 37863,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\n  \"edits\": [\n    {\"old\": \"from: usize,\\n}\", \"new\": \"edit: usize,\\n}\"},\n    {\"old\": \"from: i,\", \"new\": \"edit: i,\"},\n    {\"old\": \"a.from,\", \"new\": \"a.edit,\"},\n    {\"old\": \"b.from\\n\", \"new\": \"b.edit\\n\"},\n    {\"old\": \"s.from\", \"new\": \"s.edit\", \"replace_all\": true}\n  ]\n}",
+  "usage": {
+   "input": 10484,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 108,
+   "reasoning": 0,
+   "elapsed_ms": 3312,
+   "ttft_ms": 1193
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 3.7
+ },
+ "retry": null
+}

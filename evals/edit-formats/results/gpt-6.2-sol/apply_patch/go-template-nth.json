@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "apply_patch",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 63419,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: command.go\n@@\n Examples:\n {{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}{{if eq (len .Groups) 0}}\n \n-Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n+Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name \"help\"))}}\n   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}\n \n {{.Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name \"help\")))}}\n*** End Patch",
+  "usage": {
+   "input": 17488,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 166,
+   "reasoning": 0,
+   "elapsed_ms": 4508,
+   "ttft_ms": 1327
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 4.9
+ },
+ "retry": null
+}

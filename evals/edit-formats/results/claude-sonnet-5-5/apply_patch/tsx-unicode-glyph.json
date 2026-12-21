@@ -1,0 +1,26 @@
+{
+ "case": "tsx-unicode-glyph",
+ "format": "apply_patch",
+ "category": "unicode",
+ "file": "diff-view.tsx",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 12607,
+ "view_chars": 10307,
+ "first": {
+  "outcome": "exact",
+  "answer": "*** Begin Patch\n*** Update File: crates/web/ui/src/components/diff-view.tsx\n@@\n                       <span className=\"diff-gutter-num\" aria-hidden>\n-                        ⋮\n+                        ⋯\n                       </span>\n*** End Patch",
+  "usage": {
+   "input": 6855,
+   "cached_input": 597,
+   "cache_write": 6254,
+   "output": 92,
+   "reasoning": 0,
+   "elapsed_ms": 1337,
+   "ttft_ms": 887
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

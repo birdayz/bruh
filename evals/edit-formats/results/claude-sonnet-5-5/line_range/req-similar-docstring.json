@@ -1,0 +1,26 @@
+{
+ "case": "req-similar-docstring",
+ "format": "line_range",
+ "category": "near-duplicate",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 39326,
+ "view_chars": 37974,
+ "first": {
+  "outcome": "exact",
+  "answer": "edit 735:735\n            object to send in the body of the PATCH :class:`Request`.\nend_edit",
+  "usage": {
+   "input": 16661,
+   "cached_input": 597,
+   "cache_write": 16060,
+   "output": 35,
+   "reasoning": 0,
+   "elapsed_ms": 1101,
+   "ttft_ms": 748
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.2
+ },
+ "retry": null
+}

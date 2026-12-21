@@ -1,0 +1,26 @@
+{
+ "case": "yaml-second-timeout",
+ "format": "hashline",
+ "category": "near-duplicate",
+ "file": "pages.yml",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 3514,
+ "view_chars": 2022,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 48:c8\n    timeout-minutes: 5\nend",
+  "usage": {
+   "input": 3572,
+   "cached_input": 597,
+   "cache_write": 2971,
+   "output": 23,
+   "reasoning": 0,
+   "elapsed_ms": 884,
+   "ttft_ms": 579
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.0
+ },
+ "retry": null
+}

@@ -1,0 +1,26 @@
+{
+ "case": "de-curly-quotes",
+ "format": "udiff",
+ "category": "unicode",
+ "file": "messages_de.yml",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 3101,
+ "view_chars": 1047,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- config/locales/de.yml\n+++ config/locales/de.yml\n@@\n-    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n+    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n```",
+  "usage": {
+   "input": 2333,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 326,
+   "reasoning": 250,
+   "elapsed_ms": 1926,
+   "ttft_ms": 895
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}

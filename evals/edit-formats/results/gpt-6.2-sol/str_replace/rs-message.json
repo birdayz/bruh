@@ -1,0 +1,26 @@
+{
+ "case": "rs-message",
+ "format": "str_replace",
+ "category": "single-line",
+ "file": "edit.rs",
+ "model": "codex/default:gpt-6.2-sol:medium",
+ "prompt_chars": 37809,
+ "view_chars": 36422,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"`old` not found\",\"new\":\"`old` not found; read the file again and copy the text exactly\"}]}",
+  "usage": {
+   "input": 10470,
+   "cached_input": 0,
+   "cache_write": 0,
+   "output": 36,
+   "reasoning": 0,
+   "elapsed_ms": 2069,
+   "ttft_ms": 1489
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.5
+ },
+ "retry": null
+}

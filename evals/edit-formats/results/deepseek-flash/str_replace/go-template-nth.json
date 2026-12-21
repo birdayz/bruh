@@ -1,0 +1,26 @@
+{
+ "case": "go-template-nth",
+ "format": "str_replace",
+ "category": "near-duplicate",
+ "file": "cobra_command.go",
+ "model": "deepseek/default:deepseek-flash:high",
+ "prompt_chars": 62408,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "{\"edits\":[{\"old\":\"Available Commands:{{range $cmds}}\",\"new\":\"Commands:{{range $cmds}}\"}]}",
+  "usage": {
+   "input": 18657,
+   "cached_input": 512,
+   "cache_write": 0,
+   "output": 116,
+   "reasoning": 85,
+   "elapsed_ms": 1274,
+   "ttft_ms": 800
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.9
+ },
+ "retry": null
+}

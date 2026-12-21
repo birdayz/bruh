@@ -1,0 +1,26 @@
+{
+ "case": "req-rewrite-body",
+ "format": "hashline",
+ "category": "block-rewrite",
+ "file": "requests_sessions.py",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 42293,
+ "view_chars": 40626,
+ "first": {
+  "outcome": "exact",
+  "answer": "replace 893:f3..897:4d\n        self.adapters[prefix] = adapter\n        ordered = sorted(self.adapters.items(), key=lambda kv: len(kv[0]), reverse=True)\n        self.adapters = OrderedDict(ordered)\nend",
+  "usage": {
+   "input": 19011,
+   "cached_input": 597,
+   "cache_write": 18410,
+   "output": 92,
+   "reasoning": 0,
+   "elapsed_ms": 1313,
+   "ttft_ms": 839
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 1.4
+ },
+ "retry": null
+}

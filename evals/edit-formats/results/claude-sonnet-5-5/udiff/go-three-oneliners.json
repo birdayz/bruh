@@ -1,0 +1,26 @@
+{
+ "case": "go-three-oneliners",
+ "format": "udiff",
+ "category": "multi-hunk",
+ "file": "cobra_command.go",
+ "model": "claude-subscription/default:claude-sonnet-5-5:medium",
+ "prompt_chars": 63140,
+ "view_chars": 61053,
+ "first": {
+  "outcome": "exact",
+  "answer": "```diff\n--- command.go\n+++ command.go\n@@ ... @@\n func (c *Command) HasPersistentFlags() bool {\n-\treturn c.PersistentFlags().HasFlags()\n+\treturn c.PersistentFlags().HasAvailableFlags()\n }\n@@ ... @@\n func (c *Command) HasLocalFlags() bool {\n-\treturn c.LocalFlags().HasFlags()\n+\treturn c.LocalFlags().HasAvailableFlags()\n }\n@@ ... @@\n func (c *Command) HasInheritedFlags() bool {\n-\treturn c.InheritedFlags().HasFlags()\n+\treturn c.InheritedFlags().HasAvailableFlags()\n }\n```",
+  "usage": {
+   "input": 29884,
+   "cached_input": 597,
+   "cache_write": 29283,
+   "output": 248,
+   "reasoning": 0,
+   "elapsed_ms": 2192,
+   "ttft_ms": 1119
+  },
+  "tool_calls": 0,
+  "requests": 1,
+  "wall_s": 2.4
+ },
+ "retry": null
+}
