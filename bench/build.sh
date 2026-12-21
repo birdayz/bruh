@@ -60,6 +60,13 @@ fi
 # compiler against the same commit. Bump it deliberately and re-run the sweep.
 IMAGE=${BRUH_BUILD_IMAGE:-rust:1.99.1-alpine}
 
+# BRUH_BUILD_EXTRAS=<path to a bruh-extras checkout> builds that workspace's
+# binary instead: the public crates at the source above plus the private
+# provider plugins (codex, claude-subscription, ...), for arms that use a
+# subscription provider. Its committed HEAD is exported next to the source, as
+# the sibling directory its path dependencies (../bruh) expect.
+EXTRAS=${BRUH_BUILD_EXTRAS:-}
+
 # BRUH_BUILD_PROFILE=dev builds unoptimized (the QuickJS engine and image
 # crates stay optimized, see Cargo.toml): an incremental rebuild after a prompt
 # or runtime change takes a minute instead of several, for quick iterations.
@@ -71,18 +78,36 @@ case "$PROFILE" in
 	*) echo "bench/build.sh: BRUH_BUILD_PROFILE must be release or dev" >&2; exit 1 ;;
 esac
 
+if [ -n "$EXTRAS" ]; then
+	extras_commit=$(git -C "$EXTRAS" rev-parse HEAD)
+	work=$(mktemp -d)
+	trap 'rm -rf "$work" ${rev:+"$src"}' EXIT
+	mkdir -p "$work/bruh-extras"
+	git -C "$EXTRAS" archive HEAD | tar -x -m -C "$work/bruh-extras"
+	mount_args="-v $src:/w/bruh:ro -v $work/bruh-extras:/w/bruh-extras -w /w/bruh-extras"
+	# The extras lock pins the public crates' dependencies as of its commit;
+	# a newer public source may need it updated, so it is not --locked.
+	locked=""
+else
+	extras_commit=""
+	mount_args="-v $src:/src:ro -w /src"
+	locked="--locked"
+fi
+# Pins of the extended binary are kept apart from the public binary's.
+pin_suffix=${EXTRAS:+-x}
+
+# shellcheck disable=SC2086
 docker run --rm \
-	-v "$src:/src:ro" \
+	$mount_args \
 	-v "$cache/target:/target" \
 	-v "$cache/cargo:/cargo" \
-	-w /src \
 	-e CARGO_TARGET_DIR=/target \
 	-e CARGO_HOME=/cargo \
 	-e OPENSSL_STATIC=1 \
 	-e RUSTFLAGS="-C link-self-contained=no" \
 	"$IMAGE" sh -c "
 		apk add --no-cache musl-dev openssl-dev openssl-libs-static llvm-libunwind-static pkgconf perl make cmake g++ linux-headers >/dev/null &&
-		cargo build --profile $PROFILE --locked --bin bruh &&
+		cargo build --profile $PROFILE $locked --bin bruh &&
 		strip -o /target/$PROFILE_DIR/bruh.stripped /target/$PROFILE_DIR/bruh &&
 		chown -R $(id -u):$(id -g) /target /cargo
 	"
@@ -109,22 +134,22 @@ check_unique() {
 
 if [ "${BRUH_BUILD_PIN_ONLY:-0}" = 1 ] && [ "$dirty" = false ]; then
 	short=$(printf %s "$commit" | cut -c1-8)
-	check_unique "$short"
-	cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short.tmp" && mv "$out/bruh-$short.tmp" "$out/bruh-$short"
-	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "profile": "%s", "built": "%s"}\n' \
-		"$commit" "$IMAGE" "$PROFILE" "$(date -Iseconds)" >"$out/bruh-$short.json"
-	echo "$out/bruh-$short"
+	check_unique "$short$pin_suffix"
+	cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"
+	printf '{"commit": "%s", "dirty": false, "diff_sha256": null, "image": "%s", "profile": "%s", "extras": "%s", "built": "%s"}\n' \
+		"$commit" "$IMAGE" "$PROFILE" "$extras_commit" "$(date -Iseconds)" >"$out/bruh-$short$pin_suffix.json"
+	echo "$out/bruh-$short$pin_suffix"
 	exit 0
 fi
 cp "$cache/target/$PROFILE_DIR/bruh.stripped" "$out/bruh"
-printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "profile": "%s", "built": "%s"}\n' \
-	"$commit" "$dirty" "$diff_sha256" "$IMAGE" "$PROFILE" "$(date -Iseconds)" >"$out/bruh.json"
+printf '{"commit": "%s", "dirty": %s, "diff_sha256": %s, "image": "%s", "profile": "%s", "extras": "%s", "built": "%s"}\n' \
+	"$commit" "$dirty" "$diff_sha256" "$IMAGE" "$PROFILE" "$extras_commit" "$(date -Iseconds)" >"$out/bruh.json"
 # A clean build is also kept under its commit, so an arm can pin it
 # (`binary = "bench/dist/bruh-<commit>"`) while later builds replace bruh.
 if [ "$dirty" = false ]; then
 	short=$(printf %s "$commit" | cut -c1-8)
-	cp "$out/bruh" "$out/bruh-$short.tmp" && mv "$out/bruh-$short.tmp" "$out/bruh-$short"
-	cp "$out/bruh.json" "$out/bruh-$short.json"
+	cp "$out/bruh" "$out/bruh-$short$pin_suffix.tmp" && mv "$out/bruh-$short$pin_suffix.tmp" "$out/bruh-$short$pin_suffix"
+	cp "$out/bruh.json" "$out/bruh-$short$pin_suffix.json"
 fi
 
 # A dynamically linked binary here is a silent failure later: it installs fine

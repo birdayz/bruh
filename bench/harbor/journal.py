@@ -233,6 +233,84 @@ def session_stats(path: Path) -> dict[str, Any]:
     }
 
 
+# Shell commands that print a file back, for re-reads after an edit.
+_SHOW = re.compile(r"\b(cat|sed -n|head|tail|nl)\b")
+# Results the harness clipped (script output, bash output).
+_CUT = ("[truncated:", "cut …]")
+# A clipped script result's spill file, read back by the model.
+_SPILL = ("bruh-script-output", "outputs/")
+
+
+def mechanisms(path: Path) -> dict[str, int]:
+    """How the work was done, counted from one journal: the signals a harness
+    change moves before pass rate or cost do.
+
+    `edits`, `edit_failures`: edit calls, direct and nested, and those the
+    harness could not apply. `rereads`: a script that shows a file the script
+    before it edited (a `read` of the path, or `cat`/`sed -n`/`head`/`tail`/`nl`
+    naming it in `bash`): the model checking an edit it could have trusted.
+    `writes`: whole-file writes. `script_calls`, `script_errors`: `script` calls
+    and those that failed. `result_bytes`, `large_results` (over 8 KB),
+    `cut_results`: what came back to the model, and how often it was clipped;
+    `spill_reads`: reads of a clipped result's spill file.
+    """
+    counts = dict.fromkeys(("edits", "edit_failures", "rereads", "writes", "script_calls", "script_errors",
+                            "result_bytes", "large_results", "cut_results", "spill_reads"), 0)
+    names: dict[str, str] = {}
+    edited_before: set[str] = set()
+    for record in _records(path):
+        kind, data = record.get("kind"), record.get("data")
+        if not isinstance(data, dict):
+            continue
+        if kind == "item" and data.get("type") == "tool_call":
+            names[data.get("id", "")] = data.get("name", "?")
+            if data.get("name") == "script":
+                counts["script_calls"] += 1
+            elif data.get("name") in ("edit", "write"):
+                counts["edits" if data["name"] == "edit" else "writes"] += 1
+        elif kind == "item" and data.get("type") == "tool_result":
+            output = data.get("output")
+            output = output if isinstance(output, str) else json.dumps(output)
+            counts["result_bytes"] += len(output)
+            counts["large_results"] += len(output) > 8000
+            counts["cut_results"] += any(mark in output for mark in _CUT)
+            name = names.get(data.get("id", ""), "")
+            if data.get("is_error"):
+                counts["script_errors"] += name == "script"
+                counts["edit_failures"] += name == "edit"
+        elif kind == "execution":
+            edited: set[str] = set()
+            shown: set[str] = set()  # each edited file counts once per script
+            for call in data.get("calls") or []:
+                name = call.get("name")
+                try:
+                    arguments = json.loads(call.get("arguments") or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    arguments = {}
+                if not isinstance(arguments, dict):
+                    arguments = {}
+                target = arguments.get("path")
+                if name == "edit":
+                    counts["edits"] += 1
+                    counts["edit_failures"] += bool(call.get("is_error"))
+                    if target:
+                        edited.add(target)
+                elif name == "write":
+                    counts["writes"] += 1
+                elif name in ("read", "fs.open"):
+                    counts["spill_reads"] += any(mark in str(target) for mark in _SPILL)
+                    if target:
+                        shown.add(target)
+                elif name == "bash":
+                    command = str(arguments.get("command", ""))
+                    counts["spill_reads"] += _SPILL[0] in command
+                    if _SHOW.search(command):
+                        counts["rereads"] += sum(1 for p in edited_before if p.rsplit("/", 1)[-1] in command)
+            counts["rereads"] += len(shown & edited_before)
+            edited_before = edited
+    return counts
+
+
 def trajectory(path: Path, *, model: str, version: str, extra: dict[str, Any]) -> dict[str, Any]:
     """The journal as an ATIF trajectory: Harbor's interchange format.
 

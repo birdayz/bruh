@@ -53,7 +53,8 @@ name = "datacurve/deep-swe"
 repo = "https://github.com/datacurve-ai/deep-swe.git"
 commit = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
 subdir = "tasks"
-agent_allowed_hosts = ["api.deepseek.com"]
+# chatgpt.com: the Codex subscription provider's model endpoint.
+agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com"]
 
 # ------------------------------------------------------------------ suites --
 
@@ -224,3 +225,115 @@ kwargs = { version = "2.1.332", config = { env = { CLAUDE_CODE_EXPERIMENTAL_CODE
 # Harbor's `config` kwarg writes; the variable in the shell is refused there.
 agent = "bench.harbor.claude_code:ClaudeCode"
 kwargs = { version = "2.1.332", config = { env = { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "1" } } }
+
+
+# ------------------------------------------------------------- hill climb --
+# Script-mode hill climb (bench/hillclimb/script-mode.md): long Terminal-Bench
+# tasks where script mode's batching shows; each round runs the current best
+# and its variants in the same jobs. Arms pin dev builds by commit; they are
+# examples and need building first (BRUH_BUILD_REV=<commit> BRUH_BUILD_PIN_ONLY=1
+# BRUH_BUILD_PROFILE=dev ./bench/build.sh; hcx-* arms also BRUH_BUILD_EXTRAS).
+[suites.script-tune]
+dataset = "hlb-tb21"
+tasks = ["path-tracing-reverse", "financial-document-processor", "sqlite-with-gcov", "configure-git-webserver", "llm-inference-batching-scheduler", "gcode-to-text"]
+model = "deepseek/deepseek-flash"
+effort = "high"
+arms = ["hc-main"]
+attempts = 3
+
+[arms.hc-main]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-13574ff3" }
+
+[arms.hc-v3a]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-d34465ce" }
+
+[arms.hc-v3b]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-ee65dedc" }
+
+[arms.hc-v3c]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-a6312d32" }
+
+[arms.hc-v4a]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-ca974621" }
+
+[arms.hc-v4b]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-761a6048" }
+
+[arms.hc-v4c]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-4000b8a6" }
+
+# The hill climb on a Codex subscription model: 45 long Terminal-Bench tasks
+# (median 12+ steps, under 20 minutes in the full DeepSeek run), many at once.
+# More tasks rather than more attempts: between-task variance averages out.
+[suites.script-tune-x]
+dataset = "hlb-tb21"
+tasks = ["mteb-leaderboard", "schemelike-metacircular-eval", "gpt2-codegolf", "raman-fitting", "compile-compcert", "install-windows-3.11", "make-mips-interpreter", "mailman", "crack-7z-hash", "sam-cell-seg", "gcode-to-text", "build-pmars", "feal-linear-cryptanalysis", "build-cython-ext", "regex-chess", "largest-eigenval", "path-tracing-reverse", "db-wal-recovery", "protein-assembly", "count-dataset-tokens", "query-optimize", "large-scale-text-editing", "fix-ocaml-gc", "dna-assembly", "cobol-modernization", "caffe-cifar-10", "llm-inference-batching-scheduler", "model-extraction-relu-logits", "write-compressor", "cancel-async-tasks", "rstan-to-pystan", "custom-memory-heap-crash", "path-tracing", "build-pov-ray", "tune-mjcf", "reshard-c4-data", "overfull-hbox", "mteb-retrieve", "torch-pipeline-parallelism", "hf-model-inference", "dna-insert", "adaptive-rejection-sampler", "financial-document-processor", "configure-git-webserver", "sqlite-with-gcov"]
+model = "codex/gpt-6.2-sol"
+effort = "medium"
+arms = ["hcx-main"]
+attempts = 1
+prune = true
+chunk = 15
+
+[arms.hcx-main]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-13574ff3-x" }
+
+[arms.hcx-v4a]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-ca974621-x" }
+
+[arms.hcx-v4b]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-761a6048-x" }
+
+[arms.hcx-v5]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-abcf707a-x" }
+
+# Held out from the climb: the other Terminal-Bench 2.1 tasks of the board's
+# list, minus four that nearly no harness solves (make-doom-for-mips,
+# extract-moves-from-video, train-fasttext, video-processing). A new best is
+# confirmed here before it is merged; its failures are not read to choose changes.
+[suites.script-holdout-x]
+dataset = "hlb-tb21"
+tasks = ["bn-fit-modify", "break-filter-js-from-html", "chess-best-move", "circuit-fibsqrt", "code-from-image", "constraints-scheduling", "distribution-search", "extract-elf", "feal-differential-cryptanalysis", "filter-js-from-html", "fix-code-vulnerability", "fix-git", "git-leak-recovery", "git-multibranch", "headless-terminal", "kv-store-grpc", "log-summary-date-ranges", "mcmc-sampling-stan", "merge-diff-arc-agi-task", "modernize-scientific-stack", "multi-source-data-merger", "nginx-request-logging", "openssl-selfsigned-cert", "password-recovery", "polyglot-c-py", "polyglot-rust-c", "portfolio-optimization", "prove-plus-comm", "pypi-server", "pytorch-model-cli", "pytorch-model-recovery", "regex-log", "sanitize-git-repo", "sparql-university", "sqlite-db-truncate", "torch-tensor-parallelism", "vulnerable-secret", "winning-avg-corewars"]
+model = "codex/gpt-6.2-sol"
+effort = "medium"
+arms = ["hcx-main"]
+attempts = 2
+prune = true
+chunk = 15
+
+[arms.hcx-new]
+# main after #32 (edit feedback) and #33 (bash result), extended binary
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-118cf2b4-x" }
+
+[datasets.tb41]
+# Terminal-Bench 4.1 (harbor-framework/terminal-bench, tag v4.1.0): 66 tasks,
+# agent timeout 8 h on most, several need 4-8 CPUs / 8-16 GB. Agents reach only
+# the model endpoints listed here; the tasks' own allow_internet settings apply.
+name = "terminal-bench/terminal-bench"
+repo = "https://github.com/harbor-framework/terminal-bench.git"
+commit = "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440"
+subdir = "tasks"
+agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com"]
+
+[suites.tb41]
+# TB 4.1 without the 3 tasks that need an H100 (fp8-rmsnorm-gemm, jax-speedrun-gpu, math-eval-grader).
+dataset = "tb41"
+tasks = ["atrx-vep-crispr", "batched-eval-parity", "biped-contact-dynamics", "bun-sourcemap-leak", "cad-model", "cargo-flight-dispatch", "coq-block-bound", "ctr-optimization", "cumulative-layout-shift", "data-anonymization", "distributed-dedup", "embedding-drift-monitor", "fin-saccr-rwa", "foodstuff-beta-activity", "formal-crypto", "freecad-impeller", "freecad-platform-drawing", "freecad-spring-clip", "freight-dispatch-shift", "glycan-ms2-elucidation", "gsea-proteomics", "heat-pump-warranty", "hof-topology-interpenetration", "html-js-filter", "interleaved-vigenere", "intrastat-meldung", "ks-solver-cpp", "kv-live-surgery", "lake-temp-glm", "layout-config-recreation", "layout-config-recreation2", "legacy-utility-triage", "live-database-cutover", "medical-claims-processing", "mp-checkpoint-consolidation", "music-harmony", "mvcc-lsm-compaction", "nextjs-performance", "ontology-kg-querying", "payments-pipeline-fix", "photonic-waveguide-routing", "pretrain-shard-corruption", "production-planning", "protein-autointerp-disulfide", "react-lead-form", "retro-console-soc", "risk-scorer-replay", "roy-polymorph-cn", "rs-archive-clone", "satb-audio-transcription", "session-window-debug", "sglang-qwen-burst", "shadow-relay", "sound-change-cascade", "takens-embedding-lean", "telecom-entity-resolution", "uefi-bootkit", "vba-userform-port", "vf2-speedup-networkx", "vllm-deepseek-streaming", "vpp-loss-divergence", "wal-recovery-ordering", "wdm-design"]
+model = "codex/gpt-6.2-sol"
+effort = "medium"
+arms = ["hcx-new"]
+attempts = 1
+prune = true
+chunk = 15
