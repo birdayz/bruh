@@ -136,6 +136,56 @@ executor state (the browser's live viewer catalog does). Wrappers forward this
 hook and preserve their routing and policy around the replacement. Forking copies configuration, not live state, and must remain
 lightweight: processes, tasks and other external resources start only on use.
 
+## Documentation and delivery
+
+**proposed.** A tool is documented once and delivered in the form its exposure
+calls for. The documentation is part of the tool's definition:
+
+- a one-line summary;
+- the body: what it does, what it returns, how it fails, in prose;
+- examples, optional;
+- for script, the TypeScript signatures (overloads) when the schema-derived
+  declaration is not the shape scripts call (`edit(path, old, new)` rather
+  than `edit({path, old, new})`). Absent, the declaration derives from the
+  JSON Schema as today ([scripting](scripting.md#schema-derived-sdk)).
+
+There is no second copy: the per-tool sentences now kept beside the script
+bootstrap (`NATIVE`) and the prose about individual functions in the `script`
+tool description both derive from this, so the forms cannot drift.
+
+Delivery follows effective exposure:
+
+| Exposure | The model reads it as | When |
+|---|---|---|
+| Direct | the provider tool description (summary, body, examples) and the JSON Schema | every request |
+| Nested | a JSDoc comment above the function's TypeScript declaration | on demand, from `describe()` and `search()` |
+| Nested and pinned | the same comment and declaration, inside the coordinator's description | every request |
+
+**Pinning** makes a nested function visible without discovery. `tools.pin` in
+the configuration lists SDK paths (`edit`, `bash.nothrow`, `mcp.zigbee.set_light`);
+in script mode the default pins are the file and shell natives (`read`,
+`write`, `edit`, `bash`). The coordinator renders its pinned functions as one
+block of declarations with their comments, after its own runtime rules and
+before the pointer to the unpinned rest, so what is pinned is exactly what is
+promoted. A pin on a direct tool is a no-op (it is already a tool); a pin on an
+unknown path is a configuration diagnostic, not an error at request time.
+Pins are part of the snapshot: changing them rebuilds the next one, like any
+exposure change, and an unchanged list publishes no revision.
+
+The coordinator's own description shrinks to what is about scripts rather than
+any one function: the runtime (modules, what a result shows, limits, globals,
+backgrounding), how to discover, and the pinned block. Its size is the runtime
+rules plus the pins, so it no longer grows with every native's prose.
+
+**Strategies.** A tool may have interchangeable implementations of the same
+name, each with its own behaviour and documentation, chosen by configuration:
+`tools.edit.strategy` selects how `edit` addresses text and what it reports
+(`exact`: substring replacement with a one-line summary; `exact-feedback`:
+the changed lines with context and the nearest match on a miss). The selected
+strategy's documentation is what every delivery form shows. A strategy is
+part of the snapshot, so switching it takes effect at the next model step, and
+a benchmark arm is a configuration rather than a separate binary.
+
 ## Request boundary
 
 Core takes one immutable `CatalogSnapshot` immediately before each model step.

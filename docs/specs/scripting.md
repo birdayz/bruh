@@ -247,7 +247,11 @@ validation, printed for reading: identifier keys unquoted, unions without
 parentheses that need none, no `[key: string]: unknown` for an open object,
 `T[]` for a simple array. Natives (`read`, `write`, `edit`, `bash`, `tasks`,
 `skills`) declare themselves beside the bootstrap that implements them; the
-browser's methods come from its declaration file. Both functions return a
+browser's methods come from its declaration file. **proposed:** every
+function's comment and, where the schema is not the call shape, its signature
+come from the tool's documentation, delivered as a comment here, as the tool
+description when direct, and inside the `script` description when pinned
+([tools](tools.md#documentation-and-delivery)). Both functions return a
 string ending in a newline, so a script that returns it shows it verbatim and
 two of them concatenate readably.
 
