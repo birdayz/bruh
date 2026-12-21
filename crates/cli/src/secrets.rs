@@ -140,10 +140,10 @@ pub(crate) fn builtin_registry(
     let read = Arc::new(bruh_core::tools::Read);
     r.register(read.clone(), read.definition())
         .expect("built-in tool names collide");
-    let write = Arc::new(bruh_core::tools::Write);
+    let write = Arc::new(bruh_core::tools::Write::default());
     r.register(write.clone(), write.definition())
         .expect("built-in tool names collide");
-    let edit = Arc::new(bruh_core::tools::Edit);
+    let edit = Arc::new(bruh_core::tools::Edit::default());
     r.register(edit.clone(), edit.definition())
         .expect("built-in tool names collide");
     let bash_def = bash.definition();

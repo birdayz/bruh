@@ -52,6 +52,23 @@ pub trait Computer: Send + Sync {
     }
     async fn write(&self, path: &Path, bytes: &[u8]) -> Result<()>;
     async fn create_dir_all(&self, path: &Path) -> Result<()>;
+    /// Remove a file. By default through `rm` on the computer's shell.
+    async fn remove_file(&self, path: &Path) -> Result<()> {
+        let quoted = format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+        let out = self
+            .exec(ExecRequest {
+                command: format!("rm -- {quoted}"),
+                cwd: path.parent().unwrap_or(Path::new("/")).to_path_buf(),
+                timeout: Duration::from_secs(30),
+            })
+            .await?;
+        anyhow::ensure!(
+            out.exit_code == 0,
+            "{}",
+            String::from_utf8_lossy(&out.output).trim()
+        );
+        Ok(())
+    }
     /// Dropping the future must revoke the remote command's lifetime lease.
     async fn exec(&self, request: ExecRequest) -> Result<ExecOutput>;
 }
@@ -83,6 +100,9 @@ impl Computer for Local {
         let bytes = bytes.to_vec();
         tokio::task::spawn_blocking(move || write_local(&path, &bytes)).await??;
         Ok(())
+    }
+    async fn remove_file(&self, path: &Path) -> Result<()> {
+        Ok(tokio::fs::remove_file(path).await?)
     }
     async fn create_dir_all(&self, path: &Path) -> Result<()> {
         Ok(tokio::fs::create_dir_all(path).await?)

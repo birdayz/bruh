@@ -11,7 +11,6 @@ use bruh_core::{
         Definitions, Done, Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer,
         ToolSet,
     },
-    tools,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1478,6 +1477,24 @@ impl Tool for Routed {
     fn mcp_origin(&self) -> Option<(&str, &str)> {
         self.local.mcp_origin()
     }
+    fn configure(
+        &self,
+        settings: &bruh_core::tool::BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(Arc<dyn Tool>, ToolDef)> {
+        let (local, def) = self.local.configure(settings, def)?;
+        Some((
+            Arc::new(Self {
+                name: self.name.clone(),
+                local,
+                inner: self.inner.clone(),
+                agent: self.agent.clone(),
+                scope: self.scope.clone(),
+                local_only: self.local_only,
+            }),
+            def,
+        ))
+    }
     async fn run(&self, mut args: Value, session: &ToolCtx) -> ToolOut {
         let requested = args.as_object_mut().and_then(|a| a.remove("computer"));
         let requested = match &requested {
@@ -1492,11 +1509,12 @@ impl Tool for Routed {
         let ctx = self.context(&target, session);
         let out = if let Some(computer) = &target.computer {
             match self.name.as_str() {
-                "read" => tools::Read.run_on(args, &ctx, computer.as_ref()).await,
-                "write" => tools::Write.run_on(args, &ctx, computer.as_ref()).await,
-                "edit" => tools::Edit.run_on(args, &ctx, computer.as_ref()).await,
                 "bash" => remote_bash(args, &ctx, computer.clone()).await,
-                _ => ToolOut::err("unsupported computer capability"),
+                _ => self
+                    .local
+                    .run_on_computer(args, &ctx, computer.as_ref())
+                    .await
+                    .unwrap_or_else(|| ToolOut::err("unsupported computer capability")),
             }
         } else {
             self.local.run(args, &ctx).await
@@ -2170,11 +2188,11 @@ mod tests {
             bruh_core::tool::Effect::ReadOnly
         );
         assert_eq!(
-            routed(Arc::new(bruh_core::tools::Write)).effect(),
+            routed(Arc::new(bruh_core::tools::Write::default())).effect(),
             bruh_core::tool::Effect::Idempotent
         );
         assert_eq!(
-            routed(Arc::new(bruh_core::tools::Edit)).effect(),
+            routed(Arc::new(bruh_core::tools::Edit::default())).effect(),
             bruh_core::tool::Effect::Effectful
         );
     }
@@ -2515,9 +2533,11 @@ mod tests {
     #[tokio::test]
     async fn local_only_tools_refuse_while_a_remote_computer_is_attached() {
         let local = bruh_core::mock::tools();
-        let mut def = tools::Read.definition();
+        let mut def = bruh_core::tools::Read.definition();
         def.name = "browser".into();
-        local.register(Arc::new(tools::Read), def).unwrap();
+        local
+            .register(Arc::new(bruh_core::tools::Read), def)
+            .unwrap();
         let registry = Registry::new();
         let catalog = Catalog::new(&local, &registry, "/local".into(), true).unwrap();
         remote(&catalog).await;

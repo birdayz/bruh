@@ -84,6 +84,15 @@ impl Tool for Read {
         Some(&crate::fs_op::Local)
     }
 
+    async fn run_on_computer(
+        &self,
+        args: serde_json::Value,
+        ctx: &ToolCtx,
+        computer: &dyn crate::computer::Computer,
+    ) -> Option<ToolOut> {
+        Some(self.run_on(args, ctx, computer).await)
+    }
+
     fn output_schema(&self) -> Option<serde_json::Value> {
         Some(serde_json::json!({
             "anyOf": [

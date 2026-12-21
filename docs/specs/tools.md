@@ -139,6 +139,85 @@ executor state (the browser's live viewer catalog does). Wrappers forward this
 hook and preserve their routing and policy around the replacement. Forking copies configuration, not live state, and must remain
 lightweight: processes, tasks and other external resources start only on use.
 
+## Documentation and delivery
+
+**proposed**, except [strategies](#strategies). A tool is documented once and delivered in the form its exposure
+calls for. The documentation is part of the tool's definition:
+
+- a one-line summary;
+- the body: what it does, what it returns, how it fails, in prose;
+- examples, optional;
+- for script, the TypeScript signatures (overloads) when the schema-derived
+  declaration is not the shape scripts call (`edit(path, old, new)` rather
+  than `edit({path, old, new})`). Absent, the declaration derives from the
+  JSON Schema as today ([scripting](scripting.md#schema-derived-sdk)).
+
+There is no second copy: the per-tool sentences now kept beside the script
+bootstrap (`NATIVE`) and the prose about individual functions in the `script`
+tool description both derive from this, so the forms cannot drift.
+
+Delivery follows effective exposure:
+
+| Exposure | The model reads it as | When |
+|---|---|---|
+| Direct | the provider tool description (summary, body, examples) and the JSON Schema | every request |
+| Nested | a JSDoc comment above the function's TypeScript declaration | on demand, from `describe()` and `search()` |
+| Nested and pinned | the same comment and declaration, inside the coordinator's description | every request |
+
+**Pinning** makes a nested function visible without discovery. `tools.pin` in
+the configuration lists SDK paths (`edit`, `bash.nothrow`, `mcp.zigbee.set_light`);
+in script mode the default pins are the file and shell natives (`read`,
+`write`, `edit`, `bash`). The coordinator renders its pinned functions as one
+block of declarations with their comments, after its own runtime rules and
+before the pointer to the unpinned rest, so what is pinned is exactly what is
+promoted. A pin on a direct tool is a no-op (it is already a tool); a pin on an
+unknown path is a configuration diagnostic, not an error at request time.
+Pins are part of the snapshot: changing them rebuilds the next one, like any
+exposure change, and an unchanged list publishes no revision.
+
+The coordinator's own description shrinks to what is about scripts rather than
+any one function: the runtime (modules, what a result shows, limits, globals,
+backgrounding), how to discover, and the pinned block. Its size is the runtime
+rules plus the pins, so it no longer grows with every native's prose.
+
+### Strategies
+
+**implemented.** A tool may have interchangeable implementations of the same
+name, each with its own behaviour and documentation, chosen by configuration:
+`tools.edit.strategy` selects how `edit` addresses text and what it reports
+(`exact`: substring replacement with a one-line summary; `exact-feedback`,
+the default: the changed lines with context, the nearest match on a miss, and
+patch bodies; see [core tools](core-tools.md#strategies)). The selected
+strategy's documentation is what every delivery form shows. A strategy is
+part of the snapshot, so switching it takes effect at the next model step, and
+a benchmark arm is a configuration rather than a separate binary.
+
+The mechanism is general. The application's `tools` value carries
+`BuiltinSettings` (the edit strategy and `tools.write.existing`) beside the
+exposure policy; the registry takes them up at its catalog boundary, as it does
+the policy, and asks every registered executor `Tool::configure(settings,
+def)`. An executor the settings concern returns a replacement executor and its
+revised definition, and the registry swaps that entry; the next snapshot
+advertises and routes it, and a snapshot already taken keeps the executor it
+advertised. Wrappers (computer routing) forward the hook and keep what they
+added to the definition, so a strategy replaces only its own part of the
+description. Tools published later, and derived registries (child agents,
+which inherit the policy), are configured on publication. Unchanged settings
+publish no revision.
+
+Delivery today, until the documentation model above replaces it: each strategy
+owns a summary sentence, a body and its input schema (`exact-feedback` adds
+the optional `patch` argument and makes `path` optional; `exact` has neither).
+The direct description is summary and body; in script mode the `script`
+description's pointer to nested tools carries an `edit():` line with the
+summary (and the patch call forms when the schema has `patch`), and
+`describe('edit')` uses the same summary as its comment.
+
+Strategies are for choosing between designs that are both worth keeping (per
+model, per benchmark arm); they are not a compatibility mechanism. When one
+design is simply better, the other is removed: no aliases, no deprecated
+spellings kept for old scripts.
+
 ## Request boundary
 
 Core takes one immutable `CatalogSnapshot` immediately before each model step.

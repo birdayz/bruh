@@ -323,11 +323,17 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`edit(pathOrArgs, oldOrEdits?, newText?, options?)`**: accepts `(path, old, new, {all?, replaceAll?, computer?})`,
   batched `(path, edits, options?)` where entries are `{old, new, all?}` or
   `[old, new, opts?]` tuples applied atomically through `edit`, or the raw tool
-  object `{path, old?, new?, edits?, replace_all?}`. It resolves to `edit`'s result
-  text, the summary plus the changed lines numbered with context
+  object `{path, old?, new?, edits?, replace_all?, patch?}`. With the
+  `exact-feedback` strategy (whose schema has `patch`), `edit(path, patchText)`
+  sends a second argument that is a patch body (its first line `*** Begin Patch`,
+  or a `<<<<<<< SEARCH` line) as `patch`, and `edit(patchText)` sends a patch of
+  any number of files ([core tools](core-tools.md#patches)); with `exact` those
+  forms reject with a `TypeError`. It resolves to `edit`'s result text, with
+  `exact-feedback` the summary plus the changed lines numbered with context
   ([core tools](core-tools.md#result)); a failed edit rejects with the tool's error,
-  including the nearest match. Several files are several calls: one call is one
-  file's all-or-nothing write.
+  including the nearest match. Without a patch, several files are several calls:
+  one call is one file's all-or-nothing write. `describe('edit')` comments the
+  function with the strategy's summary and, with `patch`, the patch forms.
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.

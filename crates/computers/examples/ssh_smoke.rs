@@ -70,7 +70,7 @@ async fn smoke(ssh: Arc<Ssh>, scratch: PathBuf) -> Result<()> {
     };
     let name = "nested/quote' and $ space.txt";
     let written = settle(
-        tools::Write
+        tools::Write::default()
             .run_on(
                 json!({"path":name,"content":"hello world\n"}),
                 &ctx,
@@ -81,7 +81,7 @@ async fn smoke(ssh: Arc<Ssh>, scratch: PathBuf) -> Result<()> {
     .await;
     ensure!(!written.is_error, "{}", written.text);
     let edited = settle(
-        tools::Edit
+        tools::Edit::default()
             .run_on(
                 json!({"path":name,"old":"world","new":"SSH"}),
                 &ctx,
@@ -102,7 +102,7 @@ async fn smoke(ssh: Arc<Ssh>, scratch: PathBuf) -> Result<()> {
         "{}",
         read.text
     );
-    let refused = settle(tools::Edit.run_on(json!({"path":name,"edits":[{"old":"hello","new":"changed"},{"old":"missing","new":"bad"}]}), &ctx, ssh.as_ref()).await).await;
+    let refused = settle(tools::Edit::default().run_on(json!({"path":name,"edits":[{"old":"hello","new":"changed"},{"old":"missing","new":"bad"}]}), &ctx, ssh.as_ref()).await).await;
     ensure!(refused.is_error, "invalid batch accepted");
     ensure!(
         ssh.read(&scratch.join(name)).await? == b"hello SSH\n",

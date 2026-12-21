@@ -668,8 +668,8 @@ async fn background_work_does_not_block_edit_read_or_controls_and_remains_cancel
                 .unwrap();
             registry
                 .register(
-                    Arc::new(crate::tools::Edit),
-                    crate::tools::Edit.definition(),
+                    Arc::new(crate::tools::Edit::default()),
+                    crate::tools::Edit::default().definition(),
                 )
                 .unwrap();
             registry
@@ -1564,7 +1564,7 @@ fn files_registry(tools: &[&str]) -> Registry {
     for name in tools {
         let tool: Arc<dyn Tool> = match *name {
             "read" => Arc::new(crate::tools::Read),
-            "write" => Arc::new(crate::tools::Write),
+            "write" => Arc::new(crate::tools::Write::default()),
             _ => unreachable!(),
         };
         registry.register(tool, definition(name)).unwrap();

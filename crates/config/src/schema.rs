@@ -130,6 +130,10 @@ pub struct ToolsSettings {
     /// The most text one `read` returns, in bytes.
     #[serde(skip_serializing_if = "ToolsSettings::is_default_read_max_bytes")]
     pub read_max_bytes: u64,
+    #[serde(skip_serializing_if = "EditSettings::is_default")]
+    pub edit: EditSettings,
+    #[serde(skip_serializing_if = "WriteSettings::is_default")]
+    pub write: WriteSettings,
 }
 
 impl Default for ToolsSettings {
@@ -137,7 +141,35 @@ impl Default for ToolsSettings {
         Self {
             mode: ToolMode::default(),
             read_max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
+            edit: EditSettings::default(),
+            write: WriteSettings::default(),
         }
+    }
+}
+
+/// `tools.edit`: which design `edit` uses (`docs/specs/tools.md#strategies`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EditSettings {
+    pub strategy: bruh_core::tools::EditStrategy,
+}
+
+impl EditSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `tools.write`: what `write` says when it overwrites an existing file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WriteSettings {
+    pub existing: bruh_core::tools::WriteExisting,
+}
+
+impl WriteSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -172,6 +204,10 @@ impl ToolsSettings {
         bruh_core::tool::ToolSettings {
             exposure: self.exposure_policy(),
             read_max_bytes: usize::try_from(self.read_max_bytes).unwrap_or(usize::MAX),
+            builtins: bruh_core::tool::BuiltinSettings {
+                edit: self.edit.strategy,
+                write: self.write.existing,
+            },
         }
     }
 
@@ -2572,6 +2608,33 @@ mod tests {
         let saved_script = serde_yaml::to_string(&script_only).unwrap();
         assert!(!saved_script.contains("tools:"), "{saved_script}");
         assert_eq!(defaults.tools.read_max_bytes, 150_000);
+        assert_eq!(
+            defaults.tools.edit.strategy,
+            bruh_core::tools::EditStrategy::ExactFeedback
+        );
+        assert_eq!(
+            defaults.tools.write.existing,
+            bruh_core::tools::WriteExisting::Warn
+        );
+        let exact: Config =
+            serde_yaml::from_str("tools: {edit: {strategy: exact}, write: {existing: allow}}\n")
+                .unwrap();
+        let builtins = exact.tools.tool_settings().builtins;
+        assert_eq!(builtins.edit, bruh_core::tools::EditStrategy::Exact);
+        assert_eq!(builtins.write, bruh_core::tools::WriteExisting::Allow);
+        let saved = serde_yaml::to_string(&exact).unwrap();
+        assert!(saved.contains("strategy: exact"), "{saved}");
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), exact);
+        for invalid in [
+            "tools: {edit: {strategy: fuzzy}}",
+            "tools: {edit: {mode: exact}}",
+            "tools: {write: {existing: deny}}",
+        ] {
+            assert!(
+                serde_yaml::from_str::<Config>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
         let read: Config = serde_yaml::from_str("tools: {read_max_bytes: 400000}\n").unwrap();
         assert_eq!(read.tools.read_max_bytes, 400_000);
         assert_eq!(read.tools.mode, ToolMode::Script);

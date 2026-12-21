@@ -1,21 +1,27 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::resolve;
 use crate::tool::{
-    Async, Concurrency, Diff, PresentationKind, PresentationLine, Tool, ToolCtx, ToolDef, ToolOut,
-    ToolPresentation, ToolRenderer,
+    Async, BuiltinSettings, Concurrency, Diff, PresentationKind, PresentationLine, Tool, ToolCtx,
+    ToolDef, ToolOut, ToolPresentation, ToolRenderer,
 };
+
+mod patch;
 
 #[derive(Deserialize)]
 struct Args {
-    path: String,
+    path: Option<String>,
     old: Option<String>,
     new: Option<String>,
     #[serde(default)]
     replace_all: bool,
     #[serde(default, deserialize_with = "array_or_json_string")]
     edits: Option<Vec<One>>,
+    patch: Option<String>,
 }
 
 /// Accept `edits` as an array or as a JSON string containing one.
@@ -47,56 +53,212 @@ struct One {
     replace_all: bool,
 }
 
-/// A validated replacement, resolved to a span of the original file.
-struct Span {
+/// A validated replacement of a byte span of the original file.
+struct Replacement {
     start: usize,
     end: usize,
-    /// Which `edits[i]` produced it — an error has to be able to say.
+    new: String,
+    /// Which edit, hunk or block produced it — an error has to be able to say.
     from: usize,
 }
 
-pub struct Edit;
+/// How `edit` addresses text and what it reports (`tools.edit.strategy`).
+/// Both are designs worth keeping, chosen per model or benchmark arm; each
+/// owns its documentation, its input forms and its result and error text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EditStrategy {
+    /// Exact substring replacement; a one-line result; a plain error on a
+    /// miss.
+    Exact,
+    /// Exact substring replacement, or a Codex patch or SEARCH/REPLACE
+    /// blocks; the result shows the changed lines with context, and a miss
+    /// names the nearest match.
+    #[default]
+    ExactFeedback,
+}
 
-impl Edit {
-    pub fn definition(&self) -> ToolDef {
+impl EditStrategy {
+    fn style(self) -> &'static dyn Style {
+        match self {
+            EditStrategy::Exact => &Exact,
+            EditStrategy::ExactFeedback => &ExactFeedback,
+        }
+    }
+
+    /// The tool description: the strategy's summary, then its body.
+    pub fn description(self) -> String {
+        let style = self.style();
+        format!("{} {}", style.summary(), style.body())
+    }
+
+    pub fn parameters(self) -> serde_json::Value {
+        let old_doc = "Exact text to replace, including indentation. Use the smallest text that is unique: a wider match invites changes you did not intend.";
+        let new_doc =
+            "Replacement text. Identical to `old` except for what you are deliberately changing.";
+        let mut parameters = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "File path, absolute or relative to the working directory." },
+                "old": { "type": "string", "description": format!("{old_doc} Omit when using `edits`.") },
+                "new": { "type": "string", "description": format!("{new_doc} Omit when using `edits`.") },
+                "replace_all": { "type": "boolean", "description": "Replace every occurrence instead of requiring exactly one." },
+                "edits": {
+                    "type": "array",
+                    "description": "Several replacements applied to this file at once. Every `old` is matched against the file as it was before the call, so plan them all from one read. All of them land or none do. Each is applied exactly as written: this tool finds and replaces text, it does not check that a replacement is the right one.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old": { "type": "string", "description": old_doc },
+                            "new": { "type": "string", "description": new_doc },
+                            "replace_all": { "type": "boolean", "description": "Replace every occurrence instead of requiring exactly one." }
+                        },
+                        "required": ["old", "new"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        });
+        if let Some(patch) = self.style().patch_doc() {
+            parameters["properties"]["patch"] =
+                serde_json::json!({ "type": "string", "description": patch });
+            parameters["properties"]["path"]["description"] = serde_json::json!(
+                "File path, absolute or relative to the working directory. With `patch` it may be omitted, since a patch names its files; given, every file the patch names must be this one, and SEARCH/REPLACE blocks that name no file apply to it."
+            );
+            if let Some(object) = parameters.as_object_mut() {
+                object.remove("required");
+            }
+        }
+        parameters
+    }
+
+    pub fn definition(self) -> ToolDef {
         ToolDef {
             name: "edit".into(),
-            description: "Replace exact strings in a file. `old` must appear exactly once unless \
-         replace_all is set; add just enough surrounding text to make it unique \
-         and no more, and keep `new` identical to `old` apart from the part you \
-         actually mean to change. Several changes to one file belong in one call \
-         via `edits`, each applied exactly as given and independently of the \
-         others. Changes to several files are one call per file, all in the same \
-         response."
-                .into(),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "File path, absolute or relative to the working directory." },
-                    "old": { "type": "string", "description": "Exact text to replace, including indentation. Use the smallest text that is unique: a wider match invites changes you did not intend. Omit when using `edits`." },
-                    "new": { "type": "string", "description": "Replacement text. Identical to `old` except for what you are deliberately changing. Omit when using `edits`." },
-                    "replace_all": { "type": "boolean", "description": "Replace every occurrence instead of requiring exactly one." },
-                    "edits": {
-                        "type": "array",
-                        "description": "Several replacements applied to this file at once. Every `old` is matched against the file as it was before the call, so plan them all from one read. All of them land or none do. Each is applied exactly as written: this tool finds and replaces text, it does not check that a replacement is the right one.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "old": { "type": "string", "description": "Exact text to replace, including indentation. Use the smallest text that is unique: a wider match invites changes you did not intend." },
-                                "new": { "type": "string", "description": "Replacement text. Identical to `old` except for what you are deliberately changing." },
-                                "replace_all": { "type": "boolean", "description": "Replace every occurrence instead of requiring exactly one." }
-                            },
-                            "required": ["old", "new"],
-                            "additionalProperties": false
-                        }
-                    }
-                },
-                "required": ["path"],
-                "additionalProperties": false
-            }),
+            description: self.description(),
+            parameters: self.parameters(),
             asyncness: Async::Never,
             concurrency: Concurrency::Exclusive,
         }
+    }
+}
+
+/// What a strategy owns: its documentation, which inputs it takes, and how
+/// it reports a result and a miss.
+trait Style: Sync {
+    /// One sentence: what the tool is, in any delivery form.
+    fn summary(&self) -> &'static str;
+    /// The rest of the description: how to call it, what it returns.
+    fn body(&self) -> &'static str;
+    /// The `patch` argument's description, when the strategy takes patches.
+    fn patch_doc(&self) -> Option<&'static str> {
+        None
+    }
+    /// The result for one edited file, below its summary line.
+    fn edited(&self, summary: String, updated: &str, changed: &[(usize, usize)]) -> String;
+    /// The error for text `old` that is not in the file. `what` names it
+    /// (`old`, a hunk's lines) and `rule` says how it must match.
+    fn not_found(&self, what: &str, rule: &str, content: &str, old: &str) -> String;
+    /// How often text matched, at byte offsets `hits`, for an error.
+    fn ambiguous(&self, content: &str, hits: &[usize]) -> String;
+}
+
+const BODY: &str = "`old` must appear exactly once unless replace_all is set; add just enough \
+     surrounding text to make it unique and no more, and keep `new` identical to `old` apart \
+     from the part you actually mean to change. Several changes to one file belong in one call \
+     via `edits`, each applied exactly as given and independently of the others. Changes to \
+     several files are one call per file, all in the same response.";
+
+/// Main's behaviour: substring replacement, one line back.
+struct Exact;
+
+impl Style for Exact {
+    fn summary(&self) -> &'static str {
+        "Replace exact strings in a file."
+    }
+    fn body(&self) -> &'static str {
+        BODY
+    }
+    fn edited(&self, summary: String, _: &str, _: &[(usize, usize)]) -> String {
+        summary
+    }
+    fn not_found(&self, what: &str, _: &str, _: &str, _: &str) -> String {
+        format!("{what} not found")
+    }
+    fn ambiguous(&self, _: &str, hits: &[usize]) -> String {
+        format!("{} times", hits.len())
+    }
+}
+
+/// The changed lines on success, the nearest match on a miss, and patches.
+struct ExactFeedback;
+
+impl Style for ExactFeedback {
+    fn summary(&self) -> &'static str {
+        "Replace exact strings in a file; the result shows the changed lines, numbered with \
+         context, so the file need not be read back."
+    }
+    fn body(&self) -> &'static str {
+        concat!(
+            "`old` must appear exactly once unless replace_all is set; add just enough \
+             surrounding text to make it unique and no more, and keep `new` identical to `old` apart \
+             from the part you actually mean to change. Several changes to one file belong in one call \
+             via `edits`, each applied exactly as given and independently of the others. Changes to \
+             several files are one call per file, all in the same response, or one `patch`. ",
+            "A miss names the most similar lines in the file and what differs. `patch` instead takes \
+             a Codex apply_patch body or aider SEARCH/REPLACE blocks."
+        )
+    }
+    fn patch_doc(&self) -> Option<&'static str> {
+        Some(
+            "Instead of `old`/`new`/`edits`: a Codex apply_patch body (`*** Begin Patch`, then per \
+             file `*** Update File: <path>` with `@@` hunks of ' ' context, '-' removed and '+' \
+             added lines, `*** Add File: <path>` with '+' lines, or `*** Delete File: <path>`, \
+             then `*** End Patch`; any number of files), or aider SEARCH/REPLACE blocks (a file \
+             name line, `<<<<<<< SEARCH`, exact lines, `=======`, new lines, `>>>>>>> REPLACE`). \
+             Each hunk's context and '-' lines, and each SEARCH text, must match exactly once \
+             (a hunk after the previous one and after its `@@ <line>`, if given). All files land \
+             or none do.",
+        )
+    }
+    fn edited(&self, summary: String, updated: &str, changed: &[(usize, usize)]) -> String {
+        format!("{summary}\n{}", excerpt(updated, changed))
+    }
+    fn not_found(&self, what: &str, rule: &str, content: &str, old: &str) -> String {
+        not_found(&format!("{what} not found; {rule}"), content, old)
+    }
+    fn ambiguous(&self, content: &str, hits: &[usize]) -> String {
+        format!(
+            "{} times, at lines {}",
+            hits.len(),
+            hit_lines(content, hits)
+        )
+    }
+}
+
+pub struct Edit {
+    strategy: EditStrategy,
+}
+
+impl Default for Edit {
+    fn default() -> Self {
+        Self::new(EditStrategy::default())
+    }
+}
+
+impl Edit {
+    pub fn new(strategy: EditStrategy) -> Self {
+        Self { strategy }
+    }
+
+    pub fn definition(&self) -> ToolDef {
+        self.strategy.definition()
+    }
+
+    fn style(&self) -> &'static dyn Style {
+        self.strategy.style()
     }
 }
 
@@ -110,9 +272,66 @@ impl Tool for Edit {
         Some(&crate::fs_op::Local)
     }
 
+    /// A new strategy replaces this one's part of the description, leaving
+    /// what a wrapper appended, and its parameters.
+    fn configure(
+        &self,
+        settings: &BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(Arc<dyn Tool>, ToolDef)> {
+        if settings.edit == self.strategy {
+            return None;
+        }
+        let next = settings.edit;
+        let mut def = def.clone();
+        def.description = match def.description.strip_prefix(&self.strategy.description()) {
+            Some(rest) => format!("{}{rest}", next.description()),
+            None => next.description(),
+        };
+        let fresh = next.parameters();
+        if let (Some(properties), Some(own)) = (
+            def.parameters
+                .get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut),
+            fresh["properties"].as_object(),
+        ) {
+            properties.remove("patch");
+            properties.extend(own.clone());
+        }
+        if let Some(object) = def.parameters.as_object_mut() {
+            match fresh.get("required") {
+                Some(required) => object.insert("required".into(), required.clone()),
+                None => object.remove("required"),
+            };
+        }
+        Some((Arc::new(Edit::new(next)), def))
+    }
+
+    async fn run_on_computer(
+        &self,
+        args: serde_json::Value,
+        ctx: &ToolCtx,
+        computer: &dyn crate::computer::Computer,
+    ) -> Option<ToolOut> {
+        Some(self.run_on(args, ctx, computer).await)
+    }
+
     async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut {
         self.run_on(args, ctx, &crate::computer::Local).await
     }
+}
+
+/// A file change a patch has planned and checked, not yet made.
+enum Planned {
+    Write {
+        path: PathBuf,
+        content: String,
+        result: String,
+    },
+    Delete {
+        path: PathBuf,
+        result: String,
+    },
 }
 
 impl Edit {
@@ -126,6 +345,25 @@ impl Edit {
         let args: Args = match serde_json::from_value(args) {
             Ok(a) => a,
             Err(e) => return ToolOut::err(format!("bad arguments: {e}")),
+        };
+        if let Some(patch) = &args.patch {
+            if self.style().patch_doc().is_none() {
+                return ToolOut::err(
+                    "bad arguments: this edit takes `old`/`new` or `edits`; `patch` is not \
+                     accepted — nothing was changed",
+                );
+            }
+            if args.old.is_some() || args.new.is_some() || args.edits.is_some() || args.replace_all
+            {
+                return ToolOut::err(
+                    "bad arguments: pass either `patch` or `old`/`new`/`edits`, not both — \
+                     nothing was changed",
+                );
+            }
+            return self.patch(args.path.as_deref(), patch, ctx, computer).await;
+        }
+        let Some(path) = args.path else {
+            return ToolOut::err("bad arguments: missing `path`");
         };
         // Two shapes, one code path below. Mixing them is refused rather than
         // resolved: a model half-migrating between the shapes would otherwise
@@ -166,136 +404,42 @@ impl Edit {
             }
         };
 
-        let path = resolve(ctx, &args.path);
-        let content = match async {
-            String::from_utf8(computer.read(&path).await?).map_err(anyhow::Error::from)
-        }
-        .await
-        {
+        let path = resolve(ctx, &path);
+        let content = match read_text(computer, &path).await {
             Ok(c) => c,
-            Err(e) => {
-                return ToolOut::err(format!(
-                    "{}: {}",
-                    path.display(),
-                    crate::diagnostics::model_error(&e)
-                ));
-            }
+            Err(e) => return ToolOut::err(e),
         };
-
-        // Resolve every edit against the file as it was read. Matching against
-        // the result of an earlier edit would ask the model to predict a file
-        // state it has never seen.
-        let mut spans: Vec<Span> = Vec::new();
-        for (i, e) in edits.iter().enumerate() {
-            if e.old.is_empty() {
-                // `"".match_indices` yields a hit between every character, so
-                // an empty `old` would splice `new` through the whole file.
-                // Refuse it: the model wanted `write`.
-                return ToolOut::err(format!(
-                    "{}old is empty; use `write` to replace a whole file",
-                    at(i)
-                ));
-            }
-            if e.old == e.new {
-                return ToolOut::err(format!("{}old and new are identical", at(i)));
-            }
-            let hits: Vec<usize> = content.match_indices(&e.old).map(|(o, _)| o).collect();
-            match hits.len() {
-                0 => {
-                    return ToolOut::err(format!(
-                        "{}{}: {}",
-                        at(i),
-                        path.display(),
-                        not_found(&content, &e.old)
-                    ));
-                }
-                n if n > 1 && !e.replace_all => {
-                    return ToolOut::err(format!(
-                        "{}{}: `old` matches {n} times, at lines {}; add context to make it unique or set replace_all",
-                        at(i),
-                        path.display(),
-                        hit_lines(&content, &hits)
-                    ));
-                }
-                _ => spans.extend(hits.into_iter().map(|start| Span {
-                    start,
-                    end: start + e.old.len(),
-                    from: i,
-                })),
-            }
-        }
-
-        // Overlap is only possible between edits: `match_indices` within one
-        // edit never returns overlapping hits.
-        spans.sort_by_key(|s| s.start);
-        for pair in spans.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            if b.start < a.end {
-                return ToolOut::err(format!(
-                    "{}: edits[{}] and edits[{}] overlap; the result would depend on \
-                     which was applied first",
-                    path.display(),
-                    a.from,
-                    b.from
-                ));
-            }
-        }
-
-        // Where each edit's first match starts, in edit order. The result text
-        // carries it: the model learns where its change landed, and the
-        // renderer, which only ever sees request and response, can number the
-        // lines it shows.
-        let first_lines: Vec<usize> = (0..edits.len())
-            .map(|i| {
-                let start = spans.iter().find(|s| s.from == i).map_or(0, |s| s.start);
-                content[..start].matches('\n').count() + 1
-            })
-            .collect();
-
-        // Where each replacement lands in the new file, front to back: every
-        // earlier replacement shifts it by its change in length. The result
-        // shows these regions, so the model need not read the file back.
-        let mut changed = Vec::with_capacity(spans.len());
-        let mut shift = 0isize;
-        for s in &spans {
-            let start = s.start.checked_add_signed(shift).unwrap_or(s.start);
-            let len = edits[s.from].new.len();
-            changed.push((start, start + len));
-            shift += len as isize - (s.end - s.start) as isize;
-        }
-
-        // Back to front, so a replacement that changes length cannot invalidate
-        // the offsets of the edits not yet applied.
-        let replacements = spans.len();
-        let mut updated = content;
-        for s in spans.iter().rev() {
-            updated.replace_range(s.start..s.end, &edits[s.from].new);
-        }
-
+        let mut replacements = match self.plan(&content, &edits, &path, "`old`", at) {
+            Ok(r) => r,
+            Err(e) => return ToolOut::err(e),
+        };
+        let (updated, changed) = match apply(&content, &mut replacements, |i| format!("edits[{i}]"))
+        {
+            Ok(done) => done,
+            Err(e) => return ToolOut::err(format!("{}: {e}", path.display())),
+        };
+        let first = first_lines(&content, &replacements, edits.len());
+        let count = replacements.len();
+        let summary = format!(
+            "edited {} ({} replacement{}{})",
+            path.display(),
+            count,
+            plural(count),
+            if batched {
+                format!(
+                    " from {} edits, at line{} {}",
+                    edits.len(),
+                    plural(edits.len()),
+                    joined(&first)
+                )
+            } else if count > 1 {
+                format!(", first at line {}", first[0])
+            } else {
+                format!(" at line {}", first[0])
+            },
+        );
         match computer.write(&path, updated.as_bytes()).await {
-            Ok(()) => ToolOut::ok(format!(
-                "edited {} ({} replacement{}{})\n{}",
-                path.display(),
-                replacements,
-                if replacements == 1 { "" } else { "s" },
-                if batched {
-                    format!(
-                        " from {} edits, at line{} {}",
-                        edits.len(),
-                        if edits.len() == 1 { "" } else { "s" },
-                        first_lines
-                            .iter()
-                            .map(usize::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                } else if replacements > 1 {
-                    format!(", first at line {}", first_lines[0])
-                } else {
-                    format!(" at line {}", first_lines[0])
-                },
-                excerpt(&updated, &changed)
-            )),
+            Ok(()) => ToolOut::ok(self.style().edited(summary, &updated, &changed)),
             Err(e) => ToolOut::err(format!(
                 "{}: {}",
                 path.display(),
@@ -303,6 +447,660 @@ impl Edit {
             )),
         }
     }
+
+    /// Resolve every edit against the file as it was read. Matching against
+    /// the result of an earlier edit would ask the model to predict a file
+    /// state it has never seen.
+    fn plan(
+        &self,
+        content: &str,
+        edits: &[One],
+        path: &Path,
+        what: &str,
+        at: impl Fn(usize) -> String,
+    ) -> Result<Vec<Replacement>, String> {
+        let mut out = Vec::new();
+        for (i, e) in edits.iter().enumerate() {
+            if e.old.is_empty() {
+                // `"".match_indices` yields a hit between every character, so
+                // an empty `old` would splice `new` through the whole file.
+                // Refuse it: the model wanted `write`.
+                return Err(format!(
+                    "{}old is empty; use `write` to replace a whole file",
+                    at(i)
+                ));
+            }
+            if e.old == e.new {
+                return Err(format!("{}old and new are identical", at(i)));
+            }
+            let hits: Vec<usize> = content.match_indices(&e.old).map(|(o, _)| o).collect();
+            match hits.len() {
+                0 => {
+                    return Err(format!(
+                        "{}{}: {}",
+                        at(i),
+                        path.display(),
+                        self.style().not_found(
+                            what,
+                            "it must match the file exactly, including whitespace",
+                            content,
+                            &e.old
+                        )
+                    ));
+                }
+                n if n > 1 && !e.replace_all => {
+                    return Err(format!(
+                        "{}{}: {what} matches {}; add context to make it unique{}",
+                        at(i),
+                        path.display(),
+                        self.style().ambiguous(content, &hits),
+                        if what == "`old`" {
+                            " or set replace_all"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                _ => out.extend(hits.into_iter().map(|start| Replacement {
+                    start,
+                    end: start + e.old.len(),
+                    new: e.new.clone(),
+                    from: i,
+                })),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Apply a patch body: every file it names is planned and checked
+    /// before any is written, so one bad hunk changes nothing.
+    async fn patch(
+        &self,
+        path: Option<&str>,
+        text: &str,
+        ctx: &ToolCtx,
+        computer: &dyn crate::computer::Computer,
+    ) -> ToolOut {
+        let parsed = match patch::parse(text) {
+            Ok(p) => p,
+            Err(e) => return ToolOut::err(format!("{e} — nothing was changed")),
+        };
+        let given = path.map(|p| resolve(ctx, p));
+        let planned = match parsed {
+            patch::Patch::Codex(ops) => self.plan_codex(ops, given, ctx, computer).await,
+            patch::Patch::SearchReplace(blocks) => {
+                self.plan_blocks(blocks, given, ctx, computer).await
+            }
+        };
+        let planned = match planned {
+            Ok(p) => p,
+            Err(e) => return ToolOut::err(format!("{e} — nothing was changed")),
+        };
+        let mut done: Vec<String> = Vec::new();
+        let mut results = Vec::new();
+        for change in planned {
+            let (path, outcome, result) = match change {
+                Planned::Write {
+                    path,
+                    content,
+                    result,
+                } => {
+                    let outcome = async {
+                        if let Some(dir) = path.parent() {
+                            computer.create_dir_all(dir).await?;
+                        }
+                        computer.write(&path, content.as_bytes()).await
+                    }
+                    .await;
+                    (path, outcome, result)
+                }
+                Planned::Delete { path, result } => {
+                    let outcome = computer.remove_file(&path).await;
+                    (path, outcome, result)
+                }
+            };
+            if let Err(e) = outcome {
+                let applied = if done.is_empty() {
+                    "nothing was changed".to_string()
+                } else {
+                    format!("already changed: {}", done.join(", "))
+                };
+                return ToolOut::err(format!(
+                    "{}: {}; {applied}",
+                    path.display(),
+                    crate::diagnostics::model_error(&e)
+                ));
+            }
+            done.push(path.display().to_string());
+            results.push(result);
+        }
+        results.retain(|r: &String| !r.is_empty());
+        ToolOut::ok(results.join("\n"))
+    }
+
+    async fn plan_codex(
+        &self,
+        ops: Vec<patch::FileOp>,
+        given: Option<PathBuf>,
+        ctx: &ToolCtx,
+        computer: &dyn crate::computer::Computer,
+    ) -> Result<Vec<Planned>, String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut planned = Vec::new();
+        for op in ops {
+            let path = named(ctx, op.path(), given.as_deref())?;
+            if !seen.insert(path.clone()) {
+                return Err(format!(
+                    "the patch names {} twice; put all its hunks in one `*** Update File` section",
+                    path.display()
+                ));
+            }
+            match op {
+                patch::FileOp::Add { content, .. } => {
+                    let lines = file_lines(&content).len();
+                    planned.push(Planned::Write {
+                        result: format!(
+                            "created {} ({lines} line{})",
+                            path.display(),
+                            plural(lines)
+                        ),
+                        path,
+                        content,
+                    });
+                }
+                patch::FileOp::Delete { .. } => {
+                    computer.read(&path).await.map_err(|e| {
+                        format!(
+                            "{}: {}",
+                            path.display(),
+                            crate::diagnostics::model_error(&e)
+                        )
+                    })?;
+                    planned.push(Planned::Delete {
+                        result: format!("deleted {}", path.display()),
+                        path,
+                    });
+                }
+                patch::FileOp::Update { move_to, hunks, .. } => {
+                    let content = read_text(computer, &path).await?;
+                    let mut replacements = self
+                        .hunks(&content, &hunks)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    let (updated, changed) =
+                        apply(&content, &mut replacements, |i| format!("hunk {}", i + 1))
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                    let first = first_lines(&content, &replacements, hunks.len());
+                    let target = match &move_to {
+                        Some(to) => {
+                            let to = resolve(ctx, to);
+                            if !seen.insert(to.clone()) {
+                                return Err(format!("the patch names {} twice", to.display()));
+                            }
+                            to
+                        }
+                        None => path.clone(),
+                    };
+                    let count = replacements.len();
+                    let mut summary = format!(
+                        "edited {} ({} replacement{} from {} hunk{}, at line{} {})",
+                        path.display(),
+                        count,
+                        plural(count),
+                        hunks.len(),
+                        plural(hunks.len()),
+                        plural(first.len()),
+                        joined(&first)
+                    );
+                    if count == 0 {
+                        summary = format!("moved {} to {}", path.display(), target.display());
+                    } else if target != path {
+                        summary.push_str(&format!(", moved to {}", target.display()));
+                    }
+                    planned.push(Planned::Write {
+                        result: if count == 0 {
+                            summary
+                        } else {
+                            self.style().edited(summary, &updated, &changed)
+                        },
+                        path: target.clone(),
+                        content: updated,
+                    });
+                    if target != path {
+                        planned.push(Planned::Delete {
+                            path,
+                            result: String::new(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(planned)
+    }
+
+    /// A hunk's context and removed lines, found once in the file after the
+    /// previous hunk (or first after its `@@` line, which must itself be
+    /// found once), become one replacement of those lines; the context lines
+    /// keep the file's text, so a whitespace-tolerant match never rewrites
+    /// them.
+    fn hunks(&self, content: &str, hunks: &[patch::Hunk]) -> Result<Vec<Replacement>, String> {
+        use patch::{Found, Kind};
+        let raw = if content.is_empty() {
+            Vec::new()
+        } else {
+            file_lines(content)
+        };
+        let lines: Vec<&str> = raw
+            .iter()
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .collect();
+        // Byte span of each line's text, without its terminator.
+        let mut spans = Vec::with_capacity(raw.len());
+        let mut start = 0;
+        for (raw, text) in raw.iter().zip(&lines) {
+            spans.push((start, start + text.len()));
+            start += raw.len() + 1;
+        }
+        let eol = match content.find('\n') {
+            Some(i) if i > 0 && content.as_bytes()[i - 1] == b'\r' => "\r\n",
+            _ => "\n",
+        };
+        let final_newline = content.ends_with('\n');
+        let mut out = Vec::new();
+        let mut from = 0;
+        for (h, hunk) in hunks.iter().enumerate() {
+            let label = format!("hunk {}", h + 1);
+            let after = |from: usize| {
+                if from == 0 {
+                    String::new()
+                } else {
+                    format!(" after line {from}")
+                }
+            };
+            if let Some(anchor) = &hunk.context {
+                match patch::seek(&lines, &[anchor.as_str()], from, false) {
+                    Found::At(i) => from = i + 1,
+                    Found::Missing => {
+                        return Err(format!(
+                            "{label}: its `@@ {anchor}` line is not in the file{}",
+                            after(from)
+                        ));
+                    }
+                    Found::Ambiguous(hits) => {
+                        return Err(format!(
+                            "{label}: its `@@ {anchor}` line matches {} times{}, at lines {}; \
+                             name a line that is unique",
+                            hits.len(),
+                            after(from),
+                            line_numbers(&hits)
+                        ));
+                    }
+                }
+            }
+            let mut lines_of: Vec<(Kind, &str)> =
+                hunk.lines.iter().map(|(k, l)| (*k, l.as_str())).collect();
+            let mut old = hunk.old();
+            if old.is_empty() {
+                // Pure insertion: after the `@@` line, or at the end of the
+                // file when there is none.
+                let at = if hunk.context.is_some() {
+                    from
+                } else {
+                    lines.len()
+                };
+                let added: Vec<&str> = lines_of.iter().map(|(_, l)| *l).collect();
+                let text = added.join(eol);
+                out.push(if at < lines.len() {
+                    Replacement {
+                        start: spans[at].0,
+                        end: spans[at].0,
+                        new: format!("{text}{eol}"),
+                        from: h,
+                    }
+                } else if content.is_empty() || final_newline {
+                    Replacement {
+                        start: content.len(),
+                        end: content.len(),
+                        new: format!("{text}{eol}"),
+                        from: h,
+                    }
+                } else {
+                    Replacement {
+                        start: content.len(),
+                        end: content.len(),
+                        new: format!("{eol}{text}"),
+                        from: h,
+                    }
+                });
+                continue;
+            }
+            let mut found = patch::seek(&lines, &old, from, hunk.end_of_file);
+            // Codex retries without a trailing blank line, which models add.
+            if found == Found::Missing && old.last() == Some(&"") {
+                old.pop();
+                if let Some(at) = lines_of.iter().rposition(|(k, _)| *k != Kind::Added)
+                    && lines_of[at] == (Kind::Context, "")
+                {
+                    lines_of.remove(at);
+                }
+                found = patch::seek(&lines, &old, from, hunk.end_of_file);
+            }
+            let at = match found {
+                Found::At(at) => at,
+                // An `@@` line is how the format disambiguates: the hunk is
+                // the first match after it, as Codex's instructions say.
+                Found::Ambiguous(hits) if hunk.context.is_some() => hits[0],
+                Found::Missing => {
+                    return Err(format!(
+                        "{label}: {}",
+                        self.style().not_found(
+                            "its context and '-' lines",
+                            "they must match lines of the file, apart from surrounding \
+                             whitespace and typographic punctuation",
+                            content,
+                            &old.join("\n")
+                        )
+                    ));
+                }
+                Found::Ambiguous(hits) => {
+                    return Err(format!(
+                        "{label}: its context and '-' lines match {} times{}, at lines {}; add \
+                         context lines, or an `@@` line naming the enclosing function or class",
+                        hits.len(),
+                        after(from),
+                        line_numbers(&hits)
+                    ));
+                }
+            };
+            let mut new = Vec::new();
+            let mut index = at;
+            for (kind, text) in &lines_of {
+                match kind {
+                    Kind::Context => {
+                        new.push(lines[index]);
+                        index += 1;
+                    }
+                    Kind::Removed => index += 1,
+                    Kind::Added => new.push(text),
+                }
+            }
+            let last = at + old.len() - 1;
+            out.push(if !new.is_empty() {
+                Replacement {
+                    start: spans[at].0,
+                    end: spans[last].1,
+                    new: new.join(eol),
+                    from: h,
+                }
+            } else if last + 1 < lines.len() {
+                Replacement {
+                    start: spans[at].0,
+                    end: spans[last + 1].0,
+                    new: String::new(),
+                    from: h,
+                }
+            } else if final_newline || at == 0 {
+                Replacement {
+                    start: spans[at].0,
+                    end: content.len(),
+                    new: String::new(),
+                    from: h,
+                }
+            } else {
+                Replacement {
+                    start: spans[at - 1].1,
+                    end: content.len(),
+                    new: String::new(),
+                    from: h,
+                }
+            });
+            from = last + 1;
+        }
+        Ok(out)
+    }
+
+    /// SEARCH/REPLACE blocks, grouped by file, as exact edits against each
+    /// file as it was read.
+    async fn plan_blocks(
+        &self,
+        blocks: Vec<patch::Block>,
+        given: Option<PathBuf>,
+        ctx: &ToolCtx,
+        computer: &dyn crate::computer::Computer,
+    ) -> Result<Vec<Planned>, String> {
+        let mut files: Vec<(PathBuf, Vec<(usize, patch::Block)>)> = Vec::new();
+        for (i, block) in blocks.into_iter().enumerate() {
+            let path = match (&block.path, &given) {
+                (Some(name), _) => named(ctx, name, given.as_deref())?,
+                (None, Some(given)) => given.clone(),
+                (None, None) => {
+                    return Err(format!(
+                        "SEARCH/REPLACE block {} names no file; put its path on the line \
+                         before `<<<<<<< SEARCH`, or pass `path`",
+                        i + 1
+                    ));
+                }
+            };
+            match files.iter_mut().find(|(p, _)| *p == path) {
+                Some((_, list)) => list.push((i, block)),
+                None => files.push((path, vec![(i, block)])),
+            }
+        }
+        let mut planned = Vec::new();
+        for (path, blocks) in files {
+            let label = |i: usize| format!("SEARCH/REPLACE block {}: ", i + 1);
+            let content = match read_text(computer, &path).await {
+                Ok(content) => Some(content),
+                Err(_) if blocks.iter().all(|(_, b)| b.search.is_empty()) => None,
+                Err(e) => return Err(e),
+            };
+            let Some(content) = content else {
+                // A new file: aider writes the REPLACE text of empty SEARCH blocks.
+                let content: String = blocks.iter().map(|(_, b)| b.replace.as_str()).collect();
+                let lines = file_lines(&content).len();
+                planned.push(Planned::Write {
+                    result: format!("created {} ({lines} line{})", path.display(), plural(lines)),
+                    path,
+                    content,
+                });
+                continue;
+            };
+            let crlf = content.contains("\r\n");
+            let mut edits = Vec::new();
+            let mut appended = Vec::new();
+            for (i, block) in &blocks {
+                let fix = |s: &str| {
+                    if crlf && !s.contains('\r') {
+                        s.replace('\n', "\r\n")
+                    } else {
+                        s.to_string()
+                    }
+                };
+                let (mut search, mut replace) = (fix(&block.search), fix(&block.replace));
+                if search.is_empty() {
+                    appended.push((*i, replace));
+                    continue;
+                }
+                // The file's last line may lack the newline every SEARCH line has.
+                if !content.contains(&search) && !content.ends_with('\n') {
+                    let eol = if crlf { "\r\n" } else { "\n" };
+                    if let Some(s) = search.strip_suffix(eol)
+                        && content.ends_with(s)
+                    {
+                        search = s.to_string();
+                        replace = replace
+                            .strip_suffix(eol)
+                            .map(str::to_string)
+                            .unwrap_or(replace);
+                    }
+                }
+                edits.push((
+                    *i,
+                    One {
+                        old: search,
+                        new: replace,
+                        replace_all: false,
+                    },
+                ));
+            }
+            let ones: Vec<One> = edits
+                .iter()
+                .map(|(_, e)| One {
+                    old: e.old.clone(),
+                    new: e.new.clone(),
+                    replace_all: false,
+                })
+                .collect();
+            let mut replacements = self.plan(&content, &ones, &path, "the SEARCH text", |k| {
+                label(edits[k].0)
+            })?;
+            for (i, text) in appended {
+                replacements.push(Replacement {
+                    start: content.len(),
+                    end: content.len(),
+                    new: text,
+                    from: ones.len() + i,
+                });
+            }
+            let numbered = |k: usize| {
+                edits
+                    .get(k)
+                    .map_or(k.saturating_sub(ones.len()), |(i, _)| *i)
+            };
+            let (updated, changed) = apply(&content, &mut replacements, |k| {
+                format!("SEARCH/REPLACE blocks {}", numbered(k) + 1)
+            })
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+            let count = replacements.len();
+            let lines: Vec<usize> = replacements
+                .iter()
+                .map(|r| line_at(&content, r.start))
+                .collect();
+            let summary = format!(
+                "edited {} ({} replacement{} from {} block{}, at line{} {})",
+                path.display(),
+                count,
+                plural(count),
+                blocks.len(),
+                plural(blocks.len()),
+                plural(lines.len()),
+                joined(&lines)
+            );
+            planned.push(Planned::Write {
+                result: self.style().edited(summary, &updated, &changed),
+                path,
+                content: updated,
+            });
+        }
+        Ok(planned)
+    }
+}
+
+/// The file a patch names, which must be `given` when there is one.
+fn named(ctx: &ToolCtx, name: &str, given: Option<&Path>) -> Result<PathBuf, String> {
+    let path = resolve(ctx, name);
+    match given {
+        Some(given) if path != given && !given.ends_with(name) => Err(format!(
+            "the patch names {name}, but `path` is {}; leave `path` out for a patch of other \
+             or several files",
+            given.display()
+        )),
+        Some(given) => Ok(given.to_path_buf()),
+        None => Ok(path),
+    }
+}
+
+async fn read_text(
+    computer: &dyn crate::computer::Computer,
+    path: &Path,
+) -> Result<String, String> {
+    async { String::from_utf8(computer.read(path).await?).map_err(anyhow::Error::from) }
+        .await
+        .map_err(|e| {
+            format!(
+                "{}: {}",
+                path.display(),
+                crate::diagnostics::model_error(&e)
+            )
+        })
+}
+
+/// Check `replacements` for overlap, then apply them: the new text, and
+/// where each replacement landed in it. `name` says which edit an index is.
+fn apply(
+    content: &str,
+    replacements: &mut [Replacement],
+    name: impl Fn(usize) -> String,
+) -> Result<(String, Vec<(usize, usize)>), String> {
+    // Overlap is only possible between edits: `match_indices` within one
+    // edit never returns overlapping hits.
+    replacements.sort_by_key(|r| (r.start, r.end));
+    for pair in replacements.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if b.start < a.end {
+            return Err(format!(
+                "{} and {} overlap; the result would depend on which was applied first",
+                name(a.from),
+                name(b.from)
+            ));
+        }
+    }
+    // Where each replacement lands in the new file, front to back: every
+    // earlier replacement shifts it by its change in length. The result
+    // shows these regions, so the model need not read the file back.
+    let mut changed = Vec::with_capacity(replacements.len());
+    let mut shift = 0isize;
+    for r in replacements.iter() {
+        let start = r.start.checked_add_signed(shift).unwrap_or(r.start);
+        changed.push((start, start + r.new.len()));
+        shift += r.new.len() as isize - (r.end - r.start) as isize;
+    }
+    // Back to front, so a replacement that changes length cannot invalidate
+    // the offsets of the edits not yet applied.
+    let mut updated = content.to_string();
+    for r in replacements.iter().rev() {
+        updated.replace_range(r.start..r.end, &r.new);
+    }
+    Ok((updated, changed))
+}
+
+/// Where each edit's first match starts, in edit order. The result text
+/// carries it: the model learns where its change landed, and the renderer,
+/// which only ever sees request and response, can number the lines it shows.
+fn first_lines(content: &str, replacements: &[Replacement], edits: usize) -> Vec<usize> {
+    (0..edits)
+        .map(|i| {
+            let start = replacements
+                .iter()
+                .find(|r| r.from == i)
+                .map_or(0, |r| r.start);
+            line_at(content, start)
+        })
+        .collect()
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+fn joined(numbers: &[usize]) -> String {
+    numbers
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 1-based line numbers of 0-based line indices, the first ten.
+fn line_numbers(indices: &[usize]) -> String {
+    let mut shown: Vec<String> = indices
+        .iter()
+        .take(10)
+        .map(|i| (i + 1).to_string())
+        .collect();
+    if indices.len() > 10 {
+        shown.push(format!("… ({} more)", indices.len() - 10));
+    }
+    shown.join(", ")
 }
 
 impl ToolRenderer for Edit {
@@ -315,6 +1113,9 @@ impl ToolRenderer for Edit {
             return None;
         }
         let args: Args = serde_json::from_value(args.clone()).ok()?;
+        if let Some(text) = &args.patch {
+            return render_patch(text, args.path);
+        }
         let edits = match args.edits {
             Some(edits) => edits,
             None => vec![One {
@@ -328,7 +1129,7 @@ impl ToolRenderer for Edit {
             added: 0,
             removed: 0,
             lines: Vec::new(),
-            path: Some(args.path),
+            path: args.path,
         };
         for (at, edit) in edits.iter().enumerate() {
             let base = bases.as_ref().and_then(|b| b[at]);
@@ -336,6 +1137,58 @@ impl ToolRenderer for Edit {
         }
         Some(ToolPresentation::Diff(presentation))
     }
+}
+
+/// A patch of one file as a diff of its hunks or blocks; a patch of several
+/// files has no single diff and shows as its result text.
+fn render_patch(text: &str, path: Option<String>) -> Option<ToolPresentation> {
+    let mut presentation = Diff {
+        added: 0,
+        removed: 0,
+        lines: Vec::new(),
+        path: None,
+    };
+    match patch::parse(text).ok()? {
+        patch::Patch::Codex(ops) => {
+            let [op] = ops.as_slice() else {
+                return None;
+            };
+            presentation.path = Some(op.path().to_string());
+            match op {
+                patch::FileOp::Update { hunks, .. } => {
+                    for hunk in hunks {
+                        let new: Vec<&str> = hunk
+                            .lines
+                            .iter()
+                            .filter(|(k, _)| *k != patch::Kind::Removed)
+                            .map(|(_, l)| l.as_str())
+                            .collect();
+                        append_line_diff(&mut presentation, &hunk.old(), &new, None);
+                    }
+                }
+                patch::FileOp::Add { content, .. } => {
+                    append_line_diff(&mut presentation, &[], &file_lines(content), None);
+                }
+                patch::FileOp::Delete { .. } => return None,
+            }
+        }
+        patch::Patch::SearchReplace(blocks) => {
+            let first = blocks.first()?.path.clone().or(path);
+            if blocks.iter().any(|b| b.path.is_some() && b.path != first) {
+                return None;
+            }
+            presentation.path = first;
+            for block in &blocks {
+                append_diff(
+                    &mut presentation,
+                    block.search.strip_suffix('\n').unwrap_or(&block.search),
+                    block.replace.strip_suffix('\n').unwrap_or(&block.replace),
+                    None,
+                );
+            }
+        }
+    }
+    Some(ToolPresentation::Diff(presentation))
 }
 
 /// The line numbers the result text reports, one per edit in edit order.
@@ -471,7 +1324,7 @@ const NOTES: usize = 6;
 const SEARCH_BUDGET: usize = 4_000_000;
 
 /// A file's lines, without the empty one after a final newline.
-fn file_lines(text: &str) -> Vec<&str> {
+pub(super) fn file_lines(text: &str) -> Vec<&str> {
     let mut lines: Vec<&str> = text.split('\n').collect();
     if lines.len() > 1 && lines.last() == Some(&"") {
         lines.pop();
@@ -696,8 +1549,7 @@ fn difference(old: &str, file: &str) -> String {
 /// The error for an `old` that is not in the file: where the most similar
 /// lines are, what differs line by line, and those lines as they are, so the
 /// model can correct `old` without reading the file again.
-fn not_found(content: &str, old: &str) -> String {
-    const HEAD: &str = "`old` not found; it must match the file exactly, including whitespace";
+fn not_found(head: &str, content: &str, old: &str) -> String {
     let file = file_lines(content);
     let mut want: Vec<&str> = old.split('\n').collect();
     if want.len() > 1 && want.last() == Some(&"") {
@@ -705,7 +1557,7 @@ fn not_found(content: &str, old: &str) -> String {
     }
     let k = want.len();
     if k > file.len() || file.len().saturating_mul(k) > SEARCH_BUDGET {
-        return HEAD.into();
+        return head.into();
     }
     let fb: Vec<_> = file.iter().map(|l| bigrams(l.trim())).collect();
     let wb: Vec<_> = want.iter().map(|l| bigrams(l.trim())).collect();
@@ -720,7 +1572,7 @@ fn not_found(content: &str, old: &str) -> String {
     }
     let (score, at) = best;
     if score / (k as f64) < 0.5 {
-        return format!("{HEAD}, and no lines in the file are similar to it");
+        return format!("{head}, and no lines in the file are similar to it");
     }
     let differing: Vec<usize> = (0..k)
         .filter(|&i| !line_matches(i, k, want[i], file[at + i]))
@@ -730,7 +1582,7 @@ fn not_found(content: &str, old: &str) -> String {
     } else {
         format!("lines {}-{}", at + 1, at + k)
     };
-    let mut out = format!("{HEAD}. The most similar text is at {span}:");
+    let mut out = format!("{head}. The most similar text is at {span}:");
     for &i in differing.iter().take(NOTES) {
         out.push_str(&format!(
             "\n  line {}: {}",
@@ -769,13 +1621,507 @@ mod tests {
 
     const SRC: &str = "fn main() {\n    println!(\"a\");\n    println!(\"b\");\n}\n";
 
+    fn exact() -> Edit {
+        Edit::new(EditStrategy::Exact)
+    }
+
+    #[tokio::test]
+    async fn exact_strategy_reports_one_line_and_plain_errors() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", SRC);
+
+        let out = run(
+            &exact(),
+            &ctx,
+            json!({ "path": "m.rs", "old": "println!(\"a\")", "new": "println!(\"z\")" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(out.text.lines().count(), 1, "{}", out.text);
+        assert!(
+            out.text.ends_with("(1 replacement at line 2)"),
+            "{}",
+            out.text
+        );
+
+        let missing = run(
+            &exact(),
+            &ctx,
+            json!({ "path": "m.rs", "old": "println!(\"q\")", "new": "x" }),
+        )
+        .await;
+        assert!(missing.is_error);
+        assert!(
+            missing.text.ends_with(": `old` not found"),
+            "{}",
+            missing.text
+        );
+
+        let twice = run(
+            &exact(),
+            &ctx,
+            json!({ "path": "m.rs", "old": "println!", "new": "print!" }),
+        )
+        .await;
+        assert!(twice.is_error);
+        assert!(
+            twice.text.ends_with(
+                ": `old` matches 2 times; add context to make it unique or set replace_all"
+            ),
+            "{}",
+            twice.text
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_strategy_refuses_a_patch_and_does_not_advertise_one() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", SRC);
+        let def = exact().definition();
+        assert!(def.parameters["properties"].get("patch").is_none());
+        assert_eq!(def.parameters["required"], json!(["path"]));
+        assert!(
+            def.description
+                .starts_with("Replace exact strings in a file. ")
+        );
+
+        let out = run(
+            &exact(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: m.rs\n-}\n+} // end\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(out.text.contains("`patch` is not accepted"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.rs"), SRC);
+    }
+
+    #[test]
+    fn feedback_strategy_documents_the_excerpt_and_patches() {
+        let def = Edit::default().definition();
+        assert!(
+            def.parameters["properties"]["patch"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("*** Begin Patch")
+        );
+        assert!(def.parameters.get("required").is_none());
+        assert!(
+            def.description.contains("changed lines"),
+            "{}",
+            def.description
+        );
+    }
+
+    #[test]
+    fn configure_switches_strategy_and_keeps_what_a_wrapper_added() {
+        let feedback = Edit::default();
+        let mut def = feedback.definition();
+        def.description
+            .push_str("\nRuns on this agent's attached computer.");
+        def.parameters["properties"]["computer"] = json!({ "type": "string" });
+        let same = BuiltinSettings::default();
+        assert!(feedback.configure(&same, &def).is_none());
+
+        let settings = BuiltinSettings {
+            edit: EditStrategy::Exact,
+            ..BuiltinSettings::default()
+        };
+        let (_tool, exact_def) = feedback.configure(&settings, &def).unwrap();
+        assert_eq!(
+            exact_def.description,
+            format!(
+                "{}\nRuns on this agent's attached computer.",
+                EditStrategy::Exact.description()
+            )
+        );
+        assert!(exact_def.parameters["properties"].get("patch").is_none());
+        assert!(exact_def.parameters["properties"].get("computer").is_some());
+        assert_eq!(exact_def.parameters["required"], json!(["path"]));
+
+        // And back.
+        let (_tool, back) = Edit::new(EditStrategy::Exact)
+            .configure(&same, &exact_def)
+            .unwrap();
+        assert_eq!(back.description, def.description);
+        assert_eq!(back.parameters, def.parameters);
+    }
+
+    const PY: &str = "def a():\n    x = 1\n    return x\n\n\ndef b():\n    x = 1\n    return x\n";
+
+    #[tokio::test]
+    async fn a_codex_patch_applies_several_hunks_and_shows_each() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: m.py\n@@ def a():\n-    x = 1\n+    x = 2\n@@ def b():\n     x = 1\n-    return x\n+    return x + 1\n*** End Patch\n" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            read(&ctx, "m.py"),
+            "def a():\n    x = 2\n    return x\n\n\ndef b():\n    x = 1\n    return x + 1\n"
+        );
+        let first = out.text.lines().next().unwrap();
+        assert!(
+            first.ends_with("(2 replacements from 2 hunks, at lines 2, 7)"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.contains("2\t    x = 2"), "{}", out.text);
+        assert!(out.text.contains("8\t    return x + 1"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_hunk_is_reported_not_guessed() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "patch": "*** Begin Patch\n*** Update File: m.py\n@@\n     x = 1\n-    return x\n+    return 0\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(
+            out.text
+                .contains("hunk 1: its context and '-' lines match 2 times, at lines 2, 7"),
+            "{}",
+            out.text
+        );
+        assert!(out.text.ends_with("nothing was changed"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), PY);
+    }
+
+    #[tokio::test]
+    async fn a_hunk_that_misses_names_the_nearest_lines() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: m.py\n@@ def b():\n-    x = 3\n+    x = 4\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(
+            out.text
+                .contains("hunk 1: its context and '-' lines not found"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text.contains("the file has `1` where old has `3`"),
+            "{}",
+            out.text
+        );
+        assert_eq!(read(&ctx, "m.py"), PY);
+    }
+
+    #[tokio::test]
+    async fn whitespace_tolerant_context_keeps_the_file_text() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "t.txt", "keep  \nold\nkeep too\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: t.txt\n keep\n-old\n+new\n keep too\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "t.txt"), "keep  \nnew\nkeep too\n");
+    }
+
+    #[tokio::test]
+    async fn a_patch_keeps_crlf_line_endings() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "w.bat", "a\r\nb\r\nc\r\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: w.bat\n a\n-b\n+b1\n+b2\n c\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "w.bat"), "a\r\nb1\r\nb2\r\nc\r\n");
+    }
+
+    #[tokio::test]
+    async fn insertion_deletion_and_end_of_file_hunks() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: m.py\n@@ def a():\n+    \"\"\"A.\"\"\"\n@@ def b():\n-    x = 1\n-    return x\n+    pass\n*** End of File\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            read(&ctx, "m.py"),
+            "def a():\n    \"\"\"A.\"\"\"\n    x = 1\n    return x\n\n\ndef b():\n    pass\n"
+        );
+
+        write(&ctx, "d.txt", "one\ntwo\nthree\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: d.txt\n one\n-two\n three\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "d.txt"), "one\nthree\n");
+    }
+
+    #[tokio::test]
+    async fn a_multi_file_patch_adds_updates_and_deletes() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        write(&ctx, "gone.txt", "bye\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Add File: pkg/new.py\n+print('hi')\n*** Update File: m.py\n@@ def a():\n-    x = 1\n+    x = 9\n*** Delete File: gone.txt\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "pkg/new.py"), "print('hi')\n");
+        assert!(read(&ctx, "m.py").starts_with("def a():\n    x = 9\n"));
+        assert!(!ctx.cwd.join("gone.txt").exists());
+        assert!(out.text.contains("created "), "{}", out.text);
+        assert!(out.text.contains("deleted "), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn a_patch_moves_a_file_with_or_without_hunks() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "a.txt", "one\ntwo\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-two\n+2\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "b.txt"), "one\n2\n");
+        assert!(!ctx.cwd.join("a.txt").exists());
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: b.txt\n*** Move to: c.txt\n*** End Patch" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.starts_with("moved "), "{}", out.text);
+        assert_eq!(read(&ctx, "c.txt"), "one\n2\n");
+    }
+
+    #[tokio::test]
+    async fn one_bad_file_in_a_patch_changes_none() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: m.py\n@@ def a():\n-    x = 1\n+    x = 9\n*** Update File: missing.py\n-a\n+b\n*** Add File: new.py\n+x\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(out.text.contains("missing.py"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), PY);
+        assert!(!ctx.cwd.join("new.py").exists());
+    }
+
+    #[tokio::test]
+    async fn a_patch_for_another_file_than_path_is_refused() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        write(&ctx, "n.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "patch": "*** Begin Patch\n*** Update File: n.py\n-def a():\n+def z():\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("the patch names n.py, but `path` is"),
+            "{}",
+            out.text
+        );
+        assert_eq!(read(&ctx, "n.py"), PY);
+    }
+
+    #[tokio::test]
+    async fn malformed_patch_text_is_an_error_naming_the_line() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "*** Begin Patch\n*** Update File: m.py\n@@\n-    x = 1\noops\n*** End Patch" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("line 5: `oops` is not a hunk line"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[tokio::test]
+    async fn search_replace_blocks_match_as_exact_substrings() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        write(&ctx, "w.bat", "a\r\nb\r\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "m.py\n```python\n<<<<<<< SEARCH\ndef a():\n    x = 1\n=======\ndef a():\n    x = 5\n>>>>>>> REPLACE\n```\n\nw.bat\n<<<<<<< SEARCH\na\nb\n=======\na\nc\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(read(&ctx, "m.py").starts_with("def a():\n    x = 5\n    return x\n"));
+        assert_eq!(read(&ctx, "w.bat"), "a\r\nc\r\n");
+        assert!(out.text.contains("from 1 block, at line 1"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn search_replace_with_path_and_no_names_and_an_ambiguous_block() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "patch": "<<<<<<< SEARCH\n    return x\n=======\n    return -x\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("SEARCH/REPLACE block 1: ")
+                && out.text.contains(
+                    "the SEARCH text matches 2 times, at lines 3, 8; add context to make it unique"
+                ),
+            "{}",
+            out.text
+        );
+        assert_eq!(read(&ctx, "m.py"), PY);
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(out.text.contains("names no file"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn an_empty_search_creates_a_new_file() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "patch": "new.txt\n<<<<<<< SEARCH\n=======\nhello\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "new.txt"), "hello\n");
+    }
+
+    #[tokio::test]
+    async fn patch_beside_old_new_is_refused() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", PY);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "old": "x", "new": "y", "patch": "<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert!(out.text.contains("not both"), "{}", out.text);
+    }
+
+    #[test]
+    fn a_one_file_patch_renders_as_a_diff() {
+        let args = json!({ "patch": "*** Begin Patch\n*** Update File: m.py\n@@\n a\n-b\n+c\n*** End Patch" });
+        let shown = Edit::default()
+            .render(&args, &crate::tool::Done::ok("edited m.py"))
+            .unwrap();
+        let shown = shown.diff().unwrap();
+        assert_eq!(shown.path.as_deref(), Some("m.py"));
+        assert_eq!((shown.added, shown.removed), (1, 1));
+    }
+
+    /// Model answers from the edit-format benchmark (evals/edit-formats on
+    /// research/edit-formats) that its harness graded exact, applied through
+    /// `patch`: each must produce the file the case expects, byte for byte.
+    /// `BRUH_EDIT_CORPUS` names a fuller corpus of the same shape.
+    #[tokio::test]
+    async fn applies_the_edit_format_corpus() {
+        let path = std::env::var("BRUH_EDIT_CORPUS").unwrap_or_else(|_| {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/tools/edit/testdata/edit-formats.json"
+            )
+            .into()
+        });
+        let corpus: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let cases = corpus["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        let mut failed = Vec::new();
+        for case in cases {
+            let (_d, ctx) = fixture();
+            let file = case["path"].as_str().unwrap();
+            let target = ctx.cwd.join(file);
+            let original = corpus["fixtures"][case["file"].as_str().unwrap()]
+                .as_str()
+                .unwrap();
+            let expected = &case["expected"];
+            let keep_end = expected["keep_end"].as_u64().unwrap() as usize;
+            let expected = format!(
+                "{}{}{}",
+                &original[..expected["keep_start"].as_u64().unwrap() as usize],
+                expected["middle"].as_str().unwrap(),
+                &original[original.len() - keep_end..]
+            );
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, original).unwrap();
+            let out = run(
+                &Edit::default(),
+                &ctx,
+                json!({ "path": file, "patch": case["answer"] }),
+            )
+            .await;
+            let name = format!("{} {} {}", case["format"], case["model"], case["id"]);
+            if out.is_error {
+                failed.push(format!("{name}: {}", out.text));
+            } else if std::fs::read_to_string(&target).unwrap() != expected {
+                failed.push(format!("{name}: wrong content"));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} of {} failed:\n{}",
+            failed.len(),
+            cases.len(),
+            failed.join("\n")
+        );
+    }
+
     #[tokio::test]
     async fn replaces_a_unique_string() {
         let (_d, ctx) = fixture();
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "println!(\"a\")", "new": "println!(\"z\")" }),
         )
@@ -793,7 +2139,7 @@ mod tests {
     fn renderer_keeps_every_change_and_only_three_context_lines() {
         let old = "a\nb\nc\nd\nold one\nold two\ne\nf\ng\nh";
         let new = "a\nb\nc\nd\nnew one\nnew two\ne\nf\ng\nh";
-        let shown = Edit
+        let shown = Edit::default()
             .render(
                 &json!({ "path": "m.rs", "old": old, "new": new }),
                 &crate::tool::Done::ok("edited m.rs"),
@@ -830,7 +2176,7 @@ mod tests {
     fn renderer_keeps_unchanged_lines_inside_an_edit_as_context() {
         let old = "one\nsame\nsame\ntwo";
         let new = "ONE\nsame\nsame\nTWO";
-        let shown = Edit
+        let shown = Edit::default()
             .render(
                 &json!({ "path": "m.rs", "old": old, "new": new }),
                 &crate::tool::Done::ok("edited m.rs (1 replacement at line 10)"),
@@ -871,7 +2217,7 @@ mod tests {
             { "old": "b", "new": "b1\nb2" },
         ]});
 
-        let out = run(&Edit, &ctx, args.clone()).await;
+        let out = run(&Edit::default(), &ctx, args.clone()).await;
 
         assert!(!out.is_error, "{}", out.text);
         assert!(
@@ -883,7 +2229,7 @@ mod tests {
             "{}",
             out.text
         );
-        let shown = Edit.render(&args, &out).unwrap();
+        let shown = Edit::default().render(&args, &out).unwrap();
         let shown = shown.diff().unwrap();
         let numbered: Vec<_> = shown
             .lines
@@ -911,7 +2257,7 @@ mod tests {
         write(&ctx, "m.txt", "x\na\nb\na\n");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "a", "new": "z", "replace_all": true }),
         )
@@ -939,7 +2285,7 @@ mod tests {
         write(&ctx, "m.txt", &twenty());
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "l10\n", "new": "ten\nTEN\n" }),
         )
@@ -965,7 +2311,7 @@ mod tests {
             { "old": "l2\n", "new": "a\nb\n" },
         ]});
 
-        let out = run(&Edit, &ctx, args.clone()).await;
+        let out = run(&Edit::default(), &ctx, args.clone()).await;
 
         assert!(!out.is_error, "{}", out.text);
         let excerpt: Vec<&str> = out.text.lines().skip(1).collect();
@@ -979,7 +2325,7 @@ mod tests {
             ]
         );
         // The renderer still reads the lines from the summary, not the excerpt.
-        assert!(Edit.render(&args, &out).is_some());
+        assert!(Edit::default().render(&args, &out).is_some());
     }
 
     #[tokio::test]
@@ -989,7 +2335,7 @@ mod tests {
         let body: String = (1..=40).map(|n| format!("n{n}\n")).collect();
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "X\n", "new": body }),
         )
@@ -1022,7 +2368,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "\tprintln!(\"a\");\n\tprintln!(\"b\");", "new": "x" }),
         )
@@ -1053,7 +2399,7 @@ mod tests {
         );
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.py", "edits": [
                 { "old": "def f", "new": "def g" },
@@ -1088,7 +2434,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "zzqq", "new": "x" }),
         )
@@ -1108,7 +2454,7 @@ mod tests {
         write(&ctx, "m.txt", "one\r\ntwo\r\nthree\r\n");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "one\ntwo", "new": "x" }),
         )
@@ -1128,7 +2474,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "println!", "new": "x" }),
         )
@@ -1150,7 +2496,7 @@ mod tests {
         write(&ctx, "m.txt", body);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "two", "new": "TWO" }),
         )
@@ -1166,7 +2512,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1189,7 +2535,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "println!", "new": "eprintln!" }),
         )
@@ -1207,7 +2553,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1230,7 +2576,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "nowhere", "new": "x" }),
         )
@@ -1249,7 +2595,7 @@ mod tests {
         // Right text, wrong whitespace. A fuzzy matcher would "helpfully"
         // accept this and silently reindent the file.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "\tprintln!(\"a\");", "new": "x" }),
         )
@@ -1269,7 +2615,7 @@ mod tests {
         // the leading two spaces in place. Documented because it surprises: the
         // tool anchors nothing, it is `str::replace` with a uniqueness check.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.rs", "old": "  println!(\"a\");", "new": "X" }),
         )
@@ -1289,7 +2635,7 @@ mod tests {
 
         // The naive "replace until no matches remain" loop never terminates here.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "value", "new": "value + value" }),
         )
@@ -1305,7 +2651,7 @@ mod tests {
         write(&ctx, "m.txt", "keep\nDROP\nkeep2\n");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "DROP\n", "new": "" }),
         )
@@ -1321,7 +2667,7 @@ mod tests {
         write(&ctx, "m.txt", "abc");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "", "new": "X", "replace_all": true }),
         )
@@ -1337,7 +2683,7 @@ mod tests {
         write(&ctx, "m.txt", "abc");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "m.txt", "old": "abc", "new": "abc" }),
         )
@@ -1352,7 +2698,7 @@ mod tests {
         let (_d, ctx) = fixture();
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": "nope.rs", "old": "a", "new": "b" }),
         )
@@ -1367,12 +2713,22 @@ mod tests {
         let (_d, ctx) = fixture();
 
         // `new` missing entirely — the model does this.
-        let out = run(&Edit, &ctx, json!({ "path": "m.rs", "old": "a" })).await;
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.rs", "old": "a" }),
+        )
+        .await;
         assert!(out.is_error);
         assert!(out.text.contains("bad arguments"), "{}", out.text);
 
         // Wrong type for a field.
-        let out = run(&Edit, &ctx, json!({ "path": "m.rs", "old": 3, "new": "b" })).await;
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.rs", "old": 3, "new": "b" }),
+        )
+        .await;
         assert!(out.is_error);
     }
 
@@ -1382,7 +2738,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1410,7 +2766,7 @@ mod tests {
         // Applied front to back against a mutating buffer, the second edit's
         // offset would have moved.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.txt",
@@ -1432,7 +2788,7 @@ mod tests {
         write(&ctx, "m.txt", "abcdef");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.txt",
@@ -1460,7 +2816,7 @@ mod tests {
         // The first edit is fine. A partially applied batch would leave the
         // file in a state neither the model nor the user asked for.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1483,7 +2839,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1507,7 +2863,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1535,7 +2891,7 @@ mod tests {
         // Models do this. Refusing it costs a round trip to report something
         // the model can already see.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1559,7 +2915,7 @@ mod tests {
         // A model half-migrating between the shapes. Resolving this silently
         // drops one of its edits and reports success.
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1580,7 +2936,7 @@ mod tests {
         write(&ctx, "m.rs", SRC);
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({
                 "path": "m.rs",
@@ -1599,7 +2955,12 @@ mod tests {
         let (_d, ctx) = fixture();
         write(&ctx, "m.txt", "abc");
 
-        let out = run(&Edit, &ctx, json!({ "path": "m.txt", "edits": [] })).await;
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.txt", "edits": [] }),
+        )
+        .await;
         assert!(out.is_error);
         assert!(out.text.contains("bad arguments"), "{}", out.text);
         assert_eq!(read(&ctx, "m.txt"), "abc");
@@ -1612,7 +2973,7 @@ mod tests {
         let abs = ctx.cwd.join("m.txt");
 
         let out = run(
-            &Edit,
+            &Edit::default(),
             &ctx,
             json!({ "path": abs.to_str().unwrap(), "old": "🦀", "new": "crab" }),
         )
