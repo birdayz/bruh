@@ -213,3 +213,25 @@ edit 10.9 → 9.4, edit calls 99 → 86. The early gains shrank with more data
 Decision: **merge v4b.** The pass-difference CI includes zero and every token
 measure is lower (4–8%). Watch dna-insert (5/5 main, 1/5 v4b on the tune set),
 the one task where the gap is large.
+
+### Re-assessment of #32+#33 (full Terminal-Bench 2.1 + DeepSWE, gpt-6.2-sol)
+
+Old main 13574ff3 against main 118cf2b4 (#32 edit feedback, #33 bash resolves
+{exitCode, stdout, stderr}), 3 attempts per task, Codex gpt-6.2-sol medium, both
+arms in the same Harbor jobs. Infrastructure failures (Docker address pool,
+a Docker restart, Codex 429s at a burst start) excluded; 28 of 1,170 trials
+were still being re-run when this was written.
+
+| Set | Tasks | Pass old → new | Diff (95% CI) | Tasks +/− | Steps | Input | Output | Failed scripts |
+|---|---|---|---|---|---|---|---|---|
+| Terminal-Bench 2.1 | 86 | 70.3 → 70.0 | −0.4 [−3.1, +2.3] | +6/−7 | 0.94× [0.88, 1.00] | 0.94× [0.83, 1.06] | 0.95× [0.90, 1.00] | 11.7% → 2.6% |
+| DeepSWE | 107 | 75.7 → 78.8 | +3.0 [−1.4, +7.5] | +16/−10 | 0.96× [0.93, 0.99] | 0.94× [0.89, 0.99] | 0.96× [0.94, 0.98] | 13.1% → 6.9% |
+| **Both** | 193 | 146.0 → 148.8 | **+1.5 [−1.1, +4.2]** | +22/−17 (p=0.52) | **0.96×** [0.93, 0.98] | **0.94×** [0.89, 0.99] | **0.96×** [0.94, 0.98] | |
+
+Mechanisms (both benchmarks): edit calls 3,256 → 2,676, edit failures 266 → 252,
+re-reads after an edit 229 → 177, whole-file writes 694 → 611.
+
+Reading: a new maximum confirmed on the full benchmarks. Pass is not worse
+(slightly up, within noise), steps −4%, input −6%, output −4% (all CIs exclude
+1 pooled), and scripts fail half to a quarter as often. Next lever: the
+remaining 6.9% failed scripts on DeepSWE.
