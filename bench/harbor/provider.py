@@ -2,7 +2,12 @@
 
 from bench.provider import credential_env, parse_provider, provider_selector
 
-VENDORS = {"anthropic": "anthropic", "openai": "openai-compat", "moonshot": "kimi-code", "deepseek": "deepseek"}
+VENDORS = {"anthropic": "anthropic", "openai": "openai-compat", "moonshot": "kimi-code", "deepseek": "deepseek",
+           "codex": "codex"}
+
+# Subscription providers authenticate with a file, not an API key: the adapter
+# uploads it (bench/harbor/bruh_agent.py, codex_auth_text) and no key is needed.
+FILE_AUTH = {"codex"}
 API_KEY_ENV = {
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai-compat": ("OPENAI_API_KEY",),
@@ -21,6 +26,8 @@ def selected_provider(model, override):
 
 
 def credentials(provider, get, explicit, *, has_config):
+    if provider["type"] in FILE_AUTH and explicit is None:
+        return {}
     defaults = API_KEY_ENV.get(provider["type"], ())
     if not defaults and explicit is None and not has_config:
         raise ValueError(f"{provider_selector(provider)}: opt in with provider_env or config")

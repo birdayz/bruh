@@ -144,6 +144,21 @@ uv run bench/tbench.py history --suite core --arm bruh
 `compare` takes the first run as the baseline. `history` reads
 `bench/runs/ledger.jsonl`, one line per arm per run with the commit it measured.
 
+To compare two arms pooled over several runs (rounds, confirmation runs), with
+mechanism counters from the journals:
+
+```
+uv run --no-project bench/compare_arms.py <base-arm> <variant-arm> 'bench/runs/*-round-a' 'bench/runs/*-round-b'
+```
+
+It prints pass (sum of per-task means) with the 95% bootstrap interval of the
+difference and an exact sign test, token ratios with task-bootstrap intervals,
+and per arm the counters of `harbor/journal.py`'s `mechanisms`: edits, failed
+edits, re-reads of a just-edited file, whole-file writes, script errors, result
+bytes, clipped results. Trials under a run's `infra-excluded/` are skipped;
+other unscored trials are listed. The hill-climb procedure is
+`.bruh/skills/hillclimb/SKILL.md`; its ledgers live in `bench/hillclimb/`.
+
 Task containers start from **ready images**: the task's image plus everything
 the agents would otherwise install at the start of every trial (Claude Code's
 packages, bruh's baseline, Claude Code's pinned release kept off PATH), built
@@ -153,6 +168,16 @@ container is unchanged. `run` builds missing ones itself, `uv run
 bench/tbench.py prepare <suite>` builds them ahead, `--no-ready` installs per
 trial as before. An image is rebuilt when its recipe (the Dockerfile, the package
 list, the Claude Code versions) changes.
+
+`build.sh` options: `BRUH_BUILD_PROFILE=dev` builds unoptimized (an incremental
+rebuild in about a minute); `BRUH_BUILD_PIN_ONLY=1` writes only
+`bench/dist/bruh-<commit>`; `BRUH_BUILD_EXTRAS=<bruh-extras checkout>` builds the
+extended binary with the private provider plugins, pinned as
+`bench/dist/bruh-<commit>-x`, for arms on a subscription provider. A `codex/*`
+model needs that binary: the adapter uploads the host's Codex sign-in
+(`BRUH_CODEX_AUTH` names another file) without its refresh token, so a guest
+cannot sign the host out but its token expires a few days after the host last
+signed in; refresh on the host before a long run.
 
 `BRUH_BUILD_REV=<commit> ./bench/build.sh` builds a commit exported clean rather
 than the working tree: an old commit as a baseline, or HEAD while the checkout
@@ -319,7 +344,7 @@ uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest --arms bruh-pinned,
 ```
 
 `.bruh/skills/eval/SKILL.md` is the routine for an eval end to end: picking one, the A/B,
-reading failures and reporting.
+reading failures and reporting; `.bruh/skills/hillclimb/SKILL.md` the loop of rounds on top.
 
 Task containers need more open files than Docker's usual default of 1024: DeepSWE
 tasks start MongoDB, which fails with "Too many open files", so even the reference

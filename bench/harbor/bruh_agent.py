@@ -261,6 +261,22 @@ class Bruh(BaseInstalledAgent):
             )
         return home
 
+    def codex_auth_text(self) -> str:
+        """The host's Codex sign-in for a guest, without its refresh token.
+
+        Read from `BRUH_CODEX_AUTH` (default: the Codex CLI's own file). Guests get
+        only the access token: a refresh in a container would rotate the
+        refresh token and sign the host out, so a guest whose token expires
+        fails instead. Refresh on the host before a long run.
+        """
+        path = Path(self._get_env("BRUH_CODEX_AUTH") or Path.home() / ".codex" / "auth.json")
+        auth = json.loads(path.read_text())
+        tokens = dict(auth.get("tokens") or {})
+        tokens.pop("refresh_token", None)
+        if not tokens.get("access_token"):
+            raise ValueError(f"{path}: no Codex access token; sign in with codex on the host")
+        return json.dumps({**auth, "tokens": tokens})
+
     async def _upload_home_file(
         self, environment: BaseEnvironment, home: str, relative: str, content: str
     ) -> None:
@@ -354,6 +370,9 @@ class Bruh(BaseInstalledAgent):
     ) -> None:
         home = await self._guest_home(environment)
         env = self._credential_env()
+        if self._provider["type"] == "codex":
+            await self._upload_home_file(environment, home, ".codex/auth.json", self.codex_auth_text())
+            await self.exec_as_agent(environment, command=f"chmod 600 {shlex.quote(home + '/.codex/auth.json')}")
         if (config := self.guest_config()) is not None:
             await self._install_config(environment, home, config)
 

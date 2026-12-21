@@ -24,7 +24,7 @@ bench suite="core" *args:
 # The bench's own unit tests, with the Harbor its adapter tests need (without
 # Harbor they skip). Offline once Harbor is in uv's cache.
 bench-test:
-    uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
+    uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers bench.test_compare_arms
 
 # Copy the bundled skills to <root>/.bruh/skills, replacing earlier copies whole.
 install-skills root=env_var("HOME"):
