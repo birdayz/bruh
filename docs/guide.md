@@ -572,7 +572,10 @@ suite as an unprivileged user with:
   the test user's effective UID.
 - Unprivileged user namespaces enabled, with kernel, container and security
   policies (including seccomp/AppArmor where applicable) permitting their
-  creation and the required UID/GID mappings.
+  creation and the required UID/GID mappings. Ubuntu 23.10 and later create
+  such namespaces without capabilities unless
+  `kernel.apparmor_restrict_unprivileged_userns=0` (or an AppArmor profile for
+  the test binary allows `userns`); namespace root then cannot change UID.
 
 Check the environment as the same user, inside the same container or sandbox
 that will run the tests:
