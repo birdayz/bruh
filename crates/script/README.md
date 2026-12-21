@@ -123,7 +123,7 @@ export default { hasWorkspace: manifest.includes('[workspace]'), orders: page };
 ```
 
 Built-in capabilities (`read`, `read.text`, `read.json`, `read.lines`, `edit`,
-`write`, `write.json`, `bash`, `` bash`…` ``, `bash.nothrow`, `bash.bg`,
+`write`, `write.json`, `bash`, `` bash`…` ``, `bash.bg`,
 `tasks.{list,status,collect,cancel,start}`, `skills.{list,load}`, `browser`,
 `desktop`, `widgets`) and `mcp[server].tools[tool]` are exported from `'bruh'`
 and installed as non-shadowing globals whenever present in the host catalog.
@@ -134,12 +134,12 @@ implemented in `src/bootstrap.js` and declared in `src/browser.d.ts`
 Under `tools.mode: script`, `script` is the sole advertised provider tool and
 all built-ins, tasks, plugins and MCP servers execute through it.
 
-For an independent shell check, use `bash.nothrow` and inspect `ok`, `exitCode`,
-and `output`. A nonzero exit is then data you can return alongside other
-results. Use ordinary `bash` to stop dependent work on failure. Refusals and
-timeouts still throw in either form, and nonzero exits remain failures in the
-nested audit. On SSH and with native elevation, a launcher failure may not have
-an authoritative shell exit code; catch its rejection explicitly if needed.
+`bash(cmd)` resolves to `{exitCode, stdout, stderr}` for every command that
+exited, whatever its status: a nonzero exit is data to check, not a rejection,
+so independent commands in one `Promise.all` all report back. Its string form
+is `stdout`. Refusals, timeouts and signal deaths still reject, as do SSH and
+native elevation failures, whose launcher status is not an authoritative shell
+exit code; nonzero exits remain failures in the nested audit.
 
 Every tool, whatever provides it, follows the
 [tool JS API](../../docs/specs/scripting.md#tool-calls): a call resolves to the

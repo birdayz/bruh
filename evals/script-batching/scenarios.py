@@ -509,3 +509,172 @@ TRAIL = Scenario('trail', 'test_invoice.py fails: invoices do not use the fees c
 
 
 SCENARIOS += [MULTI, FEATURE, TRAIL]
+
+
+
+# ---- shell results: chaining commands and nonzero exits -----------------------
+# Each needs the output of commands that exit nonzero, or one command's stdout
+# fed into the next, kept apart from what they write to stderr.
+
+def executable(path: Path, text: str) -> None:
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+# test-report: run a failing suite and report it, changing nothing ----------------
+REPORT_TESTS = {
+    'test_strings.py': '''\
+import unittest
+
+
+class StringsTest(unittest.TestCase):
+    def test_upper(self):
+        self.assertEqual("ab".upper(), "AB")
+
+    def test_split(self):
+        self.assertEqual("a,b".split(","), ["a", "b", ""])
+
+    def test_strip(self):
+        self.assertEqual(" a ".strip(), "a")
+''',
+    'test_numbers.py': '''\
+import unittest
+
+
+class NumbersTest(unittest.TestCase):
+    def test_round(self):
+        self.assertEqual(round(2.5), 3)
+
+    def test_divide(self):
+        self.assertEqual(1 // 0, 0)
+
+    def test_abs(self):
+        self.assertEqual(abs(-4), 4)
+
+    def test_max(self):
+        self.assertEqual(max([3, 9, 2]), 9)
+''',
+}
+REPORT_FAILED = ['test_divide', 'test_round', 'test_split']
+
+def report_setup(work: Path) -> None:
+    for rel, text in REPORT_TESTS.items():
+        (work / rel).write_text(text)
+
+def report_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    if any((work / rel).read_text() != text for rel, text in REPORT_TESTS.items()): return False, 'tests edited'
+    a = answer_json(work)
+    if a is None: return False, 'no answer.json'
+    if sorted(a.get('failed') or []) != REPORT_FAILED: return False, f"failed {a.get('failed')} != {REPORT_FAILED}"
+    if a.get('passed') != 4: return False, f"passed {a.get('passed')} != 4"
+    return True, 'ok'
+
+REPORT = Scenario(
+    'test-report',
+    'Run the test suite here with "python3 -m unittest -v" without changing any file. Write answer.json as '
+    '{"failed": [names of the test methods that failed or errored, e.g. "test_x"], "passed": <number that passed>}.',
+    report_setup, report_grade)
+
+
+# compare: two listings, one of them exits nonzero with a warning ------------------
+OLD_ITEMS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']
+NEW_ITEMS = ['alpha', 'charlie', 'delta', 'golf', 'hotel', 'india']
+
+def compare_setup(work: Path) -> None:
+    executable(work / 'old.sh', '#!/bin/sh\n' + ''.join(f'echo {i}\n' for i in OLD_ITEMS))
+    executable(work / 'new.sh', '#!/bin/sh\necho "warning: 2 entries are deprecated" >&2\n'
+               + ''.join(f'echo {i}\n' for i in NEW_ITEMS) + 'echo "warning: index is stale" >&2\nexit 2\n')
+
+def compare_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    a = answer_json(work)
+    if a is None: return False, 'no answer.json'
+    want_old = sorted(set(OLD_ITEMS) - set(NEW_ITEMS)); want_new = sorted(set(NEW_ITEMS) - set(OLD_ITEMS))
+    if sorted(a.get('only_old') or []) != want_old: return False, f"only_old {a.get('only_old')} != {want_old}"
+    if sorted(a.get('only_new') or []) != want_new: return False, f"only_new {a.get('only_new')} != {want_new}"
+    return True, 'ok'
+
+COMPARE = Scenario(
+    'compare',
+    './old.sh and ./new.sh each print a list of item names, one per line. Which items does only the old listing '
+    'have, and which only the new one? Write answer.json as {"only_old": [...], "only_new": [...]}.',
+    compare_setup, compare_grade)
+
+
+# probe: health checks, several of which fail ----------------------------------------
+PROBES = {  # name: (exit code, stdout, stderr)
+    'cache': (0, 'cache ok 12ms', ''),
+    'db': (1, '', ''),
+    'queue': (0, 'queue ok depth=4', ''),
+    'search': (3, 'search: degraded', 'search: 2 of 5 shards unreachable'),
+    'mail': (0, 'mail ok', 'mail: slow relay'),
+    'storage': (124, '', 'storage: timed out'),
+}
+
+def probe_setup(work: Path) -> None:
+    d = work / 'checks'; d.mkdir()
+    for name, (code, out, err) in PROBES.items():
+        body = '#!/bin/sh\n'
+        if out: body += f'echo "{out}"\n'
+        if err: body += f'echo "{err}" >&2\n'
+        executable(d / name, body + f'exit {code}\n')
+
+def probe_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    a = answer_json(work)
+    if a is None: return False, 'no answer.json'
+    want_ok = sorted(n for n, (c, _, _) in PROBES.items() if c == 0)
+    want_bad = {n: c for n, (c, _, _) in PROBES.items() if c != 0}
+    if sorted(a.get('healthy') or []) != want_ok: return False, f"healthy {a.get('healthy')} != {want_ok}"
+    if a.get('unhealthy') != want_bad: return False, f"unhealthy {a.get('unhealthy')} != {want_bad}"
+    return True, 'ok'
+
+PROBE = Scenario(
+    'probe',
+    'Every executable in checks/ is a health check: exit status 0 means healthy. Run all of them and write '
+    'answer.json as {"healthy": [names], "unhealthy": {"<name>": <exit status>}}.',
+    probe_setup, probe_grade)
+
+
+# inventory: list as JSON, then look each item up; some lookups fail ---------------
+INVENTORY = {'a17': 4.5, 'b02': 1.25, 'c33': 7.0, 'd41': 2.75, 'e05': 3.5, 'f60': 0.5, 'g12': 6.25}
+INVENTORY_GONE = ['c33', 'f60']
+
+def inventory_setup(work: Path) -> None:
+    known = {k: v for k, v in INVENTORY.items() if k not in INVENTORY_GONE}
+    executable(work / 'inventory.py', textwrap.dedent(f'''\
+        #!/usr/bin/env python3
+        import json, sys
+        IDS = {sorted(INVENTORY)!r}
+        WEIGHTS = {known!r}
+        cmd = sys.argv[1:2]
+        if cmd == ["list"]:
+            print("inventory: using cached index", file=sys.stderr)
+            print(json.dumps({{"items": [{{"id": i}} for i in IDS]}}))
+        elif cmd == ["show"] and len(sys.argv) == 3:
+            item = sys.argv[2]
+            if item not in WEIGHTS:
+                print(f"error: item {{item}} not found", file=sys.stderr)
+                sys.exit(4)
+            print(json.dumps({{"id": item, "weight_kg": WEIGHTS[item]}}))
+        else:
+            print("usage: inventory.py list | show <id>", file=sys.stderr)
+            sys.exit(64)
+        '''))
+
+def inventory_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    a = answer_json(work)
+    if a is None: return False, 'no answer.json'
+    want = sum(v for k, v in INVENTORY.items() if k not in INVENTORY_GONE)
+    if not isinstance(a.get('total_weight_kg'), (int, float)) or abs(a['total_weight_kg'] - want) > 1e-6:
+        return False, f"total_weight_kg {a.get('total_weight_kg')} != {want}"
+    if sorted(a.get('missing') or []) != INVENTORY_GONE: return False, f"missing {a.get('missing')} != {INVENTORY_GONE}"
+    return True, 'ok'
+
+INVENTORY_SCENARIO = Scenario(
+    'inventory',
+    '"./inventory.py list" prints the inventory as JSON; "./inventory.py show <id>" prints one item\'s details as '
+    'JSON. Look up every listed item and write answer.json as {"total_weight_kg": <sum of the weights of the '
+    'items that could be shown>, "missing": [ids that could not be shown]}.',
+    inventory_setup, inventory_grade)
+
+
+SCENARIOS += [REPORT, COMPARE, PROBE, INVENTORY_SCENARIO]

@@ -89,7 +89,7 @@ async fn native_chaining_exports_only_selected_value_and_audits_intermediates() 
         const read = await tools.read({path:'note.txt'});
         if (!read.text.includes('intermediate-only-sentinel')) throw new Error('read failed');
         const shell = await tools.bash({command:'printf native-shell-ok'});
-        if (typeof shell !== 'string' || !shell.includes('native-shell-ok')) throw new Error('bash failed');
+        if (shell.exitCode !== 0 || shell.stdout !== 'native-shell-ok') throw new Error('bash failed');
         console.log('selected log');
         export default {ok:true};
     "#, &[]).await;

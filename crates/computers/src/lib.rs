@@ -5,10 +5,10 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bruh_compute::Provider;
 use bruh_core::{
-    computer::{Computer, ExecOutput, ExecRequest},
+    computer::{Computer, ExecRequest},
     plugin::MachineToolRouter,
     tool::{
-        Definitions, Done, Registry, ShellExit, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer,
+        Definitions, Done, Registry, Tool, ToolCtx, ToolDef, ToolOut, ToolRenderer,
         ToolSet,
     },
     tools,
@@ -1593,14 +1593,6 @@ impl bruh_core::fs_op::FileSystem for Routed {
     }
 }
 
-fn remote_shell_exit(out: &ExecOutput) -> Option<ShellExit> {
-    let code = std::num::NonZeroU32::new(out.exit_code)?;
-    if out.shell_exited {
-        Some(ShellExit::Known(code))
-    } else {
-        ShellExit::from_launcher(code)
-    }
-}
 
 async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) -> ToolOut {
     #[derive(serde::Deserialize)]
@@ -1664,20 +1656,26 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
                     }
                     text.truncate(end);
                 }
+                // The transport brings one interleaved stream: code gets it
+                // as stdout. A launcher's nonzero status (SSH reports its
+                // supervisor's) is no shell result: a failure for code.
+                let mut stdout = text.clone();
                 if text.trim().is_empty() {
                     text = "(no output)".into();
                 }
                 if truncated {
                     text.push_str("\n[output truncated at 60000 bytes]");
+                    stdout.push_str("\n[output truncated at 60000 bytes]");
                 }
-                if out.exit_code != 0 {
-                    let done = Done::err(format!("{text}\n(exit {})", out.exit_code));
-                    match remote_shell_exit(&out) {
-                        Some(status) => done.with_shell_exit(status),
-                        None => done,
-                    }
+                let done = if out.exit_code != 0 {
+                    Done::err(format!("{text}\n(exit {})", out.exit_code))
                 } else {
                     Done::ok(text)
+                };
+                if out.shell_exited || out.exit_code == 0 {
+                    done.with_shell_result(out.exit_code, stdout, String::new())
+                } else {
+                    done
                 }
             }
             Err(error) => Done::err(bruh_core::diagnostics::model_error(&error)),
@@ -1704,6 +1702,7 @@ async fn remote_bash(args: Value, ctx: &ToolCtx, computer: Arc<dyn Computer>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bruh_core::computer::ExecOutput;
     use bruh_core::computer::Local;
     use std::path::Path;
     use std::sync::atomic::AtomicUsize;
@@ -1743,23 +1742,6 @@ mod tests {
                 truncated: false,
             })
         }
-    }
-    #[test]
-    fn remote_launcher_status_is_not_a_shell_exit() {
-        let output = ExecOutput {
-            output: b"command timed out".to_vec(),
-            exit_code: 124,
-            shell_exited: false,
-            truncated: false,
-        };
-        assert_eq!(remote_shell_exit(&output), None);
-        assert_eq!(
-            remote_shell_exit(&ExecOutput {
-                shell_exited: true,
-                ..output
-            }),
-            Some(ShellExit::Known(std::num::NonZeroU32::new(124).unwrap()))
-        );
     }
 
     /// Connects to one in-memory computer, counting connections.

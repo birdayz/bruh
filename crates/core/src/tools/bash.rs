@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::tool::{
-    Async, Command, Concurrency, Done, ShellExit, Tool, ToolCtx, ToolDef, ToolOut,
+    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut,
     ToolPresentation, ToolRenderer,
 };
 
@@ -685,12 +685,10 @@ impl Tool for Bash {
             if let Some(note) = pipe_note(&records) {
                 done.text = format!("{note}\n{}", done.text);
             }
-            if elevated {
-                // The elevation broker can fail before the shell starts.
-                done.shell_exit = match done.shell_exit {
-                    Some(ShellExit::Known(code)) => ShellExit::from_launcher(code),
-                    _ => None,
-                };
+            if elevated && done.is_error {
+                // The elevation broker can fail before the shell starts, with
+                // a status no different from the shell's.
+                done = done.without_shell_result();
             }
             // Describing runs as the user; the sudo lock is for the next.
             drop(elevation_permit);
@@ -1259,19 +1257,17 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         *tests = super::test_report::Scan::finish_pair(o, e);
     }
 
-    // Keep the process status available to code even if the human-facing
-    // output is too long to include its exit trailer.
-    let failure = |text| {
-        let done = Done::err(text);
-        let code = status
-            .as_ref()
-            .and_then(std::process::ExitStatus::code)
-            .and_then(|code| u32::try_from(code).ok())
-            .and_then(std::num::NonZeroU32::new);
-        match code {
-            Some(code) if !timed_out && !hit_cap => done.with_shell_exit(ShellExit::Known(code)),
-            _ => done,
-        }
+    // What code receives: the exit status and the two streams, when the shell
+    // exited on its own rather than being stopped by the deadline or the
+    // output cap, or by a signal.
+    let exit_code = status
+        .as_ref()
+        .and_then(std::process::ExitStatus::code)
+        .filter(|_| !timed_out && !hit_cap)
+        .and_then(|code| u32::try_from(code).ok());
+    let settle = |done: Done, stdout: String, stderr: String| match exit_code {
+        Some(code) => done.with_shell_result(code, stdout, stderr),
+        None => done,
     };
 
     if out.spill.is_none()
@@ -1281,6 +1277,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         && !hit_cap
     {
         let status = status.expect("status present when output did not exceed cap");
+        let (stdout, stderr) = (out.head.clone(), err.head.clone());
         let mut text = out.head;
         if !err.head.is_empty() {
             if !text.is_empty() && !text.ends_with('\n') {
@@ -1310,11 +1307,12 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
         } else {
             text
         };
-        return if failed {
-            failure(text)
+        let done = if failed {
+            Done::err(text)
         } else {
             Done::ok(text)
         };
+        return settle(done, stdout, stderr);
     }
 
     // At least one stream spilled to disk or hit the hard output cap.
@@ -1327,18 +1325,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
             .filter(|s| timed_out || !s.success())
             .map(ending)
     };
-
-    if !hit_cap && out.all_whitespace && err.all_whitespace {
-        let text = match exit_label {
-            Some(label) => format!("({label}, no output)"),
-            None => "(no output)".to_string(),
-        };
-        return if failed {
-            failure(text)
-        } else {
-            Done::ok(text)
-        };
-    }
+    let quiet = !hit_cap && out.all_whitespace && err.all_whitespace;
 
     let mut head = out.head.clone();
     if !err.head.is_empty() && head.len() < MAX_BYTES {
@@ -1356,75 +1343,96 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
 
     let sep_len = usize::from(out.total_bytes > 0 && err.total_bytes > 0 && !out.ends_with_nl);
     let total_bytes = out.total_bytes + sep_len + err.total_bytes;
+    let (out_head, out_total) = (out.head.clone(), out.total_bytes);
+    let (err_head, err_total) = (err.head.clone(), err.total_bytes);
+    let label = exit_label.clone();
+    let keep_streams = exit_code.is_some();
 
-    let saved = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
-        if let Some(e) = out.spill_error {
-            return Err(e);
-        }
-        if let Some(e) = err.spill_error {
-            return Err(e);
-        }
-        let out_spill = match out.spill {
-            Some(spill) => spill,
-            None => {
-                let dir = super::spill::output_dir(scratchpad.as_deref())?;
-                let temp = SPILL.create_temp(&dir)?;
-                let (mut std_file, temp) = temp.into_parts();
-                std_file.write_all(out.head.as_bytes())?;
-                SpillStream {
-                    file: tokio::io::BufWriter::with_capacity(
-                        64 * 1024,
-                        tokio::fs::File::from_std(std_file),
-                    ),
-                    temp,
-                    written: out.head.len(),
-                }
+    // The model's file holds both streams, as its text does; code's fields
+    // each keep a file of their own stream when it spilled.
+    let (saved, out_saved, err_saved) = tokio::task::spawn_blocking(move || {
+        let copy = |e: &std::io::Error| std::io::Error::new(e.kind(), e.to_string());
+        let combined = (!quiet).then(|| -> std::io::Result<PathBuf> {
+            if let Some(e) = out.spill_error.as_ref().or(err.spill_error.as_ref()) {
+                return Err(copy(e));
             }
-        };
-        let mut dst = out_spill
-            .file
-            .into_inner()
-            .try_into_std()
-            .expect("blocking");
-        if out.total_bytes > 0 && err.total_bytes > 0 && !out.ends_with_nl {
-            dst.write_all(b"\n")?;
-        }
-        if let Some(err_spill) = err.spill {
-            drop(err_spill.file);
-            let mut src = std::fs::File::open(&err_spill.temp)?;
-            std::io::copy(&mut src, &mut dst)?;
-        } else if !err.head.is_empty() {
-            dst.write_all(err.head.as_bytes())?;
-        }
-        if let Some(label) = &exit_label {
-            let need_nl = if err.total_bytes > 0 {
-                !err.ends_with_nl
-            } else {
-                !out.ends_with_nl
-            };
-            if need_nl {
+            let dir = super::spill::output_dir(scratchpad.as_deref())?;
+            let (file, temp) = SPILL.create_temp(&dir)?.into_parts();
+            let mut dst = std::io::BufWriter::new(file);
+            match &out.spill {
+                Some(spill) => {
+                    std::io::copy(&mut std::fs::File::open(&spill.temp)?, &mut dst)?;
+                }
+                None => dst.write_all(out.head.as_bytes())?,
+            }
+            if out.total_bytes > 0 && err.total_bytes > 0 && !out.ends_with_nl {
                 dst.write_all(b"\n")?;
             }
-            writeln!(dst, "({label})")?;
-        }
-        dst.flush()?;
-        out_spill.temp.keep().map_err(|e| e.error)
+            match &err.spill {
+                Some(spill) => {
+                    std::io::copy(&mut std::fs::File::open(&spill.temp)?, &mut dst)?;
+                }
+                None => dst.write_all(err.head.as_bytes())?,
+            }
+            if let Some(label) = &label {
+                let need_nl = if err.total_bytes > 0 {
+                    !err.ends_with_nl
+                } else {
+                    !out.ends_with_nl
+                };
+                if need_nl {
+                    dst.write_all(b"\n")?;
+                }
+                writeln!(dst, "({label})")?;
+            }
+            dst.flush()?;
+            temp.keep().map_err(|e| e.error)
+        });
+        // Only a result code receives needs them; otherwise they go.
+        let keep = |spill: Option<SpillStream>, error: Option<std::io::Error>| {
+            if !keep_streams {
+                return None;
+            }
+            if let Some(error) = error {
+                return Some(Err(error));
+            }
+            let spill = spill?;
+            drop(spill.file);
+            Some(spill.temp.keep().map_err(|e| e.error))
+        };
+        let out_saved = keep(out.spill, out.spill_error);
+        let err_saved = keep(err.spill, err.spill_error);
+        (combined, out_saved, err_saved)
     })
     .await
-    .map_err(std::io::Error::other)
-    .and_then(|res| res);
-
-    let note = if hit_cap {
-        SPILL.killed_note(shown, max_spill_bytes, &saved)
-    } else {
-        SPILL.note(shown, total_bytes, &saved)
+    .unwrap_or_else(|e| (Some(Err(std::io::Error::other(e))), None, None));
+    let field = |head: String, total: usize, saved: Option<std::io::Result<PathBuf>>| match saved {
+        None => head,
+        Some(saved) => format!("{head}\n\n{}", SPILL.note(head.len(), total, &saved)),
     };
-    let text = format!("{head}\n\n{note}");
-    if failed {
-        failure(text)
+    let stdout = field(out_head, out_total, out_saved);
+    let stderr = field(err_head, err_total, err_saved);
+
+    let text = match saved {
+        None => match exit_label {
+            Some(label) => format!("({label}, no output)"),
+            None => "(no output)".to_string(),
+        },
+        Some(saved) => {
+            let note = if hit_cap {
+                SPILL.killed_note(shown, max_spill_bytes, &saved)
+            } else {
+                SPILL.note(shown, total_bytes, &saved)
+            };
+            format!("{head}\n\n{note}")
+        }
+    };
+    let done = if failed {
+        Done::err(text)
     } else {
         Done::ok(text)
-    }
+    };
+    settle(done, stdout, stderr)
 }
 
 /// A command as a person reads it: without the `cd` into the directory it
@@ -1518,6 +1526,7 @@ impl crate::process_run::Runner for Bash {
 mod tests {
     use super::super::test_support::*;
     use super::*;
+    use crate::tool::ShellExit;
     use serde_json::json;
 
     #[test]
@@ -1580,7 +1589,10 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(work.await, Done::ok("foreground"));
+        assert_eq!(
+            work.await,
+            Done::ok("foreground").with_shell_result(0, "foreground".into(), String::new())
+        );
     }
 
     #[tokio::test]
@@ -1597,7 +1609,10 @@ mod tests {
         let ToolOut::Done(done) = out else {
             panic!("native authentication must not be detached");
         };
-        assert_eq!(done, Done::ok("elevated"));
+        assert_eq!(
+            done,
+            Done::ok("elevated").with_shell_result(0, "elevated".into(), String::new())
+        );
     }
 
     #[tokio::test]
@@ -1932,6 +1947,88 @@ mod tests {
         assert!(out.is_error);
         assert!(out.text.contains("out"), "{}", out.text);
         assert!(out.text.contains("exit 3"), "{}", out.text);
+    }
+
+    /// The model reads one stream with an exit footer; code gets the status
+    /// and the two streams apart, a nonzero exit as data, stdout unparsed.
+    #[tokio::test]
+    async fn code_receives_the_exit_status_and_both_streams_apart() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo out; echo err >&2; exit 3" }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert_eq!(out.text, "out\nerr\n(exit 3)");
+        assert_eq!(
+            out.code_value(false),
+            Ok(json!({"exitCode": 3, "stdout": "out\n", "stderr": "err\n"}))
+        );
+
+        let out = run(&Bash::default(), &ctx, json!({ "command": "printf '{\"a\":1}'" })).await;
+        assert!(!out.is_error);
+        assert_eq!(
+            out.code_value(false),
+            Ok(json!({"exitCode": 0, "stdout": "{\"a\":1}", "stderr": ""}))
+        );
+    }
+
+    /// No exit status, no result for code: a timeout stays a failure.
+    #[tokio::test]
+    async fn a_timeout_is_a_failure_for_code() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "echo started; sleep 5", "timeout_ms": 200 }),
+        )
+        .await;
+        assert!(out.is_error);
+        assert_eq!(out.shell_exit, None);
+        let error = out.code_value(false).unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+    }
+
+    /// A stream past the cap reaches code as its head and the path of a file
+    /// holding that stream alone; the model's file still holds both.
+    #[tokio::test]
+    async fn a_spilled_stream_keeps_a_file_of_its_own() {
+        let (_d, ctx) = fixture();
+        let out = run(
+            &Bash::default(),
+            &ctx,
+            json!({ "command": "head -c 100000 /dev/zero | tr '\\0' a; echo; echo small >&2; exit 2" }),
+        )
+        .await;
+        assert!(out.is_error);
+        let value = out.code_value(false).unwrap();
+        assert_eq!(value["exitCode"], 2);
+        assert_eq!(value["stderr"], "small\n");
+        let stdout = value["stdout"].as_str().unwrap();
+        let marker = "full output saved on the controller to ";
+        let at = stdout.rfind(marker).unwrap() + marker.len();
+        assert!(
+            stdout.contains(&format!("[truncated: {MAX_BYTES} of 100001 bytes shown;")),
+            "{}",
+            &stdout[MAX_BYTES..]
+        );
+        let own = std::path::PathBuf::from(stdout[at..].trim_end_matches(']'));
+        assert_eq!(
+            std::fs::read_to_string(&own).unwrap(),
+            format!("{}\n", "a".repeat(100_000))
+        );
+        let at = out.text.rfind(marker).unwrap() + marker.len();
+        let both = std::path::PathBuf::from(out.text[at..].trim_end_matches(']'));
+        assert_ne!(own, both);
+        assert!(
+            std::fs::read_to_string(&both)
+                .unwrap()
+                .ends_with("a\nsmall\n(exit 2)\n")
+        );
+        let _ = std::fs::remove_file(own);
+        let _ = std::fs::remove_file(both);
     }
 
     fn pipe_watch_supported() -> bool {
@@ -2687,6 +2784,7 @@ mod tests {
         let out = run(&broker, &ctx, json!({"command": "true", "sudo": true})).await;
         assert_eq!(out.text, "(exit 126, no output)");
         assert_eq!(out.shell_exit, None);
+        assert_eq!(out.code_value(false), Err("(exit 126, no output)".into()));
     }
 
     /// An elevated command runs in the working directory, and does not rely on

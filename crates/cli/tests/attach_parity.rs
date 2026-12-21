@@ -608,7 +608,7 @@ fn project_instructions() {
 fn a_script_with_nested_calls() {
     let script = serde_json::json!({"window":200000, "steps": [
         {"calls": [{"id":"s", "name":"script", "args": serde_json::json!({
-            "source":"const out = await bash.text`echo nested-output`; console.log('logged'); return out.trim();"
+            "source":"const out = await bash`echo nested-output`; console.log('logged'); return out.stdout.trim();"
         }).to_string()}]},
         {"text":"Script done."}
     ]})

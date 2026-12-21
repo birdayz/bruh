@@ -1869,7 +1869,7 @@ async fn told_in_a_script(journal: crate::process::Journal) -> Vec<String> {
         let replaced = host.process("child_process.exec", replaced).await.unwrap();
         let text = |output: crate::process_run::Output| String::from_utf8(output.stdout).unwrap();
         vec![
-            foreground.as_str().unwrap().to_owned(),
+            foreground["stdout"].as_str().unwrap().to_owned(),
             background,
             text(inherited),
             text(replaced),

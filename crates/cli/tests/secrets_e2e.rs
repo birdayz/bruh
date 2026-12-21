@@ -42,7 +42,7 @@ async fn startup_strips_bw_session_lists_locked_vault_and_denies_unlock_non_inte
     let script_source = r#"
 import { execSync } from 'node:child_process';
 
-const bashEnv = await tools.bash({ command: 'printf "%s" "${BW_SESSION:-stripped}"' });
+const bashEnv = (await tools.bash({ command: 'printf "%s" "${BW_SESSION:-stripped}"' })).stdout;
 if (bashEnv.trim() !== 'stripped') {
     throw new Error('BW_SESSION leaked to bash: ' + bashEnv);
 }
@@ -161,7 +161,7 @@ async fn unconfigured_vaults_do_not_expose_secrets_tools_and_no_secrets_disables
         }
 
         let script_source = r#"
-const bashEnv = await tools.bash({ command: 'printf "%s" "${BW_SESSION:-stripped}"' });
+const bashEnv = (await tools.bash({ command: 'printf "%s" "${BW_SESSION:-stripped}"' })).stdout;
 if (bashEnv.trim() !== 'stripped') {
     throw new Error('BW_SESSION leaked to bash: ' + bashEnv);
 }
@@ -247,7 +247,7 @@ async fn startup_strips_web_token_and_classifier_api_key_from_children() {
 import { execSync } from 'node:child_process';
 
 for (const name of ['BRUH_WEB_TOKEN', 'BRUH_CLASSIFIER_MODEL_API_KEY']) {
-    const bashEnv = await tools.bash({ command: `printf "%s" "\${${name}:-stripped}"` });
+    const bashEnv = (await tools.bash({ command: `printf "%s" "\${${name}:-stripped}"` })).stdout;
     if (bashEnv.trim() !== 'stripped') {
         throw new Error(`${name} leaked to bash: ${bashEnv}`);
     }

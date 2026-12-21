@@ -1268,7 +1268,7 @@ mod source_map_tests {
     fn parse_diagnostics_distinguish_incomplete_and_mismatched_literals() {
         let cases = [
             (
-                "return await bash.text`printf '%s' café",
+                "return await bash`printf '%s' café",
                 "no closing backtick",
             ),
             (
@@ -1300,7 +1300,7 @@ second line""""#,
             assert!(error.0.contains("script.ts:"), "{}", error.0);
             assert!(error.0.contains(hint), "source: {source}\n{}", error.0);
         }
-        let error = transpile("console.log(await bash.text`printf '%s' café`")
+        let error = transpile("console.log(await bash`printf '%s' café`")
             .err()
             .expect("invalid source accepted");
         assert!(

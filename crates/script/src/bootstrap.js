@@ -4,7 +4,6 @@
   const parse = JSON.parse, stringify = JSON.stringify;
   const proto = Object.getPrototypeOf, keys = Object.keys, own = Object.prototype.hasOwnProperty;
   const pending = new Map();
-  const reportedExitOne = new WeakSet();
   const handleSnapshots = new WeakMap();
   const handleOps = new WeakMap();
   const define = (object, key, value) => Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
@@ -152,7 +151,7 @@
   const foreignNames = {
     Read: ['read', 'await read.text(path)'], Write: ['write', 'await write(path, content)'],
     Edit: ['edit', 'await edit(path, old, new)'], MultiEdit: ['edit', 'await edit(path, [[old, new], ...])'],
-    Bash: ['bash', 'await bash.text(command)'], Grep: ['bash', 'await bash.nothrow(\'rg -n pattern path\')'],
+    Bash: ['bash', '(await bash(command)).stdout'], Grep: ['bash', '(await bash(\'rg -n pattern path\')).stdout'],
     Glob: ['bash', "globSync from 'node:fs', or bash rg --files"], Task: ['agents.spawn', 'await agents.spawn({name, task})'],
   };
   const distance = (a, b) => {
@@ -271,28 +270,18 @@
   };
 
   // Values that go to code are not cut at a model-facing cap: a spilled bash
-  // output or a capped read is read back whole when the file is local.
+  // stream is read back whole when the file is local.
   const nodeFs = (() => { try { return globalThis.process.getBuiltinModule('node:fs'); } catch { return null; } })();
   const home = (() => { try { return globalThis.process.env.HOME; } catch { return undefined; } })();
   const localPath = p => (typeof p === 'string' && p.startsWith('~/') && home ? home + p.slice(1) : p);
   const SPILLED = /(?:^|\n\n)\[truncated: (\d+) of (\d+) bytes shown; full output saved (?:on the controller )?to ([^\]\n]+)\]$/;
-  // bash's note that a pipeline stage died of a signal leads the shown text
-  // but is not in the saved file; it stays with the output read back.
-  const PIPE_NOTE = /^\(a command in a pipeline ended with a signal's status: [^\n]*\)\n/;
-  function unspill(value) {
-    if (typeof value !== 'string' || !nodeFs) return value;
-    const m = SPILLED.exec(value);
-    if (!m) return value;
-    let text;
-    try { text = nodeFs.readFileSync(m[3], 'utf8'); } catch { return value; }
-    if (utf8(text) !== Number(m[2])) return value;
-    const note = PIPE_NOTE.exec(value);
-    if (note) return note[0] + text;
-    const trimmed = text.trim();
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try { return parse(trimmed); } catch { /* text it is */ }
-    }
-    return text;
+  function unspill(text) {
+    if (typeof text !== 'string' || !nodeFs) return text;
+    const m = SPILLED.exec(text);
+    if (!m) return text;
+    let whole;
+    try { whole = nodeFs.readFileSync(m[3], 'utf8'); } catch { return text; }
+    return utf8(whole) === Number(m[2]) ? whole : text;
   }
   const NUL_HINT = "contains a NUL character. In a JavaScript string '\\0' is NUL; write '\\\\0' for a backslash and a zero";
 
@@ -484,7 +473,8 @@
       return "no MCP server '" + key + "' in this session" + (servers.length ? '; servers: ' + servers.join(', ') : ' (none is connected)') + '. mcp.search(query) finds MCP tools.';
     }
     const what = kind === 'tool' ? label + " has no tool '" + key + "'" : label + " has no '" + key + "'";
-    return what + (meant.length ? '; did you mean ' + meant.map(qualify).join(' or ') + '?' : '.') + ' Available: ' + names.map(qualify).join(', ') + '.';
+    const shell = label === 'bash' ? ' bash(cmd) itself resolves {exitCode, stdout, stderr} and does not throw on a nonzero exit.' : '';
+    return what + (meant.length ? '; did you mean ' + meant.map(qualify).join(' or ') + '?' : '.') + ' Available: ' + names.map(qualify).join(', ') + '.' + shell;
   }
   function guard(target, label, kind = 'member') {
     const guarded = new Proxy(target, {
@@ -748,33 +738,36 @@
       }
       return payload;
     };
+    // A command that exited resolves {exitCode, stdout, stderr}, whatever
+    // its status; its string form is stdout. Receipts and {pgid} pass as is.
+    const shellResult = (value, local) => {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+      const fields = keys(value);
+      if (fields.length !== 3 || !['exitCode', 'stdout', 'stderr'].every(k => fields.includes(k))) return value;
+      if (local) {
+        value.stdout = unspill(value.stdout);
+        value.stderr = unspill(value.stderr);
+      }
+      hide(value, 'toString', function toString() { return this.stdout; });
+      return value;
+    };
     const run = payload => {
       if (typeof payload.command === 'string' && payload.command.includes('\0')) {
         return Promise.reject(new TypeError('bash: the command ' + NUL_HINT));
       }
       const local = !payload.background && payload.computer === undefined;
-      return call('bash', payload).then(value => (local ? unspill(value) : value));
+      return call('bash', payload).then(value => shellResult(value, local));
     };
-    // The call itself; bash() adds what an exit status means, nothrow() does not need it.
-    const bashCall = (cmdOrStrings, rest, foregroundOnly = false) => {
-      const invoke = payload => {
-        if (foregroundOnly && payload.background === true) {
-          return Promise.reject(new TypeError('bash.nothrow requires a foreground command; use bash.bg for background work'));
-        }
-        if (foregroundOnly && payload.detach === true) {
-          return Promise.reject(new TypeError('bash.nothrow does not observe detached commands; use bash(command, {detach: true}) for a process group ID'));
-        }
-        return run(payload);
-      };
+    const bashFn = (cmdOrStrings, ...rest) => {
       if (Array.isArray(cmdOrStrings) && Array.isArray(cmdOrStrings.raw)) {
         let command = cmdOrStrings[0];
         for (let i = 0; i < rest.length; i++) {
           command += shQuote(rest[i]) + cmdOrStrings[i + 1];
         }
-        return invoke({ command });
+        return run({ command });
       }
       if (typeof cmdOrStrings === 'string') {
-        return invoke(buildBashPayload(cmdOrStrings, rest[0]));
+        return run(buildBashPayload(cmdOrStrings, rest[0]));
       }
       if (cmdOrStrings !== null && typeof cmdOrStrings === 'object' && !Array.isArray(cmdOrStrings)) {
         const payload = { ...cmdOrStrings };
@@ -782,92 +775,15 @@
           payload.timeout_ms = payload.timeoutMs;
         }
         delete payload.timeoutMs;
-        return invoke(payload);
+        return run(payload);
       }
       return Promise.reject(new TypeError('bash: expected (command, options?), bash`...`, or { command, ... }'));
     };
-    const exitCodeOf = error => {
-      if (error == null || !own.call(error, 'details')) return undefined;
-      const details = error.details;
-      if (details != null && own.call(details, 'exitCode')) return details.exitCode;
-    };
-    const NO_MATCH = /^\(exit 1, no output\)\s*$/;
-    // The command a call runs, as bashCall builds it; for reading only.
-    const commandOf = (cmdOrStrings, rest) => {
-      if (Array.isArray(cmdOrStrings) && Array.isArray(cmdOrStrings.raw)) {
-        let command = cmdOrStrings[0];
-        for (let i = 0; i < rest.length; i++) command += 'x' + cmdOrStrings[i + 1];
-        return command;
-      }
-      if (typeof cmdOrStrings === 'string') return cmdOrStrings;
-      return cmdOrStrings && typeof cmdOrStrings.command === 'string' ? cmdOrStrings.command : '';
-    };
-    // Exit 1 is the answer, not a failure, when a line ends in a command that
-    // uses it to say no match, differ or false: grep and rg, find, diff and
-    // cmp, test and [, git diff and git grep.
-    const ANSWERING = new Set(['grep', 'egrep', 'fgrep', 'rg', 'find', 'diff', 'cmp', 'test', '[', '[[']);
-    const answersWithExit1 = command => {
-      const lines = command.split('\n').map(l => l.trim()).filter(Boolean);
-      const last = lines[lines.length - 1] ?? '';
-      // The last command of the last line; a trailing ; or & ends it, not a new one.
-      const segments = last.split(/\|\||&&|[|;&]/).map(s => s.trim()).filter(Boolean);
-      const words = (segments[segments.length - 1] ?? '').split(/\s+/);
-      while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'sudo' || words[0] === 'command')) words.shift();
-      if (words[0] === 'timeout' && words.length > 2) words.splice(0, 2);
-      const name = (words[0] ?? '').split('/').pop();
-      if (ANSWERING.has(name)) return true;
-      return name === 'git' && (words[1] === 'diff' || words[1] === 'grep');
-    };
-    const EXIT_1 = /\n?\(exit 1(, no output)?\)\s*$/;
-    const bashFn = (cmdOrStrings, ...rest) => bashCall(cmdOrStrings, rest).catch(error => {
-      const message = error && typeof error.message === 'string' ? error.message : '';
-      const exitOne = exitCodeOf(error) === 1;
-      const reportedOne = exitOne || reportedExitOne.has(error);
-      if (reportedOne && EXIT_1.test(message) && answersWithExit1(commandOf(cmdOrStrings, rest))) {
-        // What it printed, without the exit note: '' for no match.
-        return message.replace(EXIT_1, '');
-      }
-      if (exitOne && NO_MATCH.test(message)) {
-        error.message += '\nIf this exit status is expected, use bash.nothrow(cmd) and inspect {ok, exitCode, output} without aborting independent steps.';
-        const stack = String(error.stack ?? '');
-        error.stack = 'Error: ' + error.message + (stack.includes('\n    at ') ? stack.slice(stack.indexOf('\n    at ')) : '');
-      }
-      throw error;
-    });
     decorateHandle(bashFn, op);
-    const toText = res => (typeof res === 'string' ? res : stringify(res));
-    hide(bashFn, 'text', async (cmdOrStrings, ...rest) => toText(await bashFn(cmdOrStrings, ...rest)));
-    hide(bashFn, 'json', async (cmdOrStrings, ...rest) => {
-      const res = await bashFn(cmdOrStrings, ...rest);
-      return typeof res === 'string' ? parse(res) : res;
-    });
     hide(bashFn, 'bg', (cmd, opts = {}) => {
       if (typeof cmd === 'string') return bashFn(cmd, { ...(opts ?? {}), background: true });
       if (cmd !== null && typeof cmd === 'object' && !Array.isArray(cmd)) return bashFn({ ...cmd, background: true });
       return Promise.reject(new TypeError('bash.bg: expected command string or { command }'));
-    });
-    hide(bashFn, 'nothrow', async (cmdOrStrings, ...rest) => {
-      try {
-        const value = await bashCall(cmdOrStrings, rest, true);
-        const output = toText(value);
-        // The output once: a returned or logged result carries {ok, exitCode,
-        // output}. The older names stay readable but are not serialized, so
-        // `return r` does not hand the model the same text three times.
-        const result = { ok: true, exitCode: 0, output };
-        hide(result, 'stdout', output);
-        hide(result, 'stderr', '');
-        hide(result, 'value', value);
-        return result;
-      } catch (err) {
-        const exitCode = exitCodeOf(err);
-        if (!Number.isInteger(exitCode) || exitCode === 0) throw err;
-        const output = err.message;
-        const result = { ok: false, exitCode, output };
-        hide(result, 'stdout', output);
-        hide(result, 'stderr', output);
-        hide(result, 'error', output);
-        return result;
-      }
     });
     handleCache.set('bash', bashFn);
     sdk.bash = bashFn;
@@ -1255,10 +1171,7 @@
     write: [['write', '(path: string, content: string): Promise<string>', 'Create or overwrite a file.'],
       ['write.json', '(path: string, value: unknown, opts?: { indent?: number }): Promise<string>', 'Write a value as JSON.']],
     edit: [['edit', '(path: string, oldText: string, newText: string, opts?: { all?: boolean }): Promise<string>', 'Replace exact text in a file; edit(path, [[old, new], ...]) applies several in order.']],
-    bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<any>', 'Run a shell command; JSON stdout is parsed; a nonzero exit throws. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
-      ['bash.text', '(command: string, opts?: { timeoutMs?: number }): Promise<string>', 'stdout as a string.'],
-      ['bash.json', '(command: string, opts?: { timeoutMs?: number }): Promise<any>', 'stdout parsed as JSON.'],
-      ['bash.nothrow', '(command: string, opts?: { timeoutMs?: number }): Promise<{ ok: boolean; exitCode: number; output: string }>', 'Never throws on a nonzero exit.'],
+    bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }>', 'Run a shell command. A nonzero exit is data, not a rejection: check exitCode. Its string form is stdout. Rejects only without an exit status: refusal, timeout, signal. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
       ['bash.bg', '(command: string): Promise<{ future_id: string }>', 'Start a command as a background task; see tasks.']],
     tasks: [['tasks.list', '(): Promise<{ id: string; state: string }[]>', 'Background tasks of this session.'],
       ['tasks.status', '(id: string): Promise<{ id: string; state: string }>', 'One task\'s state.'],
@@ -1613,13 +1526,11 @@
   for (const [name, descriptor] of Object.entries(conveniences)) {
     if (!(name in globalThis)) Object.defineProperty(globalThis, name, { ...descriptor, enumerable: false, configurable: true });
   }
-  return (id, ok, text, exitCode, reportedOne) => {
+  return (id, ok, text) => {
     const entry = pending.get(id); pending.delete(id);
     if (ok) entry.resolve(parse(text));
     else {
       const error = new Error(text);
-      if (exitCode != null) hide(error, 'details', { exitCode });
-      if (reportedOne) reportedExitOne.add(error);
       error.stack = String(error) + entry.stack;
       entry.reject(error);
     }

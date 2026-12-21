@@ -1,6 +1,6 @@
 //! Ephemeral TypeScript execution. This in-process interpreter is not an OS sandbox.
 pub use bruh_core::execution::{Host, Operation};
-use bruh_core::{execution::CallError, tool::ShellExit};
+use bruh_core::execution::CallError;
 use serde_json::Value;
 use std::{
     sync::{
@@ -1421,14 +1421,9 @@ fn run(
                     Ok((id, Response::Value(result))) => {
                         pending.set(pending.get() - 1);
                         pending_sdk.set(pending_sdk.get() - 1);
-                        let (ok, text, shell_exit) = match result {
-                            Ok(value) => (true, value.to_string(), None),
-                            Err(error) => (false, error.message, error.shell_exit),
-                        };
-                        let (exit_code, reported_one) = match shell_exit {
-                            Some(ShellExit::Known(code)) => (Some(code.get()), false),
-                            Some(ShellExit::ReportedOne) => (None, true),
-                            None => (None, false),
+                        let (ok, text) = match result {
+                            Ok(value) => (true, value.to_string()),
+                            Err(error) => (false, error.message),
                         };
                         if text.len() > limits.output_bytes {
                             return Err(over_limit(
@@ -1440,7 +1435,7 @@ fn run(
                             ));
                         }
                         complete
-                            .call::<_, ()>((id, ok, text, exit_code, reported_one))
+                            .call::<_, ()>((id, ok, text))
                             .map_err(|e| js_error(&ctx, e))?;
                         node_loop.after_callback().map_err(|e| js_error(&ctx, e))?;
                     }

@@ -93,7 +93,7 @@ async fn scratch_is_outside_custom_journals_survives_resume_and_is_fresh_on_fork
             writeFileSync(`${scratch}/notes.md`, 'kept across resume');
             return JSON.stringify({
                 scratch, cwd: process.cwd(),
-                shell: await tools.bash({command:'printf %s "$BRUH_SCRATCH"'}),
+                shell: (await tools.bash({command:'printf %s "$BRUH_SCRATCH"'})).stdout,
                 child: execFileSync('/bin/sh', ['-c', 'printf %s "$BRUH_SCRATCH"'], {encoding:'utf8'}),
                 empty: execFileSync('/bin/sh', ['-c', 'printf %s "${BRUH_SCRATCH-unset}"'], {env:{},encoding:'utf8'})
             });
@@ -174,7 +174,7 @@ async fn no_session_clears_inherited_scratch_without_allocating_storage() {
         writeFileSync('observed.json', JSON.stringify({
             scratch:(await self.inspect({})).scratchpad,
             env:process.env.BRUH_SCRATCH ?? null,
-            shell:await tools.bash({command:'printf %s "${BRUH_SCRATCH-unset}"'}),
+            shell:(await tools.bash({command:'printf %s "${BRUH_SCRATCH-unset}"'})).stdout,
             child:execFileSync('/bin/sh',['-c','printf %s "${BRUH_SCRATCH-unset}"'],{encoding:'utf8'})
         }));
     "#;
