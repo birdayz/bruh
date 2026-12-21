@@ -202,13 +202,19 @@ impl Edit {
             let hits: Vec<usize> = content.match_indices(&e.old).map(|(o, _)| o).collect();
             match hits.len() {
                 0 => {
-                    return ToolOut::err(format!("{}{}: `old` not found", at(i), path.display()));
+                    return ToolOut::err(format!(
+                        "{}{}: {}",
+                        at(i),
+                        path.display(),
+                        not_found(&content, &e.old)
+                    ));
                 }
                 n if n > 1 && !e.replace_all => {
                     return ToolOut::err(format!(
-                        "{}{}: `old` matches {n} times; add context to make it unique or set replace_all",
+                        "{}{}: `old` matches {n} times, at lines {}; add context to make it unique or set replace_all",
                         at(i),
-                        path.display()
+                        path.display(),
+                        hit_lines(&content, &hits)
                     ));
                 }
                 _ => spans.extend(hits.into_iter().map(|start| Span {
@@ -246,6 +252,18 @@ impl Edit {
             })
             .collect();
 
+        // Where each replacement lands in the new file, front to back: every
+        // earlier replacement shifts it by its change in length. The result
+        // shows these regions, so the model need not read the file back.
+        let mut changed = Vec::with_capacity(spans.len());
+        let mut shift = 0isize;
+        for s in &spans {
+            let start = s.start.checked_add_signed(shift).unwrap_or(s.start);
+            let len = edits[s.from].new.len();
+            changed.push((start, start + len));
+            shift += len as isize - (s.end - s.start) as isize;
+        }
+
         // Back to front, so a replacement that changes length cannot invalidate
         // the offsets of the edits not yet applied.
         let replacements = spans.len();
@@ -256,7 +274,7 @@ impl Edit {
 
         match computer.write(&path, updated.as_bytes()).await {
             Ok(()) => ToolOut::ok(format!(
-                "edited {} ({} replacement{}{})",
+                "edited {} ({} replacement{}{})\n{}",
                 path.display(),
                 replacements,
                 if replacements == 1 { "" } else { "s" },
@@ -275,7 +293,8 @@ impl Edit {
                     format!(", first at line {}", first_lines[0])
                 } else {
                     format!(" at line {}", first_lines[0])
-                }
+                },
+                excerpt(&updated, &changed)
             )),
             Err(e) => ToolOut::err(format!(
                 "{}: {}",
@@ -321,7 +340,9 @@ impl ToolRenderer for Edit {
 
 /// The line numbers the result text reports, one per edit in edit order.
 /// `None` for a result that predates them or does not have one per edit.
+/// Only the first line is the summary; the excerpt below it is file text.
 fn reported_lines(text: &str, edits: usize) -> Option<Vec<usize>> {
+    let text = text.lines().next()?;
     let at = text.rfind(" at line")?;
     let rest = text[at + " at line".len()..].trim_start_matches('s');
     let rest = rest.trim_start().split(')').next()?;
@@ -432,6 +453,312 @@ pub(crate) fn append_line_diff(
             }));
         }
     }
+}
+
+/// Unchanged lines shown around each changed region of a result.
+const CONTEXT: usize = 3;
+/// A changed region longer than this shows only its head and tail: the model
+/// wrote those lines and needs to see where they landed, not all of them again.
+const CHANGED_SHOWN: usize = 12;
+/// Most file lines one result or error shows.
+const EXCERPT_LINES: usize = 60;
+/// Characters of one line shown before it is clipped.
+const LINE_CHARS: usize = 200;
+/// Differing lines a not-found error describes.
+const NOTES: usize = 6;
+/// Line-pair comparisons the nearest-match search may make; beyond it a
+/// not-found error just says so.
+const SEARCH_BUDGET: usize = 4_000_000;
+
+/// A file's lines, without the empty one after a final newline.
+fn file_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() > 1 && lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
+}
+
+/// The 1-based line that byte `offset` of `text` is on.
+fn line_at(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].matches('\n').count() + 1
+}
+
+/// The lines of the matches, for an ambiguous `old`: the model picks one and
+/// widens `old` there, instead of searching the file for them.
+fn hit_lines(content: &str, hits: &[usize]) -> String {
+    let mut shown: Vec<String> = hits
+        .iter()
+        .take(10)
+        .map(|&h| line_at(content, h).to_string())
+        .collect();
+    if hits.len() > 10 {
+        shown.push(format!("… ({} more)", hits.len() - 10));
+    }
+    shown.join(", ")
+}
+
+fn clip(line: &str) -> String {
+    match line.char_indices().nth(LINE_CHARS) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_string(),
+    }
+}
+
+/// `numbers` (1-based, ascending) of `lines` in `cat -n` style, `…` for a gap.
+fn numbered(lines: &[&str], numbers: impl IntoIterator<Item = usize>) -> String {
+    let numbers: Vec<usize> = numbers
+        .into_iter()
+        .filter(|&n| n >= 1 && n <= lines.len())
+        .collect();
+    let width = numbers.last().map_or(1, |n| n.to_string().len());
+    let mut out = Vec::new();
+    let mut prev: Option<usize> = None;
+    for (shown, &n) in numbers.iter().enumerate() {
+        if shown == EXCERPT_LINES {
+            out.push(format!(
+                "… ({} more lines not shown)",
+                numbers.len() - shown
+            ));
+            break;
+        }
+        if prev.is_some_and(|p| n > p + 1) {
+            out.push("…".to_string());
+        }
+        out.push(format!("{n:>width$}\t{}", clip(lines[n - 1])));
+        prev = Some(n);
+    }
+    out.join("\n")
+}
+
+/// The changed regions of the new file, `changed` as byte ranges into it,
+/// numbered and with [`CONTEXT`] lines around each.
+fn excerpt(updated: &str, changed: &[(usize, usize)]) -> String {
+    let lines = file_lines(updated);
+    let total = lines.len();
+    let mut show = std::collections::BTreeSet::new();
+    for &(start, end) in changed {
+        let first = line_at(updated, start).min(total);
+        let last = if end > start {
+            line_at(updated, end - 1)
+        } else {
+            first
+        }
+        .min(total);
+        show.extend(first.saturating_sub(CONTEXT).max(1)..first);
+        show.extend(last + 1..=(last + CONTEXT).min(total));
+        if last - first + 1 > CHANGED_SHOWN {
+            show.extend(first..first + CHANGED_SHOWN / 2);
+            show.extend(last + 1 - CHANGED_SHOWN / 4..=last);
+        } else {
+            show.extend(first..=last);
+        }
+    }
+    numbered(&lines, show)
+}
+
+/// Sorted character bigrams of a line, for a similarity score.
+fn bigrams(line: &str) -> Vec<(char, char)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out: Vec<(char, char)> = chars.windows(2).map(|w| (w[0], w[1])).collect();
+    if out.is_empty() {
+        out.extend(chars.first().map(|&c| (c, c)));
+    }
+    out.sort_unstable();
+    out
+}
+
+fn common(a: &[(char, char)], b: &[(char, char)]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                n += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Whether line `i` of a `k`-line `old` matches file line `file` as far as
+/// a substring can: `old` may start mid-line and end mid-line.
+fn line_matches(i: usize, k: usize, old: &str, file: &str) -> bool {
+    old == file
+        || (k == 1 && file.contains(old))
+        || (k > 1 && i == 0 && file.ends_with(old))
+        || (k > 1 && i == k - 1 && file.starts_with(old))
+}
+
+fn no_space(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// How alike line `i` of `old` and a file line are, from 0 to 1. Whitespace
+/// differences score high: they are the usual reason for a miss.
+fn line_score(
+    i: usize,
+    k: usize,
+    old: &str,
+    file: &str,
+    ob: &[(char, char)],
+    fb: &[(char, char)],
+) -> f64 {
+    if line_matches(i, k, old, file) {
+        return 1.0;
+    }
+    if old.trim() == file.trim() {
+        return 0.9;
+    }
+    if no_space(old) == no_space(file) {
+        return 0.85;
+    }
+    if ob.is_empty() || fb.is_empty() {
+        return 0.0;
+    }
+    let shared = common(ob, fb) as f64;
+    // A first, last or only line may be a fragment of the file's line: score
+    // how much of it the file line contains, not how alike the two are.
+    let fragment = k == 1 || i == 0 || i == k - 1;
+    let score = if fragment {
+        shared / ob.len() as f64
+    } else {
+        2.0 * shared / (ob.len() + fb.len()) as f64
+    };
+    0.8 * score
+}
+
+fn indent(line: &str) -> String {
+    let lead: Vec<char> = line
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    if lead.is_empty() {
+        return "no indentation".into();
+    }
+    let count = |c: char| lead.iter().filter(|&&l| l == c).count();
+    let name = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    match (count(' '), count('\t')) {
+        (s, 0) => name(s, "space"),
+        (0, t) => name(t, "tab"),
+        (s, t) => format!("{} and {}", name(t, "tab"), name(s, "space")),
+    }
+}
+
+/// What differs between a line of `old` and the file's line, in a few words.
+fn difference(old: &str, file: &str) -> String {
+    if file.trim_end_matches('\r') == old && file.ends_with('\r') {
+        return "the file has CRLF line endings".into();
+    }
+    if old.trim_start() == file.trim_start() {
+        return format!(
+            "indentation: the file has {} where old has {}",
+            indent(file),
+            indent(old)
+        );
+    }
+    if old.trim_end() == file.trim_end() {
+        return "trailing whitespace differs".into();
+    }
+    if no_space(old) == no_space(file) {
+        return "whitespace inside the line differs".into();
+    }
+    let (o, f): (Vec<char>, Vec<char>) = (old.chars().collect(), file.chars().collect());
+    let prefix = o.iter().zip(&f).take_while(|(a, b)| a == b).count();
+    let suffix = o[prefix..]
+        .iter()
+        .rev()
+        .zip(f[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let part = |s: &[char]| -> String {
+        let text: String = s.iter().take(60).collect();
+        if s.len() > 60 {
+            format!("{text}…")
+        } else {
+            text
+        }
+    };
+    let (o, f) = (
+        part(&o[prefix..o.len() - suffix]),
+        part(&f[prefix..f.len() - suffix]),
+    );
+    match (o.is_empty(), f.is_empty()) {
+        (true, _) => format!("the file has `{f}` that old lacks"),
+        (_, true) => format!("old has `{o}` that the file lacks"),
+        _ => format!("the file has `{f}` where old has `{o}`"),
+    }
+}
+
+/// The error for an `old` that is not in the file: where the most similar
+/// lines are, what differs line by line, and those lines as they are, so the
+/// model can correct `old` without reading the file again.
+fn not_found(content: &str, old: &str) -> String {
+    const HEAD: &str = "`old` not found; it must match the file exactly, including whitespace";
+    let file = file_lines(content);
+    let mut want: Vec<&str> = old.split('\n').collect();
+    if want.len() > 1 && want.last() == Some(&"") {
+        want.pop();
+    }
+    let k = want.len();
+    if k > file.len() || file.len().saturating_mul(k) > SEARCH_BUDGET {
+        return HEAD.into();
+    }
+    let fb: Vec<_> = file.iter().map(|l| bigrams(l.trim())).collect();
+    let wb: Vec<_> = want.iter().map(|l| bigrams(l.trim())).collect();
+    let mut best = (0.0, 0);
+    for j in 0..=file.len() - k {
+        let score: f64 = (0..k)
+            .map(|i| line_score(i, k, want[i], file[j + i], &wb[i], &fb[j + i]))
+            .sum();
+        if score > best.0 {
+            best = (score, j);
+        }
+    }
+    let (score, at) = best;
+    if score / (k as f64) < 0.5 {
+        return format!("{HEAD}, and no lines in the file are similar to it");
+    }
+    let differing: Vec<usize> = (0..k)
+        .filter(|&i| !line_matches(i, k, want[i], file[at + i]))
+        .collect();
+    let span = if k == 1 {
+        format!("line {}", at + 1)
+    } else {
+        format!("lines {}-{}", at + 1, at + k)
+    };
+    let mut out = format!("{HEAD}. The most similar text is at {span}:");
+    for &i in differing.iter().take(NOTES) {
+        out.push_str(&format!(
+            "\n  line {}: {}",
+            at + i + 1,
+            difference(want[i], file[at + i])
+        ));
+    }
+    if differing.len() > NOTES {
+        out.push_str(&format!(
+            "\n  … {} more lines differ",
+            differing.len() - NOTES
+        ));
+    }
+    if differing.is_empty() {
+        out.push_str(
+            "\n  the line breaks differ (a newline `old` has or lacks at its start or end)",
+        );
+    }
+    // The file's text to copy from: all of it when short, else the lines
+    // that differ.
+    let shown: Vec<usize> = if k <= 10 {
+        (at + 1..=at + k).collect()
+    } else {
+        differing.iter().take(NOTES).map(|i| at + i + 1).collect()
+    };
+    out.push('\n');
+    out.push_str(&numbered(&file, shown));
+    out
 }
 
 #[cfg(test)]
@@ -549,6 +876,9 @@ mod tests {
         assert!(!out.is_error, "{}", out.text);
         assert!(
             out.text
+                .lines()
+                .next()
+                .unwrap()
                 .ends_with("(2 replacements from 2 edits, at lines 4, 2)"),
             "{}",
             out.text
@@ -588,7 +918,225 @@ mod tests {
         .await;
 
         assert!(
-            out.text.ends_with("(2 replacements, first at line 2)"),
+            out.text
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("(2 replacements, first at line 2)"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// Twenty numbered lines, `l1` to `l20`.
+    fn twenty() -> String {
+        (1..=20).map(|n| format!("l{n}\n")).collect()
+    }
+
+    #[tokio::test]
+    async fn result_shows_the_changed_lines_numbered_with_context() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.txt", &twenty());
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.txt", "old": "l10\n", "new": "ten\nTEN\n" }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(
+            out.text,
+            format!(
+                "edited {} (1 replacement at line 10)\n\
+                 \x207\tl7\n 8\tl8\n 9\tl9\n10\tten\n11\tTEN\n12\tl11\n13\tl12\n14\tl13",
+                ctx.cwd.join("m.txt").display()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn result_numbers_batched_edits_in_the_new_file_and_marks_gaps() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.txt", &twenty());
+        let args = json!({ "path": "m.txt", "edits": [
+            { "old": "l18\n", "new": "" },
+            { "old": "l2\n", "new": "a\nb\n" },
+        ]});
+
+        let out = run(&Edit, &ctx, args.clone()).await;
+
+        assert!(!out.is_error, "{}", out.text);
+        let excerpt: Vec<&str> = out.text.lines().skip(1).collect();
+        // The insertion at line 2 pushes everything after it down a line, so
+        // the deletion of `l18` lands between line 18 (l17) and 19 (l19).
+        assert_eq!(
+            excerpt,
+            [
+                " 1\tl1", " 2\ta", " 3\tb", " 4\tl3", " 5\tl4", " 6\tl5", "…", "16\tl15",
+                "17\tl16", "18\tl17", "19\tl19", "20\tl20"
+            ]
+        );
+        // The renderer still reads the lines from the summary, not the excerpt.
+        assert!(Edit.render(&args, &out).is_some());
+    }
+
+    #[tokio::test]
+    async fn result_shows_only_head_and_tail_of_a_long_replacement() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.txt", "start\nX\nend\n");
+        let body: String = (1..=40).map(|n| format!("n{n}\n")).collect();
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.txt", "old": "X\n", "new": body }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        let excerpt: Vec<&str> = out.text.lines().skip(1).collect();
+        assert_eq!(
+            excerpt,
+            [
+                " 1\tstart",
+                " 2\tn1",
+                " 3\tn2",
+                " 4\tn3",
+                " 5\tn4",
+                " 6\tn5",
+                " 7\tn6",
+                "…",
+                "39\tn38",
+                "40\tn39",
+                "41\tn40",
+                "42\tend"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn not_found_names_the_nearest_lines_and_an_indentation_difference() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", SRC);
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.rs", "old": "\tprintln!(\"a\");\n\tprintln!(\"b\");", "new": "x" }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert_eq!(
+            out.text,
+            format!(
+                "{}: `old` not found; it must match the file exactly, including whitespace. \
+                 The most similar text is at lines 2-3:\n\
+                 \x20 line 2: indentation: the file has 4 spaces where old has 1 tab\n\
+                 \x20 line 3: indentation: the file has 4 spaces where old has 1 tab\n\
+                 2\t    println!(\"a\");\n3\t    println!(\"b\");",
+                ctx.cwd.join("m.rs").display()
+            )
+        );
+        assert_eq!(read(&ctx, "m.rs"), SRC);
+    }
+
+    #[tokio::test]
+    async fn not_found_names_a_changed_token() {
+        let (_d, ctx) = fixture();
+        write(
+            &ctx,
+            "m.py",
+            "def f(x):\n    total = x + 1\n    return total\n",
+        );
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.py", "edits": [
+                { "old": "def f", "new": "def g" },
+                { "old": "    total = x + 2\n    return total", "new": "    return x" },
+            ]}),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(out.text.starts_with("edits[1]: "), "{}", out.text);
+        assert!(
+            out.text
+                .contains("at lines 2-3:\n  line 2: the file has `1` where old has `2`\n"),
+            "{}",
+            out.text
+        );
+        assert!(
+            out.text
+                .ends_with("2\t    total = x + 1\n3\t    return total"),
+            "{}",
+            out.text
+        );
+        assert_eq!(
+            read(&ctx, "m.py"),
+            "def f(x):\n    total = x + 1\n    return total\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn not_found_says_when_nothing_is_similar() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", SRC);
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.rs", "old": "zzqq", "new": "x" }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(
+            out.text.ends_with("no lines in the file are similar to it"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[tokio::test]
+    async fn not_found_notices_crlf_line_endings() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.txt", "one\r\ntwo\r\nthree\r\n");
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.txt", "old": "one\ntwo", "new": "x" }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("line 1: the file has CRLF line endings"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_match_lists_the_lines() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", SRC);
+
+        let out = run(
+            &Edit,
+            &ctx,
+            json!({ "path": "m.rs", "old": "println!", "new": "x" }),
+        )
+        .await;
+
+        assert!(out.is_error);
+        assert!(
+            out.text.contains("matches 2 times, at lines 2, 3;"),
             "{}",
             out.text
         );

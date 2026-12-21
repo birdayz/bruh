@@ -198,6 +198,8 @@ In scripts, `bash(cmd)` resolves to the output and throws on a nonzero exit \
 (exit 1 from grep, rg, find, diff or test is an answer, not a failure); \
 `bash.nothrow(cmd)` resolves to `{ok, exitCode, output}`; in the tagged form \
 bash`cmd ${x}` the value of `x` is quoted for the shell. Change files with \
-`edit(path, oldText, newText)` and create them with `write(path, text)`, not \
-with sed or a one-off program. Globals: `SCRATCH` (the session scratchpad \
-directory), `CWD`, `sleep(ms)`, and node's `fs` and `path` without an import.";
+`edit(path, oldText, newText)` (it returns the changed lines, numbered, so \
+return that instead of reading the file back) and create them with \
+`write(path, text)`, not with sed or a one-off program. Globals: `SCRATCH` \
+(the session scratchpad directory), `CWD`, `sleep(ms)`, and node's `fs` and \
+`path` without an import.";

@@ -323,7 +323,11 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`edit(pathOrArgs, oldOrEdits?, newText?, options?)`**: accepts `(path, old, new, {all?, replaceAll?, computer?})`,
   batched `(path, edits, options?)` where entries are `{old, new, all?}` or
   `[old, new, opts?]` tuples applied atomically through `edit`, or the raw tool
-  object `{path, old?, new?, edits?, replace_all?}`.
+  object `{path, old?, new?, edits?, replace_all?}`. It resolves to `edit`'s result
+  text, the summary plus the changed lines numbered with context
+  ([core tools](core-tools.md#result)); a failed edit rejects with the tool's error,
+  including the nearest match. Several files are several calls: one call is one
+  file's all-or-nothing write.
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.

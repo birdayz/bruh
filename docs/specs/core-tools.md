@@ -181,7 +181,9 @@ edits, at lines 42, 7)` in edit order — which is useful to the model and is th
 only durable record of it, since presentation is rebuilt from request and
 response. The renderer numbers an edit only when that is unambiguous: no
 `replace_all` edit that changes the line count, and a result that carries the
-lines. Older results without them render unnumbered.
+lines. Older results without them render unnumbered. The renderer reads them
+from the result's first line only: the excerpt below it (see
+[edit's result](#result)) is file text and may contain anything.
 
 The TUI draws these as a code block: a line-number gutter, a sign column, the
 text highlighted with tree-sitter for the file's language, and a tinted
@@ -677,15 +679,46 @@ Without this, a model's LF `old` never matches a CRLF file for any fragment
 spanning a newline, and the tool reports "not found" on text the model can
 plainly see. Line ending is detected from the file, not the platform.
 
+### Result
+
+**implemented.** A successful edit's result is the summary line (`edited
+src/main.rs (1 replacement at line 42)`, see [presentation](#presentation)),
+then the changed regions of the file as it now is, numbered in `cat -n` style
+(`<line>\t<text>`, numbers right-aligned): every line a replacement produced
+plus three unchanged lines either side, overlapping regions merged, `…` where
+lines are skipped. A replacement of more than twelve lines shows its first six
+and last three; the excerpt shows at most 60 lines (then `… (N more lines not
+shown)`), each clipped at 200 characters.
+
+Measured on Terminal-Bench, models read a file back after a quarter to a third
+of their mutating steps (`nl -ba … | sed -n`) to check what an edit did and where the
+surrounding code now sits; a bare `edited X` gave them no other way to know.
+The excerpt answers that inside the same result, so a correct edit needs no
+second step, and the numbers locate the change for the next one. The model
+wrote the new lines itself, so a long replacement shows only its ends: what it
+needs is where they landed and what surrounds them.
+
 ### Errors
 
 Tool failure is data. Every message says what was wrong and what would fix it:
 
 - not found → name the file and that the match must be exact including
-  whitespace; where a near match exists, show it so the model can see the
-  difference it got wrong (**intended**)
-- ambiguous → the occurrence count, and that more context or `replace_all`
-  resolves it
+  whitespace; then the nearest match (**implemented**): the window of file
+  lines, as many as `old` has, most similar to `old`, by a per-line score
+  (exact or a substring at `old`'s ragged first and last line; equal up to
+  surrounding whitespace; equal up to all whitespace; else character-bigram
+  similarity). Its line range, one note per differing line (at most six) naming
+  the difference — indentation (`the file has 4 spaces where old has 1 tab`),
+  trailing whitespace, whitespace inside the line, CRLF line endings, or the
+  changed span (`the file has \`1\` where old has \`2\``) — and the window's
+  lines numbered as in the result (only the differing ones when `old` is over
+  ten lines), so `old` can be corrected from the error without a re-read. When
+  no window scores at least half, the error says nothing in the file is
+  similar (the wrong file, or text that was never there). The search is
+  skipped beyond four million line comparisons. It only reports: matching
+  stays exact, nothing is applied from a near match.
+- ambiguous → the occurrence count and the lines of the matches (the first
+  ten), and that more context or `replace_all` resolves it
 - batch failures → which index, `edits[2]`, not "an edit"
 
 ### Rejected: hash-addressed lines
