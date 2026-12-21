@@ -357,7 +357,9 @@ impl Modules {
                     "unexpected fstat response",
                 ));
             };
-            if stat.mode & libc::S_IFMT != libc::S_IFREG {
+            // mode_t is u16 on macOS.
+            #[allow(clippy::unnecessary_cast)]
+            if stat.mode & (libc::S_IFMT as u32) != libc::S_IFREG as u32 {
                 return Err(Failure::new(
                     "ERR_UNSUPPORTED_DIR_IMPORT",
                     format!("Modules must be regular files: {name}"),

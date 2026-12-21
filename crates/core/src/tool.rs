@@ -1192,6 +1192,9 @@ impl Future for Pending {
 ///
 /// A tool never mints an id, keeps a table, polls, or cancels. It returns a
 /// value or a future and the runtime owns everything after that.
+// Done is the common case and moves once per call; boxing it would cost an
+// allocation on every tool call to shrink the rare Deferred.
+#[allow(clippy::large_enum_variant)]
 pub enum ToolOut {
     Done(Done),
     /// Started, and handed to the runtime to finish.

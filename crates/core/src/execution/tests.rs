@@ -1371,7 +1371,10 @@ async fn streaming_children_can_be_killed_and_die_with_their_handle() {
     let mut spawned = host
         .spawn(
             "child_process.spawn",
-            process_request("sleep 30"),
+            // exec: the signalled process is the sleep itself. Without it a
+            // shell that forks the sleep dies alone and the orphan keeps the
+            // pipes, and so the exit event, open for its 30 seconds.
+            process_request("exec sleep 30"),
             ALL_PIPES,
         )
         .await

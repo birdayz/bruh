@@ -26,9 +26,17 @@ pub(super) fn open(rows: u32, columns: u32) -> io::Result<Pty> {
         return Err(io::Error::last_os_error());
     }
     let mut name = [0 as libc::c_char; 128];
-    let error = unsafe { libc::ptsname_r(fd, name.as_mut_ptr(), name.len()) };
-    if error != 0 {
-        return Err(io::Error::from_raw_os_error(error));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let error = unsafe { libc::ptsname_r(fd, name.as_mut_ptr(), name.len()) };
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error));
+        }
+    }
+    // macOS has no ptsname_r in libc; TIOCPTYGNAME fills the same 128 bytes.
+    #[cfg(target_os = "macos")]
+    if unsafe { libc::ioctl(fd, libc::TIOCPTYGNAME as _, name.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     let slave = unsafe {
         libc::open(

@@ -448,10 +448,49 @@ fn xattrs(file: &std::fs::File) -> std::io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let fd = file.as_raw_fd();
     xattrs_with(
         // SAFETY: xattr_buffer passes a pointer and the length of the buffer it points to.
-        |buf, len| unsafe { libc::flistxattr(fd, buf.cast(), len) },
+        |buf, len| unsafe { xattr_sys::list(fd, buf.cast(), len) },
         // SAFETY: as above, with a NUL-terminated name.
-        |name, buf, len| unsafe { libc::fgetxattr(fd, name.as_ptr(), buf, len) },
+        |name, buf, len| unsafe { xattr_sys::get(fd, name.as_ptr(), buf, len) },
     )
+}
+
+/// The descriptor-based xattr calls. macOS takes an extra options argument
+/// (and a position for values), always 0 here.
+mod xattr_sys {
+    use libc::{c_char, c_int, c_void, size_t, ssize_t};
+
+    #[cfg(not(target_os = "macos"))]
+    pub unsafe fn list(fd: c_int, buf: *mut c_char, len: size_t) -> ssize_t {
+        unsafe { libc::flistxattr(fd, buf, len) }
+    }
+    #[cfg(target_os = "macos")]
+    pub unsafe fn list(fd: c_int, buf: *mut c_char, len: size_t) -> ssize_t {
+        unsafe { libc::flistxattr(fd, buf, len, 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub unsafe fn get(fd: c_int, name: *const c_char, buf: *mut c_void, len: size_t) -> ssize_t {
+        unsafe { libc::fgetxattr(fd, name, buf, len) }
+    }
+    #[cfg(target_os = "macos")]
+    pub unsafe fn get(fd: c_int, name: *const c_char, buf: *mut c_void, len: size_t) -> ssize_t {
+        unsafe { libc::fgetxattr(fd, name, buf, len, 0, 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub unsafe fn remove(fd: c_int, name: *const c_char) -> c_int {
+        unsafe { libc::fremovexattr(fd, name) }
+    }
+    #[cfg(target_os = "macos")]
+    pub unsafe fn remove(fd: c_int, name: *const c_char) -> c_int {
+        unsafe { libc::fremovexattr(fd, name, 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub unsafe fn set(fd: c_int, name: *const c_char, value: *const c_void, len: size_t) -> c_int {
+        unsafe { libc::fsetxattr(fd, name, value, len, 0) }
+    }
+    #[cfg(target_os = "macos")]
+    pub unsafe fn set(fd: c_int, name: *const c_char, value: *const c_void, len: size_t) -> c_int {
+        unsafe { libc::fsetxattr(fd, name, value, len, 0, 0) }
+    }
 }
 
 /// `xattrs` over its two syscalls: list the names, then read each value.
@@ -483,7 +522,7 @@ fn copy_xattrs(want: &[(Vec<u8>, Vec<u8>)], file: &std::fs::File) -> std::io::Re
         if !want.iter().any(|(wanted, _)| wanted == name) {
             let cname = std::ffi::CString::new(name.as_slice())?;
             // SAFETY: a valid descriptor and a NUL-terminated name.
-            if unsafe { libc::fremovexattr(fd, cname.as_ptr()) } != 0 {
+            if unsafe { xattr_sys::remove(fd, cname.as_ptr()) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
         }
@@ -494,8 +533,7 @@ fn copy_xattrs(want: &[(Vec<u8>, Vec<u8>)], file: &std::fs::File) -> std::io::Re
         }
         let cname = std::ffi::CString::new(name.as_slice())?;
         // SAFETY: a valid descriptor, a NUL-terminated name and `value.len()` bytes.
-        let set =
-            unsafe { libc::fsetxattr(fd, cname.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+        let set = unsafe { xattr_sys::set(fd, cname.as_ptr(), value.as_ptr().cast(), value.len()) };
         if set != 0 {
             return Err(std::io::Error::last_os_error());
         }

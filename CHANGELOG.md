@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to bruh. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and versions follow [Semantic Versioning](https://semver.org/). Release process: [docs/releasing.md](docs/releasing.md).
+
+## [Unreleased]
+
+## [0.1.0] - unreleased
+
+The first tagged release.
+
+- Prebuilt binaries for Linux (x86_64, aarch64; static) and macOS (universal), an install script
+  that verifies checksums and signatures, and the AUR packages `bruh-bin` and `bruh-git`.
+- `bruh --version`.
+- On macOS, desktop control, terminal dictation, `bruh service` and the VM sandbox host are
+  not available yet (#29).

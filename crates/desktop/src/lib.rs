@@ -144,6 +144,11 @@ impl Desktop {
     /// that cannot work here — the bargain `bash` makes with `sudo` and
     /// `browser` makes with Firefox.
     pub async fn detect() -> Option<Desktop> {
+        // sway and X11 are the only transports; an XQuartz DISPLAY on macOS
+        // is not the desktop (github.com/birdayz/bruh/issues/29).
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
         if let Some(sway) = Sway::detect().await {
             return Some(Desktop::with(Box::new(sway)));
         }

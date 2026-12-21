@@ -601,6 +601,32 @@ fn status_of<'a>(seen: &'a [Value], agent: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+/// `seen` with each run of streamed text of one kind from one agent joined
+/// into its last message, as a watcher's coalescing would have joined it.
+fn coalesced(seen: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for value in seen {
+        let delta = &value["agent"]["delta"];
+        if let Some(last) = out.last_mut()
+            && delta.is_object()
+            && last["agent"]["delta"].is_object()
+            && last["agent"]["agent"] == value["agent"]["agent"]
+            && last["agent"]["delta"]["kind"] == delta["kind"]
+        {
+            let text = format!(
+                "{}{}",
+                last["agent"]["delta"]["text"].as_str().unwrap_or_default(),
+                delta["text"].as_str().unwrap_or_default()
+            );
+            last["agent"]["delta"]["text"] = text.into();
+            last["seq"] = value["seq"].clone();
+            continue;
+        }
+        out.push(value.clone());
+    }
+    out
+}
+
 fn entries<'a>(seen: &'a [Value], agent: &str) -> Vec<&'a Value> {
     seen.iter()
         .filter(|v| v["agent"]["agent"] == agent)
@@ -958,7 +984,13 @@ async fn a_turn_streams_to_every_watcher_and_a_reopened_conversation_replays_onc
     let ended = seen.last().unwrap();
     assert_eq!(ended["agent"]["turnEnded"]["reason"], "REASON_COMPLETE");
     let mirrored = until(&mut second, turn_ended("root")).await;
-    assert_eq!(mirrored, seen, "both tabs see the same changes in order");
+    // Each watcher coalesces the streamed text that arrives within a frame,
+    // so where one tab's text is split between messages depends on timing.
+    assert_eq!(
+        coalesced(&mirrored),
+        coalesced(&seen),
+        "both tabs see the same changes in order"
+    );
     assert!(
         !seen.iter().any(|v| v.get("title").is_some()),
         "first input must not persist a manual name"

@@ -151,8 +151,9 @@ async fn the_transcription_api_answers_bruhs_own_client_with_a_bearer_key_only()
     assert_eq!(segments.len(), 1);
     assert_eq!(segments[0].text, " Hallo Welt.");
     assert_eq!(segments[0].end, 16_000);
-    let refused = ask(remote(&url, "wrong")).await.unwrap_err().to_string();
-    assert!(refused.contains("401"), "{refused}");
+    let refused = format!("{:#}", ask(remote(&url, "wrong")).await.unwrap_err());
+    // Not merely "401": the URL's port may contain that.
+    assert!(refused.contains("answered 401"), "{refused}");
     stop.cancel();
 }
 

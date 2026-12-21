@@ -248,7 +248,12 @@ fn discovery_probe_rejects_a_kernel_authenticated_foreign_listener() {
         let ready = PathBuf::from(std::env::var_os(CHILD_READY).unwrap());
         let parent = unsafe { libc::getppid() };
         assert_eq!(unsafe { libc::geteuid() }, 0);
-        assert_eq!(unsafe { libc::setresuid(1, 1, 1) }, 0);
+        assert_eq!(
+            unsafe { libc::setresuid(1, 1, 1) },
+            0,
+            "namespace root cannot become UID 1: {}; see docs/guide.md#linux-test-prerequisites",
+            std::io::Error::last_os_error()
+        );
         // Changing credentials clears the inherited parent-death signal.
         assert_eq!(
             unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) },

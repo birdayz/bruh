@@ -26,6 +26,9 @@ Both must be clean before anything is done.
   the seam every provider shares.
 - Tool failure is data, not an `Err` — the model has to see it and try again.
 - No network in tests. Record a fixture instead.
+- Linux and macOS only. Platform code is chosen where a module is declared
+  (`sys/linux.rs`, `sys/macos.rs`), never with `cfg` inside a function:
+  [`docs/specs/platforms.md`](docs/specs/platforms.md).
 
 ## Specs
 
@@ -38,6 +41,8 @@ the spec first when changing behaviour on purpose.
 
 - [`docs/specs/plugins.md`](docs/specs/plugins.md) — native process and session plugins, provider kinds, and journal replay.
 - [`docs/specs/provider.md`](docs/specs/provider.md) — the provider seam.
+- [`docs/specs/platforms.md`](docs/specs/platforms.md) — Linux and macOS: what runs
+  where, and how platform code is laid out.
 - [`docs/specs/extensions.md`](docs/specs/extensions.md) — building a binary with native plugins.
 - [`docs/specs/core-tools.md`](docs/specs/core-tools.md) — the built-in tools.
 - [`docs/specs/tools.md`](docs/specs/tools.md) — reactive tool registration and

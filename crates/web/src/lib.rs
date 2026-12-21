@@ -552,6 +552,21 @@ fn bad(error: impl ToString) -> (StatusCode, String) {
     (StatusCode::BAD_REQUEST, error.to_string())
 }
 
+/// The most of a refused request's body read before answering.
+const DRAIN_LIMIT: usize = 1 << 20;
+
+/// Reads and discards a refused request's body, up to [`DRAIN_LIMIT`] and
+/// for a few seconds. Closing a connection with request bytes unread makes
+/// the kernel reset it, and a client still sending (an audio upload to
+/// `/v1/` with a wrong key) then sees the reset instead of the refusal.
+pub(crate) async fn drain(body: axum::body::Body) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        axum::body::to_bytes(body, DRAIN_LIMIT),
+    )
+    .await;
+}
+
 async fn protect(
     State(server): State<Arc<Server>>,
     request: axum::extract::Request,
@@ -612,6 +627,7 @@ async fn protect(
         Ok(())
     })();
     let mut response = if let Err(error) = check {
+        drain(request.into_body()).await;
         error.into_response()
     } else if is_upload {
         next.run(request).await
