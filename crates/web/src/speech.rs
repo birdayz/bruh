@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Multipart, State};
+use axum::extract::{FromRequest, Multipart, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -112,10 +112,12 @@ pub(crate) fn relay(
 /// (detect among these, comma-separated). `model` is accepted and ignored.
 pub(crate) async fn transcriptions(
     State(server): State<Arc<Server>>,
-    headers: axum::http::HeaderMap,
-    mut form: Multipart,
+    request: axum::extract::Request,
 ) -> Response {
+    let headers = request.headers();
     let Some(engine) = server.speech.get().cloned() else {
+        // Refusals read the upload first, as `protect` does (see `crate::drain`).
+        crate::drain(request.into_body()).await;
         return (
             StatusCode::NOT_FOUND,
             "Speech recognition is not available on this server",
@@ -132,12 +134,17 @@ pub(crate) async fn transcriptions(
         .unwrap_or(0)
         + 1;
     if hops > bruh_speech::MAX_HOPS {
+        crate::drain(request.into_body()).await;
         return (
             StatusCode::LOOP_DETECTED,
             "Speech requests are going round between bruh hosts: check speech.server on each",
         )
             .into_response();
     }
+    let mut form = match Multipart::from_request(request, &()).await {
+        Ok(form) => form,
+        Err(rejection) => return rejection.into_response(),
+    };
     let (mut audio, mut language, mut languages, mut prompt, mut format, mut careful) =
         (None, None, None, String::new(), "json".to_string(), true);
     loop {

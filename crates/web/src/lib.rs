@@ -559,7 +559,7 @@ const DRAIN_LIMIT: usize = 1 << 20;
 /// for a few seconds. Closing a connection with request bytes unread makes
 /// the kernel reset it, and a client still sending (an audio upload to
 /// `/v1/` with a wrong key) then sees the reset instead of the refusal.
-async fn drain(body: axum::body::Body) {
+pub(crate) async fn drain(body: axum::body::Body) {
     let _ = tokio::time::timeout(
         Duration::from_secs(5),
         axum::body::to_bytes(body, DRAIN_LIMIT),
