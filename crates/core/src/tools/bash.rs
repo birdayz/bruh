@@ -2394,21 +2394,52 @@ mod tests {
                 .map(|c| c.text.as_str())
                 .collect()
         };
-        let (out, err) = (stream(Stream::Stdout), stream(Stream::Stderr));
+        let out = stream(Stream::Stdout);
+        // stdout's first bytes are in the head and its last in the tail:
+        // stderr is too small to push either out.
         assert!(out.starts_with("out 000001\nout 000002\n"), "{}", &out[..40]);
         assert!(out.ends_with("out 200000\n"), "{}", &out[out.len() - 40..]);
-        assert!(err.ends_with("err 200000\n"), "{}", &err[err.len() - 40..]);
         // Exactly one gap, after the head.
-        let gaps = read
+        let gaps: Vec<usize> = read
             .chunks
             .windows(2)
-            .filter(|w| w[1].offset != w[0].offset + w[0].text.len() as u64)
-            .count();
-        assert_eq!(gaps, 1);
-        // Both streams survive in the kept tail, in the order they were read.
-        let tail = read.chunks.iter().rev().take(20);
-        assert!(tail.clone().any(|c| c.stream == Stream::Stderr));
-        assert!(tail.clone().any(|c| c.stream == Stream::Stdout));
+            .enumerate()
+            .filter(|(_, w)| w[1].offset != w[0].offset + w[0].text.len() as u64)
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert_eq!(gaps.len(), 1);
+        let (head, tail) = read.chunks.split_at(gaps[0]);
+        // Each stream's kept lines, on either side of the gap, are whole lines
+        // in the order written with none lost: stdout counts by one, stderr by
+        // a hundred. A line cut at the gap is not one of them.
+        let lines = |chunks: &[crate::task::output::Chunk], stream, prefix: &str| -> Vec<u32> {
+            let text: String = chunks
+                .iter()
+                .filter(|c| c.stream == stream)
+                .map(|c| c.text.as_str())
+                .collect();
+            text.split('\n')
+                .filter_map(|line| line.strip_prefix(prefix))
+                .filter(|n| n.len() == 6)
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        for (stream, prefix, step) in [(Stream::Stdout, "out ", 1), (Stream::Stderr, "err ", 100)] {
+            let (before, after) = (lines(head, stream, prefix), lines(tail, stream, prefix));
+            for kept in [&before, &after] {
+                assert!(kept.windows(2).all(|w| w[1] == w[0] + step), "{prefix}{kept:?}");
+                assert!(kept.iter().all(|n| n % step == 0 && *n <= 200_000), "{prefix}{kept:?}");
+            }
+            if let (Some(last), Some(first)) = (before.last(), after.first()) {
+                assert!(last < first, "{prefix}{last} then {first}");
+            }
+        }
+        // Which pipe is read last is up to the scheduler; whenever stderr is
+        // in the kept tail at all, its own end is there too.
+        let err_tail = lines(tail, Stream::Stderr, "err ");
+        if !err_tail.is_empty() {
+            assert_eq!(err_tail.last(), Some(&200_000), "{err_tail:?}");
+        }
     }
 
     #[tokio::test]

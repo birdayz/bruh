@@ -522,8 +522,15 @@ impl Forwards {
         loop {
             let forward = forwards.get_mut(&key).unwrap();
             if forward.exited() {
+                // ssh is gone, but its stderr may still be in the pipe: read it
+                // to the end (bounded, a child of ssh could hold it open).
+                let mut forward = forwards.remove(&key).unwrap();
+                let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                    while forward._drains.join_next().await.is_some() {}
+                })
+                .await;
                 let reason = text(&forward.errors);
-                forwards.remove(&key);
+                drop(forward);
                 bail!(
                     "port forward failed: {}",
                     if reason.is_empty() {
