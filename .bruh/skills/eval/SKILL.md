@@ -99,7 +99,8 @@ uv run --no-project bench/compare_arms.py bruh-pinned bruh 'bench/runs/*-my-chan
 pass with a 95% bootstrap interval of the difference and a sign test, token ratios
 (steps, input, uncached, output, reasoning, result bytes) with task-bootstrap intervals,
 and mechanism counters (edits, failed edits, re-reads after an edit, whole-file writes,
-script errors, clipped results). Trials it did not score are listed, never counted.
+script errors, clipped results; poll-only steps, not-ready collects, stubbed results, edit
+failures and script errors by class). Trials it did not score are listed, never counted.
 
 For the leaderboard's own scoring: `uv run bench/hlb_score.py bench/runs/<tb-run>
 bench/runs/<swe-run>`. A subset is labelled an estimate.

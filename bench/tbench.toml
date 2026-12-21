@@ -317,6 +317,38 @@ chunk = 15
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-118cf2b4-x" }
 
+# Round 5 on: Terminal-Bench and DeepSWE together, since background polling and
+# old large results (the round's targets) show mostly on DeepSWE. A suite of
+# several datasets lists `parts`; each Harbor job runs one part's tasks.
+# DeepSWE tasks were chosen from the hlb-swe re-assessment (hcx-main vs hcx-new,
+# 3 attempts each): tasks solved at least once, ranked by steps plus edits per
+# trial; the 30 highest are tuned on, the next 30 held out.
+# Arms here may be config arms of one binary: kwargs = { config = { ... } } or
+# a YAML/JSON file path, written to the guest's ~/.bruh/config.yaml.
+[suites.script-tune-x2]
+parts = [
+  { suite = "script-tune-x" },
+  { dataset = "hlb-deepswe", tasks = ["dynamodb-toolbox-lazy-recursive-schemas", "dynamodb-toolbox-conditional-attribute-requirements", "wasmi-trap-coredumps", "arcane-drift-detection-baselines", "valibot-recursive-schema-composition", "scriggo-method-declarations", "effect-sse-httpapi-streaming", "python-statemachine-state-data-scoping", "boa-hierarchical-evaluation-cancellation", "goreleaser-retry-publish-auditing", "pebble-durability-wait-apis", "quill-shared-toolbar-focus", "koota-composite-trait-aspects", "opa-template-string-reconstruction", "optique-conditional-option-dependencies", "sqlite-utils-safe-import-checkpoints", "drizzle-orm-window-function-builders", "happy-dom-abort-pending-body-reads", "ink-grid-box-layout", "koota-pair-relation-tracking", "returns-validated-error-accumulation", "prometheus-transactional-reload-status", "vitest-duration-sharding", "numba-stencil-boundary-modes", "expr-try-catch-errors", "go-git-worktree-merge-conflicts", "arktype-json-schema-refs-dependencies", "eicrud-keyset-pagination-cursor", "koota-deferred-mutation-buffer", "query-persist-restored-query-state"] },
+]
+model = "codex/gpt-6.2-sol"
+effort = "medium"
+arms = ["hcx-new"]
+attempts = 1
+prune = true
+chunk = 15
+
+[suites.script-holdout-x2]
+parts = [
+  { suite = "script-holdout-x" },
+  { dataset = "hlb-deepswe", tasks = ["updo-policy-alerting", "kombu-single-active-consumer-priority", "kea-atomic-signal-selectors", "textual-richlog-follow-state", "bandit-incremental-cache-control", "scc-bounded-memory-spilling", "testem-per-launcher-reports", "kgateway-consistent-hash-policy", "go-critic-doc-link-checker", "fastapi-deprecation-response-headers", "yjs-map-conflict-detection", "aiomonitor-task-snapshots-diff", "kysely-window-grouping-helpers", "textual-kitty-key-phases", "dateutil-rfc5545-timezone-interop", "go-genai-streamed-function-args", "ipython-session-bundle-replay", "opa-rego-rule-profiling", "task-task-graph-export", "yaegi-go-embed-directives", "prometheus-typed-label-sorting", "psd-tools-blend-range-api", "httpx-deterministic-cookie-store", "cliffy-config-file-parsing", "mashumaro-flattened-dataclass-fields", "fastapi-implicit-head-options", "adaptix-name-mapping-aliases", "httpx-streaming-json-iteration", "kcp-go-multiplexed-kcp-streams", "superjson-error-stack-serialization"] },
+]
+model = "codex/gpt-6.2-sol"
+effort = "medium"
+arms = ["hcx-new"]
+attempts = 1
+prune = true
+chunk = 15
+
 [datasets.tb41]
 # Terminal-Bench 4.1 (harbor-framework/terminal-bench, tag v4.1.0): 66 tasks,
 # agent timeout 8 h on most, several need 4-8 CPUs / 8-16 GB. Agents reach only

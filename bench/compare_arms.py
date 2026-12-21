@@ -11,7 +11,9 @@ tokens and mechanism counts the mean per attempt. Only tasks both arms ran are
 compared, so arms are measured on the same work.
 
 Printed: per arm, pass (summed task means), tokens per trial and the mechanism
-counters of bench/harbor/journal.py (`mechanisms`) summed over tasks; then the
+counters of bench/harbor/journal.py (`mechanisms`) summed over tasks, with a
+second table of the detailed ones (poll-only steps, not-ready collects, stubbed
+results, edit failures and script errors by class); then the
 variant against the base: the pass difference in points with a 95% bootstrap
 interval over tasks and an exact sign test on the tasks that moved, and token
 ratios (variant/base, ratio of sums) with 95% task-bootstrap intervals.
@@ -38,7 +40,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from bench.harbor.journal import mechanisms, session_stats  # noqa: E402
+from bench.harbor.journal import EDIT_FAILURES, SCRIPT_ERRORS, mechanisms, session_stats  # noqa: E402
 
 # Exceptions that are the agent's own failure even without a verdict.
 SCORED_EXCEPTIONS = {"AgentSafetyRefusalError"}
@@ -46,6 +48,10 @@ TOKENS = ("steps", "input", "uncached", "output", "reasoning")
 MECHANISMS = ("edits", "edit_failures", "rereads", "writes", "script_errors", "cut_results",
               "spill_reads", "large_results")
 RATIOS = ("steps", "input", "uncached", "output", "reasoning", "result_bytes")
+# Printed as a second table, one row per counter: background polling, stubbed
+# results, and edit failures and script errors by class.
+DETAIL = ("script_calls", "poll_steps", "not_ready", "stubs", *(f"edit_fail_{k}" for k in EDIT_FAILURES),
+          *(f"script_err_{k}" for k in SCRIPT_ERRORS))
 
 
 def run_dirs(patterns: list[str]) -> list[Path]:
@@ -67,7 +73,7 @@ def trial(trial_dir: Path) -> dict[str, float]:
         out.update(steps=stats["steps"], input=stats["input"], output=stats["output"],
                    reasoning=stats["reasoning"], uncached=stats["input"] - stats["cached_input"])
         out.update(mechanisms(journal))
-    for key in (*MECHANISMS, "result_bytes"):
+    for key in (*MECHANISMS, *DETAIL, "result_bytes"):
         out.setdefault(key, 0)
     return out
 
@@ -112,7 +118,7 @@ def percentile(sorted_xs: list[float], q: float) -> float:
 
 def compare(per: dict, base: str, variant: str, *, seed: int = 2, samples: int = 4000) -> dict[str, Any]:
     tasks = sorted(k for k in per if per[k].get(base) and per[k].get(variant))
-    keys = ("ok", *TOKENS, *MECHANISMS, "result_bytes")
+    keys = ("ok", *TOKENS, *MECHANISMS, *DETAIL, "result_bytes")
     means = {k: {a: {key: sum(t.get(key, 0) for t in per[k][a]) / len(per[k][a]) for key in keys}
                  for a in (base, variant)} for k in tasks}
     rng = random.Random(seed)
@@ -125,7 +131,7 @@ def compare(per: dict, base: str, variant: str, *, seed: int = 2, samples: int =
         n = len(tasks) or 1
         arms[a] = {"attempts": sum(len(per[k][a]) for k in tasks), "pass": total(a, "ok"),
                    **{key: total(a, key) / n for key in (*TOKENS, "result_bytes")},
-                   **{key: total(a, key) for key in MECHANISMS}}
+                   **{key: total(a, key) for key in (*MECHANISMS, *DETAIL)}}
     diffs = [means[k][variant]["ok"] - means[k][base]["ok"] for k in tasks]
     boot = sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(samples)) if diffs else [0.0]
     ratios = {}
@@ -164,6 +170,11 @@ def render(c: dict[str, Any], excluded: Counter) -> str:
                      *(f"{s[k]:.1f}" for k in MECHANISMS)])
     widths = [max(len(r[i]) for r in rows) for i in range(len(head))]
     lines += ["  ".join(v.rjust(w) if i else v.ljust(w) for i, (v, w) in enumerate(zip(r, widths))) for r in rows]
+    detail = [["counter", *c["arms"]]]
+    detail += [[key, *(f"{s[key]:.1f}" for s in c["arms"].values())] for key in DETAIL]
+    widths = [max(len(r[i]) for r in detail) for i in range(len(detail[0]))]
+    lines += ["", *("  ".join(v.rjust(w) if i else v.ljust(w) for i, (v, w) in enumerate(zip(r, widths)))
+                    for r in detail)]
     d, lo, hi = c["pass_diff"]
     lines += ["", f"{c['variant']} vs {c['base']}:",
               f"  pass {100 * d:+.1f} pts [95% CI {100 * lo:+.1f}, {100 * hi:+.1f}]; "

@@ -239,6 +239,132 @@ _SHOW = re.compile(r"\b(cat|sed -n|head|tail|nl)\b")
 _CUT = ("[truncated:", "cut …]")
 # A clipped script result's spill file, read back by the model.
 _SPILL = ("bruh-script-output", "outputs/")
+# A tool result the harness replaced with a stub to save context: any line of a
+# journaled result (or a harness record) starting with this counts as one stub.
+STUB_MARKER = "[result stubbed"
+
+EDIT_FAILURES = ("ambiguous", "not_found", "indent", "identical", "shape", "overlap", "unsettled", "other")
+SCRIPT_ERRORS = ("syntax", "nul", "reference_type", "timeout", "edit", "exit", "model_thrown", "other")
+
+# The edit tool's own words (crates/core/src/tools/edit.rs, the script runtime's bootstrap.js).
+_EDIT_AMBIGUOUS = re.compile(r"`old` matches \d+ times|matches \d+ times")
+_EDIT_NOT_FOUND = re.compile(r"not found")
+_EDIT_NOTE = re.compile(r"^\s+line \d+: (.*)$", re.M)
+_EDIT_SHAPE = re.compile(r"must be \{ old, new \}|^bad arguments|^invalid arguments|`edits` is empty|old is empty")
+_EDIT_MESSAGE = re.compile(r"`old` (not found|matches \d+ times)|old and new are identical|"
+                           r"overlap; the result would depend|edit: edits\[\d+\] must be|`edits` is empty|old is empty; use|"
+                           r"its context and '-' lines not found")
+_UNSETTLED = "[uncertain: operation did not settle"
+_TIMED_OUT = re.compile(r"\(timed out after \d+ms")
+_NUL = re.compile(r"internal null bytes|contains a NUL character")
+_EXITED = re.compile(r"\((exit -?\d+|killed by signal)(, no output)?\)")
+_THROWN = re.compile(r"^(Uncaught \[)?(ReferenceError|TypeError|RangeError)\b")
+_REFUSED = "Access to this API has been restricted"
+_POLL_ACTIONS = {"collect", "status", "wait", "list"}
+_SLEEP_COMMAND = re.compile(r"^\s*sleep\s+[\d.]+[smh]?\s*;?\s*$")
+_SLEEP_CALL = re.compile(r"\bsleep\s*\(")
+
+
+def edit_failure_kind(message: str) -> str:
+    """Why one edit could not be applied, by the edit tool's message.
+
+    `ambiguous`: `old` matched several times. `indent`: not found, and every
+    line the tool diagnosed differs only in indentation. `not_found`: any other
+    miss. `identical`: old and new are the same. `shape`: the arguments were
+    not an edit (`edit(p, [old, new])`, an empty `edits` or `old`). `overlap`: two
+    edits of one call overlap. `unsettled`: the script ended before the edit
+    did (a call left pending), which says nothing about the edit itself.
+    """
+    text = message or ""
+    if text.startswith(_UNSETTLED):
+        return "unsettled"
+    if "old and new are identical" in text:
+        return "identical"
+    if _EDIT_SHAPE.search(text):
+        return "shape"
+    if "overlap; the result would depend" in text:
+        return "overlap"
+    if _EDIT_AMBIGUOUS.search(text):
+        return "ambiguous"
+    if _EDIT_NOT_FOUND.search(text):
+        notes = _EDIT_NOTE.findall(text)
+        if notes and all(n.startswith("indentation:") for n in notes) and "more lines differ" not in text:
+            return "indent"
+        return "not_found"
+    return "other"
+
+
+def _error_head(output: str) -> str:
+    """A failed script's message without its stack (the lines `    at ...`)."""
+    return re.split(r"\n\s+at ", output or "", maxsplit=1)[0]
+
+
+def script_error_kind(output: str, source: str = "", nested_failed: bool = False) -> str:
+    """Why a `script` call failed, from its result.
+
+    `syntax`: it did not parse. `nul`: a NUL character in the source or in a
+    command or file content. `timeout`: a command or the script ran out of
+    time. `edit`: an edit could not be applied and the script let that
+    propagate (also through a collected background task). `exit`: a command
+    exited non-zero and the script let that propagate. `reference_type`: a
+    ReferenceError, TypeError or RangeError in the model's code.
+    `model_thrown`: an error the script threw itself (an assertion, a check
+    made fatal) with no failed call behind it. `other`: the rest (refusals,
+    size limits, bad arguments, missing files).
+    """
+    text = (output or "").lstrip()
+    head = _error_head(text)
+    if _NUL.search(head):
+        return "nul"
+    if re.match(r"x |SyntaxError\b", text) or re.search(r"\bSyntaxError:|Unexpected token", head[:300]):
+        return "syntax"
+    if _EDIT_MESSAGE.search(head):
+        return "edit"
+    if _TIMED_OUT.search(head):
+        return "timeout"
+    if _EXITED.search(head):
+        return "exit"
+    if _THROWN.match(text):
+        return "reference_type"
+    if not nested_failed and re.search(r"\bthrow\b", source or "") and text.startswith("Error") \
+            and _REFUSED not in head:
+        return "model_thrown"
+    return "other"
+
+
+def _poll(name: str, arguments: dict[str, Any]) -> bool:
+    """A call that only waits on background work: a task collect/status, or a sleep."""
+    if name == "tasks" or name.startswith("tasks."):
+        return arguments.get("action", name.partition(".")[2] or "collect") in _POLL_ACTIONS
+    if name == "bash":
+        return bool(_SLEEP_COMMAND.match(str(arguments.get("command", ""))))
+    return False
+
+
+def _not_ready(result: Any) -> bool:
+    try:
+        value = json.loads(result) if isinstance(result, str) else result
+    except (json.JSONDecodeError, TypeError):
+        return False
+    return isinstance(value, dict) and value.get("ready") is False
+
+
+def _stub_lines(value: Any) -> int:
+    if isinstance(value, str):
+        return sum(1 for line in value.splitlines() if line.startswith(STUB_MARKER))
+    if isinstance(value, dict):
+        return sum(_stub_lines(v) for v in value.values())
+    if isinstance(value, list):
+        return sum(_stub_lines(v) for v in value)
+    return 0
+
+
+def _arguments(raw: Any) -> dict[str, Any]:
+    try:
+        value = json.loads(raw or "{}") if isinstance(raw, str) else raw
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def mechanisms(path: Path) -> dict[str, int]:
@@ -253,46 +379,95 @@ def mechanisms(path: Path) -> dict[str, int]:
     and those that failed. `result_bytes`, `large_results` (over 8 KB),
     `cut_results`: what came back to the model, and how often it was clipped;
     `spill_reads`: reads of a clipped result's spill file.
+
+    Background work and context: `poll_steps` are model steps whose calls only
+    waited on background work (`tasks` collect/status/list, a bare `sleep`,
+    nothing else), `not_ready` the task collects and statuses that answered
+    `ready: false`, `stubs` the results replaced by a stub (lines starting
+    with STUB_MARKER).
+
+    Failures by class: `edit_fail_<kind>` per edit_failure_kind (an edit
+    refused before it ran, such as `edit(p, [old, new])`, is counted from the
+    script's error), `script_err_<kind>` per script_error_kind.
     """
     counts = dict.fromkeys(("edits", "edit_failures", "rereads", "writes", "script_calls", "script_errors",
-                            "result_bytes", "large_results", "cut_results", "spill_reads"), 0)
+                            "result_bytes", "large_results", "cut_results", "spill_reads",
+                            "poll_steps", "not_ready", "stubs"), 0)
+    counts.update({f"edit_fail_{k}": 0 for k in EDIT_FAILURES})
+    counts.update({f"script_err_{k}": 0 for k in SCRIPT_ERRORS})
     names: dict[str, str] = {}
+    sources: dict[str, str] = {}
     edited_before: set[str] = set()
+    # Per model step: its calls, and whether each only polled. A step's calls
+    # come before its usage record; their results and executions after it.
+    step = 0
+    step_of: dict[str, int] = {}
+    polls: dict[str, bool] = {}  # call id -> only polled (so far)
+    nested_failed: dict[str, bool] = {}
+    script_failures: list[tuple[str, str]] = []  # (call id, output)
     for record in _records(path):
         kind, data = record.get("kind"), record.get("data")
+        if kind not in ("item", "usage", "execution"):
+            counts["stubs"] += _stub_lines(data)
         if not isinstance(data, dict):
             continue
-        if kind == "item" and data.get("type") == "tool_call":
-            names[data.get("id", "")] = data.get("name", "?")
-            if data.get("name") == "script":
+        if kind == "usage":
+            step += 1
+        elif kind == "item" and data.get("type") == "tool_call":
+            call_id, name = data.get("id", ""), data.get("name", "?")
+            names[call_id] = name
+            step_of[call_id] = step
+            arguments = _arguments(data.get("args"))
+            if name == "script":
                 counts["script_calls"] += 1
-            elif data.get("name") in ("edit", "write"):
-                counts["edits" if data["name"] == "edit" else "writes"] += 1
+                sources[call_id] = str(arguments.get("source", ""))
+                # Until its nested calls are seen: a script that only sleeps.
+                polls[call_id] = bool(_SLEEP_CALL.search(sources[call_id]))
+            else:
+                polls[call_id] = _poll(name, arguments)
+                if name in ("edit", "write"):
+                    counts["edits" if name == "edit" else "writes"] += 1
         elif kind == "item" and data.get("type") == "tool_result":
             output = data.get("output")
             output = output if isinstance(output, str) else json.dumps(output)
             counts["result_bytes"] += len(output)
             counts["large_results"] += len(output) > 8000
             counts["cut_results"] += any(mark in output for mark in _CUT)
-            name = names.get(data.get("id", ""), "")
+            counts["stubs"] += _stub_lines(output)
+            call_id = data.get("id", "")
+            name = names.get(call_id, "")
+            if name == "tasks":
+                counts["not_ready"] += _not_ready(output)
             if data.get("is_error"):
                 counts["script_errors"] += name == "script"
                 counts["edit_failures"] += name == "edit"
+                if name == "edit":
+                    counts[f"edit_fail_{edit_failure_kind(output)}"] += 1
+                elif name == "script":
+                    script_failures.append((call_id, output))
         elif kind == "execution":
+            owner = data.get("call_id", "")
+            calls = data.get("calls") or []
+            if calls:
+                # Calls it made but the journal left out could be anything.
+                polls[owner] = not (data.get("omitted") or {}).get("calls")
             edited: set[str] = set()
             shown: set[str] = set()  # each edited file counts once per script
-            for call in data.get("calls") or []:
-                name = call.get("name")
-                try:
-                    arguments = json.loads(call.get("arguments") or "{}")
-                except (json.JSONDecodeError, TypeError):
-                    arguments = {}
-                if not isinstance(arguments, dict):
-                    arguments = {}
+            for call in calls:
+                name = call.get("name") or ""
+                arguments = _arguments(call.get("arguments"))
+                if not _poll(name, arguments):
+                    polls[owner] = False
+                if call.get("is_error") and not str(call.get("result", "")).startswith(_UNSETTLED):
+                    nested_failed[owner] = True
+                if name == "tasks" or name.startswith("tasks."):
+                    counts["not_ready"] += _not_ready(call.get("result"))
                 target = arguments.get("path")
                 if name == "edit":
                     counts["edits"] += 1
                     counts["edit_failures"] += bool(call.get("is_error"))
+                    if call.get("is_error"):
+                        counts[f"edit_fail_{edit_failure_kind(str(call.get('result', '')))}"] += 1
                     if target:
                         edited.add(target)
                 elif name == "write":
@@ -308,6 +483,16 @@ def mechanisms(path: Path) -> dict[str, int]:
                         counts["rereads"] += sum(1 for p in edited_before if p.rsplit("/", 1)[-1] in command)
             counts["rereads"] += len(shown & edited_before)
             edited_before = edited
+    for call_id, output in script_failures:
+        kind = script_error_kind(output, sources.get(call_id, ""), nested_failed.get(call_id, False))
+        counts[f"script_err_{kind}"] += 1
+        # Refused before the edit tool ran, so no nested call recorded it.
+        if kind == "edit" and "must be { old, new }" in _error_head(output):
+            counts["edit_fail_shape"] += 1
+    by_step: dict[int, list[bool]] = {}
+    for call_id, only_polled in polls.items():
+        by_step.setdefault(step_of.get(call_id, -1), []).append(only_polled)
+    counts["poll_steps"] = sum(1 for flags in by_step.values() if flags and all(flags))
     return counts
 
 
