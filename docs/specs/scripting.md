@@ -218,7 +218,7 @@ validation enforces schema refinements that TypeScript cannot express.
 
 ### Discovery: `describe` and `search`
 
-Inside script the SDK is one tree of JavaScript functions: `read`, `bash.nothrow`,
+Inside script the SDK is one tree of JavaScript functions: `read`, `bash.bg`,
 `tasks.collect`, `browser.click`, `sessions.search`, `mcp.zigbee.set_light`. Whether
 a function is backed by a provider tool, an MCP server, a native binding or a plugin
 is not part of what the model learns. Two functions, exported from `bruh` and
@@ -331,32 +331,30 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.
-  - Use ordinary `bash` (also `bash.text` and `bash.json`) to stop dependent work on
-    a failed command. Use `bash.nothrow(cmd, opts?)` when a nonzero exit is an
-    outcome to inspect or other independent work should continue. It resolves
-    `{ok, exitCode, output}` on normal command exit, reporting the actual exit
-    status even when the output spilled. `stdout`, `stderr`, `value` and
-    `error` remain readable as non-enumerable aliases, so returning or logging the
-    result shows the output once. `output` is
-    the Bash tool's combined stdout/stderr diagnostic as text. Check `ok` before
-    consuming output as successful and return or log the result to see it.
-    Refusals, timeouts, signal deaths without an exit code, and other failures
-    without a reliable shell exit status still reject. This includes SSH and
-    native elevation failures, where a launcher can report the same codes as
-    a shell. Use `try/catch` or `Promise.allSettled` to handle those failures.
-    `bash.nothrow` rejects both `background: true` and `detach: true` because
-    neither mode observes the command exit. Use `bash.bg` for a task receipt or
-    `bash(command, {detach: true})` for a process group ID.
-    A nonzero exit that rejects carries `error.details.exitCode` alongside the
-    error text. Both modes leave a nonzero exit recorded as a failed nested call.
-  - Exit 1 from a command whose last line ends in one that uses it as an answer
-    (`grep`, `egrep`, `fgrep`, `rg`, `find`, `diff`, `cmp`, `test`, `[`, `[[`,
-    `git diff`, `git grep`; past assignments, `sudo`, `command` and `timeout N`)
-    does not throw: ordinary `bash` resolves to what it printed, `''` for no
-    match, as Claude Code's Code Mode does. An SSH or elevation launcher that
-    reports exit 1 still participates in this legacy lookup rule, without claiming
-    that status is the command's own. For other confirmed exit 1 results without
-    output, the error points to `bash.nothrow` for expected statuses.
+  - `bash(cmd, opts?)` resolves to a plain object `{exitCode, stdout, stderr}`:
+    the two streams separately, so a script can compose them (parse stdout,
+    show stderr only on failure, pass one command's stdout into the next), and
+    a nonzero exit is data, never a rejection, so one failing command does not
+    throw away the independent work of the rest of the script. Its
+    `toString()` is `stdout` (non-enumerable), so `${await bash('pwd')}` and
+    string concatenation use the output; returning or logging the object shows
+    all three fields once, as YAML-like text. Nothing is parsed: JSON output
+    is `JSON.parse(r.stdout)`. Rejections are left for failures with no exit
+    status: refusals, timeouts, signal deaths, SSH and elevation launcher
+    failures. Spilled streams keep their spill path in the field that spilled
+    (see *Values for code are whole* below). There is no `bash.nothrow`,
+    `bash.text` or `bash.json` and no exit-1 special case; none is kept for
+    compatibility. Measured in the full Terminal-Bench run on gpt-6.2-sol: 11%
+    of 5,208 scripts failed, two thirds of them because a `bash()` exited
+    nonzero, and 160 scripts worked around it with `|| true`.
+  - The model-facing result of the direct `bash` tool is unchanged: both
+    streams in one text with the `(exit N)` footer. The tool attaches the
+    structured value for code (`Done::with_shell_result`, see
+    [tools](tools.md#results)); in the nested audit a nonzero exit still shows
+    as a failed call with that text. A remote computer's transport delivers
+    one interleaved stream: code receives it as `stdout`, with `stderr` empty.
+  - A background (`bash.bg`, `background: true`) call resolves to its task
+    receipt and a detached one to `{pgid}`; neither observes the command exit.
   - The `bash.bg` description states that work stops at one-shot exit and points
     to local `bash(command, {detach: true})` only for services that must outlive the session.
   - `bash(command, {detach: true})` launches a local Unix command to outlive bruh
@@ -368,7 +366,7 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     the command of `bash`, its helpers or `execSync` (as the first argument, its
     `command` property, or a tagged template), an escape JavaScript would only
     strip — `\(`, `\.`, `\d`, `\|`, `\1` — and `\b` keep their backslash,
-    so `bash.text(\`rg 'New\('\`)` runs what it says. Escapes with a meaning
+    so `bash(\`rg 'New\('\`)` runs what it says. Escapes with a meaning
     (`\\`, `\``, `\$`, quotes, `\x..`, `\u..`) cook as JavaScript
     cooks them, so correctly doubled backslashes are unchanged. In a template
     literal `\n`, `\t` and `\r` also keep their backslash: the template takes
@@ -379,9 +377,10 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     put `${value}` inside shell quotes. Write `\${...}` for literal shell
     expansion syntax, and double a backslash if an escape such as `\x41` must
     reach the shell or another interpreter as text.
-  - **Values for code are whole.** A bash result the tool spilled past its
-    model-facing cap, and a `read.text` past the read cap, are read back whole
-    from the local file; the script's own result cap still bounds what the model
+  - **Values for code are whole.** A bash stream the tool spilled past its
+    model-facing cap (each stream that spilled has a file of its own, apart from
+    the model's file of both), and a `read.text` past the read cap, are read
+    back whole from the local file; the script's own result cap still bounds what the model
     sees. Remote (`computer`) and background calls keep the tool's value.
   - A command, a write's content or an edit's text containing NUL is refused,
     naming JavaScript's `'\0'` (`write(path, content, {allowNul: true})` when meant).

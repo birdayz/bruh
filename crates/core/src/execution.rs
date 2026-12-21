@@ -45,20 +45,16 @@ pub enum HostEffect {
     Message(crate::tool::MessageSent),
 }
 
-/// A nested tool failure with the original text and, for shell exits, its
-/// reliable numeric status. Admission and protocol errors carry only text.
+/// A nested tool failure with the original text. A shell command's own
+/// nonzero exit is no failure for code: it is the call's value.
 #[derive(Debug)]
 pub struct CallError {
     pub message: String,
-    pub shell_exit: Option<crate::tool::ShellExit>,
 }
 
 impl From<String> for CallError {
     fn from(message: String) -> Self {
-        Self {
-            message,
-            shell_exit: None,
-        }
+        Self { message }
     }
 }
 
@@ -1441,13 +1437,7 @@ impl Host for InvocationHost {
             None if done.synthetic.is_some() && !done.is_error => {
                 Err(CallError::from(done.text.clone()))
             }
-            None => match done.code_value(declared) {
-                Err(message) if done.is_error && done.synthetic.is_none() => Err(CallError {
-                    message,
-                    shell_exit: done.shell_exit,
-                }),
-                result => result.map_err(CallError::from),
-            },
+            None => done.code_value(declared).map_err(CallError::from),
         };
         let index = match traced {
             Traced::Itemized(index, _) => Some(index),
@@ -1460,6 +1450,9 @@ impl Host for InvocationHost {
             call.images = done.images.len();
         }
         match &outcome {
+            // A shell command's nonzero exit is code's value, and still a
+            // failed call in the trace, shown as the model would see it.
+            Ok(_) if done.is_error => trace.settle(&done.text, true, done.metadata.computer.clone()),
             Ok(value) => trace.settle(&value.to_string(), false, done.metadata.computer.clone()),
             Err(error) => trace.settle(&error.message, true, done.metadata.computer.clone()),
         }

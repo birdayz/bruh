@@ -43,23 +43,23 @@ return r.items.slice(-6).map(i => [i.kind, i.text.slice(0, 200)]);"""],
      "steps": [SAVE_IDS, READ_SAVED],
      "expect": {"works": ['"items"']}},
     {"id": "ho-tagged-init-paren", "category": "heldout", "files": {"q.go": GO},
-     "source": r"""const inits = await bash.text§rg -n 'func init\(' .§;
+     "source": r"""const inits = (await bash§rg -n 'func init\(' .§).stdout;
 return { inits };""",
      "expect": {"works": ["func init()"]}},
     {"id": "ho-tagged-alternation", "category": "heldout", "files": {"q.go": GO},
-     "source": r"""const rgOut = await bash.text§rg -n "validateSortOrder|resolveFieldName\(" .§;
+     "source": r"""const rgOut = (await bash§rg -n "validateSortOrder|resolveFieldName\(" .§).stdout;
 return rgOut;""",
      "expect": {"works": ["resolveFieldName(x int)"]}},
     {"id": "ho-tagged-boundary-class", "category": "heldout", "files": {"t.go": TR},
-     "source": r"""const r = await bash.text§rg -n '\b(md|forSchema)\s*:' t.go; rg -n '\.(md|forSchema)\s*=' t.go; rg -n 'queryTranslator\{' t.go§; return r;""",
+     "source": r"""const r = await bash§rg -n '\b(md|forSchema)\s*:' t.go; rg -n '\.(md|forSchema)\s*=' t.go; rg -n 'queryTranslator\{' t.go§; return r.stdout;""",
      "expect": {"works": ["1:struct", "2:x.md", "3:cascades"]}},
     {"id": "ho-sed-backref-tagged", "category": "heldout", "files": {"l.rs": "    ui.inbox.push_user(x));\n"},
      "source": r"""await bash§sed -i -E 's/(ui\.inbox\.push_user\((.*)\));$/\1.unwrap();/' l.rs§;
-const r = await bash.nothrow(§grep -n "push_user" l.rs§);
-return r.output;""",
+const r = await bash(§grep -n "push_user" l.rs§);
+return r.stdout;""",
      "expect": {"works": ["push_user(x)).unwrap();"]}},
     {"id": "ho-sed-backref-call", "category": "heldout", "files": {"l.rs": "a1\n"},
-     "source": r"""return await bash.text(§sed -E 's/a([0-9])/b\1/' l.rs§);""",
+     "source": r"""return (await bash(§sed -E 's/a([0-9])/b\1/' l.rs§)).stdout;""",
      "expect": {"hint": ["\\\\1"]}},
     {"id": "ho-tools-read-object", "category": "heldout", "files": {"m.json": '{"content": [{"type": "text"}]}'},
      "source": r"""const raw = await tools.read({path: 'm.json'}); return {type: typeof raw, keys: Object.keys(raw)};""",
@@ -68,11 +68,11 @@ return r.output;""",
      "source": r"""return {models: await models.list(), webTools: await tools.search('web search')};""",
      "expect": {"works": ['"models"', '"webTools"']}},
     {"id": "ho-grep-alternation-call", "category": "heldout", "files": {"n.go": "pickStates()\nOnEvent\nother\n"},
-     "source": r"""return await bash.text(§grep -n "pickStates\|OnEvent" n.go§);""",
+     "source": r"""return (await bash(§grep -n "pickStates\|OnEvent" n.go§)).stdout;""",
      "expect": {"works": ["1:pickStates", "2:OnEvent"]}},
     {"id": "ho-shell-var-in-template", "category": "heldout",
-     "source": r"""const r = await bash.nothrow(§u=http://x/y#z; echo "$@{u%%#*}"§, {timeoutMs: 1000});
-return r.output;""",
+     "source": r"""const r = await bash(§u=http://x/y#z; echo "$@{u%%#*}"§, {timeoutMs: 1000});
+return r.stdout;""",
      "expect": {"hint": ["\\$" "{"]}},
 ]
 

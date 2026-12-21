@@ -191,24 +191,23 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
 
         // Shell-safe tagged template interpolation (must not execute $(...))
         const unsafeArg = "$(echo PWNED) 'quoted'";
-        const echoed = await bash.text`printf '%s' ${unsafeArg}`;
-        const okCheck = await bash.nothrow('printf ready');
+        const echoed = `${await bash`printf '%s' ${unsafeArg}`}`;
+        const okCheck = await bash('printf ready');
         const [failing, independent] = await Promise.all([
-            bash.nothrow('printf partial; exit 7'),
-            bash.text('printf independent'),
+            bash('printf partial; exit 7'),
+            bash('printf independent'),
         ]);
         const rejected = async f => {
             try {
                 await f();
                 return null;
             } catch (err) {
-                return { message: err.message, exitCode: err.details?.exitCode ?? null };
+                return err.message;
             }
         };
-        const strict = await rejected(() => bash.text('printf failure; exit 9'));
-        const real124 = await bash.nothrow('exit 124');
-        const timeout = await rejected(() => bash.nothrow('sleep 2', {timeoutMs: 40}));
-        const spilled = await bash.nothrow('printf "%070000d" 0; exit 42');
+        const real124 = await bash('exit 124');
+        const timeout = await rejected(() => bash('sleep 2', {timeoutMs: 40}));
+        const spilled = await bash('printf "%070000d" 0; exit 42');
 
         // Background task management via TaskHandle
         const bg = await bash.bg('sleep 0.8 && printf bg-done');
@@ -232,18 +231,16 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
             hadBefore: before.includes('x + 1'),
             echoed,
             okStdout: okCheck.stdout,
-            failOk: failing.ok,
             failCode: failing.exitCode,
-            failOutput: failing.output,
-            independent,
-            strict,
-            normal124: !real124.ok && real124.exitCode === 124,
-            timeout: timeout?.message.includes('timed out') && timeout.exitCode === null,
+            failStdout: failing.stdout,
+            independent: independent.stdout,
+            normal124: real124.exitCode === 124,
+            timeout: timeout?.includes('timed out'),
             spillCode: spilled.exitCode,
-            spillDiagnostic: spilled.output.includes('[truncated:'),
+            spillWhole: spilled.stdout === '0'.repeat(70000),
             listedCount: listed.length,
             peekTool: peek.tool,
-            bgOut: bgOut.trim(),
+            bgOut: String(bgOut.stdout ?? bgOut).trim(),
             boundedWaits,
             cancelled: cancelled.cancelled,
         });
@@ -294,15 +291,13 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
             "hadBefore": true,
             "echoed": "$(echo PWNED) 'quoted'",
             "okStdout": "ready",
-            "failOk": false,
             "failCode": 7,
-            "failOutput": "partial\n(exit 7)",
+            "failStdout": "partial",
             "independent": "independent",
-            "strict": {"message": "failure\n(exit 9)", "exitCode": 9},
             "normal124": true,
             "timeout": true,
             "spillCode": 42,
-            "spillDiagnostic": true,
+            "spillWhole": true,
             "listedCount": 1,
             "peekTool": "bash",
             "bgOut": "bg-done",
@@ -355,6 +350,136 @@ async fn script_only_mode_exposes_one_tool_and_runs_builtins_tasks_and_diffs_nat
         "{result_text}"
     );
     agent.tasks().shutdown(bruh_core::process::GRACE).await;
+}
+
+/// Runs one script through an agent in script-only mode with the real
+/// builtins in a fresh directory: the model-facing result and whether it failed.
+async fn script_result(source: &str) -> (String, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    registry.set_exposure_policy(Managed::fixed(ExposurePolicy::DirectOnly(
+        ["script"].into_iter().map(String::from).collect(),
+    )));
+    let steps: Script = serde_json::from_value(json!({
+        "steps": [
+            {"calls": [{"id": "call-1", "name": "script", "args": json!({ "source": source }).to_string()}]},
+            {"text": "done"}
+        ]
+    }))
+    .unwrap();
+    let mut agent = Agent::new(
+        Arc::new(Mock::new(steps)),
+        registry,
+        ToolCtx { cwd: cwd.clone() },
+    );
+    let (tx, _rx) = bruh_core::event::channel();
+    agent.run("run it", &tx).await.unwrap();
+    let result = agent
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult {
+                output, is_error, ..
+            } => Some((output.clone(), *is_error)),
+            _ => None,
+        })
+        .expect("a script result");
+    agent.tasks().shutdown(bruh_core::process::GRACE).await;
+    result
+}
+
+/// What \`bash\` resolves to (docs/specs/scripting.md#native-bindings): the
+/// exit status and both streams for every command that exited, a nonzero exit
+/// as data, never parsed, and rejections only where there is no exit status.
+#[tokio::test]
+async fn bash_resolves_the_exit_status_and_both_streams() {
+    let (output, is_error) = script_result(r#"
+        const [ok, failed, noMatch, both] = await Promise.all([
+            bash('printf fine'),
+            bash('echo partial; exit 3'),
+            bash('printf "a\nb\n" | grep zzz'),
+            bash('echo to-out; echo to-err >&2'),
+        ]);
+        const json = JSON.parse((await bash(`printf '{"n":[1,2]}'`)).stdout);
+        const unparsed = await bash(`printf '[1]'`);
+        const dir = await bash('pwd');
+        const chained = await bash`printf '%s' ${dir.stdout.trim()} | wc -c`;
+        const rejected = async f => { try { await f(); return null; } catch (e) { return e.message; } };
+        const bigOut = await bash('head -c 100000 /dev/zero | tr "\\0" o; echo tail >&2; exit 5');
+        const bigErr = await bash('echo small; head -c 90000 /dev/zero | tr "\\0" e >&2');
+        return JSON.stringify({
+            ok: [ok.exitCode, ok.stdout, ok.stderr],
+            failed: [failed.exitCode, failed.stdout, failed.stderr],
+            noMatch: [noMatch.exitCode, noMatch.stdout, noMatch.stderr],
+            both: [both.stdout, both.stderr],
+            keys: Object.keys(both),
+            template: `<${ok}>`,
+            concatenated: 'x' + ok,
+            string: String(ok),
+            json: json.n,
+            unparsed: typeof unparsed.stdout,
+            chained: Number(chained.stdout.trim()) === dir.stdout.trim().length,
+            bigOut: [bigOut.exitCode, bigOut.stdout === 'o'.repeat(100000), bigOut.stderr],
+            bigErr: [bigErr.exitCode, bigErr.stdout, bigErr.stderr === 'e'.repeat(90000)],
+            timeout: await rejected(() => bash('echo started; sleep 5', {timeoutMs: 100})),
+            signal: await rejected(() => bash('kill -9 $$')),
+        });
+    "#)
+    .await;
+    assert!(!is_error, "{output}");
+    let value: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["ok"], json!([0, "fine", ""]));
+    assert_eq!(value["failed"], json!([3, "partial\n", ""]));
+    assert_eq!(value["noMatch"], json!([1, "", ""]));
+    assert_eq!(value["both"], json!(["to-out\n", "to-err\n"]));
+    assert_eq!(value["keys"], json!(["exitCode", "stdout", "stderr"]));
+    assert_eq!(value["template"], "<fine>");
+    assert_eq!(value["concatenated"], "xfine");
+    assert_eq!(value["string"], "fine");
+    assert_eq!(value["json"], json!([1, 2]));
+    assert_eq!(value["unparsed"], "string");
+    assert_eq!(value["chained"], true);
+    assert_eq!(value["bigOut"], json!([5, true, "tail\n"]));
+    assert_eq!(value["bigErr"], json!([0, "small\n", true]));
+    assert!(
+        value["timeout"].as_str().unwrap().contains("timed out after 100ms"),
+        "{value}"
+    );
+    assert!(
+        value["signal"].as_str().unwrap().contains("killed by signal"),
+        "{value}"
+    );
+}
+
+/// The model reads a returned or logged result once, each field once.
+#[tokio::test]
+async fn a_returned_bash_result_reads_as_its_three_fields() {
+    let (output, is_error) =
+        script_result("return await bash('echo out; echo err >&2; exit 2');").await;
+    assert!(!is_error, "{output}");
+    assert_eq!(output, "exitCode: 2\nstdout: |\n  out\nstderr: |\n  err");
+    let (output, _) = script_result("console.log(await bash('printf a; printf b >&2'));").await;
+    assert_eq!(output.matches('a').count(), 1, "{output}");
+    assert!(output.contains("exitCode"), "{output}");
+}
+
+/// Removed without compatibility: \`bash.nothrow\`, \`bash.text\` and \`bash.json\`
+/// are not there, and saying so points at what \`bash\` resolves.
+#[tokio::test]
+async fn the_old_bash_helpers_are_gone() {
+    for helper in ["nothrow", "text", "json"] {
+        let (output, is_error) = script_result(&format!("return await bash.{helper}('true');")).await;
+        assert!(is_error, "{helper}: {output}");
+        assert!(
+            output.contains("{exitCode, stdout, stderr}"),
+            "{helper}: {output}"
+        );
+    }
 }
 
 #[tokio::test]

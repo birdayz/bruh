@@ -1,6 +1,6 @@
 //! Shell commands written as JavaScript literals keep their backslashes.
 //!
-//! A model writes `bash.text(\`rg 'func New\(' a.go\`)` meaning the shell to see
+//! A model writes `bash(\`rg 'func New\(' a.go\`)` meaning the shell to see
 //! `\(`. JavaScript cooks `\(` to `(` (an identity escape) and `\b` to a
 //! backspace, so the search silently means something else or fails to parse.
 //! In the command argument of `bash`, its helpers and `execSync`, such escapes
@@ -25,7 +25,7 @@ struct ShellLiterals<'a> {
     allocator: &'a Allocator,
 }
 
-/// `bash`, `bash.text`, `tools.bash`, `sdk.bash.nothrow`, `execSync`, `cp.execSync`.
+/// `bash`, `bash.bg`, `tools.bash`, `sdk.bash`, `execSync`, `cp.execSync`.
 pub(crate) fn is_shell_callee(callee: &Expression<'_>) -> bool {
     let mut names = Vec::new();
     let mut at = callee;
@@ -48,7 +48,7 @@ pub(crate) fn is_shell_callee(callee: &Expression<'_>) -> bool {
     if *last == "execSync" {
         return true;
     }
-    names.contains(&"bash") && matches!(*last, "bash" | "text" | "json" | "nothrow" | "bg")
+    names.contains(&"bash") && matches!(*last, "bash" | "bg")
 }
 
 impl<'a> VisitMut<'a> for ShellLiterals<'a> {

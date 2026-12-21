@@ -33,7 +33,7 @@ const tasks = (at: number): Tasks => ({
   list: [
     task(1n, "bash", { command: "cargo build --release", background: true }, TaskStateKind.FINISHED, { ready: true, elapsedMs: 63_000n }),
     task(2n, "bash", { command: "npm run dev", background: true, timeout_ms: 3_600_000 }, TaskStateKind.RUNNING, { elapsedMs: 5_000n }),
-    task(3n, "script", { source: "\nconst r = await bash.text('make');\nreturn r;", background: true }, TaskStateKind.CANCELLED),
+    task(3n, "script", { source: "\nconst r = await bash('make');\nreturn r;", background: true }, TaskStateKind.CANCELLED),
   ],
   omitted: 2n,
   at,
@@ -81,7 +81,7 @@ it("lists every task newest first with what started it, and folds", async () => 
   expect(container.querySelector(".sp-counts")?.textContent).toBe("5 · 1 running · 1 ready");
   const rows = [...container.querySelectorAll(".task-row")];
   expect(rows.map(row => row.getAttribute("data-state"))).toEqual(["cancelled", "running", "ready"]);
-  expect(rows[0].querySelector(".task-command")?.textContent).toBe("3 lines · const r = await bash.text('make');");
+  expect(rows[0].querySelector(".task-command")?.textContent).toBe("3 lines · const r = await bash('make');");
   expect(rows[1].querySelector(".task-command")?.textContent).toBe("npm run dev");
   expect(rows[1].querySelector(".task-meta")?.textContent).toBe("running · bash · #2 · 5.0s");
   expect(rows[2].querySelector(".task-meta")?.textContent).toBe("ready · bash · #1 · 1m03s");
@@ -168,7 +168,7 @@ it("opens a script to its whole source in place of its first line", async () => 
   const row = () => container.querySelectorAll(".task-row")[0];
   await act(async () => row().querySelector<HTMLButtonElement>(".task-summary")!.click());
   expect(row().querySelectorAll(".task-command")).toHaveLength(1);
-  expect(row().querySelector(".task-command")?.textContent).toBe("const r = await bash.text('make');\nreturn r;");
+  expect(row().querySelector(".task-command")?.textContent).toBe("const r = await bash('make');\nreturn r;");
 });
 
 it("opens one task at a time, and watches nothing while the panel is hidden", async () => {

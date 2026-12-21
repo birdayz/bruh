@@ -445,7 +445,7 @@ mod tests {
             task(
                 4,
                 "script",
-                serde_json::json!({"source": "\nconst r = await bash.text('make');\nreturn r;", "background": true}),
+                serde_json::json!({"source": "\nconst r = await bash('make');\nreturn r;", "background": true}),
                 State::Running,
                 false,
             ),
@@ -504,7 +504,7 @@ mod tests {
             "cancelled",
             "cargo build --release",
             "npm run dev",
-            "3 lines · const r = await bash.text('make');",
+            "3 lines · const r = await bash('make');",
             "4m04s",
         ] {
             assert!(text.contains(expected), "{expected} missing:\n{text}");
@@ -512,7 +512,7 @@ mod tests {
         // The selected task is the newest, its source under the table.
         assert!(text.contains("❯"), "{text}");
         assert!(
-            text.contains("script const r = await bash.text('make'); return r;"),
+            text.contains("script const r = await bash('make'); return r;"),
             "{text}"
         );
     }
@@ -590,7 +590,7 @@ mod tests {
         let text: Vec<_> = detail(script).iter().map(ToString::to_string).collect();
         assert_eq!(text[0], "Source");
         assert!(
-            text.contains(&"const r = await bash.text('make');".to_string()),
+            text.contains(&"const r = await bash('make');".to_string()),
             "{text:?}"
         );
         assert!(text.contains(&"background: true".to_string()), "{text:?}");

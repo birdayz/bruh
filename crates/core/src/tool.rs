@@ -1089,7 +1089,9 @@ pub struct Done {
     /// The value code receives when it is not what the body decodes to; see
     /// [`Done::code_value`]. Ephemeral: never journaled or sent to a model.
     pub(crate) value: Option<Box<serde_json::Value>>,
-    /// Shell outcome provenance for nested code, not the result body.
+    /// Shell outcome provenance for nested code, not the result body: set on
+    /// a failure that is the shell's own nonzero exit, which code receives as
+    /// data (`value`) rather than as a rejection.
     pub(crate) shell_exit: Option<ShellExit>,
     /// A contract failure after execution; unlike NeverRan, this never claims
     /// effects were absent. Nested callers reject it instead of consuming data.
@@ -1104,20 +1106,11 @@ pub struct Done {
     pub elapsed: Option<std::time::Duration>,
 }
 
-/// A known shell status, or a launcher's exit-1 hint for legacy Bash lookups.
-/// A launcher can return exit 1 without its shell having started.
+/// A nonzero status the shell itself exited with. A launcher's status (SSH,
+/// an elevation broker) is never one: it can fail before the shell starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellExit {
     Known(std::num::NonZeroU32),
-    ReportedOne,
-}
-
-impl ShellExit {
-    /// A launcher's status cannot be assumed to come from its shell. Only keep
-    /// the conventional exit-1 lookup hint, not an asserted exit code.
-    pub fn from_launcher(code: std::num::NonZeroU32) -> Option<Self> {
-        (code.get() == 1).then_some(Self::ReportedOne)
-    }
 }
 
 pub(crate) type Work = Pin<Box<dyn Future<Output = Done> + Send>>;
@@ -1566,11 +1559,27 @@ impl Done {
         self
     }
 
-    /// Record shell status provenance without changing the model-facing text.
-    pub fn with_shell_exit(mut self, shell_exit: ShellExit) -> Self {
-        if self.is_error {
-            self.shell_exit = Some(shell_exit);
-        }
+    /// What a shell command gives code, without changing the model-facing
+    /// text: `{exitCode, stdout, stderr}`. Only for a status the shell itself
+    /// exited with; a nonzero one on a failed result makes the failure data
+    /// for code (see [`Done::code_value`]), not a rejection.
+    pub fn with_shell_result(mut self, exit_code: u32, stdout: String, stderr: String) -> Self {
+        self.value = Some(Box::new(serde_json::json!({
+            "exitCode": exit_code,
+            "stdout": stdout,
+            "stderr": stderr,
+        })));
+        self.shell_exit = std::num::NonZeroU32::new(exit_code)
+            .filter(|_| self.is_error)
+            .map(ShellExit::Known);
+        self
+    }
+
+    /// Forget a shell status that a launcher, not the shell, may have
+    /// reported: the result is a failure for code again.
+    pub fn without_shell_result(mut self) -> Self {
+        self.value = None;
+        self.shell_exit = None;
         self
     }
 
@@ -1582,11 +1591,18 @@ impl Done {
 
     /// What code receives from this call, by one rule for every tool
     /// (`docs/specs/tools.md#results`): a failure is an `Err` carrying the
-    /// body; otherwise the explicit value, a declared-JSON body, a raw read as
+    /// body, except a shell's own nonzero exit, which is its explicit value;
+    /// otherwise the explicit value, a declared-JSON body, a raw read as
     /// `{text, read}`, JSON text when the tool `declared` no output schema,
     /// or the text itself (`null` when empty).
     pub fn code_value(&self, declared: bool) -> Result<serde_json::Value, String> {
         let decoded = decode_result_body(self.output_kind, &self.text, &self.metadata)?;
+        if self.is_error
+            && self.shell_exit.is_some()
+            && let Some(value) = &self.value
+        {
+            return Ok(value.as_ref().clone());
+        }
         if self.is_error {
             return Err(if self.text.trim().is_empty() {
                 "tool failed without a message".into()

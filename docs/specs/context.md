@@ -43,7 +43,7 @@ replacement programs, several calls in one response, background rules) when
 tools are direct, and `SCRIPT_TOOLS_PROMPT` when `script` is the only direct
 tool (do as much as possible per script because every call re-sends the
 conversation; the batchable shapes; return only what is needed; `bash`,
-`bash.nothrow`, `edit` and the globals `SCRATCH`, `CWD`, `sleep`, `fs`,
+what `bash` resolves to, `edit` and the globals `SCRATCH`, `CWD`, `sleep`, `fs`,
 `path`). Both variants are composed whenever the prompt is, so a tool mode
 changed by a configuration reload applies at the next model step and each
 variant's bytes stay identical between steps.

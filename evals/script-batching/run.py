@@ -10,10 +10,12 @@ to the script runtime or the script-mode prompt can be compared in minutes:
     uv run --no-project python evals/script-batching/run.py --report /tmp/sb1
 
 Needs DEEPSEEK_API_KEY (default model deepseek/default:deepseek-flash, effort high).
+A codex/<instance> model (a binary built with the private providers) uses the
+Codex CLI login in ~/.codex/auth.json. The usd column prices DeepSeek Flash.
 """
 from __future__ import annotations
 
-import argparse, concurrent.futures as cf, json, os, shutil, statistics as S, subprocess, sys, tempfile, time
+import argparse, concurrent.futures as cf, json, os, re, shutil, statistics as S, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -23,7 +25,12 @@ PRICE = (0.2, 0.006, 0.6)  # USD per M: uncached input, cached input, output (De
 
 
 def journal_stats(path: Path) -> dict:
-    st = dict(steps=0, script_calls=0, direct_calls=0, ops=0, input=0, cached=0, output=0, reasoning=0, rejected=0)
+    st = dict(steps=0, script_calls=0, direct_calls=0, ops=0, input=0, cached=0, output=0, reasoning=0, rejected=0,
+              script_errors=0, exit_errors=0)
+    scripts = set()
+    # A failed script whose error carries bash's exit footer failed because a
+    # command exited nonzero (the runtime threw it), not for its own reasons.
+    exit_footer = re.compile(r'\(exit \d+(, no output)?\)')
     def walk(rec):
         if isinstance(rec, list):
             for r in rec: walk(r)
@@ -36,10 +43,14 @@ def journal_stats(path: Path) -> dict:
             st['input'] += int(data.get('input') or 0); st['cached'] += int(data.get('cached_input') or 0)
             st['output'] += int(data.get('output') or 0); st['reasoning'] += int(data.get('reasoning') or 0)
         elif kind == 'item' and data.get('type') == 'tool_call':
-            if data.get('name') == 'script': st['script_calls'] += 1
+            if data.get('name') == 'script': st['script_calls'] += 1; scripts.add(data.get('id'))
             else: st['direct_calls'] += 1; st['ops'] += 1
         elif kind == 'item' and data.get('type') == 'tool_result':
-            if 'is not a direct tool' in str(data.get('output', ''))[:300]: st['rejected'] += 1
+            output = str(data.get('output', ''))
+            if 'is not a direct tool' in output[:300]: st['rejected'] += 1
+            if data.get('id') in scripts and data.get('is_error'):
+                st['script_errors'] += 1
+                if exit_footer.search(output): st['exit_errors'] += 1
         elif kind == 'execution':
             names = [c.get('name', '') for c in data.get('calls') or []]
             # node fs sub-steps after an open are one operation
@@ -64,7 +75,12 @@ def run_one(arm: str, binary: str, scenario, rep: int, out: Path, model: str, ef
     scenario.setup(work)
     (home / '.bruh').mkdir()
     provider, model_name = model.split(':', 1)
-    (home / '.bruh/config.yaml').write_text(json.dumps({'version': 1, 'tools': {'mode': 'script'}}))
+    config = {'version': 1, 'tools': {'mode': 'script'}}
+    if provider.startswith('codex/'):
+        # The temporary HOME has no Codex login: point at the real one.
+        config['providers'] = {'codex': {provider.split('/', 1)[1]: {
+            'client': 'upstream', 'transport': 'auto', 'auth_path': str(Path.home() / '.codex/auth.json')}}}
+    (home / '.bruh/config.yaml').write_text(json.dumps(config))
     (run_dir / 'prompt.txt').write_text(scenario.prompt)
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'DEEPSEEK_API_KEY') if k in os.environ}
     env.update(HOME=str(home), TMPDIR=tempfile.gettempdir())
@@ -97,7 +113,9 @@ def report(out: Path) -> None:
         if r['arm'] not in order: order.append(r['arm'])
     scen = sorted({r['scenario'] for r in rows})
     def agg(rs, key): return S.mean(r[key] for r in rs) if rs else float('nan')
-    keys = [('ok', 'pass'), ('steps', 'steps'), ('script_calls', 'scripts'), ('ops', 'ops'), ('rejected', 'rejected'),
+    for r in rows: r.setdefault('script_errors', 0); r.setdefault('exit_errors', 0)
+    keys = [('ok', 'pass'), ('steps', 'steps'), ('script_calls', 'scripts'), ('script_errors', 'errors'),
+            ('exit_errors', 'exit_err'), ('ops', 'ops'), ('rejected', 'rejected'),
             ('input', 'input'), ('output', 'output'), ('reasoning', 'reason'), ('cost', 'usd'), ('seconds', 's')]
     print(f"{'scenario':18s} {'arm':6s} n  " + ' '.join(f'{h:>8s}' for _, h in keys) + '  ops/step')
     for s in scen + ['ALL']:
@@ -107,7 +125,7 @@ def report(out: Path) -> None:
             vals = []
             for k, _ in keys:
                 v = agg(rs, k)
-                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'ops', 'rejected', 'seconds') else f'{v:8.0f}')
+                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'script_errors', 'exit_errors', 'ops', 'rejected', 'seconds') else f'{v:8.0f}')
             ops_step = sum(r['ops'] for r in rs) / max(1, sum(r['steps'] for r in rs))
             print(f'{s:18s} {a:6s} {len(rs):<2d} ' + ' '.join(vals) + f'  {ops_step:8.2f}')
         print()

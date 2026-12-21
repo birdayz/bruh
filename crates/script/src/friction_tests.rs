@@ -2,7 +2,7 @@
 //! case comes from the script-call survey behind `evals/script-friction`.
 
 use crate::{Host, Limits, Operation, execute};
-use bruh_core::{execution::CallError, tool::ShellExit};
+use bruh_core::execution::CallError;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -32,17 +32,7 @@ impl Host for Echo {
         Ok(json!({ "called": name, "args": args }))
     }
     async fn call_with_details(&self, name: &str, args: Value) -> Result<Value, CallError> {
-        let remote = matches!(args["command"].as_str(), Some("rg remote" | "false remote"));
-        self.call(name, args).await.map_err(|message| CallError {
-            shell_exit: if remote {
-                Some(ShellExit::ReportedOne)
-            } else if message == "(exit 1, no output)" {
-                Some(ShellExit::Known(std::num::NonZeroU32::new(1).unwrap()))
-            } else {
-                None
-            },
-            message,
-        })
+        self.call(name, args).await.map_err(CallError::from)
     }
 }
 
@@ -61,7 +51,7 @@ fn host() -> Arc<Echo> {
     Arc::new(Echo(vec![
         op(
             "bash",
-            json!({"command": {"type": "string"}, "timeout_ms": {"type": "integer"}}),
+            json!({"command": {"type": "string"}, "timeout_ms": {"type": "integer"}, "background": {"type": "boolean"}}),
             &["command"],
         ),
         op(
@@ -110,7 +100,7 @@ async fn a_type_error_with_a_pending_sdk_call_suggests_await() {
     let host = Arc::new(Echo(operations));
     for source in [
         "return read.text('note').trim();",
-        "const r = bash.nothrow('printf x'); return r.stdout.trim();",
+        "const r = bash('printf x'); return r.stdout.trim();",
         "return write('note', 'x').includes('ok');",
         "return tasks.list().map(String);",
     ] {
@@ -164,32 +154,23 @@ async fn a_type_error_with_a_pending_sdk_call_suggests_await() {
 async fn shell_commands_keep_the_backslashes_javascript_would_drop() {
     let value = run(r#"
         const p = 'a.go';
-        const tagged = await bash.text`rg -n 'func New\(' ${p}`;
-        const called = await bash.nothrow(`rg -c 'a\.b\b' f && grep "x\|y" f`);
-        const quoted = await bash.text("sed -E 's/(a)\(/\1/'");
-        const escaped = await bash.text(`rg 'New\\(' \` \${HOME} \n`);
-        return { tagged, called: called.value, quoted, escaped };
+        const tagged = await bash`rg -n 'func New\(' ${p}`;
+        const called = await bash(`rg -c 'a\.b\b' f && grep "x\|y" f`);
+        const quoted = await bash("sed -E 's/(a)\(/\1/'");
+        const escaped = await bash(`rg 'New\\(' \` \${HOME} \n`);
+        const background = await bash.bg(`grep "x\|y" f`);
+        return { tagged, called, quoted, escaped, background };
     "#)
     .await;
-    let command = |v: &Value| v["args"]["command"].as_str().unwrap().to_owned();
-    assert_eq!(
-        command(&serde_json::from_str(value["tagged"].as_str().unwrap()).unwrap()),
-        r"rg -n 'func New\(' 'a.go'"
-    );
-    assert_eq!(
-        command(&value["called"]),
-        r#"rg -c 'a\.b\b' f && grep "x\|y" f"#
-    );
-    assert_eq!(
-        command(&serde_json::from_str(value["quoted"].as_str().unwrap()).unwrap()),
-        r"sed -E 's/(a)\(/\1/'"
-    );
+    let command = |key: &str| value[key]["args"]["command"].as_str().unwrap().to_owned();
+    assert_eq!(command("tagged"), r"rg -n 'func New\(' 'a.go'");
+    assert_eq!(command("called"), r#"rg -c 'a\.b\b' f && grep "x\|y" f"#);
+    assert_eq!(command("quoted"), r"sed -E 's/(a)\(/\1/'");
     // What JavaScript escapes on purpose is unchanged, but a template keeps a
     // typed \n for the command (its newlines are its own line breaks).
-    assert_eq!(
-        command(&serde_json::from_str(value["escaped"].as_str().unwrap()).unwrap()),
-        "rg 'New\\(' ` ${HOME} \\n"
-    );
+    assert_eq!(command("escaped"), "rg 'New\\(' ` ${HOME} \\n");
+    assert_eq!(command("background"), r#"grep "x\|y" f"#);
+    assert_eq!(value["background"]["args"]["background"], true);
 }
 
 #[tokio::test]
@@ -201,8 +182,7 @@ async fn guessed_argument_shapes_reach_the_tool_as_the_schema_says() {
         const nested = await models.select({ model: { provider: 'openai-compat', model: 'm', effort: 'low' } });
         const click = await pointer.click({ x: 10.6, y: 3.2 });
         const described = await tools.describe('sessions.read').then(d => d.name);
-        const nothrow = await bash.nothrow('echo');
-        return { byString, page, flat, nested, click, described, outputIsText: typeof nothrow.output };
+        return { byString, page, flat, nested, click, described };
     "#).await;
     assert_eq!(value["byString"]["args"], json!({"query": "tasks panel"}));
     assert_eq!(value["page"]["args"], json!({"limit": 100}));
@@ -216,7 +196,6 @@ async fn guessed_argument_shapes_reach_the_tool_as_the_schema_says() {
     );
     assert_eq!(value["click"]["args"], json!({"x": 11, "y": 3}));
     assert_eq!(value["described"], "sessions.read");
-    assert_eq!(value["outputIsText"], "string");
 }
 
 #[tokio::test]
@@ -230,7 +209,7 @@ async fn a_wrong_name_says_what_exists() {
             foreign: await failure(() => tools.call('Edit', {})),
             namespace: await failure(() => tools.call('sessions', {})),
             prefixed: await tools.call('mcp__bruh__sessions.read', { id: 's1' }),
-            noMatch: await failure(() => bash.text('cat nomatch | wc -l')),
+            noMatch: await failure(() => bash('cat nomatch | wc -l')),
             nul: await failure(() => edit('a', 'x', '\0')),
         };
     "#).await;
@@ -240,7 +219,7 @@ async fn a_wrong_name_says_what_exists() {
         "{value}"
     );
     assert!(
-        text("bashMember").contains("bash.nothrow") && text("bashMember").contains("bash.text"),
+        text("bashMember").contains("bash.bg") && text("bashMember").contains("{exitCode, stdout, stderr}"),
         "{value}"
     );
     assert!(
@@ -256,113 +235,44 @@ async fn a_wrong_name_says_what_exists() {
         "{value}"
     );
     assert_eq!(value["prefixed"]["called"], "sessions.read");
-    assert!(
-        text("noMatch").contains("expected") && text("noMatch").contains("bash.nothrow"),
-        "{value}"
-    );
+    // A failure the host reports is passed on as it is, without advice.
+    assert_eq!(text("noMatch"), "(exit 1, no output)", "{value}");
     assert!(text("nul").contains("NUL"), "{value}");
 }
 
+/// A failed call that is not a command's exit (this host's refusals and
+/// launcher failures) rejects with the host's message, whatever the command
+/// and whatever the message looks like: no exit-1 answers, no details.
 #[tokio::test]
-async fn exit_1_from_a_command_that_answers_with_it_is_the_answer() {
-    let value = run(r#"
-        const failure = async f => { try { return { value: await f() }; } catch (e) { return { error: e.message }; } };
-        return {
-            rg: await failure(() => bash.text('cd /app && rg nomatch src')),
-            grepPiped: await failure(() => bash`ls | grep nomatch`),
-            gitGrep: await failure(() => bash('git grep nomatch')),
-            test: await failure(() => bash('[ -f nomatch ]')),
-            timeoutWrapped: await failure(() => bash('timeout 5 grep -r nomatch .')),
-            notLast: await failure(() => bash('grep nomatch a; cat nomatch')),
-            trailingSemicolon: await failure(() => bash('cd /app; grep -c nomatch main.log;')),
-            nothrow: await bash.nothrow('rg nomatch'),
-        };
-    "#).await;
-    for answer in [
-        "rg",
-        "grepPiped",
-        "gitGrep",
-        "test",
-        "timeoutWrapped",
-        "trailingSemicolon",
-    ] {
-        assert_eq!(value[answer], json!({"value": ""}), "{answer}: {value}");
-    }
-    // Ending in another command, exit 1 is still a failure.
-    assert!(
-        value["notLast"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("exit 1"),
-        "{value}"
-    );
-    // nothrow still reports the exit code.
-    assert_eq!(value["nothrow"]["exitCode"], 1, "{value}");
-}
-
-#[tokio::test]
-async fn tool_failures_expose_details_without_changing_the_message() {
-    let value = run(r#"
-        try { await tools.call('bash', {command: 'rg nomatch'}); }
-        catch (e) { return { keys: Object.getOwnPropertyNames(e), details: e.details ?? null, message: e.message }; }
-    "#).await;
-    assert_eq!(value["message"], "(exit 1, no output)");
-    assert_eq!(value["details"], json!({"exitCode": 1}), "{value}");
-}
-
-#[tokio::test]
-async fn refusal_is_not_an_exit_even_if_its_message_looks_like_one() {
+async fn a_failure_without_an_exit_status_rejects_unchanged() {
     let value = run(r#"
         Error.prototype.details = {exitCode: 1};
-        const failure = async f => { try { await f(); return null; } catch (e) { return e.message; } };
+        const failure = async f => { try { return { value: await f() }; } catch (e) { return { error: e.message, own: Object.keys(e) }; } };
         return {
-            ordinary: await failure(() => bash('rg refused')),
-            nothrow: await failure(() => bash.nothrow('rg refused')),
-            remote: await bash('rg remote'),
-            remoteStrict: await failure(() => bash.nothrow('rg remote')),
-            remoteOther: await failure(() => bash('false remote')),
-            misuse: await failure(() => bash.nothrow(42)),
-            background: await failure(() => bash.nothrow('exit 7', {background: true})),
-            detachedOptions: await failure(() => bash.nothrow('exit 7', {detach: true})),
-            detachedObject: await failure(() => bash.nothrow({command: 'exit 7', detach: true})),
+            grep: await failure(() => bash('cd /app && rg nomatch src')),
+            refused: await failure(() => bash('rg refused')),
+            remote: await failure(() => bash('rg remote')),
+            tagged: await failure(() => bash`ls | grep nomatch`),
+            raw: await failure(() => tools.call('bash', {command: 'false remote'})),
+            misuse: await failure(() => bash(42)),
         };
     "#).await;
-    for key in ["ordinary", "nothrow"] {
-        assert_eq!(
-            value[key], "tool call blocked: (exit 1, no output)",
-            "{value}"
-        );
+    for key in ["grep", "remote", "tagged", "raw"] {
+        assert_eq!(value[key], json!({"error": "(exit 1, no output)", "own": []}), "{key}: {value}");
     }
-    assert_eq!(value["remote"], "", "{value}");
-    assert_eq!(value["remoteStrict"], "(exit 1, no output)", "{value}");
-    assert_eq!(value["remoteOther"], "(exit 1, no output)", "{value}");
+    assert_eq!(value["refused"]["error"], "tool call blocked: (exit 1, no output)", "{value}");
     assert!(
-        value["misuse"].as_str().unwrap().contains("expected"),
+        value["misuse"]["error"].as_str().unwrap().contains("expected"),
         "{value}"
     );
-    assert!(
-        value["background"]
-            .as_str()
-            .unwrap()
-            .contains("use bash.bg"),
-        "{value}"
-    );
-    for key in ["detachedOptions", "detachedObject"] {
-        assert!(
-            value[key]
-                .as_str()
-                .is_some_and(|text| text.contains("does not observe detached commands")),
-            "{value}"
-        );
-    }
 }
 
 #[tokio::test]
 async fn embedded_text_that_breaks_the_parse_says_why() {
     for (source, hint) in [
         ("await edit('a', `Use the `foo` helper`, 'b');", "backtick"),
-        ("await bash.text(`x=1; echo ${x%%#*}`);", "interpolation"),
-        ("await bash.text(`sed 's/(a)/\\1/'`);", "tagged template"),
+        ("await bash(`x=1; echo ${x%%#*}`);", "interpolation"),
+        ("await bash(`sed 's/(a)/\\1/'`);", "tagged template"),
     ] {
         let error = execute(source, host(), Limits::default())
             .await

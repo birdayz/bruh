@@ -73,9 +73,7 @@ async fn a_typed_tool_failure_rejects_with_its_message() {
         .register(
             typed(
                 integer_or_error(),
-                Done::err("missing input").with_shell_exit(crate::tool::ShellExit::Known(
-                    std::num::NonZeroU32::new(7).unwrap(),
-                )),
+                Done::err("missing input"),
                 false,
                 Arc::default(),
             ),
@@ -90,12 +88,6 @@ async fn a_typed_tool_failure_rejects_with_its_message() {
         .await
         .unwrap_err();
     assert_eq!(detailed.message, "missing input");
-    assert_eq!(
-        detailed.shell_exit,
-        Some(crate::tool::ShellExit::Known(
-            std::num::NonZeroU32::new(7).unwrap()
-        ))
-    );
     let trace = &host.collected.lock().unwrap().trace;
     assert!(trace[1].is_error);
     assert_eq!(trace[1].result, "missing input");
