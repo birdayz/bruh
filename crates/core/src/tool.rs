@@ -1713,6 +1713,33 @@ pub trait Tool: Send + Sync {
     fn mcp_origin(&self) -> Option<(&str, &str)> {
         None
     }
+
+    /// This tool as `settings` make it, when they change what it does or
+    /// what its definition `def` says: a new executor and the revised
+    /// definition. `None` when they do not concern it. The registry asks at
+    /// its catalog boundary, so a changed setting applies from the next
+    /// snapshot. Wrappers forward this hook around the replacement executor
+    /// and keep what they added to the definition.
+    fn configure(
+        &self,
+        _settings: &BuiltinSettings,
+        _def: &ToolDef,
+    ) -> Option<(Arc<dyn Tool>, ToolDef)> {
+        None
+    }
+
+    /// Run this call against `computer` rather than this machine, for a tool
+    /// whose semantics are the same on every computer (`read`, `write`,
+    /// `edit`). `None`: this tool cannot.
+    async fn run_on_computer(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &ToolCtx,
+        _computer: &dyn crate::computer::Computer,
+    ) -> Option<ToolOut> {
+        None
+    }
+
     async fn run(&self, args: serde_json::Value, ctx: &ToolCtx) -> ToolOut;
 }
 
@@ -1774,6 +1801,20 @@ pub trait ToolPolicy: Send + Sync + 'static {
     fn exposure(&self) -> &ExposurePolicy;
     /// Called with each accepted value the registry takes up.
     fn apply(&self) {}
+    /// How the built-in tools are configured; `None` leaves them as
+    /// registered.
+    fn builtins(&self) -> Option<BuiltinSettings> {
+        None
+    }
+}
+
+/// What configuration chooses about the built-in tools themselves
+/// (`tools.edit`, `tools.write`). Part of the catalog snapshot: the
+/// registry reconfigures its tools through [`Tool::configure`] when it changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BuiltinSettings {
+    pub edit: crate::tools::EditStrategy,
+    pub write: crate::tools::WriteExisting,
 }
 
 impl ToolPolicy for ExposurePolicy {
@@ -1788,6 +1829,7 @@ pub struct ToolSettings {
     pub exposure: ExposurePolicy,
     /// The text cap of one `read`; see [`crate::tools::set_read_max_bytes`].
     pub read_max_bytes: usize,
+    pub builtins: BuiltinSettings,
 }
 
 impl ToolPolicy for ToolSettings {
@@ -1797,9 +1839,13 @@ impl ToolPolicy for ToolSettings {
     fn apply(&self) {
         crate::tools::set_read_max_bytes(self.read_max_bytes);
     }
+    fn builtins(&self) -> Option<BuiltinSettings> {
+        Some(self.builtins)
+    }
 }
 
-type PolicySource = Arc<dyn Fn() -> Option<ExposurePolicy> + Send + Sync>;
+type PolicySource =
+    Arc<dyn Fn() -> Option<(ExposurePolicy, Option<BuiltinSettings>)> + Send + Sync>;
 
 /// One definition and the implementation that answers it.
 #[derive(Clone)]
@@ -1885,6 +1931,9 @@ impl ToolSet {
 /// A registered tool: one published definition and its executor.
 struct Entry {
     tool: Arc<dyn Tool>,
+    /// The definition as published, before advertisement: what
+    /// [`Tool::configure`] revises.
+    def: ToolDef,
     spec: ToolSpec,
     asyncness: Async,
     concurrency: Concurrency,
@@ -2082,6 +2131,8 @@ struct Inner {
     keep: Option<BTreeSet<String>>,
     policy: Option<PolicySource>,
     applied_policy: ExposurePolicy,
+    /// The built-in settings the entries in `sources` are configured for.
+    applied_builtins: Option<BuiltinSettings>,
     catalog: CatalogSnapshot,
 }
 
@@ -2149,6 +2200,7 @@ impl Definitions {
             return Err(Rejected::SourceClosed);
         }
         reject_collisions(&inner, self.lease.source, &entries)?;
+        let entries = configured(entries, inner.applied_builtins.as_ref());
         inner.sources.insert(self.lease.source, entries);
         rebuild(&mut inner);
         Ok(())
@@ -2202,6 +2254,7 @@ impl Registry {
         let source = inner.next_source;
         reject_collisions(&inner, source, &entries)?;
         inner.next_source += 1;
+        let entries = configured(entries, inner.applied_builtins.as_ref());
         inner.sources.insert(source, entries);
         rebuild(&mut inner);
         Ok(Definitions {
@@ -2218,7 +2271,7 @@ impl Registry {
         let source: PolicySource = Arc::new(move || {
             let lease = policy.pin().ok()?;
             lease.apply();
-            Some(lease.exposure().clone())
+            Some((lease.exposure().clone(), lease.builtins()))
         });
         let mut inner = self.inner.lock().unwrap();
         inner.policy = Some(source);
@@ -2229,15 +2282,28 @@ impl Registry {
     /// cache keeps a newly derived registry from broadening exposure when the
     /// managed policy has already closed.
     pub fn inherit_exposure_policy(&self, parent: &Registry) {
-        let (policy, applied_policy) = {
+        let (policy, applied_policy, applied_builtins) = {
             let mut parent = parent.inner.lock().unwrap();
             refresh_policy(&mut parent);
-            (parent.policy.clone(), parent.applied_policy.clone())
+            (
+                parent.policy.clone(),
+                parent.applied_policy.clone(),
+                parent.applied_builtins,
+            )
         };
         let mut inner = self.inner.lock().unwrap();
         inner.policy = policy;
+        let mut changed = false;
         if inner.applied_policy != applied_policy {
             inner.applied_policy = applied_policy;
+            changed = true;
+        }
+        if let Some(builtins) = applied_builtins
+            && inner.applied_builtins != Some(builtins)
+        {
+            changed |= configure_sources(&mut inner, builtins);
+        }
+        if changed {
             rebuild(&mut inner);
         }
     }
@@ -2357,29 +2423,65 @@ fn entries(tools: ToolSet) -> Result<BTreeMap<String, Arc<Entry>>, Rejected> {
         if entries.contains_key(&def.name) {
             return Err(Rejected::DuplicateName(def.name));
         }
-        let spec = advertise(&def);
-        let output_schema = tool.output_schema();
-        let mcp = tool
-            .mcp_origin()
-            .map(|(server, remote)| crate::execution::McpTool {
-                server: server.to_owned(),
-                tool: remote.to_owned(),
-            });
-        entries.insert(
-            def.name,
-            Arc::new(Entry {
-                tool,
-                spec,
-                asyncness: def.asyncness,
-                concurrency: def.concurrency,
-                output_schema,
-                mcp,
-                input_validator: std::sync::OnceLock::new(),
-                output_validator: std::sync::OnceLock::new(),
-            }),
-        );
+        entries.insert(def.name.clone(), entry(tool, def));
     }
     Ok(entries)
+}
+
+fn entry(tool: Arc<dyn Tool>, def: ToolDef) -> Arc<Entry> {
+    let spec = advertise(&def);
+    let output_schema = tool.output_schema();
+    let mcp = tool
+        .mcp_origin()
+        .map(|(server, remote)| crate::execution::McpTool {
+            server: server.to_owned(),
+            tool: remote.to_owned(),
+        });
+    Arc::new(Entry {
+        tool,
+        spec,
+        asyncness: def.asyncness,
+        concurrency: def.concurrency,
+        def,
+        output_schema,
+        mcp,
+        input_validator: std::sync::OnceLock::new(),
+        output_validator: std::sync::OnceLock::new(),
+    })
+}
+
+/// `entries` as `builtins` make them; unchanged without settings.
+fn configured(
+    mut entries: BTreeMap<String, Arc<Entry>>,
+    builtins: Option<&BuiltinSettings>,
+) -> BTreeMap<String, Arc<Entry>> {
+    if let Some(builtins) = builtins {
+        reconfigure(&mut entries, builtins);
+    }
+    entries
+}
+
+/// Whether any entry changed.
+fn reconfigure(entries: &mut BTreeMap<String, Arc<Entry>>, builtins: &BuiltinSettings) -> bool {
+    let mut changed = false;
+    for current in entries.values_mut() {
+        if let Some((tool, def)) = current.tool.configure(builtins, &current.def) {
+            *current = entry(tool, def);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Reconfigure every source for new built-in settings; whether any tool
+/// changed.
+fn configure_sources(inner: &mut Inner, builtins: BuiltinSettings) -> bool {
+    inner.applied_builtins = Some(builtins);
+    let mut changed = false;
+    for entries in inner.sources.values_mut() {
+        changed |= reconfigure(entries, &builtins);
+    }
+    changed
 }
 
 fn reject_collisions(
@@ -2400,11 +2502,20 @@ fn reject_collisions(
 }
 
 fn refresh_policy(inner: &mut Inner) {
-    let Some(policy) = inner.policy.as_ref().and_then(|policy| policy()) else {
+    let Some((policy, builtins)) = inner.policy.as_ref().and_then(|policy| policy()) else {
         return;
     };
+    let mut changed = false;
     if policy != inner.applied_policy {
         inner.applied_policy = policy;
+        changed = true;
+    }
+    if let Some(builtins) = builtins
+        && inner.applied_builtins != Some(builtins)
+    {
+        changed |= configure_sources(inner, builtins);
+    }
+    if changed {
         rebuild(inner);
     }
 }
@@ -3380,6 +3491,91 @@ mod tests {
         assert_eq!(restored.specs().len(), 2);
         assert_eq!(minimal.exposure("browser"), Some(Exposure::Nested));
         assert_eq!(minimal.specs().len(), 1);
+    }
+
+    /// `tools.edit.strategy` and `tools.write.existing` are part of the
+    /// snapshot: a reload swaps executor and definition at the next one,
+    /// and a snapshot already taken keeps what it advertised.
+    #[tokio::test]
+    async fn builtin_settings_reconfigure_tools_at_the_next_snapshot() {
+        use crate::tools::{EditStrategy, WriteExisting};
+        let registry = crate::tools::builtin();
+        let settings = |edit, write| ToolSettings {
+            exposure: ExposurePolicy::Source,
+            read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
+            builtins: BuiltinSettings { edit, write },
+        };
+        let (policy, publisher) =
+            crate::managed::channel(settings(EditStrategy::ExactFeedback, WriteExisting::Warn));
+        let original = registry.snapshot();
+        registry.set_exposure_policy(policy);
+        let feedback = registry.snapshot();
+        assert_eq!(
+            feedback.revision(),
+            original.revision(),
+            "defaults change nothing"
+        );
+        let edit_spec = |snapshot: &CatalogSnapshot| {
+            snapshot
+                .specs()
+                .into_iter()
+                .find(|spec| spec.name == "edit")
+                .unwrap()
+        };
+        assert!(edit_spec(&feedback).parameters["properties"]["patch"].is_object());
+
+        publisher.replace(settings(EditStrategy::Exact, WriteExisting::Warn));
+        let exact = registry.snapshot();
+        assert!(exact.revision() > feedback.revision());
+        let spec = edit_spec(&exact);
+        assert_eq!(spec.description, EditStrategy::Exact.description());
+        assert!(spec.parameters["properties"].get("patch").is_none());
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let ctx = ToolCtx {
+            cwd: dir.path().to_path_buf(),
+        };
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        let call = |snapshot: &CatalogSnapshot| {
+            let tool = snapshot.get("edit").unwrap();
+            let ctx = &ctx;
+            async move {
+                match tool
+                    .run(
+                        serde_json::json!({"path": "a.txt", "old": "one", "new": "ONE"}),
+                        ctx,
+                    )
+                    .await
+                {
+                    ToolOut::Done(done) => done.text,
+                    ToolOut::Deferred(_) => unreachable!(),
+                }
+            }
+        };
+        let text = call(&exact).await;
+        assert_eq!(text.lines().count(), 1, "exact: {text}");
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
+        let text = call(&feedback).await;
+        assert!(
+            text.contains("1\tONE"),
+            "the older snapshot keeps its executor: {text}"
+        );
+
+        // A derived registry, as a child agent's, takes the same settings.
+        let child = Registry::new();
+        child.inherit_exposure_policy(&registry);
+        let edit = Arc::new(crate::tools::Edit::default());
+        child.register(edit.clone(), edit.definition()).unwrap();
+        assert_eq!(
+            edit_spec(&child.snapshot()).description,
+            EditStrategy::Exact.description()
+        );
+
+        publisher.replace(settings(EditStrategy::Exact, WriteExisting::Warn));
+        assert_eq!(registry.snapshot().revision(), exact.revision());
+        publisher.replace(settings(EditStrategy::ExactFeedback, WriteExisting::Warn));
+        let back = edit_spec(&registry.snapshot());
+        assert_eq!(back.description, EditStrategy::ExactFeedback.description());
     }
 
     #[test]

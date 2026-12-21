@@ -258,7 +258,7 @@ async fn raw_read_selected_text_matches_edit_old_without_rewriting_other_bytes()
     assert_eq!(done.text, "α target\r\n");
     let new = done.text.replace("target", "changed");
     let edited = run(
-        &crate::tools::Edit,
+        &crate::tools::Edit::default(),
         &ctx,
         json!({"path":"a.txt","old":done.text,"new":new}),
     )

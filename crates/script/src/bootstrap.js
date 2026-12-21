@@ -676,8 +676,18 @@
       }
       throw new TypeError(`edit: edits[${idx}] must be { old, new } or [old, new]`);
     });
+    // A patch body (Codex apply_patch or SEARCH/REPLACE blocks) goes as `patch`
+    // when the edit strategy takes one: its schema then has the field.
+    const takesPatch = Boolean(op && op.input_schema && op.input_schema.properties && op.input_schema.properties.patch);
+    const isPatch = t => typeof t === 'string' && (/^\s*\*\*\* Begin Patch\s*$/m.test(t.split('\n').find(l => l.trim()) || '') || /^\s*<{5,9} SEARCH\s*$/m.test(t));
+    const patchCall = (payload) => {
+      if (!takesPatch) {
+        return Promise.reject(new TypeError('edit: this edit strategy takes (path, old, new) or (path, edits), not a patch body'));
+      }
+      return editCall(payload);
+    };
     const editCall = payload => {
-      const texts = [payload.old, payload.new, ...(Array.isArray(payload.edits) ? payload.edits.flatMap(e => [e.old, e.new]) : [])];
+      const texts = [payload.old, payload.new, payload.patch, ...(Array.isArray(payload.edits) ? payload.edits.flatMap(e => [e.old, e.new]) : [])];
       if (texts.some(t => typeof t === 'string' && t.includes('\0'))) {
         return Promise.reject(new TypeError('edit: text ' + NUL_HINT));
       }
@@ -685,6 +695,14 @@
     };
     const editFn = (pathOrArgs, a, b, c) => {
       try {
+        if (typeof pathOrArgs === 'string' && a === undefined && isPatch(pathOrArgs)) {
+          return patchCall({ patch: pathOrArgs });
+        }
+        if (typeof pathOrArgs === 'string' && typeof a === 'string' && (b === undefined || (b !== null && typeof b === 'object')) && isPatch(a)) {
+          const payload = { path: pathOrArgs, patch: a };
+          if (b && b.computer !== undefined) payload.computer = b.computer;
+          return patchCall(payload);
+        }
         if (typeof pathOrArgs === 'string') {
           if (Array.isArray(a)) {
             const opts = b && typeof b === 'object' ? b : undefined;
@@ -709,7 +727,7 @@
           }
           return editCall(payload);
         }
-        return Promise.reject(new TypeError('edit: expected (path, old, new, options?), (path, edits, options?), or { path, ... }'));
+        return Promise.reject(new TypeError('edit: expected (path, old, new, options?), (path, edits, options?), ' + (takesPatch ? '(path, patch), (patch), ' : '') + 'or { path, ... }'));
       } catch (err) {
         return Promise.reject(err);
       }
@@ -1181,6 +1199,16 @@
     skills: [['skills.list', '(): Promise<{ skills: { skill: string; description: string }[] }>', 'Installed skills.'],
       ['skills.load', '(id: string): Promise<string>', 'Load a skill\'s instructions; return them to read them.']],
   };
+  // edit's comment is its strategy's summary, and names the patch forms when
+  // the strategy takes them (tools.edit.strategy).
+  {
+    const editOp = catalog.find(op => op.name === 'edit' && !op.alias && !op.mcp);
+    if (editOp && editOp.summary) {
+      const patch = editOp.input_schema && editOp.input_schema.properties && editOp.input_schema.properties.patch;
+      NATIVE.edit[0][2] = editOp.summary + ' edit(path, [[old, new], ...]) applies several at once.' +
+        (patch ? ' edit(path, patch) and edit(patch) take a Codex apply_patch body (*** Begin Patch … *** End Patch, any number of files) or SEARCH/REPLACE blocks.' : '');
+    }
+  }
   const nodes = new Map();
   const node = (path, fields) => {
     let n = nodes.get(path);

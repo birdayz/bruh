@@ -156,6 +156,14 @@ does not hide how to reach them.
 returns, direct or nested; see [core tools](core-tools.md). It is published with
 the exposure policy and taken up at the same next model-step snapshot.
 
+`tools.edit.strategy` (`exact-feedback` by default, or `exact`) chooses `edit`'s
+design and `tools.write.existing` (`warn` by default, or `allow`) what `write`
+says when it overwrites a mostly unchanged file; see [core
+tools](core-tools.md#strategies). Both travel with the exposure policy: the
+registry reconfigures those tools, executor and definition, at the next
+model-step snapshot ([tools](tools.md#strategies)). An unknown value retains
+the last accepted configuration.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

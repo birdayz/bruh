@@ -594,6 +594,68 @@ response.
   rather than spending a round trip on the error. **implemented**
 - `replace_all` is per edit, for renames where uniqueness is the wrong
   requirement. Default false. **implemented**
+- `patch` — instead of `old`/`new`/`edits`, a patch body in a format models
+  were trained on; then `path` is optional. Only the `exact-feedback`
+  strategy has this argument. See [patches](#patches). **implemented**
+
+### Strategies
+
+**implemented.** `tools.edit.strategy` chooses between two designs, each
+owning its documentation, its arguments and its result and error text
+([tools](tools.md#strategies)); a reload applies at the next model step.
+
+- `exact-feedback` (default): the [result](#result) shows the changed lines,
+  a miss names the nearest match ([errors](#errors)), an ambiguous match lists
+  the lines of its matches, and `patch` is accepted.
+- `exact`: what `edit` was before the feedback: the result is the summary line
+  alone, a miss is `` `old` not found ``, an ambiguous match gives only the count,
+  and there is no `patch`.
+
+Matching is the same exact substring matching in both. They are kept side by
+side to be compared per model and benchmark arm, not for compatibility.
+
+### Patches
+
+**implemented** (`exact-feedback` only). Measured in the edit-format
+micro-benchmark (`evals/edit-formats` on `research/edit-formats`), frontier
+models write Codex's `apply_patch` and aider's SEARCH/REPLACE blocks about as
+reliably as `old`/`new`, and Codex-trained models reach for `apply_patch`
+unprompted. `edit` accepts both in `patch` and converts every hunk or block
+to an exact replacement of a span of the file, so atomicity, the result
+excerpt and the errors are those of `edits`.
+
+- **Codex `apply_patch`** (V4A): `*** Begin Patch`, then sections
+  `*** Update File: <path>` (optionally `*** Move to: <path>`, then hunks
+  introduced by `@@` or `@@ <line>` with `' '` context, `-` removed and `+`
+  added lines, optionally ending `*** End of File`), `*** Add File: <path>`
+  (`+` lines) and `*** Delete File: <path>`, then `*** End Patch`. Codex's
+  lenient parser rules apply: CRLF, a heredoc wrapper, blank lines between
+  sections, a missing first `@@`. A hunk's context and removed lines are
+  searched after the previous hunk, with Codex's fallbacks: exact, then
+  ignoring trailing whitespace, then surrounding whitespace, then with
+  typographic dashes, quotes and spaces folded to ASCII. Unlike Codex, which
+  takes the first match, more than one match at the first level that has any
+  is an error listing the lines; an `@@ <line>` (itself required to match
+  once) is how the format disambiguates, so a hunk after one takes the first
+  match after it. Context lines keep the file's text, so a whitespace-tolerant
+  match does not rewrite them; new lines take the file's line ending. A hunk
+  with no old lines inserts after its `@@` line, or at the end of the file.
+  A trailing blank context line that does not match is dropped, as Codex does.
+- **SEARCH/REPLACE blocks** (aider): an optional file name line and fence,
+  `<<<<<<< SEARCH`, the exact lines, `=======`, the new lines,
+  `>>>>>>> REPLACE`. A name applies to the blocks after it. Each SEARCH text
+  is an exact substring that must occur once in the file as it was read (not
+  in the result of the previous block, unlike aider); a LF block matches a
+  CRLF file with CRLF. An empty SEARCH creates a missing file or appends.
+
+One call may touch several files. Every file is read and every hunk resolved
+before anything is written; any failure changes nothing and names the file and
+hunk (`m.py: hunk 2: …`, `SEARCH/REPLACE block 3: …`). With `path`, every file
+the patch names must be that file (or a path it ends with), and blocks that
+name no file apply to it; without `path`, every block must name its file. A
+file named twice is refused. The result is one entry per file: the edit
+summary (`… from 2 hunks, at lines 4, 17`) with its excerpt, `created …`, or
+`deleted …`. A single-file patch renders as a diff of its hunks.
 
 ### Matching
 
@@ -681,7 +743,8 @@ plainly see. Line ending is detected from the file, not the platform.
 
 ### Result
 
-**implemented.** A successful edit's result is the summary line (`edited
+**implemented** (`exact-feedback`; `exact` returns the summary line alone).
+A successful edit's result is the summary line (`edited
 src/main.rs (1 replacement at line 42)`, see [presentation](#presentation)),
 then the changed regions of the file as it now is, numbered in `cat -n` style
 (`<line>\t<text>`, numbers right-aligned): every line a replacement produced
@@ -703,7 +766,7 @@ needs is where they landed and what surrounds them.
 Tool failure is data. Every message says what was wrong and what would fix it:
 
 - not found → name the file and that the match must be exact including
-  whitespace; then the nearest match (**implemented**): the window of file
+  whitespace; then, with `exact-feedback`, the nearest match (**implemented**): the window of file
   lines, as many as `old` has, most similar to `old`, by a per-line score
   (exact or a substring at `old`'s ragged first and last line; equal up to
   surrounding whitespace; equal up to all whitespace; else character-bigram
@@ -717,8 +780,8 @@ Tool failure is data. Every message says what was wrong and what would fix it:
   similar (the wrong file, or text that was never there). The search is
   skipped beyond four million line comparisons. It only reports: matching
   stays exact, nothing is applied from a near match.
-- ambiguous → the occurrence count and the lines of the matches (the first
-  ten), and that more context or `replace_all` resolves it
+- ambiguous → the occurrence count, with `exact-feedback` the lines of the
+  matches (the first ten), and that more context or `replace_all` resolves it
 - batch failures → which index, `edits[2]`, not "an edit"
 
 ### Rejected: hash-addressed lines
@@ -798,6 +861,15 @@ semantics.
 `write` is the right tool for a new file or a full rewrite; `edit` is the right
 tool for a change to an existing one. A model reaching for `write` to make a
 small edit is destroying the parts of the file it did not think to reproduce.
+
+**implemented.** `tools.write.existing` says what an overwrite reports.
+`warn` (default): when `write` replaces an existing UTF-8 file of at least ten
+lines and more than four in five of its lines survive (a line diff), the write
+still happens, and the result adds how many lines the file kept and how many
+were removed and added, and that `edit` would have sent only those; a write of
+identical content says nothing changed. The file is read before the write only
+in this mode. `allow`: the byte count alone. The model learns the cost of the
+habit where it pays it, without a refusal that would cost a round trip.
 
 ## bash
 

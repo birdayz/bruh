@@ -169,6 +169,12 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
                 .to_owned(),
         );
     }
+    if let Some(edit) = operations
+        .iter()
+        .find(|op| op.mcp.is_none() && op.name == "edit")
+    {
+        sections.push(edit_line(edit));
+    }
     if !mcp_servers.is_empty() {
         let mcp_count = operations.iter().filter(|op| op.mcp.is_some()).count();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -209,6 +215,19 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
         ));
     }
     sections.join("\n\n")
+}
+
+/// `edit` as its strategy documents it (`tools.edit.strategy`): the summary,
+/// and the patch forms when the strategy takes a `patch`.
+fn edit_line(edit: &Operation) -> String {
+    let mut line = format!("edit(): {}", summary(&edit.description));
+    if edit.input_schema["properties"].get("patch").is_some() {
+        line.push_str(
+            " Also edit(path, patch) and edit(patch) for a Codex apply_patch body \
+             (*** Begin Patch … *** End Patch, any number of files) or SEARCH/REPLACE blocks.",
+        );
+    }
+    line
 }
 
 /// A name as a JavaScript property: the SDK's `_` alias for `-` and other

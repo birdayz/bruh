@@ -79,3 +79,78 @@ async fn file_reload_changes_tool_exposure_without_removing_executors_or_retarge
     hub.close().await;
     loader.close().await;
 }
+
+/// `tools.edit.strategy` reloads like the rest of `tools`: the next
+/// snapshot's `edit` is the other strategy, executor and description, also
+/// inside `script`'s pointer to nested tools.
+#[tokio::test]
+async fn file_reload_switches_the_edit_strategy_at_the_next_snapshot() {
+    use bruh_core::tools::EditStrategy;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    std::fs::write(&path, "version: 1\ntools: {edit: {strategy: exact}}\n").unwrap();
+    let loader = FileLoader::yaml(&path);
+    let hub = ConfigHub::start_validated(loader.clone(), bruh_config::validate)
+        .await
+        .unwrap();
+    let handle = hub.handle();
+    let mut components = Components::new((*handle.current().value).clone())
+        .await
+        .unwrap();
+    components
+        .runtime
+        .reconciled("mcp", |c| c.mcp.clone(), Retirement::Revoke)
+        .unwrap();
+    components.runtime.attach(handle.clone()).unwrap();
+    let tools = bruh_core::tools::builtin();
+    tools.set_exposure_policy(components.tool_exposure.clone());
+    let script = Arc::new(bruh_script::TypeScriptTool::default());
+    tools.register(script.clone(), script.definition()).unwrap();
+    let script_description = |tools: &Registry| {
+        tools
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "script")
+            .unwrap()
+            .description
+    };
+    let edit_description = |tools: &Registry| {
+        tools
+            .all_specs()
+            .into_iter()
+            .find(|spec| spec.name == "edit")
+            .unwrap()
+            .description
+    };
+    assert_eq!(edit_description(&tools), EditStrategy::Exact.description());
+    assert!(script_description(&tools).contains("edit(): Replace exact strings in a file."));
+    assert!(!script_description(&tools).contains("edit(patch)"));
+
+    let mut updates = handle.subscribe();
+    std::fs::write(&path, "tools: {edit: {strategy: exact-feedback}}\n").unwrap();
+    timeout(updates.changed()).await.unwrap();
+    timeout(components.runtime.settle(&handle)).await.unwrap();
+    assert_eq!(
+        edit_description(&tools),
+        EditStrategy::ExactFeedback.description()
+    );
+    let description = script_description(&tools);
+    assert!(
+        description.contains("edit(): Replace exact strings in a file; the result shows"),
+        "{description}"
+    );
+    assert!(
+        description.contains("edit(path, patch) and edit(patch)"),
+        "{description}"
+    );
+
+    let accepted = handle.current().revision;
+    let mut diagnostics = components.runtime.diagnostics();
+    std::fs::write(&path, "tools: {edit: {strategy: fuzzy}}\n").unwrap();
+    let error = timeout(diagnostics.recv()).await.unwrap();
+    assert!(error.message.contains("fuzzy"), "{error:?}");
+    assert_eq!(handle.current().revision, accepted);
+    components.runtime.close().await;
+    hub.close().await;
+    loader.close().await;
+}

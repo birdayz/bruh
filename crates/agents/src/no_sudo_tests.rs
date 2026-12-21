@@ -98,7 +98,7 @@ impl Session {
         tools.register(script.clone(), script.definition()).unwrap();
         let read = Arc::new(bruh_core::tools::Read);
         tools.register(read.clone(), read.definition()).unwrap();
-        let edit = Arc::new(bruh_core::tools::Edit);
+        let edit = Arc::new(bruh_core::tools::Edit::default());
         tools.register(edit.clone(), edit.definition()).unwrap();
         let factory = Arc::new(Fixture {
             provider: provider.clone(),

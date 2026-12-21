@@ -19,13 +19,13 @@ pub mod test_report;
 mod write;
 
 pub use bash::{Bash, Elevation, detect_user_path};
-pub use edit::Edit;
 pub(crate) use edit::append_line_diff;
+pub use edit::{Edit, EditStrategy};
 pub use read::{
     DEFAULT_MAX_BYTES as DEFAULT_READ_MAX_BYTES, Read, set_max_bytes as set_read_max_bytes,
 };
 pub use tasks::TasksTool;
-pub use write::Write;
+pub use write::{Write, WriteExisting};
 
 use crate::tool::{Registry, ToolCtx};
 use std::path::PathBuf;
@@ -53,10 +53,10 @@ pub fn builtin_with_bash(bash: Bash) -> Registry {
     let read = Arc::new(Read);
     r.register(read.clone(), read.definition())
         .expect("built-in tool names collide");
-    let write = Arc::new(Write);
+    let write = Arc::new(Write::default());
     r.register(write.clone(), write.definition())
         .expect("built-in tool names collide");
-    let edit = Arc::new(Edit);
+    let edit = Arc::new(Edit::default());
     r.register(edit.clone(), edit.definition())
         .expect("built-in tool names collide");
     let bash = Arc::new(bash);

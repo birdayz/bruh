@@ -1,0 +1,247 @@
+{
+ "source": "evals/edit-formats on research/edit-formats: gpt-6.2-sol first answers graded exact; the expected file is the fixture with bytes keep_start..len-keep_end replaced by middle",
+ "fixtures": {
+  "gradlew.bat": "@rem\r\n@rem Copyright 2015 the original author or authors.\r\n@rem\r\n@rem Licensed under the Apache License, Version 2.0 (the \"License\");\r\n@rem you may not use this file except in compliance with the License.\r\n@rem You may obtain a copy of the License at\r\n@rem\r\n@rem      https://www.apache.org/licenses/LICENSE-2.0\r\n@rem\r\n@rem Unless required by applicable law or agreed to in writing, software\r\n@rem distributed under the License is distributed on an \"AS IS\" BASIS,\r\n@rem WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\r\n@rem See the License for the specific language governing permissions and\r\n@rem limitations under the License.\r\n@rem\r\n@rem SPDX-License-Identifier: Apache-2.0\r\n@rem\r\n\r\n@if \"%DEBUG%\"==\"\" @echo off\r\n@rem ##########################################################################\r\n@rem\r\n@rem  Gradle startup script for Windows\r\n@rem\r\n@rem ##########################################################################\r\n\r\n@rem Set local scope for the variables with windows NT shell\r\nif \"%OS%\"==\"Windows_NT\" setlocal\r\n\r\nset DIRNAME=%~dp0\r\nif \"%DIRNAME%\"==\"\" set DIRNAME=.\r\n@rem This is normally unused\r\nset APP_BASE_NAME=%~n0\r\nset APP_HOME=%DIRNAME%\r\n\r\n@rem Resolve any \".\" and \"..\" in APP_HOME to make it shorter.\r\nfor %%i in (\"%APP_HOME%\") do set APP_HOME=%%~fi\r\n\r\n@rem Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.\r\nset DEFAULT_JVM_OPTS=\"-Xmx64m\" \"-Xms64m\"\r\n\r\n@rem Find java.exe\r\nif defined JAVA_HOME goto findJavaFromJavaHome\r\n\r\nset JAVA_EXE=java.exe\r\n%JAVA_EXE% -version >NUL 2>&1\r\nif %ERRORLEVEL% equ 0 goto execute\r\n\r\necho. 1>&2\r\necho ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH. 1>&2\r\necho. 1>&2\r\necho Please set the JAVA_HOME variable in your environment to match the 1>&2\r\necho location of your Java installation. 1>&2\r\n\r\ngoto fail\r\n\r\n:findJavaFromJavaHome\r\nset JAVA_HOME=%JAVA_HOME:\"=%\r\nset JAVA_EXE=%JAVA_HOME%/bin/java.exe\r\n\r\nif exist \"%JAVA_EXE%\" goto execute\r\n\r\necho. 1>&2\r\necho ERROR: JAVA_HOME is set to an invalid directory: %JAVA_HOME% 1>&2\r\necho. 1>&2\r\necho Please set the JAVA_HOME variable in your environment to match the 1>&2\r\necho location of your Java installation. 1>&2\r\n\r\ngoto fail\r\n\r\n:execute\r\n@rem Setup the command line\r\n\r\nset CLASSPATH=%APP_HOME%\\gradle\\wrapper\\gradle-wrapper.jar\r\n\r\n\r\n@rem Execute Gradle\r\n\"%JAVA_EXE%\" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %GRADLE_OPTS% \"-Dorg.gradle.appname=%APP_BASE_NAME%\" -classpath \"%CLASSPATH%\" org.gradle.wrapper.GradleWrapperMain %*\r\n\r\n:end\r\n@rem End local scope for the variables with windows NT shell\r\nif %ERRORLEVEL% equ 0 goto mainEnd\r\n\r\n:fail\r\nrem Set variable GRADLE_EXIT_CONSOLE if you need the _script_ return code instead of\r\nrem the _cmd.exe /c_ return code!\r\nset EXIT_CODE=%ERRORLEVEL%\r\nif %EXIT_CODE% equ 0 set EXIT_CODE=1\r\nif not \"\"==\"%GRADLE_EXIT_CONSOLE%\" exit %EXIT_CODE%\r\nexit /b %EXIT_CODE%\r\n\r\n:mainEnd\r\nif \"%OS%\"==\"Windows_NT\" endlocal\r\n\r\n:omega\r\n",
+  "cobra_args_crlf.go": "// Copyright 2013-2023 The Cobra Authors\r\n//\r\n// Licensed under the Apache License, Version 2.0 (the \"License\");\r\n// you may not use this file except in compliance with the License.\r\n// You may obtain a copy of the License at\r\n//\r\n//      http://www.apache.org/licenses/LICENSE-2.0\r\n//\r\n// Unless required by applicable law or agreed to in writing, software\r\n// distributed under the License is distributed on an \"AS IS\" BASIS,\r\n// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\r\n// See the License for the specific language governing permissions and\r\n// limitations under the License.\r\n\r\npackage cobra\r\n\r\nimport (\r\n\t\"fmt\"\r\n\t\"strings\"\r\n)\r\n\r\ntype PositionalArgs func(cmd *Command, args []string) error\r\n\r\n// legacyArgs validation has the following behaviour:\r\n// - root commands with no subcommands can take arbitrary arguments\r\n// - root commands with subcommands will do subcommand validity checking\r\n// - subcommands will always accept arbitrary arguments\r\nfunc legacyArgs(cmd *Command, args []string) error {\r\n\t// no subcommand, always take args\r\n\tif !cmd.HasSubCommands() {\r\n\t\treturn nil\r\n\t}\r\n\r\n\t// root command with subcommands, do subcommand checking.\r\n\tif !cmd.HasParent() && len(args) > 0 {\r\n\t\treturn fmt.Errorf(\"unknown command %q for %q%s\", args[0], cmd.CommandPath(), cmd.findSuggestions(args[0]))\r\n\t}\r\n\treturn nil\r\n}\r\n\r\n// NoArgs returns an error if any args are included.\r\nfunc NoArgs(cmd *Command, args []string) error {\r\n\tif len(args) > 0 {\r\n\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\r\n\t}\r\n\treturn nil\r\n}\r\n\r\n// OnlyValidArgs returns an error if there are any positional args that are not in\r\n// the `ValidArgs` field of `Command`\r\nfunc OnlyValidArgs(cmd *Command, args []string) error {\r\n\tif len(cmd.ValidArgs) > 0 {\r\n\t\t// Remove any description that may be included in ValidArgs.\r\n\t\t// A description is following a tab character.\r\n\t\tvalidArgs := make([]string, 0, len(cmd.ValidArgs))\r\n\t\tfor _, v := range cmd.ValidArgs {\r\n\t\t\tvalidArgs = append(validArgs, strings.SplitN(v, \"\\t\", 2)[0])\r\n\t\t}\r\n\t\tfor _, v := range args {\r\n\t\t\tif !stringInSlice(v, validArgs) {\r\n\t\t\t\treturn fmt.Errorf(\"invalid argument %q for %q%s\", v, cmd.CommandPath(), cmd.findSuggestions(args[0]))\r\n\t\t\t}\r\n\t\t}\r\n\t}\r\n\treturn nil\r\n}\r\n\r\n// ArbitraryArgs never returns an error.\r\nfunc ArbitraryArgs(cmd *Command, args []string) error {\r\n\treturn nil\r\n}\r\n\r\n// MinimumNArgs returns an error if there is not at least N args.\r\nfunc MinimumNArgs(n int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) < n {\r\n\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// MaximumNArgs returns an error if there are more than N args.\r\nfunc MaximumNArgs(n int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) > n {\r\n\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// ExactArgs returns an error if there are not exactly n args.\r\nfunc ExactArgs(n int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) != n {\r\n\t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// RangeArgs returns an error if the number of args is not within the expected range.\r\nfunc RangeArgs(min int, max int) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tif len(args) < min || len(args) > max {\r\n\t\t\treturn fmt.Errorf(\"accepts between %d and %d arg(s), received %d\", min, max, len(args))\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// MatchAll allows combining several PositionalArgs to work in concert.\r\nfunc MatchAll(pargs ...PositionalArgs) PositionalArgs {\r\n\treturn func(cmd *Command, args []string) error {\r\n\t\tfor _, parg := range pargs {\r\n\t\t\tif err := parg(cmd, args); err != nil {\r\n\t\t\t\treturn err\r\n\t\t\t}\r\n\t\t}\r\n\t\treturn nil\r\n\t}\r\n}\r\n\r\n// ExactValidArgs returns an error if there are not exactly N positional args OR\r\n// there are any positional args that are not in the `ValidArgs` field of `Command`\r\n//\r\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\r\nfunc ExactValidArgs(n int) PositionalArgs {\r\n\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\r\n}\r\n",
+  "messages_de.yml": "# Deutsche Übersetzungen für die Weboberfläche.\n# Schlüssel sind englisch, Werte deutsch. Platzhalter: %{name}.\nde:\n  common:\n    save: \"Speichern\"\n    cancel: \"Abbrechen\"\n    delete: \"Löschen\"\n    close: \"Schließen\"\n    back: \"Zurück\"\n    next: \"Weiter →\"\n    loading: \"Wird geladen …\"\n  errors:\n    not_found: \"Seite nicht gefunden – bitte prüfe die Adresse.\"\n    forbidden: \"Zugriff verweigert.\"\n    too_large: \"Die Datei ist zu groß (max. %{size} MB).\"\n    network: \"Netzwerkfehler. Bitte später erneut versuchen.\"\n  greetings:\n    morning: \"Guten Morgen, %{name}! ☀️\"\n    evening: \"Guten Abend, %{name}! 🌙\"\n    welcome: \"Willkommen zurück – schön, dass du da bist.\"\n  units:\n    size: \"Größe\"\n    width: \"Breite\"\n    height: \"Höhe\"\n    temperature: \"Temperatur (°C)\"\n    distance: \"Entfernung (km)\"\n  quotes:\n    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n    note: \"Hinweis: Änderungen werden automatisch gespeichert.\"\n  ja:\n    hello: \"こんにちは\"\n    thanks: \"ありがとうございます\"\n    settings: \"設定\"\n",
+  "cobra_args.go": "// Copyright 2013-2023 The Cobra Authors\n//\n// Licensed under the Apache License, Version 2.0 (the \"License\");\n// you may not use this file except in compliance with the License.\n// You may obtain a copy of the License at\n//\n//      http://www.apache.org/licenses/LICENSE-2.0\n//\n// Unless required by applicable law or agreed to in writing, software\n// distributed under the License is distributed on an \"AS IS\" BASIS,\n// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n// See the License for the specific language governing permissions and\n// limitations under the License.\n\npackage cobra\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\ntype PositionalArgs func(cmd *Command, args []string) error\n\n// legacyArgs validation has the following behaviour:\n// - root commands with no subcommands can take arbitrary arguments\n// - root commands with subcommands will do subcommand validity checking\n// - subcommands will always accept arbitrary arguments\nfunc legacyArgs(cmd *Command, args []string) error {\n\t// no subcommand, always take args\n\tif !cmd.HasSubCommands() {\n\t\treturn nil\n\t}\n\n\t// root command with subcommands, do subcommand checking.\n\tif !cmd.HasParent() && len(args) > 0 {\n\t\treturn fmt.Errorf(\"unknown command %q for %q%s\", args[0], cmd.CommandPath(), cmd.findSuggestions(args[0]))\n\t}\n\treturn nil\n}\n\n// NoArgs returns an error if any args are included.\nfunc NoArgs(cmd *Command, args []string) error {\n\tif len(args) > 0 {\n\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\n\t}\n\treturn nil\n}\n\n// OnlyValidArgs returns an error if there are any positional args that are not in\n// the `ValidArgs` field of `Command`\nfunc OnlyValidArgs(cmd *Command, args []string) error {\n\tif len(cmd.ValidArgs) > 0 {\n\t\t// Remove any description that may be included in ValidArgs.\n\t\t// A description is following a tab character.\n\t\tvalidArgs := make([]string, 0, len(cmd.ValidArgs))\n\t\tfor _, v := range cmd.ValidArgs {\n\t\t\tvalidArgs = append(validArgs, strings.SplitN(v, \"\\t\", 2)[0])\n\t\t}\n\t\tfor _, v := range args {\n\t\t\tif !stringInSlice(v, validArgs) {\n\t\t\t\treturn fmt.Errorf(\"invalid argument %q for %q%s\", v, cmd.CommandPath(), cmd.findSuggestions(args[0]))\n\t\t\t}\n\t\t}\n\t}\n\treturn nil\n}\n\n// ArbitraryArgs never returns an error.\nfunc ArbitraryArgs(cmd *Command, args []string) error {\n\treturn nil\n}\n\n// MinimumNArgs returns an error if there is not at least N args.\nfunc MinimumNArgs(n int) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tif len(args) < n {\n\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// MaximumNArgs returns an error if there are more than N args.\nfunc MaximumNArgs(n int) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tif len(args) > n {\n\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// ExactArgs returns an error if there are not exactly n args.\nfunc ExactArgs(n int) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tif len(args) != n {\n\t\t\treturn fmt.Errorf(\"accepts %d arg(s), received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// RangeArgs returns an error if the number of args is not within the expected range.\nfunc RangeArgs(min int, max int) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tif len(args) < min || len(args) > max {\n\t\t\treturn fmt.Errorf(\"accepts between %d and %d arg(s), received %d\", min, max, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// MatchAll allows combining several PositionalArgs to work in concert.\nfunc MatchAll(pargs ...PositionalArgs) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tfor _, parg := range pargs {\n\t\t\tif err := parg(cmd, args); err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// ExactValidArgs returns an error if there are not exactly N positional args OR\n// there are any positional args that are not in the `ValidArgs` field of `Command`\n//\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\nfunc ExactValidArgs(n int) PositionalArgs {\n\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\n}\n",
+  "friction_run.py": "\"\"\"Replay the script code models actually wrote, and grade how the runtime answers.\n\n    uv run --no-project --offline python run.py --bruh ../../target/debug/bruh --out /tmp/friction\n\nEach case in cases.py is a script a model wrote in a real session (sanitized),\ntogether with what a good runtime does with it: either it just works\n(`works`), or it fails with an error that tells the model how to fix it\n(`hint`: every listed fragment appears in the error). The code runs through\nbruh's mock provider in a fresh working copy: no model, no network.\n\"\"\"\n\nimport argparse\nimport concurrent.futures as futures\nimport json\nimport os\nimport re\nimport subprocess\nimport sys\nimport tempfile\nimport time\nfrom pathlib import Path\n\nHERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE))\nfrom cases import CASES  # noqa: E402\nfrom heldout import HELDOUT  # noqa: E402\n\nTIMEOUT = 120\nCONFIG = '{\"version\": 1, \"tools\": {\"mode\": \"script\"}}\\n'\n\n\ndef journal(session):\n    calls, results, traces = [], {}, {}\n\n    def visit(rec):\n        kind = rec.get(\"kind\")\n        if kind == \"batch\":\n            for r in rec[\"data\"]:\n                visit(r)\n        elif kind == \"execution\":\n            traces[rec[\"data\"].get(\"call_id\")] = rec[\"data\"]\n        elif kind == \"item\":\n            item = rec[\"data\"]\n            if item.get(\"type\") == \"tool_call\":\n                calls.append(item)\n            elif item.get(\"type\") == \"tool_result\":\n                results[item[\"id\"]] = item\n\n    if session.exists():\n        for line in session.read_text().splitlines():\n            try:\n                visit(json.loads(line))\n            except (ValueError, KeyError, TypeError):\n                continue\n    out = []\n    for c in calls:\n        r = results.get(c[\"id\"], {})\n        out.append({\"name\": c[\"name\"], \"output\": r.get(\"output\"), \"is_error\": r.get(\"is_error\"),\n                    \"trace\": traces.get(c[\"id\"])})\n    return out\n\n\ndef run_case(bruh, case):\n    with tempfile.TemporaryDirectory(prefix=f\"friction-{case['id']}-\") as tmp:\n        tmp = Path(tmp)\n        work, home = tmp / \"work\", tmp / \"home\"\n        work.mkdir()\n        (home / \".bruh\").mkdir(parents=True)\n        config = json.loads(CONFIG)\n        merge(config, case.get(\"config\", {}))\n        (home / \".bruh/config.yaml\").write_text(json.dumps(config) + \"\\n\")\n        for rel, content in case.get(\"files\", {}).items():\n            p = work / rel\n            p.parent.mkdir(parents=True, exist_ok=True)\n            p.write_bytes(content.encode() if isinstance(content, str) else content)\n        session = tmp / \"session.jsonl\"\n        fixture = tmp / \"provider.json\"\n        # Several sources run as consecutive script calls in one session; the\n        # last is graded (ids an earlier script found must still work).\n        sources = case.get(\"steps\") or [case[\"source\"]]\n        steps = [{\"calls\": [{\"id\": f\"script-{i + 1}\", \"name\": \"script\",\n                             \"args\": json.dumps({\"source\": src, **case.get(\"args\", {})})}]}\n                 for i, src in enumerate(sources)]\n        fixture.write_text(json.dumps({\"steps\": [*steps, {\"text\": \"done\"}]}))\n        env = {**os.environ, \"HOME\": str(home), \"BRUH_MOCK_SCRIPT\": str(fixture), \"TZ\": \"UTC\"}\n        env.pop(\"BRUH_FIREFOX_PROFILE\", None)\n        cmd = [bruh, \"--plain\", \"--no-context-files\", \"--no-browser\", \"--no-desktop\", \"--no-skills\",\n               \"--no-secrets\", \"--session\", str(session), \"--provider\", \"mock/default\", \"-p\", \"replay\"]\n        started = time.monotonic()\n        try:\n            proc = subprocess.run(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True,\n                                  text=True, timeout=case.get(\"timeout\", TIMEOUT))\n            exit_code, stderr = proc.returncode, proc.stderr\n        except subprocess.TimeoutExpired:\n            exit_code, stderr = None, \"timeout\"\n        wall = round(time.monotonic() - started, 2)\n        scripts = [c for c in journal(session) if c[\"name\"] == \"script\"]\n        script = scripts[-1] if len(scripts) == len(sources) else None\n        files = {}\n        for rel in case.get(\"check_files\", []):\n            p = work / rel\n            files[rel] = p.read_text(errors=\"replace\") if p.exists() else None\n    return grade(case, script, files, exit_code, stderr, wall)\n\n\ndef merge(base, extra):\n    for k, v in extra.items():\n        if isinstance(v, dict) and isinstance(base.get(k), dict):\n            merge(base[k], v)\n        else:\n            base[k] = v\n\n\ndef grade(case, script, files, exit_code, stderr, wall):\n    row = {\"id\": case[\"id\"], \"category\": case[\"category\"], \"wall_s\": wall}\n    if script is None or script[\"output\"] is None:\n        return {**row, \"verdict\": \"harness\", \"detail\": (stderr or \"\")[-1500:], \"exit\": exit_code}\n    out, is_err = script[\"output\"], bool(script[\"is_error\"])\n    row.update({\"is_error\": is_err, \"output\": out[-2500:]})\n    exp = case[\"expect\"]\n    ok = True\n    reasons = []\n    if \"works\" in exp:\n        if is_err:\n            ok = False\n            reasons.append(\"errored\")\n        for frag in exp[\"works\"]:\n            if not matches(frag, out):\n                ok = False\n                reasons.append(f\"missing {frag!r}\")\n        for frag in exp.get(\"absent\", []):\n            if matches(frag, out):\n                ok = False\n                reasons.append(f\"unexpected {frag!r}\")\n        for rel, frags in exp.get(\"files\", {}).items():\n            text = files.get(rel)\n            for frag in frags:\n                if text is None or not matches(frag, text):\n                    ok = False\n                    reasons.append(f\"{rel} missing {frag!r}\")\n    if \"hint\" in exp:\n        if not is_err and not exp.get(\"hint_in_output\"):\n            ok = False\n            reasons.append(\"expected a failure with a hint\")\n        for frag in exp[\"hint\"]:\n            if not matches(frag, out):\n                ok = False\n                reasons.append(f\"hint lacks {frag!r}\")\n    return {**row, \"verdict\": \"pass\" if ok else \"fail\", \"reasons\": reasons}\n\n\ndef matches(frag, text):\n    if frag.startswith(\"re:\"):\n        return re.search(frag[3:], text) is not None\n    return frag in text\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--bruh\", default=os.environ.get(\"BRUH\", str(HERE.parent.parent / \"target/debug/bruh\")))\n    ap.add_argument(\"--cases\", help=\"comma-separated case ids or categories\")\n    ap.add_argument(\"--workers\", type=int, default=6)\n    ap.add_argument(\"--out\")\n    ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n    args = ap.parse_args()\n    chosen = CASES + HELDOUT\n    if args.cases:\n        want = set(args.cases.split(\",\"))\n        chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n    bruh = str(Path(args.bruh).resolve())\n    rows = []\n    with futures.ThreadPoolExecutor(args.workers) as pool:\n        jobs = {pool.submit(run_case, bruh, c): c for c in chosen}\n        for f in futures.as_completed(jobs):\n            c = jobs[f]\n            try:\n                rows.append(f.result())\n            except Exception as e:  # infrastructure, not a grade\n                rows.append({\"id\": c[\"id\"], \"category\": c[\"category\"], \"verdict\": \"harness\", \"detail\": repr(e)})\n    rows.sort(key=lambda r: (r[\"category\"], r[\"id\"]))\n    by_cat = {}\n    for r in rows:\n        d = by_cat.setdefault(r[\"category\"], [0, 0])\n        d[1] += 1\n        d[0] += r[\"verdict\"] == \"pass\"\n        mark = \"PASS\" if r[\"verdict\"] == \"pass\" else r[\"verdict\"].upper()\n        print(f\"{mark:<8} {r['category']:<12} {r['id']:<34} {'; '.join(r.get('reasons', []))[:150]}\")\n        if args.verbose and r[\"verdict\"] != \"pass\":\n            print(\"    \" + (r.get(\"output\") or r.get(\"detail\") or \"\").replace(\"\\n\", \"\\n    \")[:1200])\n    print()\n    for cat, (p, n) in sorted(by_cat.items()):\n        print(f\"  {cat:<12} {p}/{n}\")\n    passed = sum(r[\"verdict\"] == \"pass\" for r in rows)\n    print(f\"{passed}/{len(rows)} pass\")\n    if args.out:\n        Path(args.out).mkdir(parents=True, exist_ok=True)\n        with open(Path(args.out) / \"results.jsonl\", \"w\") as sink:\n            for r in rows:\n                sink.write(json.dumps(r) + \"\\n\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n",
+  "pages.yml": "# The documentation site at https://nerden.de/bruh (site/README.md).\nname: Pages\n\non:\n  pull_request:\n    paths: &paths\n      - \".github/workflows/pages.yml\"\n      - \"site/**\"\n      - \"assets/brand/**\"\n      - \"docs/*.md\"\n      - \"docs/images/**\"\n      - \"README.md\"\n      - \"Cargo.toml\"\n  push:\n    branches: [main]\n    paths: *paths\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nconcurrency:\n  group: pages-${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4\n        with:\n          persist-credentials: false\n      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5\n        with:\n          enable-cache: false\n      # Builds target/site/bruh, then checks every local link and fragment.\n      - run: uv run --locked --project site site/test.py\n      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0\n        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n        with:\n          path: target/site/bruh\n\n  deploy:\n    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n    needs: build\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n    permissions:\n      pages: write\n      id-token: write\n    environment:\n      name: github-pages\n      url: ${{ steps.deploy.outputs.page_url }}\n    steps:\n      - id: deploy\n        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1\n"
+ },
+ "cases": [
+  {
+   "id": "crlf-bat-insert",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "gradlew.bat",
+   "path": "gradlew.bat",
+   "answer": "*** Begin Patch\n*** Update File: gradlew.bat\n@@\n \r\n :execute\r\n @rem Setup the command line\r\n+set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n \r\n set CLASSPATH=%APP_HOME%\\gradle\\wrapper\\gradle-wrapper.jar\r\n \r\n*** End Patch",
+   "expected": {
+    "keep_start": 2284,
+    "keep_end": 682,
+    "middle": "set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n"
+   }
+  },
+  {
+   "id": "crlf-go-message",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "cobra_args_crlf.go",
+   "path": "args.go",
+   "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n // NoArgs returns an error if any args are included.\r\n func NoArgs(cmd *Command, args []string) error {\r\n \tif len(args) > 0 {\r\n-\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\r\n+\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\r\n \t}\r\n \treturn nil\r\n }\r\n*** End Patch",
+   "expected": {
+    "keep_start": 1504,
+    "keep_end": 2683,
+    "middle": "%q accepts no arguments, got %q\", cmd.CommandPath(), args[0]"
+   }
+  },
+  {
+   "id": "de-curly-quotes",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "messages_de.yml",
+   "path": "config/locales/de.yml",
+   "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     temperature: \"Temperatur (°C)\"\n     distance: \"Entfernung (km)\"\n   quotes:\n-    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n+    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n     note: \"Hinweis: Änderungen werden automatisch gespeichert.\"\n   ja:\n     hello: \"こんにちは\"\n*** End Patch",
+   "expected": {
+    "keep_start": 868,
+    "keep_end": 206,
+    "middle": "Strg+"
+   }
+  },
+  {
+   "id": "de-insert-key",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "messages_de.yml",
+   "path": "config/locales/de.yml",
+   "answer": "*** Begin Patch\n*** Update File: config/locales/de.yml\n@@\n     size: \"Größe\"\n     width: \"Breite\"\n     height: \"Höhe\"\n+    depth: \"Tiefe\"\n     temperature: \"Temperatur (°C)\"\n     distance: \"Entfernung (km)\"\n   quotes:\n*** End Patch",
+   "expected": {
+    "keep_start": 771,
+    "keep_end": 306,
+    "middle": "depth: \"Tiefe\"\n    "
+   }
+  },
+  {
+   "id": "go-delete-eof",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "cobra_args.go",
+   "path": "args.go",
+   "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n \t\treturn nil\n \t}\n }\n-\n-// ExactValidArgs returns an error if there are not exactly N positional args OR\n-// there are any positional args that are not in the `ValidArgs` field of `Command`\n-//\n-// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\n-func ExactValidArgs(n int) PositionalArgs {\n-\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\n-}\n*** End Patch",
+   "expected": {
+    "keep_start": 3784,
+    "keep_end": 0,
+    "middle": ""
+   }
+  },
+  {
+   "id": "go-two-messages",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "cobra_args.go",
+   "path": "args.go",
+   "answer": "*** Begin Patch\n*** Update File: args.go\n@@\n func MinimumNArgs(n int) PositionalArgs {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) < n {\n-\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n+\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\n \t\t}\n \t\treturn nil\n \t}\n@@\n func MaximumNArgs(n int) PositionalArgs {\n \treturn func(cmd *Command, args []string) error {\n \t\tif len(args) > n {\n-\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n+\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\n \t\t}\n \t\treturn nil\n \t}\n*** End Patch",
+   "expected": {
+    "keep_start": 2544,
+    "keep_end": 1284,
+    "middle": "ument(s), only received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// MaximumNArgs returns an error if there are more than N args.\nfunc MaximumNArgs(n int) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tif len(args) > n {\n\t\t\treturn fmt.Errorf(\"accepts at most %d argument"
+   }
+  },
+  {
+   "id": "py-rename-option",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "friction_run.py",
+   "path": "evals/script-friction/run.py",
+   "answer": "*** Begin Patch\n*** Update File: evals/script-friction/run.py\n@@\n     ap = argparse.ArgumentParser()\n     ap.add_argument(\"--bruh\", default=os.environ.get(\"BRUH\", str(HERE.parent.parent / \"target/debug/bruh\")))\n     ap.add_argument(\"--cases\", help=\"comma-separated case ids or categories\")\n-    ap.add_argument(\"--workers\", type=int, default=6)\n+    ap.add_argument(\"--jobs\", type=int, default=8)\n     ap.add_argument(\"--out\")\n     ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n     args = ap.parse_args()\n@@\n         chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n     bruh = str(Path(args.bruh).resolve())\n     rows = []\n-    with futures.ThreadPoolExecutor(args.workers) as pool:\n+    with futures.ThreadPoolExecutor(args.jobs) as pool:\n         jobs = {pool.submit(run_case, bruh, c): c for c in chosen}\n         for f in futures.as_completed(jobs):\n             c = jobs[f]\n*** End Patch",
+   "expected": {
+    "keep_start": 6428,
+    "keep_end": 1385,
+    "middle": "jobs\", type=int, default=8)\n    ap.add_argument(\"--out\")\n    ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n    args = ap.parse_args()\n    chosen = CASES + HELDOUT\n    if args.cases:\n        want = set(args.cases.split(\",\"))\n        chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n    bruh = str(Path(args.bruh).resolve())\n    rows = []\n    with futures.ThreadPoolExecutor(args.job"
+   }
+  },
+  {
+   "id": "yaml-list-insert",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "pages.yml",
+   "path": ".github/workflows/pages.yml",
+   "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n       - \"site/**\"\n       - \"assets/brand/**\"\n       - \"docs/*.md\"\n+      - \"docs/specs/**\"\n       - \"docs/images/**\"\n       - \"README.md\"\n       - \"Cargo.toml\"\n*** End Patch",
+   "expected": {
+    "keep_start": 236,
+    "keep_end": 1404,
+    "middle": "specs/**\"\n      - \"docs/"
+   }
+  },
+  {
+   "id": "yaml-second-timeout",
+   "format": "apply_patch",
+   "model": "gpt-6.2-sol",
+   "file": "pages.yml",
+   "path": ".github/workflows/pages.yml",
+   "answer": "*** Begin Patch\n*** Update File: .github/workflows/pages.yml\n@@\n     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'\n     needs: build\n     runs-on: ubuntu-24.04\n-    timeout-minutes: 10\n+    timeout-minutes: 5\n     permissions:\n       pages: write\n       id-token: write\n*** End Patch",
+   "expected": {
+    "keep_start": 1374,
+    "keep_end": 264,
+    "middle": "5"
+   }
+  },
+  {
+   "id": "crlf-bat-insert",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "gradlew.bat",
+   "path": "gradlew.bat",
+   "answer": "gradlew.bat\n```bat\n<<<<<<< SEARCH\n@rem Setup the command line\r\n=======\n@rem Setup the command line\r\nset GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 2284,
+    "keep_end": 682,
+    "middle": "set GRADLE_OPTS=%GRADLE_OPTS% -Dfile.encoding=UTF-8\r\n"
+   }
+  },
+  {
+   "id": "crlf-go-message",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "cobra_args_crlf.go",
+   "path": "args.go",
+   "answer": "args.go\n```go\n<<<<<<< SEARCH\n\t\treturn fmt.Errorf(\"unknown command %q for %q\", args[0], cmd.CommandPath())\r\n=======\n\t\treturn fmt.Errorf(\"%q accepts no arguments, got %q\", cmd.CommandPath(), args[0])\r\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 1504,
+    "keep_end": 2683,
+    "middle": "%q accepts no arguments, got %q\", cmd.CommandPath(), args[0]"
+   }
+  },
+  {
+   "id": "de-curly-quotes",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "messages_de.yml",
+   "path": "config/locales/de.yml",
+   "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    tip: \"„Tipp: Mit ⌘K öffnest du die Befehlspalette.“\"\n=======\n    tip: \"„Tipp: Mit Strg+K öffnest du die Befehlspalette.“\"\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 868,
+    "keep_end": 206,
+    "middle": "Strg+"
+   }
+  },
+  {
+   "id": "de-insert-key",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "messages_de.yml",
+   "path": "config/locales/de.yml",
+   "answer": "config/locales/de.yml\n```yaml\n<<<<<<< SEARCH\n    height: \"Höhe\"\n=======\n    height: \"Höhe\"\n    depth: \"Tiefe\"\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 771,
+    "keep_end": 306,
+    "middle": "depth: \"Tiefe\"\n    "
+   }
+  },
+  {
+   "id": "go-delete-eof",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "cobra_args.go",
+   "path": "args.go",
+   "answer": "args.go\n```go\n<<<<<<< SEARCH\n\n// ExactValidArgs returns an error if there are not exactly N positional args OR\n// there are any positional args that are not in the `ValidArgs` field of `Command`\n//\n// Deprecated: use MatchAll(ExactArgs(n), OnlyValidArgs) instead\nfunc ExactValidArgs(n int) PositionalArgs {\n\treturn MatchAll(ExactArgs(n), OnlyValidArgs)\n}\n=======\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 3784,
+    "keep_end": 0,
+    "middle": ""
+   }
+  },
+  {
+   "id": "go-two-messages",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "cobra_args.go",
+   "path": "args.go",
+   "answer": "args.go\n```go\n<<<<<<< SEARCH\n\t\t\treturn fmt.Errorf(\"requires at least %d arg(s), only received %d\", n, len(args))\n=======\n\t\t\treturn fmt.Errorf(\"requires at least %d argument(s), only received %d\", n, len(args))\n>>>>>>> REPLACE\n```\n\nargs.go\n```go\n<<<<<<< SEARCH\n\t\t\treturn fmt.Errorf(\"accepts at most %d arg(s), received %d\", n, len(args))\n=======\n\t\t\treturn fmt.Errorf(\"accepts at most %d argument(s), received %d\", n, len(args))\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 2544,
+    "keep_end": 1284,
+    "middle": "ument(s), only received %d\", n, len(args))\n\t\t}\n\t\treturn nil\n\t}\n}\n\n// MaximumNArgs returns an error if there are more than N args.\nfunc MaximumNArgs(n int) PositionalArgs {\n\treturn func(cmd *Command, args []string) error {\n\t\tif len(args) > n {\n\t\t\treturn fmt.Errorf(\"accepts at most %d argument"
+   }
+  },
+  {
+   "id": "py-rename-option",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "friction_run.py",
+   "path": "evals/script-friction/run.py",
+   "answer": "evals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    ap.add_argument(\"--workers\", type=int, default=6)\n=======\n    ap.add_argument(\"--jobs\", type=int, default=8)\n>>>>>>> REPLACE\n```\n\nevals/script-friction/run.py\n```python\n<<<<<<< SEARCH\n    with futures.ThreadPoolExecutor(args.workers) as pool:\n=======\n    with futures.ThreadPoolExecutor(args.jobs) as pool:\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 6428,
+    "keep_end": 1385,
+    "middle": "jobs\", type=int, default=8)\n    ap.add_argument(\"--out\")\n    ap.add_argument(\"-v\", \"--verbose\", action=\"store_true\")\n    args = ap.parse_args()\n    chosen = CASES + HELDOUT\n    if args.cases:\n        want = set(args.cases.split(\",\"))\n        chosen = [c for c in CASES + HELDOUT if c[\"id\"] in want or c[\"category\"] in want]\n    bruh = str(Path(args.bruh).resolve())\n    rows = []\n    with futures.ThreadPoolExecutor(args.job"
+   }
+  },
+  {
+   "id": "yaml-list-insert",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "pages.yml",
+   "path": ".github/workflows/pages.yml",
+   "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n      - \"docs/*.md\"\n      - \"docs/images/**\"\n=======\n      - \"docs/*.md\"\n      - \"docs/specs/**\"\n      - \"docs/images/**\"\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 236,
+    "keep_end": 1404,
+    "middle": "specs/**\"\n      - \"docs/"
+   }
+  },
+  {
+   "id": "yaml-second-timeout",
+   "format": "search_replace",
+   "model": "gpt-6.2-sol",
+   "file": "pages.yml",
+   "path": ".github/workflows/pages.yml",
+   "answer": ".github/workflows/pages.yml\n```yaml\n<<<<<<< SEARCH\n    needs: build\n    runs-on: ubuntu-24.04\n    timeout-minutes: 10\n=======\n    needs: build\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n>>>>>>> REPLACE\n```",
+   "expected": {
+    "keep_start": 1374,
+    "keep_end": 264,
+    "middle": "5"
+   }
+  }
+ ]
+}

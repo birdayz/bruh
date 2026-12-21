@@ -1026,3 +1026,121 @@ async fn a_scripts_test_runs_reach_its_presentation_in_call_order() {
     let passed: Vec<_> = exec.tests.iter().map(|report| report.passed).collect();
     assert_eq!(passed, [1, 2, 3]);
 }
+
+/// Run one script as the only step of a mock agent over `registry`.
+async fn run_script(registry: &bruh_core::Registry, cwd: &std::path::Path, source: &str) {
+    let script_spec: Script = serde_json::from_value(json!({
+        "steps": [
+            { "calls": [{ "id": "call-1", "name": "script", "args": json!({ "source": source }).to_string() }] },
+            { "text": "done" }
+        ]
+    }))
+    .unwrap();
+    let mut agent = Agent::new(
+        Arc::new(Mock::new(script_spec)),
+        registry.clone(),
+        ToolCtx {
+            cwd: cwd.to_path_buf(),
+        },
+    );
+    let (tx, _rx) = bruh_core::event::channel();
+    agent.run("Run it.", &tx).await.unwrap();
+}
+
+/// `edit(path, patch)` and `edit(patch)` send a patch body when the edit
+/// strategy takes one; with `exact` they reject, and `describe('edit')` and
+/// the pointer follow the strategy.
+#[tokio::test]
+async fn edit_takes_patch_bodies_only_under_a_strategy_that_accepts_them() {
+    use bruh_core::tool::{BuiltinSettings, ToolSettings};
+    use bruh_core::tools::{EditStrategy, WriteExisting};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    std::fs::write(cwd.join("a.py"), "x = 1\ny = 2\n").unwrap();
+    std::fs::write(cwd.join("b.py"), "z = 3\n").unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let settings = |edit| ToolSettings {
+        exposure: ExposurePolicy::DirectOnly(["script"].into_iter().map(String::from).collect()),
+        read_max_bytes: tools::DEFAULT_READ_MAX_BYTES,
+        builtins: BuiltinSettings {
+            edit,
+            write: WriteExisting::Warn,
+        },
+    };
+    let (policy, publisher) = bruh_core::managed::channel(settings(EditStrategy::ExactFeedback));
+    registry.set_exposure_policy(policy);
+    let pointer = registry.specs()[0].description.clone();
+    assert!(
+        pointer.contains("edit(path, patch) and edit(patch)"),
+        "{pointer}"
+    );
+
+    run_script(
+        &registry,
+        &cwd,
+        r#"
+        const one = await edit('a.py', '*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 10\n*** End Patch');
+        const two = await edit('*** Begin Patch\n*** Update File: a.py\n y = 2\n+w = 4\n*** Update File: b.py\n-z = 3\n+z = 30\n*** End Patch');
+        const blocks = await edit('b.py', '<<<<<<< SEARCH\nz = 30\n=======\nz = 300\n>>>>>>> REPLACE\n');
+        await write.json('out.json', { one, two, blocks, doc: describe('edit') });
+        "#,
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.py")).unwrap(),
+        "x = 10\ny = 2\nw = 4\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("b.py")).unwrap(),
+        "z = 300\n"
+    );
+    let out: Value =
+        serde_json::from_str(&std::fs::read_to_string(cwd.join("out.json")).unwrap()).unwrap();
+    assert!(out["one"].as_str().unwrap().contains("1\tx = 10"), "{out}");
+    assert!(
+        out["doc"].as_str().unwrap().contains("edit(path, patch)"),
+        "{out}"
+    );
+
+    publisher.replace(settings(EditStrategy::Exact));
+    let pointer = registry.specs()[0].description.clone();
+    assert!(!pointer.contains("edit(patch)"), "{pointer}");
+    assert!(
+        pointer.contains("edit(): Replace exact strings in a file."),
+        "{pointer}"
+    );
+    run_script(
+        &registry,
+        &cwd,
+        r#"
+        let refused = null;
+        try {
+            await edit('a.py', '*** Begin Patch\n*** Update File: a.py\n-y = 2\n+y = 20\n*** End Patch');
+        } catch (err) {
+            refused = err.message;
+        }
+        const plain = await edit('a.py', 'y = 2', 'y = 20');
+        await write.json('out.json', { refused, plain, doc: describe('edit') });
+        "#,
+    )
+    .await;
+    let out: Value =
+        serde_json::from_str(&std::fs::read_to_string(cwd.join("out.json")).unwrap()).unwrap();
+    assert!(
+        out["refused"]
+            .as_str()
+            .unwrap()
+            .contains("not a patch body"),
+        "{out}"
+    );
+    assert_eq!(out["plain"].as_str().unwrap().lines().count(), 1, "{out}");
+    assert!(!out["doc"].as_str().unwrap().contains("patch"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.py")).unwrap(),
+        "x = 10\ny = 20\nw = 4\n"
+    );
+}
