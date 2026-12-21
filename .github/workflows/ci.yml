@@ -57,7 +57,15 @@ jobs:
         with:
           save-if: ${{ env.SAVE_CACHE }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Allow capabilities in unprivileged user namespaces
+        # Ubuntu 24.04's AppArmor policy lets an unprivileged user namespace be
+        # created but takes its capabilities away, so namespace root cannot change
+        # UID. bruh-web's foreign-UID socket test needs that
+        # (docs/guide.md#linux-test-prerequisites).
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Every failing test in one round, not only the first failing crate's.
+      - run: cargo test --workspace --locked --no-fail-fast
       - name: The binary starts and reports its version
         run: |
           cargo build --locked --bin bruh
