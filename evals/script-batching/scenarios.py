@@ -678,3 +678,208 @@ INVENTORY_SCENARIO = Scenario(
 
 
 SCENARIOS += [REPORT, COMPARE, PROBE, INVENTORY_SCENARIO]
+# Multi-hunk edits in existing files: several separate changes to one file, or
+# the same small change in places that look alike. What edit's input forms and
+# feedback are for (tools.edit.strategy).
+
+# handlers: four near-identical handlers, two of them change ----------------------
+HANDLER_NAMES = ['create', 'update', 'delete', 'list']
+
+def handlers_text() -> str:
+    out = ['import logging\n\nlog = logging.getLogger("api")\n']
+    for name in HANDLER_NAMES:
+        out.append(textwrap.dedent(f'''
+
+            def handle_{name}(req, store):
+                user = req.get("user")
+                if user is None:
+                    return {{"status": 401}}
+                if not user.get("active", True):
+                    return {{"status": 401}}
+                result = store.{name}(req.get("body"))
+                return {{"status": 200, "data": result}}
+            '''))
+    return ''.join(out)
+
+def handlers_setup(work: Path) -> None:
+    (work / 'api').mkdir()
+    (work / 'api/__init__.py').write_text('')
+    (work / 'api/handlers.py').write_text(handlers_text())
+
+def handlers_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    p = subprocess.run(['python3', '-c', textwrap.dedent('''
+        import logging
+        from api import handlers as h
+        class S:
+            def __getattr__(self, n): return lambda body: n
+        seen = []
+        class H(logging.Handler):
+            def emit(self, r): seen.append(r.getMessage())
+        h.log.addHandler(H()); h.log.setLevel(logging.INFO)
+        for name in ["create", "update", "delete", "list"]:
+            f = getattr(h, "handle_" + name)
+            changed = name in ("update", "delete")
+            want = 403 if changed else 401
+            assert f({"user": {"active": False}}, S()) == {"status": want}, (name, "inactive")
+            assert f({}, S()) == {"status": 401}, (name, "anonymous")
+            assert f({"user": {}}, S()) == {"status": 200, "data": name}, (name, "ok")
+        assert seen == ["inactive user denied: update", "inactive user denied: delete"], seen
+        print("ok")
+        ''')], cwd=work, capture_output=True, text=True, timeout=60)
+    if p.returncode != 0: return False, (p.stderr or p.stdout)[-300:]
+    return True, 'ok'
+
+HANDLERS = Scenario(
+    'handlers-403',
+    'In api/handlers.py, handle_update and handle_delete (only those two) must answer an inactive user with '
+    'status 403 instead of 401, and log it first with log.info("inactive user denied: <name>"), where <name> is '
+    'update or delete. Anonymous requests keep 401. Change nothing else.',
+    handlers_setup, handlers_grade)
+
+
+# inventory: five separate changes in one longer module ---------------------------
+STOCK_MODULE = textwrap.dedent('''\
+    """A small inventory with reservations and a stock report."""
+    from dataclasses import dataclass, field
+
+    LOW_STOCK = 5
+    MAX_RESERVATION = 10
+
+
+    @dataclass
+    class Item:
+        sku: str
+        name: str
+        quantity: int = 0
+        reserved: int = 0
+        tags: list = field(default_factory=list)
+
+        def available(self):
+            return self.quantity - self.reserved
+
+
+    class Inventory:
+        def __init__(self):
+            self.items = {}
+
+        def add_item(self, sku, name, quantity=0):
+            if sku in self.items:
+                self.items[sku].quantity += quantity
+            else:
+                self.items[sku] = Item(sku, name, quantity)
+            return self.items[sku]
+
+        def restock(self, sku, quantity):
+            if quantity <= 0:
+                raise ValueError("quantity must be positive")
+            self.items[sku].quantity += quantity
+
+        def reserve(self, sku, quantity):
+            item = self.items[sku]
+            if quantity > MAX_RESERVATION:
+                raise ValueError("reservation too large")
+            if quantity > item.available():
+                raise ValueError("not enough stock")
+            item.reserved += quantity
+
+        def release(self, sku, quantity):
+            item = self.items[sku]
+            item.reserved = max(0, item.reserved - quantity)
+
+        def low_stock(self):
+            return [i.sku for i in self.items.values() if i.available() < LOW_STOCK]
+
+        def report(self):
+            rows = sorted(self.items.values(), key=lambda i: i.quantity)
+            return "\\n".join(f"{i.sku} {i.name}: {i.available()}" for i in rows)
+
+
+    def seed():
+        inv = Inventory()
+        inv.add_item("A1", "anvil", 3)
+        inv.add_item("B2", "bolt", 40)
+        inv.add_item("C3", "crate", 8)
+        return inv
+    ''')
+
+def stock_setup(work: Path) -> None:
+    (work / 'inventory.py').write_text(STOCK_MODULE)
+
+def stock_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    p = subprocess.run(['python3', '-c', textwrap.dedent('''
+        import inventory as m
+        assert m.LOW_STOCK == 3, m.LOW_STOCK
+        assert not hasattr(m.Inventory, "add_item"), "add_item still there"
+        inv = m.seed()
+        assert sorted(inv.items) == ["A1", "B2", "C3"]
+        assert inv.report() == "A1 anvil: 3\\nB2 bolt: 40\\nC3 crate: 8", repr(inv.report())
+        assert inv.low_stock() == [], inv.low_stock()
+        inv.reserve("B2", 12)
+        try:
+            inv.reserve("B2", 30); raise SystemExit("reserve over 20 allowed")
+        except ValueError as e:
+            assert "reservation too large" in str(e)
+        try:
+            inv.release("B2", 13); raise SystemExit("over-release allowed")
+        except ValueError as e:
+            assert "more than reserved" in str(e), e
+        inv.release("B2", 12)
+        assert inv.items["B2"].reserved == 0
+        print("ok")
+        ''')], cwd=work, capture_output=True, text=True, timeout=60)
+    if p.returncode != 0: return False, (p.stderr or p.stdout)[-300:]
+    text = (work / 'inventory.py').read_text()
+    for keep in ('    def restock(self, sku, quantity):\n        if quantity <= 0:\n', '"""A small inventory'):
+        if keep not in text: return False, 'unrelated code changed'
+    return True, 'ok'
+
+STOCK_EDITS = Scenario(
+    'inventory-edits',
+    'Make these changes to inventory.py: rename the method add_item to add (and update its callers); lower '
+    'LOW_STOCK to 3; raise MAX_RESERVATION to 20; make release() raise ValueError("cannot release more than reserved") '
+    'when asked to release more than is reserved, instead of clamping; and sort report() by sku instead of quantity. '
+    'Leave everything else as it is.',
+    stock_setup, stock_grade)
+
+
+# version bump: one version in many places, an older one left alone ---------------
+BUMP_FILES = {
+    'pyproject.toml': '[project]\nname = "kettle"\nversion = "1.4.2"\nrequires-python = ">=3.10"\n\n[project.urls]\nchangelog = "https://example.org/kettle/1.4.2/changelog"\n',
+    'kettle/__init__.py': '"""Kettle: boil things."""\n\n__version__ = "1.4.2"\n\n\ndef boil(x):\n    return x\n',
+    'README.md': '# kettle\n\nVersion 1.4.2. Boils things.\n\n## Install\n\n    pip install kettle==1.4.2\n\n## Upgrading\n\nUpgrading from 1.4.1 needs no changes.\n\n## Use\n\n    import kettle\n    kettle.boil(1)\n',
+    'CHANGELOG.md': '# Changelog\n\n## 1.4.2\n\n- Fix the whistle.\n\n## 1.4.1\n\n- First release.\n',
+    'docs/install.md': ''.join(
+        ['# Installing kettle\n\n'] +
+        [f'## Step {i}\n\nRun the step {i} command and check its output carefully before going on.\n\n' for i in range(1, 9)] +
+        ['## Pinning\n\nPin the release:\n\n    kettle==1.4.2\n\n'] +
+        [f'## Note {i}\n\nNothing to do here for most installations; read on if unsure.\n\n' for i in range(1, 7)] +
+        ['## Verifying\n\n    python -c "import kettle; assert kettle.__version__ == \'1.4.2\'"\n\n',
+         '## Older releases\n\nThe 1.4.1 release is no longer supported.\n']),
+}
+
+def bump_setup(work: Path) -> None:
+    for rel, text in BUMP_FILES.items():
+        p = work / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text)
+
+def bump_grade(work: Path, _answer: str) -> tuple[bool, str]:
+    for rel, text in BUMP_FILES.items():
+        want = text.replace('1.4.2', '1.5.0')
+        if rel == 'CHANGELOG.md':
+            got = (work / rel).read_text()
+            if not got.startswith('# Changelog\n\n## 1.5.0\n\n- '): return False, 'CHANGELOG: no 1.5.0 entry first'
+            if '## 1.4.2\n\n- Fix the whistle.\n\n## 1.4.1\n\n- First release.\n' not in got: return False, 'CHANGELOG history changed'
+            if 'Faster boiling' not in got: return False, 'CHANGELOG entry text'
+            continue
+        got = (work / rel).read_text()
+        if got != want: return False, f'{rel} differs from the expected bump'
+    return True, 'ok'
+
+BUMP = Scenario(
+    'version-bump',
+    'Release kettle 1.5.0: replace the current version 1.4.2 with 1.5.0 everywhere it appears (pyproject.toml, '
+    'kettle/__init__.py, README.md, docs/install.md), leaving mentions of older releases alone, and add a '
+    '"## 1.5.0" section at the top of CHANGELOG.md with the single entry "- Faster boiling."',
+    bump_setup, bump_grade)
+
+
+SCENARIOS += [HANDLERS, STOCK_EDITS, BUMP]

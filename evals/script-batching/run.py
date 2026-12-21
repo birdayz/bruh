@@ -12,6 +12,13 @@ to the script runtime or the script-mode prompt can be compared in minutes:
 Needs DEEPSEEK_API_KEY (default model deepseek/default:deepseek-flash, effort high).
 A codex/<instance> model (a binary built with the private providers) uses the
 Codex CLI login in ~/.codex/auth.json. The usd column prices DeepSeek Flash.
+
+An arm may add configuration to the same binary, `name=binary:config.json`, so
+two arms can compare settings rather than builds:
+
+    echo '{"tools": {"edit": {"strategy": "exact"}}}' > /tmp/exact.json
+    uv run --no-project python evals/script-batching/run.py --model codex/default:gpt-6.2-sol \
+        --effort medium --arms exact=target/debug/bruh:/tmp/exact.json,feedback=target/debug/bruh
 """
 from __future__ import annotations
 
@@ -26,11 +33,18 @@ PRICE = (0.2, 0.006, 0.6)  # USD per M: uncached input, cached input, output (De
 
 def journal_stats(path: Path) -> dict:
     st = dict(steps=0, script_calls=0, direct_calls=0, ops=0, input=0, cached=0, output=0, reasoning=0, rejected=0,
-              script_errors=0, exit_errors=0)
+              script_errors=0, exit_errors=0, edits=0, edit_errors=0, patches=0, writes=0)
     scripts = set()
     # A failed script whose error carries bash's exit footer failed because a
     # command exited nonzero (the runtime threw it), not for its own reasons.
     exit_footer = re.compile(r'\(exit \d+(, no output)?\)')
+    def file_call(name, arguments, is_error):
+        if name == 'edit':
+            st['edits'] += 1; st['edit_errors'] += bool(is_error)
+            st['patches'] += '"patch"' in str(arguments)
+        elif name == 'write':
+            st['writes'] += 1
+    direct = {}
     def walk(rec):
         if isinstance(rec, list):
             for r in rec: walk(r)
@@ -44,14 +58,20 @@ def journal_stats(path: Path) -> dict:
             st['output'] += int(data.get('output') or 0); st['reasoning'] += int(data.get('reasoning') or 0)
         elif kind == 'item' and data.get('type') == 'tool_call':
             if data.get('name') == 'script': st['script_calls'] += 1; scripts.add(data.get('id'))
-            else: st['direct_calls'] += 1; st['ops'] += 1
+            else:
+                st['direct_calls'] += 1; st['ops'] += 1
+                direct[data.get('id')] = (data.get('name'), data.get('arguments'))
         elif kind == 'item' and data.get('type') == 'tool_result':
             output = str(data.get('output', ''))
             if 'is not a direct tool' in output[:300]: st['rejected'] += 1
             if data.get('id') in scripts and data.get('is_error'):
                 st['script_errors'] += 1
                 if exit_footer.search(output): st['exit_errors'] += 1
+            if data.get('id') in direct:
+                file_call(*direct.pop(data.get('id')), data.get('is_error'))
         elif kind == 'execution':
+            for c in data.get('calls') or []:
+                file_call(c.get('name'), c.get('arguments'), c.get('is_error'))
             names = [c.get('name', '') for c in data.get('calls') or []]
             # node fs sub-steps after an open are one operation
             st['ops'] += sum(1 for n in names if n not in ('fs.read', 'fs.close', 'fs.fstat'))
@@ -63,7 +83,14 @@ def journal_stats(path: Path) -> dict:
     return st
 
 
-def run_one(arm: str, binary: str, scenario, rep: int, out: Path, model: str, effort: str) -> dict:
+def merged(base: dict, extra: dict) -> dict:
+    out = dict(base)
+    for k, v in extra.items():
+        out[k] = merged(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def run_one(arm: str, binary: str, config: dict, scenario, rep: int, out: Path, model: str, effort: str) -> dict:
     run_dir = out / 'runs' / arm / f'{scenario.name}-{rep}'
     result_file = run_dir / 'result.json'
     if result_file.exists():
@@ -75,12 +102,12 @@ def run_one(arm: str, binary: str, scenario, rep: int, out: Path, model: str, ef
     scenario.setup(work)
     (home / '.bruh').mkdir()
     provider, model_name = model.split(':', 1)
-    config = {'version': 1, 'tools': {'mode': 'script'}}
+    base = {'version': 1, 'tools': {'mode': 'script'}}
     if provider.startswith('codex/'):
         # The temporary HOME has no Codex login: point at the real one.
-        config['providers'] = {'codex': {provider.split('/', 1)[1]: {
+        base['providers'] = {'codex': {provider.split('/', 1)[1]: {
             'client': 'upstream', 'transport': 'auto', 'auth_path': str(Path.home() / '.codex/auth.json')}}}
-    (home / '.bruh/config.yaml').write_text(json.dumps(config))
+    (home / '.bruh/config.yaml').write_text(json.dumps(merged(base, config)))
     (run_dir / 'prompt.txt').write_text(scenario.prompt)
     env = {k: os.environ[k] for k in ('PATH', 'LANG', 'DEEPSEEK_API_KEY') if k in os.environ}
     env.update(HOME=str(home), TMPDIR=tempfile.gettempdir())
@@ -116,7 +143,10 @@ def report(out: Path) -> None:
     for r in rows: r.setdefault('script_errors', 0); r.setdefault('exit_errors', 0)
     keys = [('ok', 'pass'), ('steps', 'steps'), ('script_calls', 'scripts'), ('script_errors', 'errors'),
             ('exit_errors', 'exit_err'), ('ops', 'ops'), ('rejected', 'rejected'),
+            ('edits', 'edits'), ('edit_errors', 'edit_err'), ('patches', 'patches'), ('writes', 'writes'),
             ('input', 'input'), ('output', 'output'), ('reasoning', 'reason'), ('cost', 'usd'), ('seconds', 's')]
+    for r in rows:
+        for k in ('edits', 'edit_errors', 'patches', 'writes'): r.setdefault(k, 0)
     print(f"{'scenario':18s} {'arm':6s} n  " + ' '.join(f'{h:>8s}' for _, h in keys) + '  ops/step')
     for s in scen + ['ALL']:
         for a in order:
@@ -125,7 +155,7 @@ def report(out: Path) -> None:
             vals = []
             for k, _ in keys:
                 v = agg(rs, k)
-                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'script_errors', 'exit_errors', 'ops', 'rejected', 'seconds') else f'{v:8.0f}')
+                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'script_errors', 'exit_errors', 'ops', 'rejected', 'seconds', 'edits', 'edit_errors', 'patches', 'writes') else f'{v:8.0f}')
             ops_step = sum(r['ops'] for r in rs) / max(1, sum(r['steps'] for r in rs))
             print(f'{s:18s} {a:6s} {len(rs):<2d} ' + ' '.join(vals) + f'  {ops_step:8.2f}')
         print()
@@ -135,7 +165,7 @@ def report(out: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument('--arms', help='name=binary,...')
+    ap.add_argument('--arms', help='name=binary[:config.json],... (config merged into the run\'s config.yaml)')
     ap.add_argument('--scenarios', default=','.join(s.name for s in SCENARIOS))
     ap.add_argument('--reps', type=int, default=3)
     ap.add_argument('--workers', type=int, default=6)
@@ -147,15 +177,20 @@ def main() -> None:
     if a.report:
         report(a.report); return
     out = a.out.resolve(); out.mkdir(parents=True, exist_ok=True)
-    arms = [x.split('=', 1) for x in a.arms.split(',')]
+    arms = []
+    for spec in a.arms.split(','):
+        name, binary = spec.split('=', 1)
+        binary, _, config = binary.partition(':')
+        arms.append((name, str(Path(binary).resolve()), json.loads(Path(config).read_text()) if config else {}))
     wanted = set(a.scenarios.split(','))
-    jobs = [(arm, str(Path(b).resolve()), s, rep) for s in SCENARIOS if s.name in wanted
-            for rep in range(a.reps) for arm, b in arms]
+    jobs = [(arm, b, cfg, s, rep) for s in SCENARIOS if s.name in wanted
+            for rep in range(a.reps) for arm, b, cfg in arms]
     with cf.ThreadPoolExecutor(a.workers) as pool:
         futs = [pool.submit(run_one, *j, out, a.model, a.effort) for j in jobs]
         for f in cf.as_completed(futs):
             r = f.result()
-            print(f"{r['arm']:6s} {r['scenario']:18s} #{r['rep']} ok={r['ok']} steps={r['steps']} ops={r['ops']} usd={r['cost']:.4f} {r['seconds']}s", flush=True)
+            print(f"{r['arm']:6s} {r['scenario']:18s} #{r['rep']} ok={r['ok']} steps={r['steps']} ops={r['ops']} "
+                  f"edits={r['edits']}/{r['edit_errors']} writes={r['writes']} usd={r['cost']:.4f} {r['seconds']}s", flush=True)
     report(out)
 
 
