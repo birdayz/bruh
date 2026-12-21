@@ -362,6 +362,7 @@ fn held_tree(
             }),
             asyncness: bruh_core::tool::Async::Sometimes,
             concurrency: bruh_core::tool::Concurrency::Exclusive,
+            doc: None,
         },
     )
     .unwrap();

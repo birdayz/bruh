@@ -30,6 +30,7 @@ fn definition(name: &str) -> ToolDef {
         parameters: json!({"type":"object","properties":{"value":{"type":"integer"}},"required":["value"],"additionalProperties":false}),
         asyncness: Async::Never,
         concurrency: Concurrency::Parallel,
+        doc: None,
     }
 }
 fn invocation(registry: &Registry) -> Invocation {
@@ -751,6 +752,7 @@ impl Host for InvalidOutput {
             input_schema: json!({"type":"object"}),
             output_schema: Some(json!({"type":"integer"})),
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
@@ -2302,6 +2304,7 @@ impl Host for Scheduling {
             input_schema: json!({"type":"object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -2534,6 +2537,7 @@ async fn an_invalid_host_value_keeps_no_effect() {
                 input_schema: json!({"type":"object"}),
                 output_schema: Some(json!({"type":"integer"})),
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
@@ -2607,6 +2611,7 @@ async fn skill_loads_keep_call_order_and_count_past_the_limit() {
                 parameters: json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();
@@ -2761,6 +2766,7 @@ async fn messages_keep_call_order_and_say_what_an_awaited_one_came_to() {
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();
@@ -2913,6 +2919,7 @@ async fn a_message_settling_late_displaces_a_later_one_and_its_answer() {
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();
@@ -3000,6 +3007,7 @@ impl Host for Sessions {
             input_schema: json!({"type":"object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
@@ -3105,6 +3113,7 @@ fn session_invocation(registry: &Registry) -> Invocation {
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();
@@ -3197,6 +3206,7 @@ async fn a_calls_own_count_of_messages_reaches_the_execution() {
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();

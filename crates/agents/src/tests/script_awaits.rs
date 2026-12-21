@@ -1017,6 +1017,7 @@ impl bruh_core::execution::Host for Peers {
             input_schema: serde_json::json!({"type":"object","properties":{"body":{"type":"string"}},"required":["body"]}),
             output_schema: Some(serde_json::json!({})),
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {

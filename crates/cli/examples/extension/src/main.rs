@@ -137,6 +137,7 @@ impl NativePlugin for ExamplePlugin {
                 parameters: serde_json::json!({"type": "object", "additionalProperties": false}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )?;
         host.command("example-account", move |_: &str, _: &[SessionRecord]| {

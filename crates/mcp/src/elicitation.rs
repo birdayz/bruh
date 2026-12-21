@@ -983,6 +983,7 @@ impl ElicitationTool {
             parameters,
             asyncness: Async::Never,
             concurrency: Concurrency::Exclusive,
+            doc: None,
         }
     }
 }

@@ -122,6 +122,7 @@ fn spec(name: &str) -> ToolDef {
         parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
         asyncness: Async::Never,
         concurrency: Concurrency::Parallel,
+        doc: None,
     }
 }
 

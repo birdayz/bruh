@@ -3863,6 +3863,7 @@ mod tests {
                 parameters: serde_json::json!({ "type": "object", "properties": {} }),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             }
         }
     }
@@ -3900,6 +3901,7 @@ mod tests {
                 parameters: serde_json::json!({ "type": "object", "properties": {} }),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Exclusive,
+                doc: None,
             }
         }
     }
@@ -3941,6 +3943,7 @@ mod tests {
             }),
             asyncness: Async::Never,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 
@@ -4412,6 +4415,7 @@ mod tests {
             parameters: serde_json::json!({ "type": "object", "properties": {} }),
             asyncness: Async::Never,
             concurrency: Concurrency::Parallel,
+            doc: None,
         };
         tools.register(Arc::new(Where), def).unwrap();
         Agent::new(p, tools, ToolCtx { cwd: cwd.into() })
@@ -5936,6 +5940,7 @@ mod tests {
                     parameters: serde_json::json!({ "type": "object", "properties": {} }),
                     asyncness: Async::Never,
                     concurrency: Concurrency::Parallel,
+                    doc: None,
                 },
             )
             .unwrap();
@@ -7131,6 +7136,7 @@ mod tests {
                     parameters: serde_json::json!({ "type": "object", "properties": {} }),
                     asyncness: Async::Never,
                     concurrency: Concurrency::Parallel,
+                    doc: None,
                 },
             )
             .unwrap();
@@ -7203,6 +7209,7 @@ mod tests {
                     parameters: serde_json::json!({ "type": "object", "properties": {} }),
                     asyncness: Async::Never,
                     concurrency: Concurrency::Parallel,
+                    doc: None,
                 },
             )
             .unwrap();
@@ -7254,6 +7261,7 @@ mod tests {
                     parameters: serde_json::json!({ "type": "object", "properties": {} }),
                     asyncness: Async::Never,
                     concurrency: Concurrency::Parallel,
+                    doc: None,
                 },
             )
             .unwrap();

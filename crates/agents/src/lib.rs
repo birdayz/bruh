@@ -1757,6 +1757,7 @@ impl Agents {
             let def = bruh_core::ToolDef {
                 asyncness: base.asyncness(&tool.name).unwrap_or_default(),
                 concurrency: base.concurrency(&tool.name),
+                doc: base.doc(&tool.name),
                 name: tool.name,
                 description: tool.description,
                 parameters: tool.parameters,

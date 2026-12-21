@@ -51,6 +51,7 @@ async fn mcp_hierarchy_nests_hyphenated_servers_and_search_returns_callable_hand
                     server: "my-mcp".into(),
                     tool: "my-tool".into(),
                 }),
+                doc: None,
             },
             Operation {
                 name: "warehouse.list_orders".into(),
@@ -65,6 +66,7 @@ async fn mcp_hierarchy_nests_hyphenated_servers_and_search_returns_callable_hand
                     server: "warehouse".into(),
                     tool: "list_orders".into(),
                 }),
+                doc: None,
             },
         ],
         calls: Mutex::default(),
@@ -494,6 +496,7 @@ async fn omitted_tools_are_not_installed_as_script_globals_or_exports() {
                 input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -553,6 +556,7 @@ async fn skills_list_attaches_load_handles_and_load_accepts_string_id() {
                 }),
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -673,6 +677,7 @@ impl Host for FakeBrowser {
             }),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -1065,6 +1070,7 @@ async fn edit_takes_patch_bodies_only_under_a_strategy_that_accepts_them() {
         .unwrap();
     let settings = |edit| ToolSettings {
         exposure: ExposurePolicy::DirectOnly(["script"].into_iter().map(String::from).collect()),
+        pins: vec!["edit".into()],
         read_max_bytes: tools::DEFAULT_READ_MAX_BYTES,
         builtins: BuiltinSettings {
             edit,
@@ -1107,11 +1113,12 @@ async fn edit_takes_patch_bodies_only_under_a_strategy_that_accepts_them() {
     );
 
     publisher.replace(settings(EditStrategy::Exact));
-    let pointer = registry.specs()[0].description.clone();
-    assert!(!pointer.contains("edit(patch)"), "{pointer}");
+    // The pinned declaration follows the strategy: no patch overloads.
+    let pinned = registry.specs()[0].description.clone();
+    assert!(!pinned.contains("declare function edit(patch: string)"), "{pinned}");
     assert!(
-        pointer.contains("edit(): Replace exact strings in a file."),
-        "{pointer}"
+        pinned.contains(" * Replace exact strings in a file.\n"),
+        "{pinned}"
     );
     run_script(
         &registry,

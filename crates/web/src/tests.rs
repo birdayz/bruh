@@ -178,6 +178,7 @@ impl Factory for Fixture {
                     parameters: json!({"type":"object"}),
                     asyncness: Default::default(),
                     concurrency: Default::default(),
+                    doc: None,
                 },
             )?;
             agents.register_tools(&tools, bruh_agents::ROOT)?;

@@ -315,6 +315,7 @@ impl bruh_script::Host for ScriptFixture {
             input_schema: serde_json::json!({"type": "object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
 

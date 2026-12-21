@@ -51,6 +51,7 @@ impl Host for Handing {
             input_schema: json!({"type":"object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         };
         vec![op("agents.spawn"), op("agents.ask"), op("slow")]
     }

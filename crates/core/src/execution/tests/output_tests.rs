@@ -308,6 +308,7 @@ async fn invalid_extension_contract_refuses_before_host_effects() {
                 input_schema: json!({"type":"object"}),
                 output_schema: Some(json!({"type":"not-a-type"})),
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, _: &str, _: Value) -> Result<Value, String> {

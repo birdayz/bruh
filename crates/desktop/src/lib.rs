@@ -1049,6 +1049,7 @@ impl Desktop {
             // compositor for no gain.
             asyncness: Async::Never,
             concurrency: Concurrency::Exclusive,
+            doc: None,
         }
     }
 }

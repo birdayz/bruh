@@ -123,8 +123,9 @@ async fn file_reload_switches_the_edit_strategy_at_the_next_snapshot() {
             .description
     };
     assert_eq!(edit_description(&tools), EditStrategy::Exact.description());
-    assert!(script_description(&tools).contains("edit(): Replace exact strings in a file."));
-    assert!(!script_description(&tools).contains("edit(patch)"));
+    // The default pins carry edit's declaration as the strategy documents it.
+    assert!(script_description(&tools).contains(" * Replace exact strings in a file.\n"));
+    assert!(!script_description(&tools).contains("declare function edit(patch: string)"));
 
     let mut updates = handle.subscribe();
     std::fs::write(&path, "tools: {edit: {strategy: exact-feedback}}\n").unwrap();
@@ -136,11 +137,11 @@ async fn file_reload_switches_the_edit_strategy_at_the_next_snapshot() {
     );
     let description = script_description(&tools);
     assert!(
-        description.contains("edit(): Replace exact strings in a file; the result shows"),
+        description.contains(" * Replace exact strings in a file; the result shows"),
         "{description}"
     );
     assert!(
-        description.contains("edit(path, patch) and edit(patch)"),
+        description.contains("declare function edit(patch: string)"),
         "{description}"
     );
 

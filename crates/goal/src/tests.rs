@@ -1122,6 +1122,7 @@ async fn controls_overtake_queued_actions_but_do_not_interrupt_tools_or_split_th
                     parameters: serde_json::json!({"type":"object"}),
                     asyncness: Default::default(),
                     concurrency: Default::default(),
+                    doc: None,
                 },
             )
         })

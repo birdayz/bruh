@@ -752,6 +752,7 @@ mod tests {
             input_schema: json!({"type":"object","properties":{"\"\n}; evil": {"type":"string"}},"additionalProperties":false}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }
     }
 

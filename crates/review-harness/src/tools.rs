@@ -171,6 +171,7 @@ impl ReviewTool {
             parameters,
             asyncness: Async::Never,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 

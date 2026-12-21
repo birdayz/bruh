@@ -573,6 +573,7 @@ async fn a_failed_receipt_commit_keeps_owned_work_inspectable() {
                 parameters: serde_json::json!({"type": "object"}),
                 asyncness: Async::Sometimes,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();

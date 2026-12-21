@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use crate::tool::{
-    Async, Command, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut,
+    Async, Command, Concurrency, Done, ScriptBinding, Tool, ToolCtx, ToolDef, ToolDoc, ToolOut,
     ToolPresentation, ToolRenderer,
 };
 
@@ -317,13 +317,46 @@ impl Bash {
     }
 
     pub fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "bash".into(),
-            description:
-                "Run a shell command in the working directory and return its combined output. \
-         Use this for searching (rg, find), building, running tests, and git."
-                    .into(),
-            parameters: {
+        ToolDef::documented(
+            "bash",
+            ToolDoc::new(
+                "Run a shell command in the working directory and return its combined output.",
+            )
+            .body("Use this for searching (rg, find), building, running tests, and git.")
+            .binding(
+                ScriptBinding::new(
+                    "bash",
+                    &[
+                        "(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }>",
+                        "(strings: TemplateStringsArray, ...values: unknown[]): Promise<{ exitCode: number; stdout: string; stderr: string }>",
+                    ],
+                )
+                .summary("Run a shell command in the working directory.")
+                .body(
+                    "Resolves {exitCode, stdout, stderr} whatever the exit status: check exitCode. \
+                     A nonzero exit is data and never throws, so independent commands in \
+                     Promise.all all report back. stdout and stderr come apart and unparsed \
+                     (JSON.parse(r.stdout) for JSON); the string form is stdout, so `${r}` and \
+                     r + '' use the output. Rejects only without an exit status: a refusal, a \
+                     timeout or a signal. Without timeoutMs a command runs until it ends. The \
+                     tagged form bash`cmd ${x}` shell-quotes each interpolated value; do not put \
+                     ${x} inside shell quotes, and double \\\\x/\\\\u backslashes to pass them \
+                     through. {background: true} resolves to a task receipt; {detach: true} \
+                     (local Unix, for a service that must outlive the session) to {pgid}.",
+                )
+                .example("const r = await bash('cargo test 2>&1 | tail -5');\nif (r.exitCode !== 0) return r.stdout;"),
+            )
+            .binding(
+                ScriptBinding::new(
+                    "bash.bg",
+                    &["(command: string, opts?: { timeoutMs?: number }): Promise<TaskHandle>"],
+                )
+                .summary(
+                    "Start a command as a background task (see tasks); it stops at one-shot exit, so \
+                     use bash(cmd, {detach: true}) on local Unix only if the service must outlive the session.",
+                ),
+            ),
+            {
                 let mut properties = serde_json::json!({
                     "command": { "type": "string", "description": "Shell command to run." },
                     "timeout_ms": { "type": "integer", "description": "When to stop the command, in milliseconds. Omitted, there is no command deadline: the call waits 2 minutes, and a command still running then keeps running as a background task (the call returns its receipt). Given, the command is stopped at that time and its output so far returned. A command that exits while something it started (a server, a daemon) still holds its output returns at once and leaves that running." }
@@ -347,9 +380,9 @@ impl Bash {
                     "additionalProperties": false
                 })
             },
-            asyncness: Async::Sometimes,
-            concurrency: Concurrency::Parallel,
-        }
+            Async::Sometimes,
+            Concurrency::Parallel,
+        )
     }
 }
 

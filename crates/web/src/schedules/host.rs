@@ -313,6 +313,7 @@ fn operations_for_schedules() -> Vec<Operation> {
         input_schema,
         output_schema: Some(output_schema),
         mcp: None,
+        doc: None,
     };
     vec![
         op(

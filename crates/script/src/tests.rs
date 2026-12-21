@@ -14,6 +14,7 @@ impl Host for Fake {
             input_schema: json!({"type":"object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
@@ -49,6 +50,7 @@ async fn task_handles_remain_owner_checked_through_typescript_calls() {
                 input_schema: definition.parameters,
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -1223,6 +1225,7 @@ async fn action_aliases_derive_from_schema_and_preserve_routing() {
                 input_schema: json!({"type":"object","properties":{"action":{"enum":["make","remove"]},"name":{"type":"string"}},"required":["action","name"],"additionalProperties":false}),
                 output_schema: Some(json!({"type":"object"})),
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -1286,6 +1289,7 @@ async fn sdk_namespace_does_not_collide_with_module_internal_bindings() {
                 input_schema: json!({"type":"object"}),
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, _: &str, args: Value) -> Result<Value, String> {
@@ -1316,6 +1320,7 @@ async fn public_host_contracts_are_validated() {
                 input_schema: json!({"type":"object","required":["x"]}),
                 output_schema: Some(json!({"type":"number"})),
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, _: &str, _: Value) -> Result<Value, String> {
@@ -1456,6 +1461,7 @@ async fn reserved_namespace_bindings_keep_generic_calls_available() {
                     input_schema: json!({"type":"object"}),
                     output_schema: None,
                     mcp: None,
+                    doc: None,
                 })
                 .collect()
         }
@@ -1512,6 +1518,7 @@ async fn secrets_and_elicitation_namespaces_work_as_imports_and_globals() {
                     input_schema: json!({"type":"object","properties":{"query":{"type":"string"}}}),
                     output_schema: None,
                     mcp: None,
+                    doc: None,
                 },
                 Operation {
                     name: "elicitation.call".into(),
@@ -1519,6 +1526,7 @@ async fn secrets_and_elicitation_namespaces_work_as_imports_and_globals() {
                     input_schema: json!({"type":"object","properties":{"id":{"type":"string"}}}),
                     output_schema: None,
                     mcp: None,
+                    doc: None,
                 },
             ]
         }
@@ -1578,6 +1586,7 @@ async fn bootstrap_tokens_in_tool_descriptions_do_not_break_scripts() {
                 input_schema: json!({"type":"object","properties":{"CATALOG_JSON":{"type":"string"},"REVISION_JSON":{"type":"string"},"NAMESPACES_JSON":{"type":"string"}}}),
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
@@ -1711,6 +1720,7 @@ async fn host_calls_run_with_the_operation_s_live_output() {
                 input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1753,6 +1763,7 @@ impl Host for RealBash {
             input_schema: serde_json::json!({"type": "object", "properties": {"command": {"type": "string"}}}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, _: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {

@@ -24,6 +24,7 @@ impl HeldWork {
             parameters: serde_json::json!({"type": "object", "properties": {}}),
             asyncness: Async::Sometimes,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 

@@ -78,6 +78,7 @@ impl Widgets {
             }),
             asyncness: Async::Never,
             concurrency: Concurrency::Exclusive,
+            doc: None,
         }
     }
 

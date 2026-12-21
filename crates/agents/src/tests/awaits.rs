@@ -351,6 +351,7 @@ impl AgentTools for Recording {
             parameters: serde_json::json!({"type": "object"}),
             asyncness: Default::default(),
             concurrency: Default::default(),
+            doc: None,
         };
         bruh_core::tool::ToolSet::one(Arc::new(Whose(caller)), def)
     }

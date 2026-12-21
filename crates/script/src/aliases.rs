@@ -78,7 +78,26 @@ pub(crate) struct Aliases {
 }
 impl Aliases {
     pub(crate) fn new(host: Arc<dyn Host>) -> Self {
-        let mut operations = host.operations();
+        let (operations, routes, mcp_routes) = derive(host.operations());
+        Self {
+            host,
+            operations,
+            routes,
+            mcp_routes,
+        }
+    }
+}
+
+/// Operations with their action aliases, alias routes, and MCP path routes.
+pub(crate) type Derived = (
+    Vec<Operation>,
+    BTreeMap<String, (String, String)>,
+    BTreeMap<String, String>,
+);
+
+/// The action aliases a catalog's schemas publish, without a host.
+pub(crate) fn derive(mut operations: Vec<Operation>) -> Derived {
+    {
         let original = operations.clone();
         let mut routes = BTreeMap::new();
         let mut mcp_routes = BTreeMap::new();
@@ -157,15 +176,11 @@ impl Aliases {
                     input_schema,
                     output_schema: op.output_schema.clone(),
                     mcp: None,
+                    doc: None,
                 });
             }
         }
-        Self {
-            host,
-            operations,
-            routes,
-            mcp_routes,
-        }
+        (operations, routes, mcp_routes)
     }
 }
 impl Aliases {

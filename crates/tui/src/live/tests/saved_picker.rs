@@ -44,6 +44,7 @@ impl SavedFactory {
                     parameters: json!({"type":"object"}),
                     asyncness: Default::default(),
                     concurrency: Default::default(),
+                    doc: None,
                 },
             )?;
             host.command("bound-account", move |_: &str, _: &[SessionRecord]| {

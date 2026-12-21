@@ -41,6 +41,7 @@ impl Host for LocalModules {
             input_schema: json!({"type":"object"}),
             output_schema: Some(json!({"type":"integer"})),
             mcp: None,
+            doc: None,
         }]
     }
 

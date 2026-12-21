@@ -123,7 +123,7 @@ async fn the_tool_descriptions_example_runs_as_written() {
     let example = description
         .split("Example: ")
         .nth(1)
-        .and_then(|rest| rest.split(" File reads").next())
+        .and_then(|rest| rest.split("\n\n").next())
         .expect("the description has an example");
     let mut changed: Vec<String> =
         serde_json::from_value(run(dir.path(), false, example).await).unwrap();
@@ -436,7 +436,10 @@ async fn host_fs_reads_are_bounded_by_heap_limit_and_do_not_hang_on_fifos() {
             try { binding.read(fd, buf, 0, 2 ** 62, null); } catch (e) { hugeBindingRead = e.code || e.message; }
             let devZeroErr = null;
             if (fs.existsSync('/dev/zero')) {
-              try { fs.readFileSync('/dev/zero', 'utf8'); } catch (e) { devZeroErr = e.code ?? e.message; }
+              // QuickJS throws null when even the out-of-memory error cannot
+              // be allocated; how close to the limit that happens depends on
+              // how much the realm itself holds.
+              try { fs.readFileSync('/dev/zero', 'utf8'); } catch (e) { devZeroErr = e === null ? 'out of memory' : e.code ?? e.message; }
             }
             fs.closeSync(fd);
             return { hugeCode, fifoData, hugeBindingRead, devZeroErr };",

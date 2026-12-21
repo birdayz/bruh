@@ -1,6 +1,6 @@
 //! What `tools.search` and `tools.describe` return. Both feed a model context,
 //! so neither repeats schemas or descriptions an answer does not need.
-use crate::{Operation, schema};
+use crate::{Operation, docs, schema};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,7 +22,7 @@ pub(crate) fn catalog(
     for (parent, action) in routes.values() {
         actions.entry(parent).or_default().push(action);
     }
-    operations
+    let mut entries: Vec<Value> = operations
         .iter()
         .map(|operation| {
             let callee = operation_callee(operation, namespaces);
@@ -52,6 +52,9 @@ pub(crate) fn catalog(
                     action,
                     &callee,
                 ));
+                entry["comment"] = Value::String(docs::description_comment(
+                    entry["description"].as_str().unwrap_or_default(),
+                ));
             } else {
                 let own = actions.get(operation.name.as_str());
                 entry["alias"] = Value::Bool(false);
@@ -74,10 +77,28 @@ pub(crate) fn catalog(
                     entry["signature"] = Value::String(signature.into());
                     entry["declaration"] = Value::String(declaration.into());
                 }
+                match &operation.doc {
+                    Some(doc) => {
+                        entry["summary"] = Value::String(doc.summary.clone());
+                        entry["comment"] =
+                            Value::String(docs::jsdoc(&doc.summary, &doc.body, &doc.examples));
+                        if !doc.bindings.is_empty() {
+                            entry["functions"] = Value::Array(docs::bindings(doc));
+                        }
+                    }
+                    None => {
+                        entry["comment"] =
+                            Value::String(docs::description_comment(&operation.description));
+                    }
+                }
             }
+            entry["sig_full"] = Value::String(docs::schema_signature(&entry, true));
+            entry["sig_short"] = Value::String(docs::schema_signature(&entry, false));
             entry
         })
-        .collect()
+        .collect();
+    docs::attach_declarations(&mut entries);
+    entries
 }
 
 /// The description's first sentence, whitespace collapsed, at most 160 characters.
@@ -169,12 +190,6 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
                 .to_owned(),
         );
     }
-    if let Some(edit) = operations
-        .iter()
-        .find(|op| op.mcp.is_none() && op.name == "edit")
-    {
-        sections.push(edit_line(edit));
-    }
     if !mcp_servers.is_empty() {
         let mcp_count = operations.iter().filter(|op| op.mcp.is_some()).count();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -209,25 +224,9 @@ pub(crate) fn nested_pointer(operations: &[Operation]) -> String {
             }
         }
         let shown: Vec<&str> = groups.iter().copied().take(16).collect();
-        sections.push(format!(
-            "More SDK namespaces: {}.",
-            shown.join(", ")
-        ));
+        sections.push(format!("More SDK namespaces: {}.", shown.join(", ")));
     }
     sections.join("\n\n")
-}
-
-/// `edit` as its strategy documents it (`tools.edit.strategy`): the summary,
-/// and the patch forms when the strategy takes a `patch`.
-fn edit_line(edit: &Operation) -> String {
-    let mut line = format!("edit(): {}", summary(&edit.description));
-    if edit.input_schema["properties"].get("patch").is_some() {
-        line.push_str(
-            " Also edit(path, patch) and edit(patch) for a Codex apply_patch body \
-             (*** Begin Patch … *** End Patch, any number of files) or SEARCH/REPLACE blocks.",
-        );
-    }
-    line
 }
 
 /// A name as a JavaScript property: the SDK's `_` alias for `-` and other

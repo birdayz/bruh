@@ -45,6 +45,7 @@ impl Sleep {
             }),
             asyncness: Async::Sometimes,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 }

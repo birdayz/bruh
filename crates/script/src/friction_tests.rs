@@ -43,6 +43,7 @@ fn op(name: &str, properties: Value, required: &[&str]) -> Operation {
         input_schema: json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false}),
         output_schema: None,
         mcp: None,
+        doc: None,
     }
 }
 

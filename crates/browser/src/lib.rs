@@ -2582,6 +2582,7 @@ the normal configured profile; call close before changing this choice.\n\
             // so two calls at once would fight over the pointer.
             asyncness: Async::Never,
             concurrency: Concurrency::Exclusive,
+            doc: None,
         }
     }
 }

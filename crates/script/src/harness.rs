@@ -669,6 +669,7 @@ fn operation(name: &str, description: &str, input: Value, output: Value) -> Oper
         input_schema: input,
         output_schema: Some(output),
         mcp: None,
+        doc: None,
     }
 }
 #[async_trait]

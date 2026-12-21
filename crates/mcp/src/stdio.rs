@@ -404,6 +404,7 @@ pub(crate) fn translate_list_page(
                 parameters,
                 asyncness: Async::Never,
                 concurrency: Concurrency::Exclusive,
+                doc: None,
             },
         });
     }

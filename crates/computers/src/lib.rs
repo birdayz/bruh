@@ -841,9 +841,12 @@ impl Catalog {
         let mut originals = Vec::new();
         for spec in local.all_specs() {
             let tool = local.get(&spec.name).expect("local tool snapshot");
+            // Re-registered from what was advertised: the documentation goes
+            // with it, or nested declarations fall back to the schema's shape.
             let def = ToolDef {
                 asyncness: local.asyncness(&spec.name).unwrap_or_default(),
                 concurrency: local.concurrency(&spec.name),
+                doc: local.doc(&spec.name),
                 name: spec.name,
                 description: spec.description,
                 parameters: spec.parameters,
@@ -1867,6 +1870,7 @@ mod tests {
                             parameters: json!({"type":"object"}),
                             asyncness: Default::default(),
                             concurrency: Default::default(),
+                            doc: None,
                         },
                     )
                 },
@@ -2103,6 +2107,7 @@ mod tests {
                     parameters: json!({"type":"object", "properties":{}}),
                     asyncness: Default::default(),
                     concurrency: Default::default(),
+                    doc: None,
                 },
             )
             .unwrap();

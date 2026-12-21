@@ -9,7 +9,9 @@ use serde::Deserialize;
 use std::time::Duration;
 
 use crate::task::Tasks;
-use crate::tool::{Async, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut};
+use crate::tool::{
+    Async, Concurrency, Done, ScriptBinding, Tool, ToolCtx, ToolDef, ToolDoc, ToolOut,
+};
 
 #[derive(Deserialize)]
 struct Args {
@@ -26,16 +28,52 @@ pub struct TasksTool(pub Tasks);
 
 impl TasksTool {
     pub fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "tasks".into(),
-            description: "Inspect and collect work started in the background. \
-                 `list` shows what is open; `status` inspects one task without consuming its result; \
-                 `collect` returns a task's result, \
-                 including its duration. It waits until ready by default. `wait_ms` limits only \
-                 the wait, not the work; `now: true` checks immediately. A pending result keeps \
-                 the original ID. `cancel` stops the named work."
-                .into(),
-            parameters: serde_json::json!({
+        ToolDef::documented(
+            "tasks",
+            ToolDoc::new("Inspect and collect work started in the background.")
+                .body(
+                    "`list` shows what is open; `status` inspects one task without consuming \
+                     its result; `collect` returns a task's result, including its duration. It \
+                     waits until ready by default. `wait_ms` limits only the wait, not the work; \
+                     `now: true` checks immediately. A pending result keeps the original ID. \
+                     `cancel` stops the named work.",
+                )
+                .binding(
+                    ScriptBinding::new("tasks.list", &["(): Promise<TaskHandle[]>"])
+                        .summary("Background tasks of this agent, as handles with .id, .status(), .collect(), .wait(), .cancel()."),
+                )
+                .binding(
+                    ScriptBinding::new(
+                        "tasks.status",
+                        &["(id: string | TaskHandle): Promise<{ id: string; tool: string; state: string; ready: boolean; collected: boolean; elapsed_ms: number }>"],
+                    )
+                    .summary("One task's state, without consuming its result."),
+                )
+                .binding(
+                    ScriptBinding::new(
+                        "tasks.collect",
+                        &["(id: string | TaskHandle, opts?: { now?: boolean; waitMs?: number }): Promise<unknown>"],
+                    )
+                    .summary("Wait for a task and return its result, or throw its failure (also tasks.wait).")
+                    .body(
+                        "Use the whole future_id of the receipt; it stays valid across scripts of \
+                         this agent. Prefer collecting after the task's completion notice. Before \
+                         that, {now: true} checks immediately and {waitMs} waits at most that long; \
+                         if still pending, either returns {id, state, ready: false} without \
+                         stopping the task. During the automatic foreground window a bounded wait \
+                         may be shortened (reason: foreground_window); an unbounded wait can hand \
+                         off the collecting script itself, whose new receipt is not the original task.",
+                    ),
+                )
+                .binding(
+                    ScriptBinding::new("tasks.cancel", &["(id: string | TaskHandle): Promise<unknown>"])
+                        .summary("Stop a task."),
+                )
+                .binding(
+                    ScriptBinding::new("tasks.start", &["(fn: string, args: object): Promise<TaskHandle>"])
+                        .summary("Run any SDK function, by path, as a background task."),
+                ),
+            serde_json::json!({
                 "type": "object",
                 "properties": {
                     "action": {
@@ -63,9 +101,9 @@ impl TasksTool {
                 "additionalProperties": false
             }),
             // It reads a table. Deferring it would be absurd.
-            asyncness: Async::Never,
-            concurrency: Concurrency::Parallel,
-        }
+            Async::Never,
+            Concurrency::Parallel,
+        )
     }
 }
 

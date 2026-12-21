@@ -26,6 +26,7 @@ fn op(name: &str, description: &str, input: Value, output: Option<Value>) -> Ope
         input_schema: input,
         output_schema: output,
         mcp: None,
+        doc: None,
     }
 }
 
@@ -39,12 +40,20 @@ fn mcp(server: &str, tool: &str, description: &str, input: Value, output: Option
     }
 }
 
+/// A built-in as the catalog publishes it, documentation included.
+fn builtin(definition: bruh_core::tool::ToolDef) -> Operation {
+    Operation {
+        doc: definition.doc,
+        ..op(&definition.name, &definition.description, definition.parameters, None)
+    }
+}
+
 fn catalog() -> Arc<Catalog> {
     let object = |props: Value, required: Value| json!({"type": "object", "properties": props, "required": required});
     Arc::new(Catalog(vec![
-        op("read", "Read a file.", object(json!({"path": {"type": "string"}}), json!(["path"])), None),
-        op("bash", "Run a command.", object(json!({"command": {"type": "string"}}), json!(["command"])), None),
-        op("tasks", "Background tasks.", object(json!({"action": {"type": "string"}}), json!(["action"])), None),
+        builtin(bruh_core::tools::Read.definition()),
+        builtin(bruh_core::tools::Bash::default().definition()),
+        builtin(bruh_core::tools::TasksTool(bruh_core::task::Tasks::new()).definition()),
         op(
             "sessions.search",
             "Search saved sessions by text. Returns ids.",

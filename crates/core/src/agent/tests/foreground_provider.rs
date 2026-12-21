@@ -87,6 +87,7 @@ fn harness(provider: Arc<Script>, count: usize, concurrency: Concurrency) -> Har
                 }),
                 asyncness: Async::Sometimes,
                 concurrency,
+                doc: None,
             },
         )
         .unwrap();

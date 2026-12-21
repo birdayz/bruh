@@ -134,6 +134,11 @@ pub struct ToolsSettings {
     pub edit: EditSettings,
     #[serde(skip_serializing_if = "WriteSettings::is_default")]
     pub write: WriteSettings,
+    /// SDK paths of nested functions whose declarations and documentation the
+    /// coordinator's description carries, so they need no discovery. A pin
+    /// on a direct tool does nothing.
+    #[serde(skip_serializing_if = "ToolsSettings::is_default_pin")]
+    pub pin: Vec<String>,
 }
 
 impl Default for ToolsSettings {
@@ -143,6 +148,7 @@ impl Default for ToolsSettings {
             read_max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
             edit: EditSettings::default(),
             write: WriteSettings::default(),
+            pin: DEFAULT_PINS.iter().map(|pin| (*pin).to_owned()).collect(),
         }
     }
 }
@@ -173,6 +179,10 @@ impl WriteSettings {
     }
 }
 
+/// The file and shell natives, which script mode uses on nearly every step,
+/// and skills, which the system prompt sends every session to first.
+pub const DEFAULT_PINS: [&str; 5] = ["read", "write", "edit", "bash", "skills"];
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolMode {
@@ -193,9 +203,22 @@ impl ToolsSettings {
         *bytes == Self::default().read_max_bytes
     }
 
+    fn is_default_pin(pin: &[String]) -> bool {
+        pin == DEFAULT_PINS
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.read_max_bytes == 0 {
             return Err("tools.read_max_bytes must be positive".into());
+        }
+        if let Some(pin) = self
+            .pin
+            .iter()
+            .find(|pin| pin.is_empty() || pin.chars().any(char::is_whitespace))
+        {
+            return Err(format!(
+                "tools.pin: {pin:?} is not an SDK path such as edit or mcp.server.tool"
+            ));
         }
         Ok(())
     }
@@ -203,6 +226,7 @@ impl ToolsSettings {
     pub fn tool_settings(&self) -> bruh_core::tool::ToolSettings {
         bruh_core::tool::ToolSettings {
             exposure: self.exposure_policy(),
+            pins: self.pin.clone(),
             read_max_bytes: usize::try_from(self.read_max_bytes).unwrap_or(usize::MAX),
             builtins: bruh_core::tool::BuiltinSettings {
                 edit: self.edit.strategy,
@@ -2653,6 +2677,31 @@ mod tests {
             "tools: minimal",
         ] {
             assert!(serde_yaml::from_str::<Config>(yaml).is_err(), "{yaml}");
+        }
+    }
+
+    #[test]
+    fn pins_default_to_the_file_and_shell_natives() {
+        let defaults = Config::default();
+        assert_eq!(
+            defaults.tools.pin,
+            ["read", "write", "edit", "bash", "skills"]
+        );
+        assert_eq!(defaults.tools.tool_settings().pins, defaults.tools.pin);
+        // Nothing pinned is a choice, saved as such; the default is not saved.
+        let none: Config = serde_yaml::from_str("tools: {pin: []}\n").unwrap();
+        assert!(none.tools.pin.is_empty());
+        let saved = serde_yaml::to_string(&none).unwrap();
+        assert!(saved.contains("pin: []"), "{saved}");
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), none);
+        let more: Config =
+            serde_yaml::from_str("tools: {pin: [read, tasks, bash.bg, mcp.zigbee.set_light]}\n")
+                .unwrap();
+        assert!(more.tools.validate().is_ok());
+        assert_eq!(more.tools.tool_settings().pins.len(), 4);
+        for yaml in ["tools: {pin: ['']}", "tools: {pin: ['a b']}"] {
+            let config: Config = serde_yaml::from_str(yaml).unwrap();
+            assert!(config.tools.validate().is_err(), "{yaml}");
         }
     }
 

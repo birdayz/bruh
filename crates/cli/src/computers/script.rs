@@ -34,6 +34,7 @@ pub(super) fn register(registry: &Registry, compute: &Arc<ComputeTool>) -> anyho
             }),
             asyncness: base.asyncness,
             concurrency: base.concurrency,
+            doc: None,
         };
         set.push(Arc::new(method), definition);
     }

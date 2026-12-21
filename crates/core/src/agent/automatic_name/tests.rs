@@ -405,6 +405,7 @@ fn attach(store: Arc<MemoryStore>, provider: Arc<Script>) -> Fixture {
                 parameters: serde_json::json!({"type": "object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();

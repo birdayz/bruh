@@ -970,6 +970,7 @@ impl bruh_web::Factory for RealFactory {
             parameters: serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false}),
             asyncness: bruh_core::tool::Async::Sometimes,
             concurrency: bruh_core::tool::Concurrency::Parallel,
+            doc: None,
         }).unwrap();
         Ok(bruh_web::SessionAgent {
             agent: bruh_core::Agent::new(self.provider.clone(), tools, bruh_core::ToolCtx { cwd }),

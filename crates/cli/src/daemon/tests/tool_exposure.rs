@@ -120,7 +120,7 @@ async fn all_frontend_builds_apply_minimal_mode_and_existing_children_follow_rel
                     );
                 }
                 let script = tools.iter().find(|spec| spec.name == "script").unwrap();
-                for instruction in ["tools.search", "tools.describe", "skills", "agents.spawn"] {
+                for instruction in ["tools.search", "tools.describe", "describe(", "search("] {
                     assert!(script.description.contains(instruction), "{instruction}");
                 }
             }
@@ -197,8 +197,8 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
         let directory = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.tools.mode = ToolMode::Script;
-        let loader = MemoryLoader::new(config);
-        let hub = ConfigHub::start(loader).await.unwrap();
+        let loader = MemoryLoader::new(config.clone());
+        let hub = ConfigHub::start(loader.clone()).await.unwrap();
         let provider = Arc::new(BrowserCatalogProvider::default());
         let mut providers = bruh_core::provider::Providers::new();
         providers.register(provider.clone());
@@ -273,15 +273,67 @@ async fn all_frontend_builds_apply_script_mode_exposing_only_script() {
                     "{}",
                     script.description
                 );
+                // The default pins, declared with their documentation between
+                // the runtime rules and the pointer to the rest.
+                let description = &script.description;
+                let at = |needle: &str| {
+                    description
+                        .find(needle)
+                        .unwrap_or_else(|| panic!("{needle} in {description}"))
+                };
+                assert!(at("Discovery: ") < at("Pinned SDK functions"));
+                assert!(at("Pinned SDK functions") < at("Script-only mode"));
+                assert!(at("declare function read(") < at("declare function write("));
+                // Positional, as the bindings declare them, even through the
+                // computer routing that re-registers every tool.
+                for positional in [
+                    "declare function read(path: string",
+                    "declare function write(path: string, content: string)",
+                    "declare function edit(path: string, oldText: string, newText: string",
+                    "declare function bash(command: string",
+                ] {
+                    assert!(
+                        description.contains(positional),
+                        "{positional} in {description}"
+                    );
+                }
+                assert!(!description.contains("(a: {"), "{description}");
+                assert!(at("declare function write(") < at("declare function edit("));
+                assert!(at("declare function edit(") < at("declare function bash("));
                 assert!(
-                    script.description.contains(
-                        "bash.bg(cmd) (stops at one-shot exit; use bash(cmd, {detach: true}) on \
-                         local Unix only if the service must outlive the session)"
-                    ),
-                    "{}",
-                    script.description
+                    description.contains("stops at one-shot exit"),
+                    "{description}"
                 );
+                assert!(!description.contains("declare namespace tasks {"));
             }
+        }
+        // Pins are taken up by the next model step of the running session.
+        provider.requests.lock().unwrap().clear();
+        config.tools.pin = vec!["tasks".into()];
+        loader.publish(config);
+        hub.handle().settle().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while built.tools.snapshot().pins() != ["tasks"] {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the new pins did not reach the session");
+        built
+            .session
+            .agent
+            .run("Inspect the new pins.", &tx)
+            .await
+            .unwrap();
+        {
+            let requests = provider.requests.lock().unwrap();
+            let script = &requests.last().expect("a request after reload")[0];
+            assert!(
+                script.description.contains("declare namespace tasks {"),
+                "{interface}: {}",
+                script.description
+            );
+            assert!(!script.description.contains("declare function edit("));
         }
         built
             .session

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::resolve;
 use crate::tool::{
-    Async, BuiltinSettings, Concurrency, Diff, PresentationKind, PresentationLine, Tool, ToolCtx,
-    ToolDef, ToolOut, ToolPresentation, ToolRenderer,
+    Async, BuiltinSettings, Concurrency, Diff, PresentationKind, PresentationLine, ScriptBinding,
+    Tool, ToolCtx, ToolDef, ToolDoc, ToolOut, ToolPresentation, ToolRenderer,
 };
 
 #[derive(Deserialize)]
@@ -43,12 +43,23 @@ impl Write {
     }
 
     pub fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "write".into(),
-            description:
-                "Write a file, creating parent directories and overwriting any existing content."
-                    .into(),
-            parameters: serde_json::json!({
+        ToolDef::documented(
+            "write",
+            ToolDoc::new(
+                "Write a file, creating parent directories and overwriting any existing content.",
+            )
+            .binding(ScriptBinding::new(
+                "write",
+                &["(path: string, content: string): Promise<string>"],
+            ))
+            .binding(
+                ScriptBinding::new(
+                    "write.json",
+                    &["(path: string, value: unknown, opts?: { indent?: number }): Promise<string>"],
+                )
+                .summary("Write a value as JSON."),
+            ),
+            serde_json::json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path, absolute or relative to the working directory." },
@@ -57,9 +68,9 @@ impl Write {
                 "required": ["path", "content"],
                 "additionalProperties": false
             }),
-            asyncness: Async::Never,
-            concurrency: Concurrency::Exclusive,
-        }
+            Async::Never,
+            Concurrency::Exclusive,
+        )
     }
 }
 

@@ -1181,34 +1181,6 @@
   // describe() and search(): the SDK as one tree of JavaScript paths, read as
   // compact TypeScript declarations (docs/specs/scripting.md#discovery).
   // Both return a string; a script that returns it shows it verbatim.
-  const NATIVE = {
-    read: [['read', '(path: string, opts?: { offset?: number; limit?: number }): Promise<{ text: string }>', 'Read a text file; an image is attached to the script result and resolves to its description.'],
-      ['read.text', '(path: string, opts?: { offset?: number; limit?: number }): Promise<string>', 'The whole file as a string.'],
-      ['read.json', '(path: string): Promise<any>', 'Parse a JSON file.'],
-      ['read.lines', '(path: string): Promise<string[]>', 'The file as lines.']],
-    write: [['write', '(path: string, content: string): Promise<string>', 'Create or overwrite a file.'],
-      ['write.json', '(path: string, value: unknown, opts?: { indent?: number }): Promise<string>', 'Write a value as JSON.']],
-    edit: [['edit', '(path: string, oldText: string, newText: string, opts?: { all?: boolean }): Promise<string>', 'Replace exact text in a file; edit(path, [[old, new], ...]) applies several in order.']],
-    bash: [['bash', '(command: string, opts?: { timeoutMs?: number; background?: boolean; detach?: boolean }): Promise<{ exitCode: number; stdout: string; stderr: string }>', 'Run a shell command. A nonzero exit is data, not a rejection: check exitCode. Its string form is stdout. Rejects only without an exit status: refusal, timeout, signal. bash\x60cmd $' + '{x}\x60 shell-quotes interpolations.'],
-      ['bash.bg', '(command: string): Promise<{ future_id: string }>', 'Start a command as a background task; see tasks.']],
-    tasks: [['tasks.list', '(): Promise<{ id: string; state: string }[]>', 'Background tasks of this session.'],
-      ['tasks.status', '(id: string): Promise<{ id: string; state: string }>', 'One task\'s state.'],
-      ['tasks.collect', '(id: string, opts?: { now?: boolean; waitMs?: number }): Promise<unknown>', 'Wait for a task and return its result (also tasks.wait).'],
-      ['tasks.cancel', '(id: string): Promise<unknown>', 'Stop a task.'],
-      ['tasks.start', '(fn: string, args: object): Promise<{ future_id: string }>', 'Run any SDK function, by path, as a background task.']],
-    skills: [['skills.list', '(): Promise<{ skills: { skill: string; description: string }[] }>', 'Installed skills.'],
-      ['skills.load', '(id: string): Promise<string>', 'Load a skill\'s instructions; return them to read them.']],
-  };
-  // edit's comment is its strategy's summary, and names the patch forms when
-  // the strategy takes them (tools.edit.strategy).
-  {
-    const editOp = catalog.find(op => op.name === 'edit' && !op.alias && !op.mcp);
-    if (editOp && editOp.summary) {
-      const patch = editOp.input_schema && editOp.input_schema.properties && editOp.input_schema.properties.patch;
-      NATIVE.edit[0][2] = editOp.summary + ' edit(path, [[old, new], ...]) applies several at once.' +
-        (patch ? ' edit(path, patch) and edit(patch) take a Codex apply_patch body (*** Begin Patch … *** End Patch, any number of files) or SEARCH/REPLACE blocks.' : '');
-    }
-  }
   const nodes = new Map();
   const node = (path, fields) => {
     let n = nodes.get(path);
@@ -1238,10 +1210,14 @@
     : serverMembers.has(op.mcp.tool) ? join(join(join('mcp', op.mcp.server), 'tools'), op.mcp.tool)
     : join(join('mcp', op.mcp.server), op.mcp.tool);
   const mcpPrefix = 'mcp';
-  for (const entries of Object.values(NATIVE)) {
-    for (const [path, sig, doc] of entries) {
-      if (!named(path.split('.')[0])) continue;
-      node(path, { kind: 'fn', sig, doc, native: true });
+  // A tool that documents its script functions (bindings) owns its namespace:
+  // their signatures and comments come from its documentation, in Rust.
+  const owned = new Set();
+  for (const op of catalog) {
+    if (op.alias || op.mcp || !op.functions) continue;
+    owned.add(op.name.split('.')[0]);
+    for (const f of op.functions) {
+      node(f.path, { kind: 'fn', sig: f.sigs[0], overloads: f.sigs.slice(1), doc: f.summary, text: f.text, described: f.described, native: true });
     }
   }
   for (const op of catalog) {
@@ -1249,7 +1225,7 @@
       if (!op.alias) node(opPath(op), { kind: 'fn', op, doc: op.summary });
       continue;
     }
-    if (NATIVE[op.name.split('.')[0]]) continue;
+    if (owned.has(op.name.split('.')[0])) continue;
     if (op.name === 'browser') continue;
     if (op.alias) {
       node(op.name, { kind: 'fn', op, doc: op.description && op.description.split(';')[0] });
@@ -1274,7 +1250,7 @@
       const path = 'browser.' + m[1];
       const doc = [m[5], ...comment].filter(Boolean).join(' ');
       const prior = nodes.get(path);
-      if (prior && prior.kind === 'fn') prior.overloads = (prior.overloads ?? []).concat([[m[3], m[4]]]);
+      if (prior && prior.kind === 'fn') prior.overloads = (prior.overloads ?? []).concat([m[3] + ': ' + m[4]]);
       else node(path, { kind: 'fn', sig: (m[2] ?? '') + m[3] + ': ' + m[4], doc, native: true });
       comment = [];
     }
@@ -1284,46 +1260,17 @@
   node('describe', { kind: 'fn', native: true, sig: '(target?: string | object, opts?: { depth?: number }): string', doc: 'This listing: describe() the whole SDK, describe(\'mcp.x\') or describe(obj) one part.' });
   node('search', { kind: 'fn', native: true, sig: '(words: string, opts?: { limit?: number; offset?: number }): string', doc: 'Declarations of functions matching the words, anywhere in the SDK.' });
 
-  const MAX_TYPE = 600;
   const clip = (s, n) => s.length <= n ? s : s.slice(0, n - 1) + '…';
-  const sdkReturns = { 'agents.spawn': 'Promise<string>', 'agents.ask': 'Promise<string>' };
-  // Whether every top-level property of a compact object type is optional.
-  function allOptional(input) {
-    if (!input.startsWith('{ ')) return false;
-    let depth = 0, start = true, any = false;
-    for (let i = 1; i < input.length - 1; i++) {
-      const c = input[i];
-      if (c === '{' || c === '[' || c === '(' || c === '<') depth++;
-      else if (c === '}' || c === ']' || c === ')' || c === '>') depth--;
-      else if (depth === 0 && c === ';') start = true;
-      else if (depth === 0 && start && c === ':') {
-        if (input[i - 1] !== '?') return false;
-        any = true; start = false;
-      }
-    }
-    return any;
-  }
-  function signatureOf(n, full) {
-    if (n.native) return n.sig;
-    const op = n.op;
-    if (op.alias || op.ts_in === undefined) {
-      const first = String(op.declaration ?? op.signature ?? '').split('\n')[0];
-      const at = first.indexOf('(');
-      return at >= 0 ? first.slice(at) : '(args: object): Promise<unknown>';
-    }
-    const input = op.ts_in;
-    let output = sdkReturns[op.name] ?? 'Promise<' + ((full ? op.ts_out : op.ts_out1) ?? 'unknown') + '>';
-    if (!full) output = clip(output, MAX_TYPE);
-    if (input === '{}') return '(): ' + output;
-    return '(a' + (allOptional(input) ? '?' : '') + ': ' + (full ? input : clip(input, MAX_TYPE)) + '): ' + output;
-  }
+  // Schema-declared signatures are computed with the catalog, in Rust, so
+  // the pinned block in the script description declares them identically.
+  const signatureOf = (n, full) => n.native ? n.sig : (full ? n.op.sig_full : n.op.sig_short);
   const leaf = p => { const d = lastDot(p); const s = d < 0 ? p : p.slice(d); return s.startsWith('[') ? parse(s.slice(1, -1)) : s.replace(/^\./, ''); };
   const fnLine = (n, indent, full, nameOverride) => {
     const name = nameOverride ?? leaf(n.path);
     const fname = ident(name) ? name : stringify(name);
     const doc = n.doc ? indent + '/** ' + clip(n.doc.replace(/\s+/g, ' '), full ? 2000 : 160) + ' */\n' : '';
     let out = doc + indent + 'function ' + fname + signatureOf(n, full) + ';';
-    for (const [params, ret] of n.overloads ?? []) out += '\n' + indent + 'function ' + fname + params + ': ' + ret + ';';
+    for (const sig of n.overloads ?? []) out += '\n' + indent + 'function ' + fname + sig + ';';
     return out;
   };
   const fnNames = n => Array.from(n.children).map(leaf);
@@ -1373,16 +1320,18 @@
     return out.join('\n');
   }
   function describeFn(n) {
+    // A catalog function's declaration, comment and members, rendered with
+    // the catalog in Rust: the same text a pin puts in the script description.
+    const described = n.described ?? (n.op && n.op.described);
+    if (described) return described;
     const dot = lastDot(n.path);
     const parent = dot < 0 ? '' : n.path.slice(0, dot);
-    const doc = n.native ? n.doc : (n.op && n.op.description) || n.doc;
     const indent = parent ? '  ' : '';
-    const docs = n.op && n.op.param_docs ? Object.entries(n.op.param_docs).map(([k, v]) => indent + '// a.' + k + ': ' + v) : [];
-    const fn = fnLine({ ...n, doc }, indent, true);
-    const lines = parent ? ['declare namespace ' + parent + ' {', fn, ...docs, '}'] : ['declare ' + fn, ...docs];
+    const doc = n.doc ? indent + '/** ' + n.doc.replace(/\s+/g, ' ') + ' */' : null;
+    const fn = fnLine({ ...n, doc: undefined }, indent, true);
+    const lines = parent ? ['declare namespace ' + parent + ' {', doc, fn, '}'] : [doc, 'declare ' + fn];
     if (n.children.size) lines.push(block({ ...n, kind: 'ns' }, 1, false));
-    if (n.op && !n.op.ts_out && !sdkReturns[n.op.name] && !n.op.alias) lines.push('// The result has no declared type: return or log it once to see its shape.');
-    return lines.join('\n');
+    return lines.filter(l => l !== null).join('\n');
   }
   const normPath = p => {
     let s = String(p).trim().replace(/^bruh\./, '').replace(/\(\)$/, '');
@@ -1443,7 +1392,7 @@
     const scored = fns.map((n, index) => {
       if (exact === n.path) return { n, index, score: Infinity };
       const name = n.path.toLowerCase().replace(/[_\-\[\]".]/g, ' ');
-      const text = [n.doc ?? '', n.op && n.op.description ? n.op.description : '', ...Object.keys((n.op && n.op.param_docs) ?? {}), ...((n.op && n.op.properties) ?? [])].join(' ').toLowerCase();
+      const text = [n.doc ?? '', n.text ?? '', n.op && n.op.description ? n.op.description : '', ...Object.keys((n.op && n.op.param_docs) ?? {}), ...((n.op && n.op.properties) ?? [])].join(' ').toLowerCase();
       let score = 0;
       for (const t of terms) {
         const stem = t.length > 4 ? t.replace(/(es|s|ing|ed)$/, '') : t;

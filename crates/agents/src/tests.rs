@@ -1567,6 +1567,7 @@ async fn a_child_keeps_nested_tools_nested_and_lists_them_once() {
         parameters: serde_json::json!({"type":"object"}),
         asyncness: Default::default(),
         concurrency: Default::default(),
+        doc: None,
     };
     let base = Registry::new();
     base.register(Arc::new(Carrier), def("script")).unwrap();
@@ -1712,6 +1713,7 @@ async fn running_agent_tracks_live_step_parallel_tools_and_clears_tool_activity_
         parameters: serde_json::json!({"type":"object"}),
         asyncness: Default::default(),
         concurrency: bruh_core::tool::Concurrency::Parallel,
+        doc: None,
     };
     base.register(Arc::new(Fast), def("fast")).unwrap();
     base.register(hold.clone(), def("hold")).unwrap();

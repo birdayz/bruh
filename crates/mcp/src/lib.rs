@@ -1581,6 +1581,7 @@ mod tests {
                 parameters: serde_json::json!({"type": "object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Exclusive,
+                doc: None,
             },
         )
     }
@@ -3675,6 +3676,7 @@ wait
                 parameters: serde_json::json!({"type": "object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Exclusive,
+                doc: None,
             },
         );
         request

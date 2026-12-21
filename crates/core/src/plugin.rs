@@ -1449,6 +1449,7 @@ mod pending_tests {
             parameters: serde_json::json!({"type":"object"}),
             asyncness: Async::Never,
             concurrency: Default::default(),
+            doc: None,
         };
         let error = host
             .machine_tool(Arc::new(Program), definition.clone())
@@ -1479,6 +1480,7 @@ mod pending_tests {
             parameters: serde_json::json!({"type":"string"}),
             asyncness: Async::Never,
             concurrency: Default::default(),
+            doc: None,
         };
         assert!(host.machine_tool(probe.clone(), def.clone()).is_err());
         def.parameters = serde_json::json!({"type":"object"});

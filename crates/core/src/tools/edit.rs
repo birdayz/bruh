@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::resolve;
 use crate::tool::{
-    Async, BuiltinSettings, Concurrency, Diff, PresentationKind, PresentationLine, Tool, ToolCtx,
-    ToolDef, ToolOut, ToolPresentation, ToolRenderer,
+    Async, BuiltinSettings, Concurrency, Diff, PresentationKind, PresentationLine, ScriptBinding,
+    Tool, ToolCtx, ToolDef, ToolDoc, ToolOut, ToolPresentation, ToolRenderer,
 };
 
 mod patch;
@@ -86,10 +86,30 @@ impl EditStrategy {
         }
     }
 
-    /// The tool description: the strategy's summary, then its body.
-    pub fn description(self) -> String {
+    /// The strategy's documentation: what every delivery form shows, the
+    /// direct description and the script declaration alike
+    /// (`docs/specs/tools.md#documentation-and-delivery`).
+    pub fn doc(self) -> ToolDoc {
         let style = self.style();
-        format!("{} {}", style.summary(), style.body())
+        let mut signatures = vec![
+            "(path: string, oldText: string, newText: string, opts?: { all?: boolean }): Promise<string>",
+            "(path: string, edits: [oldText: string, newText: string][]): Promise<string>",
+        ];
+        if style.patch_doc().is_some() {
+            signatures.push("(path: string, patch: string): Promise<string>");
+            signatures.push("(patch: string): Promise<string>");
+        }
+        ToolDoc::new(style.summary()).body(style.body()).binding(
+            ScriptBinding::new("edit", &signatures)
+                .summary(style.summary())
+                .body(style.script_body())
+                .example("await edit('src/app.ts', 'const retries = 3;', 'const retries = 5;');"),
+        )
+    }
+
+    /// The direct tool description: the doc's direct form.
+    pub fn description(self) -> String {
+        self.doc().direct_text()
     }
 
     pub fn parameters(self) -> serde_json::Value {
@@ -135,13 +155,13 @@ impl EditStrategy {
     }
 
     pub fn definition(self) -> ToolDef {
-        ToolDef {
-            name: "edit".into(),
-            description: self.description(),
-            parameters: self.parameters(),
-            asyncness: Async::Never,
-            concurrency: Concurrency::Exclusive,
-        }
+        ToolDef::documented(
+            "edit",
+            self.doc(),
+            self.parameters(),
+            Async::Never,
+            Concurrency::Exclusive,
+        )
     }
 }
 
@@ -152,6 +172,8 @@ trait Style: Sync {
     fn summary(&self) -> &'static str;
     /// The rest of the description: how to call it, what it returns.
     fn body(&self) -> &'static str;
+    /// How scripts call it: the body of the `edit` function's comment.
+    fn script_body(&self) -> &'static str;
     /// The `patch` argument's description, when the strategy takes patches.
     fn patch_doc(&self) -> Option<&'static str> {
         None
@@ -180,6 +202,12 @@ impl Style for Exact {
     }
     fn body(&self) -> &'static str {
         BODY
+    }
+    fn script_body(&self) -> &'static str {
+        "oldText must appear exactly once unless {all: true}; include just enough surrounding \
+         text to make it unique. edit(path, [[old, new], ...]) applies several replacements to \
+         one file at once, each matched against the file as it was before the call: all land or \
+         none do. Resolves to a one-line summary; throws when a match is missing or ambiguous."
     }
     fn edited(&self, summary: String, _: &str, _: &[(usize, usize)]) -> String {
         summary
@@ -210,6 +238,15 @@ impl Style for ExactFeedback {
             "A miss names the most similar lines in the file and what differs. `patch` instead takes \
              a Codex apply_patch body or aider SEARCH/REPLACE blocks."
         )
+    }
+    fn script_body(&self) -> &'static str {
+        "oldText must appear exactly once unless {all: true}; include just enough surrounding \
+         text to make it unique. edit(path, [[old, new], ...]) applies several replacements to \
+         one file at once, each matched against the file as it was before the call: all land or \
+         none do. edit(path, patch) and edit(patch) take a Codex apply_patch body (*** Begin \
+         Patch … *** End Patch, any number of files) or SEARCH/REPLACE blocks. Resolves to a \
+         summary line and the changed lines, numbered, so no read-back is needed. Throws when a \
+         match is missing (naming the nearest match) or ambiguous (naming its lines)."
     }
     fn patch_doc(&self) -> Option<&'static str> {
         Some(
@@ -284,6 +321,7 @@ impl Tool for Edit {
         }
         let next = settings.edit;
         let mut def = def.clone();
+        def.doc = Some(next.doc());
         def.description = match def.description.strip_prefix(&self.strategy.description()) {
             Some(rest) => format!("{}{rest}", next.description()),
             None => next.description(),
@@ -1682,7 +1720,7 @@ mod tests {
         assert_eq!(def.parameters["required"], json!(["path"]));
         assert!(
             def.description
-                .starts_with("Replace exact strings in a file. ")
+                .starts_with("Replace exact strings in a file.\n\n")
         );
 
         let out = run(

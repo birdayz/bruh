@@ -105,6 +105,7 @@ async fn agent_only_executes_successful_response_tools_once_outside_the_retry_lo
                 }),
                 asyncness: crate::tool::Async::Never,
                 concurrency: crate::tool::Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();

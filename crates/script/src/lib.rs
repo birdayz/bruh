@@ -18,6 +18,7 @@ pub use tool::TypeScriptTool;
 mod aliases;
 mod child;
 mod discovery;
+mod docs;
 mod fs;
 mod limits;
 mod modules;
@@ -213,6 +214,22 @@ pub(crate) fn sdk_namespaces<'a>(
 impl bruh_core::execution::Coordinator for TypeScriptEngine {
     fn describe_nested(&self, operations: &[Operation]) -> String {
         discovery::nested_pointer(operations)
+    }
+    fn describe_pinned(
+        &self,
+        operations: &[Operation],
+        pins: &[String],
+    ) -> bruh_core::execution::Pinned {
+        if pins.is_empty() {
+            return bruh_core::execution::Pinned::default();
+        }
+        // The catalog the guest reads, so a pin declares what describe() does.
+        let (operations, routes, _) = aliases::derive(operations.to_vec());
+        let namespaces = sdk_namespaces(operations.iter().map(|op| op.name.as_str()));
+        docs::pinned(
+            &discovery::catalog(&operations, &routes, &namespaces),
+            pins,
+        )
     }
     async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
         let limits = self

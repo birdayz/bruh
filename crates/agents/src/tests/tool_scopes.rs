@@ -68,6 +68,7 @@ async fn stateful_tools_fork_only_for_selected_children_and_keep_catalog_policy(
         parameters: serde_json::json!({"type":"object", "properties":{"sudo":{"type":"boolean"}}}),
         asyncness: Async::Never,
         concurrency: Concurrency::Parallel,
+        doc: None,
     };
     base.register(counter.clone(), definition.clone())
         .unwrap()

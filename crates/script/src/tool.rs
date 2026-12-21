@@ -1,6 +1,43 @@
 use crate::{Limits, SecretHandleCheck, TypeScriptEngine};
 use bruh_core::tool::{Async, Concurrency, Tool, ToolCtx, ToolDef, ToolOut};
 
+/// The runtime: what holds for every script, whatever it calls. Functions are
+/// documented by their tools, delivered by `describe()`, `search()` and the
+/// pinned block the catalog appends (`docs/specs/tools.md#documentation-and-delivery`).
+const SCRIPT_DESCRIPTION: &str = "Run TypeScript with Node's standard library (fs, child_process, path, \
+process, Buffer, util, events, streams, timers) and bruh's SDK, in which every other tool is a \
+function. Prefer combining related steps (search/read, transform, edit/write, run tests, call \
+services) into one script call instead of separate round trips; use Promise.all for independent \
+work. Example: import { globSync, readFileSync, writeFileSync } from 'node:fs'; const changed = []; \
+for (const f of globSync('src/**/*.ts')) { const text = readFileSync(f, 'utf8'); const next = \
+text.replaceAll('oldName', 'newName'); if (next !== text) { writeFileSync(f, next); \
+changed.push(f); } } return changed;
+
+Modules: every SDK name is a global and an export of 'bruh'. Local ES module imports (.ts, .mts, \
+.js, .mjs, and .json with { type: 'json' }) require explicit extensions and resolve from the \
+working directory (or importing file). Also global: SCRATCH (the session scratchpad directory), \
+CWD, sleep(ms), and node's fs and path modules without an import.
+
+Results: console output comes first, then the top-level return or export default (strings \
+verbatim, other values as YAML-like text). An SDK call resolves to its typed value and throws \
+Error on failure. Effects are not rolled back on failure or cancellation; expected_revision \
+rejects stale catalogs before effects.
+
+Limits: file reads are checked like the read tool, writes like write and processes like bash; a \
+refusal throws ERR_ACCESS_DENIED, and local edits/writes render file diffs. fetch/sockets, \
+node:crypto and npm packages are unavailable (use bash with curl/python3/sha256sum; pass text as \
+bash`printf '%s' ${text} | sha256sum` or execFileSync('sha256sum', {input: text}), not JSON inside \
+shell quotes).
+
+Background: a script still running after 2 minutes moves to the background rather than being \
+stopped; the receipt has its future_id and a completion notice tells you when to collect it with \
+tasks.collect(id). Background calls return TaskHandle objects (.id, .status(), .collect(), \
+.wait(), .cancel()); a future_id stays valid across scripts of this agent.
+
+Discovery: describe() outlines the SDK, describe('path') or describe(object) declares one part \
+with its documentation, and search('words') finds functions anywhere; both return TypeScript \
+declarations as a string, so return or log it to read it.";
+
 #[derive(Clone, Default)]
 pub struct TypeScriptTool {
     engine: TypeScriptEngine,
@@ -24,10 +61,11 @@ impl TypeScriptTool {
     pub fn definition(&self) -> ToolDef {
         ToolDef {
             name:"script".into(),
-            description:"Run TypeScript with Node's standard library (fs, child_process, path, process, Buffer, util, events, streams, timers) and bruh's script-native SDK. Prefer combining related steps (search/read, transform, edit/write, run tests, call services) into one script call instead of separate round trips; use Promise.all for independent work. bash(cmd) resolves to {exitCode, stdout, stderr} for every exit status: check exitCode; a nonzero exit is data and never throws, so independent commands in Promise.all all report back. Example: import { globSync, readFileSync, writeFileSync } from 'node:fs'; const changed = []; for (const f of globSync('src/**/*.ts')) { const text = readFileSync(f, 'utf8'); const next = text.replaceAll('oldName', 'newName'); if (next !== text) { writeFileSync(f, next); changed.push(f); } } return changed; File reads are checked like the read tool, writes like write and processes like bash; a refusal throws ERR_ACCESS_DENIED, and local edits/writes render file diffs. Note: fetch/sockets, node:crypto and npm packages are unavailable in JS (use bash with curl/python3/sha256sum when needed; pass text as bash`printf '%s' ${text} | sha256sum` or execFileSync('sha256sum', {input: text}), not JSON inside shell quotes). Globals and 'bruh' module exports (when permitted): read(path, {offset?, limit?}) (on an image (PNG, JPEG, WebP, GIF) the picture is shown to you with the script's result, whether or not you return it: this is how you look at a rendered plot, frame or screenshot), read.text(path), read.json(path), read.lines(path); edit(path, oldText, newText, {all?}) or edit(path, [[old1, new1], ...]); write(path, content), write.json(path, value); bash(cmd, {timeoutMs?, background?, detach?}) (resolves {exitCode, stdout, stderr}, stdout and stderr apart and unparsed (JSON.parse(r.stdout) for JSON); its string form is stdout, so `${r}` and r + '' use the output; it rejects only without an exit status: a refusal, a timeout or a signal; a command runs until it ends unless timeoutMs stops it, and a script still running after 2 minutes moves to the background (the receipt has its future_id; a completion notice tells you when to collect it) rather than being stopped), bash`cmd ${arg}` (shell-quotes interpolations; double \\x/\\u backslashes to pass them through), bash.bg(cmd) (stops at one-shot exit; use bash(cmd, {detach: true}) on local Unix only if the service must outlive the session); tasks.list(), tasks.status(id), tasks.collect(id, {now?, waitMs?}), tasks.cancel(id), tasks.start(tool, args) (background calls return TaskHandle objects with .id, .status(), .collect(), .wait(), .cancel()). For a receipt, use the whole future_id across scripts of this agent. Prefer collecting after its completion notice: return await tasks.collect(id). Before that, {now:true} checks immediately and {waitMs:30000} only waits up to 30 seconds; if still pending, either returns {id,state,ready:false} for the original task without stopping it. During the automatic foreground window a bounded wait may be shortened to leave time to return (reason: foreground_window if still pending); wait for the original task's notice. An unbounded wait can hand off the collecting script itself; its new receipt is not the original task. Collecting a failed task throws its original failure. skills.list(), skills.load(id) (a load retains instructions in the conversation: return from the script right after loading so you can read those instructions before continuing); browser, a Firefox page API: browser.navigate(url), browser.readPage(), browser.click(ref | {x, y}), browser.type(ref, text), browser.formFill({[ref]: value}), browser.eval((sel) => document.querySelector(sel).textContent, sel) (runs in the page, resolves to the value), browser.text(), browser.screenshot(), browser.tab(i).<method> (actions take no screenshot unless {screenshot: true}; describe('browser') declares every method); desktop; widgets; mcp; tools; models; context; sessions; agents; schedule (project cron jobs and reminders); panel (the session panel beside the chat in the web UI: panel.set({id, title, blocks}) publishes progress, plans and findings for the user, and panel.patch updates them; use it to keep the user posted during multi-step work; describe('panel')); and import {self} from 'bruh' for self.inspect({}) and self.name({name}) (names this session in the list; null clears). MCP tools are functions at mcp.<server>.<tool>(args) (a '-' in a name becomes '_'). Discover the SDK with describe() (an outline of everything), describe('mcp.<server>'), describe(path) or describe(object) for one part, and search('words') to find functions anywhere: both return TypeScript declarations as a string, so return or log it to read it. Local ES module imports (.ts, .mts, .js, .mjs, and .json with { type: 'json' }) require explicit extensions and resolve from the working directory (or importing file). console output comes first, then the top-level return or export default (strings verbatim, other values as YAML-like text). Also global: SCRATCH (the session scratchpad directory), CWD, sleep(ms), and node's fs and path modules without an import. A tool call resolves to its typed/structured value and throws Error on failure. Use models.search({query}) to find a provider/model pair, then await models.select({provider, model}) to switch your own model on your next turn. To switch an existing child, use agents.send({to, message}) to ask it to call models.select itself; no respawn needed. context.compact({}) queues boundary compaction; sessions.search({query?}) and sessions.read({id}) (ids stay valid across scripts), optional sessions.send/ask/wait, and optional sessions.switch({id, handoff?}) / sessions.cancelSwitch({}) access and switch sessions. agents.spawn({name, task?, ...}) starts a child agent and inherits your exact provider, model, effort, cwd and tools automatically when omitted; it returns as soon as the agent exists and its task is queued ('Request #N queued for NAME'), and the child's final answer arrives in your inbox as a [reply from NAME to #N], so a long task never holds the script; pass wait: true to await the answer instead (const [a, b] = await Promise.all([agents.spawn({name:'a', task:'...', wait: true}), agents.spawn({name:'b', task:'...', wait: true})])), in a background: true script when the tasks are long; agents.ask(name, message), agents.send({to, message}), agents.list({}), agents.models({}), agents.stop({name}) and agents.delete(name) manage descendants. Effects are not rolled back on failure or cancellation; expected_revision rejects stale catalogs before effects.".into(),
+            description:SCRIPT_DESCRIPTION.into(),
             parameters:serde_json::json!({"type":"object","properties":{"source":{"type":"string","description":"TypeScript module source; a top-level return or default export supplies the result."},"expected_revision":{"type":"string","description":"Optional catalog revision returned by tools.describe."},"timeout_ms":{"type":"integer","minimum":1,"description":"Optional wall-clock timeout in milliseconds (capped at the configured deadline). Given, the call waits for the script until then; omitted, a script still running after 2 minutes moves to the background."}},"required":["source"],"additionalProperties":false}),
             asyncness:Async::Sometimes,
             concurrency:Concurrency::Exclusive,
+            doc: None,
         }
     }
 }

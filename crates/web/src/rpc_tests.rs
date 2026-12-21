@@ -244,6 +244,7 @@ impl crate::Factory for Fixture {
                 parameters: json!({"type":"object"}),
                 asyncness: Default::default(),
                 concurrency: Default::default(),
+                doc: None,
             },
         )?;
         let agents = self.agents_enabled.load(Ordering::SeqCst).then(|| {

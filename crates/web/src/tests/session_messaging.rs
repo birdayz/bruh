@@ -714,6 +714,7 @@ async fn closing_concurrent_conversation_owners_settles_the_root_before_endpoint
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )),
     );

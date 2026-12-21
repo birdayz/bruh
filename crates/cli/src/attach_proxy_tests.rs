@@ -161,6 +161,7 @@ impl bruh_web::Factory for FixtureFactory {
                     parameters: json!({"type":"object"}),
                     asyncness: bruh_core::tool::Async::Sometimes,
                     concurrency: bruh_core::tool::Concurrency::Parallel,
+                    doc: None,
                 },
             )?;
         }

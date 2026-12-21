@@ -275,6 +275,7 @@ async fn background_work_does_not_exclude_agent_send_list_or_stop() {
                 parameters: serde_json::json!({"type":"object"}),
                 asyncness: Async::Always,
                 concurrency: bruh_core::tool::Concurrency::Exclusive,
+                doc: None,
             },
         )
         .unwrap();

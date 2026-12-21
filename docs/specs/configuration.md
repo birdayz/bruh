@@ -148,9 +148,9 @@ web. Omitting the section restores standard mode; invalid modes retain the last
 accepted configuration. Nestable source-nested tools stay nested in non-standard
 modes, and the no-coordinator fallback is unchanged. Minimal and script modes
 therefore also override a request to advertise MCP tools directly while `script`
-is present. The script tool explains built-in bindings, MCP nesting, discovery,
-task handles, skill loading and agent orchestration so hiding direct definitions
-does not hide how to reach them.
+is present. The script tool explains its runtime, MCP nesting and discovery, and
+carries the pinned functions' declarations, so hiding direct definitions does
+not hide how to reach them.
 
 `tools.read_max_bytes` (default 150,000, positive) caps the text one `read`
 returns, direct or nested; see [core tools](core-tools.md). It is published with
@@ -163,6 +163,14 @@ tools](core-tools.md#strategies). Both travel with the exposure policy: the
 registry reconfigures those tools, executor and definition, at the next
 model-step snapshot ([tools](tools.md#strategies)). An unknown value retains
 the last accepted configuration.
+
+`tools.pin` (default `[read, write, edit, bash, skills]`) lists SDK paths of nested
+functions whose declarations and documentation the `script` description
+carries ([tools](tools.md#documentation-and-delivery)); `[]` pins nothing and
+leaves discovery to `describe()` and `search()`. An empty or whitespace path is
+a validation error; a path that names nothing is a `tools.pin` notice. It is
+published with the exposure policy, so a change is taken up at the next
+model-step snapshot.
 
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has

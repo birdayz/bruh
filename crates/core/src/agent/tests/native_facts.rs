@@ -76,6 +76,7 @@ fn definition(name: &str) -> ToolDef {
         parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
         asyncness: Async::Never,
         concurrency: Concurrency::Parallel,
+        doc: None,
     }
 }
 fn fixture() -> (Agent, Journal) {

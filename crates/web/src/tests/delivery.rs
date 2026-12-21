@@ -38,6 +38,7 @@ async fn child_reply_wakes_idle_root_once_without_task_notifications() {
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )),
     );
@@ -107,6 +108,7 @@ async fn delivery_reconnect(child: bool) {
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )),
     );

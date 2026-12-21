@@ -194,11 +194,6 @@ Return what you need to see, not everything: filter, slice or count inside the \
 script. Console output comes first, then the returned value: a string verbatim, \
 anything else as YAML-like text.
 
-In scripts, `bash(cmd)` resolves to `{exitCode, stdout, stderr}` whatever the \
-exit status, so check `exitCode`: a nonzero exit never throws, and `${await \
-bash(cmd)}` is its stdout; in the tagged form bash`cmd ${x}` the value of `x` \
-is quoted for the shell. Change files with \
-`edit(path, oldText, newText)` (it returns the changed lines, numbered, so \
-return that instead of reading the file back) and create them with \
-`write(path, text)`, not with sed or a one-off program. Globals: `SCRATCH` (the session scratchpad \
-directory), `CWD`, `sleep(ms)`, and node's `fs` and `path` without an import.";
+Change files with `edit` and create them with `write`, not with sed or a \
+one-off program. The `script` description declares the functions you use most; \
+`describe()` and `search()` document the rest.";

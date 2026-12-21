@@ -1188,6 +1188,7 @@ mod source_map_tests {
                 input_schema: serde_json::json!({"type":"object"}),
                 output_schema: None,
                 mcp: None,
+                doc: None,
             }]
         }
         async fn call(&self, _: &str, _: serde_json::Value) -> Result<serde_json::Value, String> {

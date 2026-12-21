@@ -294,6 +294,7 @@ async fn rejected_plugin_tool_facts_use_a_safe_result_and_a_private_human_error(
                     parameters: serde_json::json!({ "type": "object" }),
                     asyncness: Async::Never,
                     concurrency: Concurrency::Parallel,
+                    doc: None,
                 },
             )?;
             host.on_record(|| RejectFacts)

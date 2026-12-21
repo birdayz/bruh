@@ -111,6 +111,7 @@ fn definition(name: &str) -> ToolDef {
         parameters: json!({"type":"object", "properties":{"sudo":{"type":"boolean"}}}),
         asyncness: Async::Never,
         concurrency: Default::default(),
+        doc: None,
     }
 }
 

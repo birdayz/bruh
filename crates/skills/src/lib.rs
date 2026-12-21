@@ -13,8 +13,8 @@ use bruh_core::plugin::{
 };
 use bruh_core::session::SessionRecord;
 use bruh_core::tool::{
-    Async, Concurrency, Done, SKILL_METADATA_BYTES, SkillLoad, SkillsPresentation, Tool, ToolCtx,
-    ToolDef, ToolOut, ToolPresentation, ToolRenderer, ToolSet,
+    Async, Concurrency, Done, SKILL_METADATA_BYTES, ScriptBinding, SkillLoad, SkillsPresentation,
+    Tool, ToolCtx, ToolDef, ToolDoc, ToolOut, ToolPresentation, ToolRenderer, ToolSet,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -449,9 +449,9 @@ impl Catalog {
         Ok(CommandTable { title: "Skills".into(), subtitle: format!("{} available · {} loaded", self.skills.len(), state.loaded.len()), columns: vec!["SKILL".into(), "STATUS".into(), "FILE".into(), "DESCRIPTION".into()], rows,
             notice: "Changes appear automatically · :skill <name> loads · :skill unload <name> stops using it".into() })
     }
-    fn description(&self) -> String {
+    fn doc(&self) -> ToolDoc {
         let mut text = String::from(
-            "List or load installed skill instructions. Loading records a session-owned snapshot and supplies its instructions across compaction/resume; it does not run scripts or grant tools. Select by description. Use action=list with offset to find omitted entries; use the exact id to disambiguate names.\nAvailable skills:\n",
+            "Loading records a session-owned snapshot and supplies its instructions across compaction/resume; it does not run scripts or grant tools. Select by description. Use action=list with offset to find omitted entries; use the exact id to disambiguate names.\nAvailable skills:\n",
         );
         let mut omitted = 0;
         for skill in self.skills.iter().filter(|s| s.automatic) {
@@ -468,7 +468,22 @@ impl Catalog {
         if omitted > 0 {
             text.push_str(&format!("{omitted} entries omitted; use action=list.\n"));
         }
-        text
+        ToolDoc::new("List or load installed skill instructions.")
+            .body(text)
+            .binding(
+                ScriptBinding::new(
+                    "skills.list",
+                    &["(opts?: { offset?: number }): Promise<{ skills: { skill: string; description: string }[] }>"],
+                )
+                .summary("Installed skills; each entry also has .load()."),
+            )
+            .binding(
+                ScriptBinding::new("skills.load", &["(id: string): Promise<string>"]).summary(
+                    "Load a skill's instructions. They are retained in the conversation: \
+                     return from the script right after loading, so you read them before \
+                     continuing.",
+                ),
+            )
     }
 }
 
@@ -759,13 +774,13 @@ fn argument(text: &str) -> Result<(String, &str)> {
 }
 
 fn tool_set(catalog: Arc<Catalog>, owner: &str) -> ToolSet {
-    let definition = ToolDef {
-        name: "skills".into(),
-        description: catalog.description(),
-        parameters: json!({"type":"object","properties":{"action":{"type":"string","enum":["list","load"]},"skill":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}),
-        asyncness: Async::Never,
-        concurrency: Concurrency::Exclusive,
-    };
+    let definition = ToolDef::documented(
+        "skills",
+        catalog.doc(),
+        json!({"type":"object","properties":{"action":{"type":"string","enum":["list","load"]},"skill":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}),
+        Async::Never,
+        Concurrency::Exclusive,
+    );
     ToolSet::one(
         Arc::new(SkillsTool {
             catalog,

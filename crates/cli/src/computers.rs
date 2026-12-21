@@ -417,6 +417,7 @@ impl ComputeTool {
             }),
             asyncness: Async::Never,
             concurrency: Concurrency::Exclusive,
+            doc: None,
         }
     }
     async fn config(&self) -> Result<bruh_config::Config> {

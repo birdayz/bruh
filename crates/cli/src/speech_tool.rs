@@ -33,6 +33,7 @@ impl SpeechTool {
             }),
             asyncness: Async::Never,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 

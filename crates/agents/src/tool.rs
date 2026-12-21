@@ -116,6 +116,7 @@ impl AgentsTool {
             }),
             asyncness: Async::Never,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 

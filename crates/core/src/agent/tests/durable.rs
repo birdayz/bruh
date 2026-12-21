@@ -38,6 +38,7 @@ impl Counted {
                     parameters: serde_json::json!({ "type": "object", "properties": {} }),
                     asyncness: Async::Never,
                     concurrency: Concurrency::Exclusive,
+                    doc: None,
                 },
             )
             .unwrap();

@@ -245,9 +245,14 @@ Paths accept every spelling a model reaches for: `mcp.x.tools.y`, `mcp.x.y`,
 the members of its parent. Declarations come from the same schemas as
 validation, printed for reading: identifier keys unquoted, unions without
 parentheses that need none, no `[key: string]: unknown` for an open object,
-`T[]` for a simple array. Natives (`read`, `write`, `edit`, `bash`, `tasks`,
-`skills`) declare themselves beside the bootstrap that implements them; the
-browser's methods come from its declaration file. Both functions return a
+`T[]` for a simple array. Every function's comment and, where the schema is
+not the call shape, its signatures come from the tool's documentation
+([tools](tools.md#documentation-and-delivery)): natives (`read`, `write`,
+`edit`, `bash`, `tasks`, `skills`) declare their bindings there, and the
+catalog passed into the realm carries them with each function's full
+declaration rendered in Rust, the same text a pin puts in the `script`
+description. A tool documented only by its description shows it as the comment.
+The browser's methods come from its declaration file. Both functions return a
 string ending in a newline, so a script that returns it shows it verbatim and
 two of them concatenate readably.
 
@@ -297,10 +302,10 @@ computer management through the top-level `compute.*` namespace, nonessential
 direct tools under `tools.mode: minimal`, and every nestable built-in and plugin
 tool under `tools.mode: script`) are operations like any other but are not
 provider tools. No catalog of their schemas is loaded into the model's
-context. The script tool's description teaches `describe` and `search`; its
-nested pointer says when `script` is the only direct tool (without repeating the
-built-ins the description already lists), names each MCP server with its
-function count, and names the remaining namespaces. Listing every MCP function
+context. The script tool's description teaches `describe` and `search` and
+carries the pinned functions ([tools](tools.md#documentation-and-delivery)); its
+nested pointer says when `script` is the only direct tool, names each MCP
+server with its function count, and names the remaining namespaces. Listing every MCP function
 name there was measured (`evals/script-discovery`): fewer discovery calls, but
 no fewer tokens, and a fixed cost in every request of sessions that never use
 MCP.
@@ -312,8 +317,8 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 
 - **`read(pathOrArgs, options?)`**: calls the `read` tool, returning `{text, read}`
   for text or the image description string while attaching decoded images onto
-  the script result. The script tool's description says so where it lists
-  `read`: an image read is shown to the model whether or not the script returns
+  the script result. Its documentation says so: an image read is shown to the
+  model whether or not the script returns
   it, and also when the script throws, so code can render a plot, a frame or a
   page to a file and look at it. `read.text(path, options?)` returns the UTF-8 string (refusing
   truncations at the `tools.read_max_bytes` cap unless `{allowTruncated: true}`), `read.json(path, options?)`
@@ -332,8 +337,9 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   `exact-feedback` the summary plus the changed lines numbered with context
   ([core tools](core-tools.md#result)); a failed edit rejects with the tool's error,
   including the nearest match. Without a patch, several files are several calls:
-  one call is one file's all-or-nothing write. `describe('edit')` comments the
-  function with the strategy's summary and, with `patch`, the patch forms.
+  one call is one file's all-or-nothing write. `describe('edit')` and a pin
+  declare the strategy's overloads (with `patch`, also `edit(path, patch)` and
+  `edit(patch)`) under the strategy's documentation.
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.
@@ -506,7 +512,7 @@ elements, …}`. A failed action rejects with the tool's failure text.
 takes `{action, …}` and resolves to the tool's value as it is, in snake_case.
 The tool's own action names (`read_page`, `form_fill`, …) remain as hidden
 aliases of the camelCase methods. `tools.describe('browser')` declares this
-API, and the script tool's description names it.
+API.
 
 ### Tool calls
 
@@ -860,8 +866,7 @@ provider filter enumerates all configured instances.
 
 Daemon-owned session roots can discover the optional `schedule` namespace via
 `tools.describe("schedule")`. The session host, not the tool registry, adds it,
-so the nested-tool pointer cannot name it; the script tool's description lists
-it among the namespaces in one short entry. See [Project schedules](project-schedules.md) for
+so the nested-tool pointer cannot name it; `describe()` lists it. See [Project schedules](project-schedules.md) for
 one-off reminders, cron, targets, and run history.
 
 ### Sessions

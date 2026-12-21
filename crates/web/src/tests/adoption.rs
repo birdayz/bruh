@@ -48,6 +48,7 @@ fn host(dir: &std::path::Path, steps: Value, hang: bool, adopt: bool) -> (Arc<Se
                 parameters: json!({"type":"object"}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )),
         browser: None,

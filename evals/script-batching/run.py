@@ -33,7 +33,8 @@ PRICE = (0.2, 0.006, 0.6)  # USD per M: uncached input, cached input, output (De
 
 def journal_stats(path: Path) -> dict:
     st = dict(steps=0, script_calls=0, direct_calls=0, ops=0, input=0, cached=0, output=0, reasoning=0, rejected=0,
-              script_errors=0, exit_errors=0, edits=0, edit_errors=0, patches=0, writes=0)
+              script_errors=0, exit_errors=0, edits=0, edit_errors=0, patches=0, writes=0,
+              discovery=0, first_input=0)
     scripts = set()
     # A failed script whose error carries bash's exit footer failed because a
     # command exited nonzero (the runtime threw it), not for its own reasons.
@@ -54,10 +55,16 @@ def journal_stats(path: Path) -> dict:
         if kind == 'batch': walk(data); return
         if kind == 'usage':
             st['steps'] += 1
+            if st['steps'] == 1: st['first_input'] = int(data.get('input') or 0)
             st['input'] += int(data.get('input') or 0); st['cached'] += int(data.get('cached_input') or 0)
             st['output'] += int(data.get('output') or 0); st['reasoning'] += int(data.get('reasoning') or 0)
         elif kind == 'item' and data.get('type') == 'tool_call':
-            if data.get('name') == 'script': st['script_calls'] += 1; scripts.add(data.get('id'))
+            if data.get('name') == 'script':
+                st['script_calls'] += 1; scripts.add(data.get('id'))
+                try: source = str(json.loads(data.get('args') or '{}').get('source', ''))
+                except (json.JSONDecodeError, AttributeError): source = str(data.get('args', ''))
+                # describe(...) and search(...) calls, including tools.describe/tools.search
+                st['discovery'] += len(re.findall(r'\b(?:describe|search)\s*\(', source))
             else:
                 st['direct_calls'] += 1; st['ops'] += 1
                 direct[data.get('id')] = (data.get('name'), data.get('arguments'))
@@ -144,9 +151,11 @@ def report(out: Path) -> None:
     keys = [('ok', 'pass'), ('steps', 'steps'), ('script_calls', 'scripts'), ('script_errors', 'errors'),
             ('exit_errors', 'exit_err'), ('ops', 'ops'), ('rejected', 'rejected'),
             ('edits', 'edits'), ('edit_errors', 'edit_err'), ('patches', 'patches'), ('writes', 'writes'),
-            ('input', 'input'), ('output', 'output'), ('reasoning', 'reason'), ('cost', 'usd'), ('seconds', 's')]
+            ('discovery', 'discover'), ('first_input', 'first_in'), ('input', 'input'), ('output', 'output'),
+            ('total', 'total'), ('reasoning', 'reason'), ('cost', 'usd'), ('seconds', 's')]
     for r in rows:
-        for k in ('edits', 'edit_errors', 'patches', 'writes'): r.setdefault(k, 0)
+        for k in ('edits', 'edit_errors', 'patches', 'writes', 'discovery', 'first_input'): r.setdefault(k, 0)
+        r['total'] = r['input'] + r['output']
     print(f"{'scenario':18s} {'arm':6s} n  " + ' '.join(f'{h:>8s}' for _, h in keys) + '  ops/step')
     for s in scen + ['ALL']:
         for a in order:
@@ -155,7 +164,7 @@ def report(out: Path) -> None:
             vals = []
             for k, _ in keys:
                 v = agg(rs, k)
-                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'script_errors', 'exit_errors', 'ops', 'rejected', 'seconds', 'edits', 'edit_errors', 'patches', 'writes') else f'{v:8.0f}')
+                vals.append(f'{v:8.4f}' if k == 'cost' else f'{v:8.2f}' if k in ('ok', 'steps', 'script_calls', 'script_errors', 'exit_errors', 'ops', 'rejected', 'seconds', 'edits', 'edit_errors', 'patches', 'writes', 'discovery') else f'{v:8.0f}')
             ops_step = sum(r['ops'] for r in rs) / max(1, sum(r['steps'] for r in rs))
             print(f'{s:18s} {a:6s} {len(rs):<2d} ' + ' '.join(vals) + f'  {ops_step:8.2f}')
         print()

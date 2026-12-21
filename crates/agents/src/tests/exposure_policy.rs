@@ -17,6 +17,7 @@ fn definition(name: &str) -> ToolDef {
         parameters: serde_json::json!({"type": "object"}),
         asyncness: Default::default(),
         concurrency: Default::default(),
+        doc: None,
     }
 }
 

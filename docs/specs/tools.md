@@ -141,20 +141,27 @@ lightweight: processes, tasks and other external resources start only on use.
 
 ## Documentation and delivery
 
-**proposed**, except [strategies](#strategies). A tool is documented once and delivered in the form its exposure
-calls for. The documentation is part of the tool's definition:
+A tool is documented once and delivered in the form its exposure calls for.
+The documentation is part of the tool's definition (`ToolDef::doc`, a
+`ToolDoc`):
 
 - a one-line summary;
 - the body: what it does, what it returns, how it fails, in prose;
 - examples, optional;
-- for script, the TypeScript signatures (overloads) when the schema-derived
-  declaration is not the shape scripts call (`edit(path, old, new)` rather
-  than `edit({path, old, new})`). Absent, the declaration derives from the
-  JSON Schema as today ([scripting](scripting.md#schema-derived-sdk)).
+- for script, the functions scripts call (bindings), each with its SDK path,
+  its TypeScript signatures (overloads) and, where its behaviour differs from
+  the tool's (`read.text`, `tasks.collect`), its own summary, body and
+  examples. They are given when the schema-derived declaration is not the
+  shape scripts call (`edit(path, old, new)` rather than
+  `edit({path, old, new})`). Absent, the declaration derives from the JSON
+  Schema ([scripting](scripting.md#schema-derived-sdk)).
 
-There is no second copy: the per-tool sentences now kept beside the script
-bootstrap (`NATIVE`) and the prose about individual functions in the `script`
-tool description both derive from this, so the forms cannot drift.
+`ToolDef::documented` derives the definition's description from the doc, so
+there is no second copy: the declarations `describe()` shows, the pinned
+block in the `script` description and the direct description all come from
+it, and cannot drift. The built-ins `read`, `write`, `edit`, `bash`,
+`tasks` and `skills` are documented this way; MCP and plugin tools keep their
+description and schema as their documentation.
 
 Delivery follows effective exposure:
 
@@ -165,18 +172,31 @@ Delivery follows effective exposure:
 | Nested and pinned | the same comment and declaration, inside the coordinator's description | every request |
 
 **Pinning** makes a nested function visible without discovery. `tools.pin` in
-the configuration lists SDK paths (`edit`, `bash.nothrow`, `mcp.zigbee.set_light`);
-in script mode the default pins are the file and shell natives (`read`,
-`write`, `edit`, `bash`). The coordinator renders its pinned functions as one
-block of declarations with their comments, after its own runtime rules and
-before the pointer to the unpinned rest, so what is pinned is exactly what is
+the configuration lists SDK paths (`edit`, `bash.bg`, `mcp.zigbee.set_light`);
+the default pins the file and shell natives (`read`, `write`, `edit`,
+`bash`) and `skills` (which the system prompt points every session to), which
+matter in script mode and are direct tools elsewhere. Pinned functions are
+declared in the shape scripts call them: a tool's script bindings (positional
+`bash(command, opts?)`, `edit(path, oldText, newText, opts?)`), never its
+argument object. Wrappers that re-register a tool from its advertisement
+(computer routing, child agents) carry its documentation with it; without it
+the declaration falls back to the schema's object shape. A path
+names a function, or a namespace (`tasks`, `mcp.zigbee`) to pin every function
+under it. The coordinator renders its pinned functions in pin order as one
+block of declarations with their comments (each exactly as `describe(path)`
+shows it, members listed by summary), after its own runtime rules and before
+the pointer to the unpinned rest, so what is pinned is exactly what is
 promoted. A pin on a direct tool is a no-op (it is already a tool); a pin on an
-unknown path is a configuration diagnostic, not an error at request time.
-Pins are part of the snapshot: changing them rebuilds the next one, like any
-exposure change, and an unchanged list publishes no revision.
+unknown path is a configuration diagnostic (a `tools.pin` notice before the
+next model step, once per change of the unknown set), not an error at request
+time. A pin under a tool the agent's tool selection removed is not reported.
+Harness namespaces a coordinator adds per execution (`models`, `sessions`,
+`agents.*`) are not catalog tools and cannot be pinned. Pins are part of the
+snapshot: changing them rebuilds the next one, like any exposure change, and
+an unchanged list publishes no revision.
 
-The coordinator's own description shrinks to what is about scripts rather than
-any one function: the runtime (modules, what a result shows, limits, globals,
+The coordinator's own description is what is about scripts rather than any
+one function: the runtime (modules, what a result shows, limits, globals,
 backgrounding), how to discover, and the pinned block. Its size is the runtime
 rules plus the pins, so it no longer grows with every native's prose.
 
@@ -205,13 +225,13 @@ description. Tools published later, and derived registries (child agents,
 which inherit the policy), are configured on publication. Unchanged settings
 publish no revision.
 
-Delivery today, until the documentation model above replaces it: each strategy
-owns a summary sentence, a body and its input schema (`exact-feedback` adds
-the optional `patch` argument and makes `path` optional; `exact` has neither).
-The direct description is summary and body; in script mode the `script`
-description's pointer to nested tools carries an `edit():` line with the
-summary (and the patch call forms when the schema has `patch`), and
-`describe('edit')` uses the same summary as its comment.
+Each strategy owns its documentation (a `ToolDoc` of summary, body, the
+script `edit` function's overloads and comment) and its input schema
+(`exact-feedback` adds the optional `patch` argument, makes `path` optional,
+and declares the `edit(path, patch)` and `edit(patch)` overloads; `exact` has
+none of them). `Tool::configure` replaces the definition's `doc` with the
+selected strategy's, so the direct description, `describe('edit')` and the
+pinned block all follow `tools.edit.strategy` at the next snapshot.
 
 Strategies are for choosing between designs that are both worth keeping (per
 model, per benchmark arm); they are not a compatibility mechanism. When one

@@ -13,6 +13,7 @@ fn browser() -> Operation {
             json!({"type":"object","properties":{"text":{"type":"string"},"is_error":{"type":"boolean"}},"required":["text","is_error"],"additionalProperties":false}),
         ),
         mcp: None,
+        doc: None,
     }
 }
 
@@ -36,6 +37,7 @@ fn read() -> Operation {
         input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         output_schema: None,
         mcp: None,
+        doc: None,
     }
 }
 
@@ -59,6 +61,7 @@ fn agent_operations() -> Vec<Operation> {
                 "additionalProperties": false
             })),
             mcp: None,
+            doc: None,
         },
         Operation {
             name: "agents.ask".into(),
@@ -76,6 +79,7 @@ fn agent_operations() -> Vec<Operation> {
                 "additionalProperties": false
             })),
             mcp: None,
+            doc: None,
         },
     ]
 }
@@ -256,6 +260,7 @@ async fn search_results_stay_under_eight_kib_and_describe_widens_large_declarati
             input_schema: json!({"type":"object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         })
         .collect();
     let mut properties = serde_json::Map::new();
@@ -271,6 +276,7 @@ async fn search_results_stay_under_eight_kib_and_describe_widens_large_declarati
         input_schema: json!({"type":"object","properties":properties}),
         output_schema: None,
         mcp: None,
+        doc: None,
     });
     let value = execute(
         "import { tools } from 'bruh'; export default { search: tools.search('', { limit: 50 }), ts: tools.describe('huge'), bad: (() => { try { tools.describe('huge', { format: 'yaml' }); } catch (e) { return e instanceof TypeError; } })() };",
@@ -454,6 +460,7 @@ fn mcp(name: &str, description: &str, properties: Value, required: &[&str]) -> O
         input_schema: json!({"type":"object","properties":properties,"required":required}),
         output_schema: None,
         mcp: None,
+        doc: None,
     }
 }
 

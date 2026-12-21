@@ -26,6 +26,7 @@ impl Host for Processes {
             input_schema: json!({"type":"object"}),
             output_schema: None,
             mcp: None,
+            doc: None,
         }]
     }
     async fn call(&self, _: &str, args: Value) -> Result<Value, String> {

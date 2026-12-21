@@ -946,11 +946,134 @@ pub const FOREGROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(
 #[derive(Debug, Clone)]
 pub struct ToolDef {
     pub name: String,
+    /// What a direct advertisement says. Derived from [`ToolDef::doc`] when
+    /// the tool has one ([`ToolDef::documented`]); otherwise the tool's whole
+    /// documentation, as MCP and plugin tools publish it.
     pub description: String,
     /// JSON Schema for the arguments object.
     pub parameters: serde_json::Value,
     pub asyncness: Async,
     pub concurrency: Concurrency,
+    /// The documentation every delivery form derives from; `None` for a
+    /// tool documented only by its description and schema.
+    pub doc: Option<ToolDoc>,
+}
+
+impl ToolDef {
+    /// A definition whose description is its documentation's direct form, so
+    /// the two cannot drift.
+    pub fn documented(
+        name: impl Into<String>,
+        doc: ToolDoc,
+        parameters: serde_json::Value,
+        asyncness: Async,
+        concurrency: Concurrency,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: doc.direct_text(),
+            parameters,
+            asyncness,
+            concurrency,
+            doc: Some(doc),
+        }
+    }
+}
+
+/// A tool's documentation, written once and delivered in the form its
+/// exposure calls for: the provider description when direct, a JSDoc comment
+/// above its TypeScript declaration when nested, and that same comment inside
+/// the coordinator's description when pinned
+/// (`docs/specs/tools.md#documentation-and-delivery`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolDoc {
+    /// One line: what the tool is for.
+    pub summary: String,
+    /// What it does, what it returns and how it fails, in prose.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<String>,
+    /// The functions scripts call, when the schema-derived declaration is not
+    /// their shape. Empty: one function, declared from the JSON Schema.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<ScriptBinding>,
+}
+
+/// One script function of a tool, with the TypeScript signatures (overloads)
+/// it is called with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScriptBinding {
+    /// Its SDK path: `read`, `read.text`, `tasks.collect`.
+    pub path: String,
+    /// Parameters and return type, without the name:
+    /// `(path: string): Promise<string>`.
+    pub signatures: Vec<String>,
+    /// Its own summary; empty shares the tool's summary, body and examples.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<String>,
+}
+
+impl ScriptBinding {
+    pub fn new(path: impl Into<String>, signatures: &[&str]) -> Self {
+        Self {
+            path: path.into(),
+            signatures: signatures.iter().map(|s| (*s).to_owned()).collect(),
+            ..Self::default()
+        }
+    }
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = summary.into();
+        self
+    }
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.body = body.into();
+        self
+    }
+    pub fn example(mut self, example: impl Into<String>) -> Self {
+        self.examples.push(example.into());
+        self
+    }
+}
+
+impl ToolDoc {
+    pub fn new(summary: impl Into<String>) -> Self {
+        Self {
+            summary: summary.into(),
+            ..Self::default()
+        }
+    }
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.body = body.into();
+        self
+    }
+    pub fn example(mut self, example: impl Into<String>) -> Self {
+        self.examples.push(example.into());
+        self
+    }
+    pub fn binding(mut self, binding: ScriptBinding) -> Self {
+        self.bindings.push(binding);
+        self
+    }
+
+    /// The direct form: summary, body and examples, as a provider description.
+    pub fn direct_text(&self) -> String {
+        let mut out = self.summary.trim().to_owned();
+        if !self.body.trim().is_empty() {
+            out.push_str("\n\n");
+            out.push_str(self.body.trim());
+        }
+        for example in &self.examples {
+            out.push_str("\n\nExample:");
+            out.push(if example.contains('\n') { '\n' } else { ' ' });
+            out.push_str(example.trim());
+        }
+        out
+    }
 }
 
 /// The encoding of the single authoritative result body. A JSON body is
@@ -1799,6 +1922,11 @@ pub enum ExposurePolicy {
 /// exposure policy, plus whatever the value also carries for the built-ins.
 pub trait ToolPolicy: Send + Sync + 'static {
     fn exposure(&self) -> &ExposurePolicy;
+    /// SDK paths of nested functions to document inside their coordinator's
+    /// description (`tools.pin`).
+    fn pins(&self) -> &[String] {
+        &[]
+    }
     /// Called with each accepted value the registry takes up.
     fn apply(&self) {}
     /// How the built-in tools are configured; `None` leaves them as
@@ -1827,6 +1955,8 @@ impl ToolPolicy for ExposurePolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSettings {
     pub exposure: ExposurePolicy,
+    /// `tools.pin`; see [`ToolPolicy::pins`].
+    pub pins: Vec<String>,
     /// The text cap of one `read`; see [`crate::tools::set_read_max_bytes`].
     pub read_max_bytes: usize,
     pub builtins: BuiltinSettings,
@@ -1836,6 +1966,9 @@ impl ToolPolicy for ToolSettings {
     fn exposure(&self) -> &ExposurePolicy {
         &self.exposure
     }
+    fn pins(&self) -> &[String] {
+        &self.pins
+    }
     fn apply(&self) {
         crate::tools::set_read_max_bytes(self.read_max_bytes);
     }
@@ -1844,8 +1977,14 @@ impl ToolPolicy for ToolSettings {
     }
 }
 
-type PolicySource =
-    Arc<dyn Fn() -> Option<(ExposurePolicy, Option<BuiltinSettings>)> + Send + Sync>;
+/// The policy and pins a registry applies; see [`ToolPolicy`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AppliedPolicy {
+    exposure: ExposurePolicy,
+    pins: Vec<String>,
+}
+
+type PolicySource = Arc<dyn Fn() -> Option<(AppliedPolicy, Option<BuiltinSettings>)> + Send + Sync>;
 
 /// One definition and the implementation that answers it.
 #[derive(Clone)]
@@ -1976,10 +2115,20 @@ pub struct CatalogSnapshot {
     /// is present to carry them.
     nested: Arc<BTreeSet<String>>,
     coordinators: Arc<Vec<String>>,
-    /// What the provider is told, computed once per catalog revision, when
-    /// first asked: building a conversation registers its tools one source at
-    /// a time, and each registration is a revision nobody advertises.
-    advertised: Arc<std::sync::OnceLock<Vec<ToolSpec>>>,
+    /// SDK paths of nested functions documented inside their coordinator's
+    /// description (`tools.pin`).
+    pins: Arc<Vec<String>>,
+    /// What the provider is told, and the pins that named nothing, computed
+    /// once per catalog revision, when first asked: building a conversation
+    /// registers its tools one source at a time, and each registration is a
+    /// revision nobody advertises.
+    advertised: Arc<std::sync::OnceLock<Advertised>>,
+}
+
+#[derive(Default)]
+struct Advertised {
+    specs: Vec<ToolSpec>,
+    unknown_pins: Vec<String>,
 }
 
 impl CatalogSnapshot {
@@ -1999,6 +2148,34 @@ impl CatalogSnapshot {
 
     pub fn mcp(&self, name: &str) -> Option<crate::execution::McpTool> {
         self.tools.get(name).and_then(|entry| entry.mcp.clone())
+    }
+
+    /// The tool's structured documentation, when it has one.
+    pub fn doc(&self, name: &str) -> Option<ToolDoc> {
+        self.tools
+            .get(name)
+            .and_then(|entry| entry.def.doc.clone())
+    }
+
+    /// The `tools.pin` paths this catalog applied.
+    pub fn pins(&self) -> &[String] {
+        &self.pins
+    }
+
+    /// Pins that name no function a coordinator reaches and no direct tool.
+    pub fn unknown_pins(&self) -> Vec<String> {
+        self.advertised().unknown_pins.clone()
+    }
+
+    fn advertised(&self) -> &Advertised {
+        self.advertised.get_or_init(|| {
+            advertisement(
+                &self.tools,
+                &self.nested,
+                !self.coordinators.is_empty(),
+                &self.pins,
+            )
+        })
     }
 
     pub fn asyncness(&self, name: &str) -> Option<Async> {
@@ -2022,9 +2199,7 @@ impl CatalogSnapshot {
     /// the nested tools it reaches, and nested tools only when no coordinator is
     /// present to carry them.
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.advertised
-            .get_or_init(|| advertisement(&self.tools, &self.nested, !self.coordinators.is_empty()))
-            .clone()
+        self.advertised().specs.clone()
     }
 
     /// Every tool's own definition, whatever its exposure: the operations a
@@ -2130,9 +2305,11 @@ struct Inner {
     exposures: BTreeMap<u64, Exposure>,
     keep: Option<BTreeSet<String>>,
     policy: Option<PolicySource>,
-    applied_policy: ExposurePolicy,
+    applied_policy: AppliedPolicy,
     /// The built-in settings the entries in `sources` are configured for.
     applied_builtins: Option<BuiltinSettings>,
+    /// The unknown pins last reported, so each change is reported once.
+    reported_pins: Vec<String>,
     catalog: CatalogSnapshot,
 }
 
@@ -2271,7 +2448,13 @@ impl Registry {
         let source: PolicySource = Arc::new(move || {
             let lease = policy.pin().ok()?;
             lease.apply();
-            Some((lease.exposure().clone(), lease.builtins()))
+            Some((
+                AppliedPolicy {
+                    exposure: lease.exposure().clone(),
+                    pins: lease.pins().to_vec(),
+                },
+                lease.builtins(),
+            ))
         });
         let mut inner = self.inner.lock().unwrap();
         inner.policy = Some(source);
@@ -2334,7 +2517,7 @@ impl Registry {
                 .collect()
         };
         if live.is_empty() {
-            return Vec::new();
+            return self.pin_diagnostics();
         }
         futures_util::future::join_all(live.into_iter().map(|(source, refresher)| async move {
             refresher
@@ -2347,7 +2530,39 @@ impl Registry {
         .await
         .into_iter()
         .flatten()
+        .chain(self.pin_diagnostics())
         .collect()
+    }
+
+    /// Pins that name nothing, reported when that set changes: a configuration
+    /// diagnostic, never a request failure. A pin under a tool this registry's
+    /// selection removed is not a typo, so it is not reported.
+    fn pin_diagnostics(&self) -> Vec<(String, String)> {
+        let snapshot = self.snapshot();
+        let mut inner = self.inner.lock().unwrap();
+        let unknown: Vec<String> = snapshot
+            .unknown_pins()
+            .into_iter()
+            .filter(|pin| {
+                inner
+                    .keep
+                    .as_ref()
+                    .is_none_or(|keep| keep.contains(pin_root(pin)))
+            })
+            .collect();
+        if unknown == inner.reported_pins {
+            return Vec::new();
+        }
+        inner.reported_pins = unknown.clone();
+        unknown
+            .into_iter()
+            .map(|pin| {
+                (
+                    "tools.pin".to_owned(),
+                    format!("tools.pin: {pin:?} names no function; describe() lists the SDK paths"),
+                )
+            })
+            .collect()
     }
 
     /// The immutable catalog to advertise and route for one model step.
@@ -2402,6 +2617,11 @@ impl Registry {
 
     pub fn concurrency(&self, name: &str) -> Concurrency {
         self.snapshot().concurrency(name)
+    }
+
+    /// The tool's documentation; see [`CatalogSnapshot::doc`].
+    pub fn doc(&self, name: &str) -> Option<ToolDoc> {
+        self.snapshot().doc(name)
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -2535,7 +2755,7 @@ fn rebuild(inner: &mut Inner) {
                 // Coordinators and direct-only executors cannot be carried by
                 // another coordinator, regardless of the requested exposure.
                 if (exposure == Exposure::Nested
-                    || matches!(&inner.applied_policy, ExposurePolicy::DirectOnly(names) if !names.contains(name)))
+                    || matches!(&inner.applied_policy.exposure, ExposurePolicy::DirectOnly(names) if !names.contains(name)))
                     && entry.tool.coordinator().is_none()
                     && entry.tool.supports_nested()
                 {
@@ -2555,19 +2775,38 @@ fn rebuild(inner: &mut Inner) {
         source_nested: Arc::new(source_nested),
         nested: Arc::new(nested),
         coordinators: Arc::new(coordinators),
+        pins: Arc::new(inner.applied_policy.pins.clone()),
         advertised: Arc::default(),
     };
 }
 
-/// Direct tools as defined, coordinators with their pointer to the nested
-/// tools they reach, and nested tools directly when nothing could carry them.
+/// The tool a pin's path starts at: `bash` for `bash.bg`.
+fn pin_root(pin: &str) -> &str {
+    pin.split(['.', '[']).next().unwrap_or(pin)
+}
+
+/// Direct tools as defined, coordinators with their pinned functions and
+/// their pointer to the nested tools they reach, and nested tools directly
+/// when nothing could carry them. A pin on a direct tool is a no-op.
 fn advertisement(
     tools: &BTreeMap<String, Arc<Entry>>,
     nested: &BTreeSet<String>,
     carried: bool,
-) -> Vec<ToolSpec> {
+    pins: &[String],
+) -> Advertised {
+    let pins: Vec<String> = pins
+        .iter()
+        .filter(|pin| {
+            let root = pin_root(pin);
+            !tools.contains_key(root) || nested.contains(root)
+        })
+        .cloned()
+        .collect();
     if !carried || nested.is_empty() {
-        return tools.values().map(|entry| entry.spec.clone()).collect();
+        return Advertised {
+            specs: tools.values().map(|entry| entry.spec.clone()).collect(),
+            unknown_pins: if carried { pins } else { Vec::new() },
+        };
     }
     let operations: Vec<crate::execution::Operation> = nested
         .iter()
@@ -2579,24 +2818,39 @@ fn advertisement(
                 input_schema: entry.spec.parameters.clone(),
                 output_schema: entry.output_schema.clone(),
                 mcp: entry.mcp.clone(),
+                doc: entry.def.doc.clone(),
             }
         })
         .collect();
-    tools
+    let mut unknown: Option<BTreeSet<String>> = None;
+    let specs = tools
         .iter()
         .filter(|(name, _)| !nested.contains(*name))
         .map(|(_, entry)| {
             let mut spec = entry.spec.clone();
             if let Some(coordinator) = entry.tool.coordinator() {
+                let pinned = coordinator.describe_pinned(&operations, &pins);
+                // A pin is unknown when no coordinator resolves it.
+                let missed: BTreeSet<String> = pinned.unknown.into_iter().collect();
+                unknown = Some(match unknown.take() {
+                    Some(prior) => prior.intersection(&missed).cloned().collect(),
+                    None => missed,
+                });
                 let pointer = coordinator.describe_nested(&operations);
-                if !pointer.is_empty() {
-                    spec.description.push_str("\n\n");
-                    spec.description.push_str(&pointer);
+                for part in [pinned.text, pointer] {
+                    if !part.is_empty() {
+                        spec.description.push_str("\n\n");
+                        spec.description.push_str(&part);
+                    }
                 }
             }
             spec
         })
-        .collect()
+        .collect();
+    Advertised {
+        specs,
+        unknown_pins: unknown.unwrap_or_default().into_iter().collect(),
+    }
 }
 
 const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
@@ -3057,6 +3311,7 @@ mod tests {
             }),
             asyncness: a,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 
@@ -3502,6 +3757,7 @@ mod tests {
         let registry = crate::tools::builtin();
         let settings = |edit, write| ToolSettings {
             exposure: ExposurePolicy::Source,
+            pins: Vec::new(),
             read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
             builtins: BuiltinSettings { edit, write },
         };
@@ -3576,6 +3832,165 @@ mod tests {
         publisher.replace(settings(EditStrategy::ExactFeedback, WriteExisting::Warn));
         let back = edit_spec(&registry.snapshot());
         assert_eq!(back.description, EditStrategy::ExactFeedback.description());
+    }
+
+    /// Declares its nested operations' docs and pins them by name.
+    struct Pinning;
+    #[async_trait]
+    impl crate::execution::Coordinator for Pinning {
+        async fn execute(
+            &self,
+            _: serde_json::Value,
+            _: Arc<dyn crate::execution::Host>,
+        ) -> Result<serde_json::Value, String> {
+            Ok(json!(null))
+        }
+        fn describe_nested(&self, _: &[crate::execution::Operation]) -> String {
+            "Discover the rest.".into()
+        }
+        fn describe_pinned(
+            &self,
+            operations: &[crate::execution::Operation],
+            pins: &[String],
+        ) -> crate::execution::Pinned {
+            let mut pinned = crate::execution::Pinned::default();
+            for pin in pins {
+                match operations.iter().find(|op| &op.name == pin) {
+                    Some(op) => {
+                        let doc = op.doc.as_ref().map_or("undocumented", |d| &d.summary);
+                        pinned.text.push_str(&format!("[{pin}: {doc}]"));
+                    }
+                    None => pinned.unknown.push(pin.clone()),
+                }
+            }
+            pinned
+        }
+    }
+    #[async_trait]
+    impl Tool for Pinning {
+        fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+            Some(self)
+        }
+        async fn run(&self, _a: serde_json::Value, _c: &ToolCtx) -> ToolOut {
+            ToolOut::err("coordinators are admitted with a host")
+        }
+    }
+
+    fn documented(name: &str) -> ToolDef {
+        ToolDef::documented(
+            name,
+            ToolDoc::new("Reads a thing.")
+                .body("Returns it whole.")
+                .example("read('a')")
+                .binding(ScriptBinding::new(
+                    name,
+                    &["(path: string): Promise<string>"],
+                )),
+            json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            Async::Never,
+            Concurrency::Parallel,
+        )
+    }
+
+    fn settings(exposure: ExposurePolicy, pins: &[&str]) -> ToolSettings {
+        ToolSettings {
+            exposure,
+            pins: pins.iter().map(|pin| (*pin).to_owned()).collect(),
+            read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
+            builtins: BuiltinSettings::default(),
+        }
+    }
+
+    #[test]
+    fn one_doc_is_delivered_per_exposure() {
+        let doc = documented("read").doc.unwrap();
+        assert_eq!(
+            doc.direct_text(),
+            "Reads a thing.\n\nReturns it whole.\n\nExample: read('a')"
+        );
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Pinning), def("script", Async::Never))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), documented("read"))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("plain", Async::Never))
+            .unwrap();
+        let (policy, publisher) =
+            crate::managed::channel(settings(ExposurePolicy::Source, &["read"]));
+        registry.set_exposure_policy(policy);
+
+        // Direct: the provider description is the doc's direct form, and the
+        // pin on it does nothing.
+        let shown = advertised(&registry);
+        assert_eq!(shown["read"], doc.direct_text());
+        assert_eq!(shown["plain"], "does a thing");
+        assert_eq!(shown["script"], "does a thing");
+        assert!(registry.snapshot().unknown_pins().is_empty());
+
+        // Nested: the same doc travels with the operation to the coordinator.
+        publisher.replace(settings(direct_only(&["script"]), &["read"]));
+        let snapshot = registry.snapshot();
+        assert_eq!(snapshot.doc("read"), Some(doc));
+        assert_eq!(snapshot.doc("plain"), None);
+        assert_eq!(
+            advertised(&registry)["script"],
+            "does a thing\n\n[read: Reads a thing.]\n\nDiscover the rest."
+        );
+    }
+
+    #[tokio::test]
+    async fn pins_are_part_of_the_snapshot_and_unknown_ones_are_reported_once() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Pinning), def("script", Async::Never))
+            .unwrap();
+        for name in ["read", "edit"] {
+            registry.register(Arc::new(Stub), documented(name)).unwrap();
+        }
+        let only_script = || direct_only(&["script"]);
+        let (policy, publisher) = crate::managed::channel(settings(only_script(), &[]));
+        registry.set_exposure_policy(policy);
+        let none = registry.snapshot();
+        assert_eq!(
+            advertised(&registry)["script"],
+            "does a thing\n\nDiscover the rest."
+        );
+
+        publisher.replace(settings(only_script(), &["edit", "read"]));
+        let pinned = registry.snapshot();
+        assert!(pinned.revision() > none.revision());
+        assert_eq!(pinned.pins(), ["edit", "read"]);
+        assert_eq!(
+            advertised(&registry)["script"],
+            "does a thing\n\n[edit: Reads a thing.][read: Reads a thing.]\n\nDiscover the rest."
+        );
+        // An unchanged list publishes no revision.
+        publisher.replace(settings(only_script(), &["edit", "read"]));
+        assert_eq!(registry.snapshot().revision(), pinned.revision());
+        assert!(registry.refresh().await.is_empty());
+
+        publisher.replace(settings(only_script(), &["read", "edt"]));
+        let notices = registry.refresh().await;
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].0, "tools.pin");
+        assert!(notices[0].1.contains("\"edt\""), "{notices:?}");
+        // Reported when the set changes, not on every step.
+        assert!(registry.refresh().await.is_empty());
+        // A tool this registry's selection removed is not a typo.
+        assert!(
+            registry
+                .retain(&["script".into(), "read".into()])
+                .is_empty()
+        );
+        publisher.replace(settings(only_script(), &["read", "edit"]));
+        assert!(registry.refresh().await.is_empty());
+        assert_eq!(
+            advertised(&registry)["script"],
+            "does a thing\n\n[read: Reads a thing.]\n\nDiscover the rest."
+        );
     }
 
     #[test]
@@ -3896,6 +4311,7 @@ mod tests {
                     name: spec.name,
                     description: spec.description,
                     parameters: spec.parameters,
+                    doc: None,
                 };
                 next.register(tool, rebuilt).unwrap();
             }

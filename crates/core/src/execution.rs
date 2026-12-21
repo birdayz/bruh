@@ -34,6 +34,19 @@ pub struct Operation {
     /// Present when this operation was published by an MCP server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpTool>,
+    /// The tool's structured documentation; absent, `description` and the
+    /// schemas are all there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<crate::tool::ToolDoc>,
+}
+
+/// What a coordinator renders of the functions pinned to its description.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pinned {
+    /// The pinned declarations with their documentation; empty adds nothing.
+    pub text: String,
+    /// Pins that name no function this coordinator reaches.
+    pub unknown: Vec<String>,
 }
 
 /// What a host operation did, for its call's presentation.
@@ -159,6 +172,18 @@ pub trait Coordinator: Send + Sync {
             "{} more tools are callable only from inside this tool.",
             operations.len()
         )
+    }
+
+    /// The pinned functions (`tools.pin`), documented as this coordinator
+    /// declares them, placed after its own description and before
+    /// [`Coordinator::describe_nested`]'s pointer. Pins on direct tools are
+    /// already removed. The default pins nothing and resolves nothing.
+    fn describe_pinned(&self, operations: &[Operation], pins: &[String]) -> Pinned {
+        let _ = operations;
+        Pinned {
+            text: String::new(),
+            unknown: pins.to_vec(),
+        }
     }
 
     /// What the model reads in place of the `{"result","error"}` envelope,
@@ -1316,12 +1341,14 @@ impl Host for InvocationHost {
                 // Undeclared: the value's type is unknown.
                 let output_schema = self.invocation.catalog.output_schema(&spec.name);
                 let mcp = self.invocation.catalog.mcp(&spec.name);
+                let doc = self.invocation.catalog.doc(&spec.name);
                 Operation {
                     name: spec.name,
                     description: spec.description,
                     input_schema: spec.parameters,
                     output_schema,
                     mcp,
+                    doc,
                 }
             })
             .collect();

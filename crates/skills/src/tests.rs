@@ -198,6 +198,7 @@ fn nested_agent(provider: Arc<Script>, catalog: Catalog, commits: Option<Commits
                 parameters: json!({"type":"object","properties":{"calls":{"type":"array","items":{"type":"object"}},"fail":{"type":"boolean"}},"required":["calls"],"additionalProperties":false}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Exclusive,
+                doc: None,
             },
         )
         .unwrap();

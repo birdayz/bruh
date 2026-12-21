@@ -8,8 +8,8 @@ use super::resolve;
 use crate::computer::image_media_type;
 use crate::item::Image;
 use crate::tool::{
-    Async, Command, Concurrency, Done, ReadMetadata, Tool, ToolCtx, ToolDef, ToolOut,
-    ToolPresentation, ToolRenderer,
+    Async, Command, Concurrency, Done, ReadMetadata, ScriptBinding, Tool, ToolCtx, ToolDef,
+    ToolDoc, ToolOut, ToolPresentation, ToolRenderer,
 };
 
 /// The text cap when configuration says nothing (`tools.read_max_bytes`).
@@ -47,14 +47,45 @@ pub struct Read;
 
 impl Read {
     pub fn definition(&self) -> ToolDef {
-        ToolDef {
-            name: "read".into(),
-            description: "Read exact UTF-8 text or inspect an image. Text preserves line endings \
-         and final-newline state; offset and limit select lines. Read metadata reports byte \
-         ranges and truncation; incomplete reads must not be used as a whole file. PNG, JPEG, \
-         WebP and GIF files are returned as image attachments."
-                .into(),
-            parameters: serde_json::json!({
+        ToolDef::documented(
+            "read",
+            ToolDoc::new("Read exact UTF-8 text or inspect an image.")
+                .body(
+                    "Text preserves line endings and final-newline state; offset and limit \
+                     select lines. Read metadata reports byte ranges and truncation; incomplete \
+                     reads must not be used as a whole file. PNG, JPEG, WebP and GIF files are \
+                     returned as image attachments.",
+                )
+                .binding(
+                    ScriptBinding::new(
+                        "read",
+                        &["(path: string, opts?: { offset?: number; limit?: number }): Promise<{ text: string; read: { truncated: boolean } }>"],
+                    )
+                    .summary("Read a text file, or look at an image.")
+                    .body(
+                        "offset (1-based line) and limit select lines; read.truncated says the \
+                         text stopped at the read cap. An image (PNG, JPEG, WebP, GIF) resolves to \
+                         its description and the picture is shown to you with the script's result, \
+                         whether or not you return it, even when the script throws: this is how \
+                         you look at a rendered plot, frame or screenshot.",
+                    ),
+                )
+                .binding(
+                    ScriptBinding::new(
+                        "read.text",
+                        &["(path: string, opts?: { offset?: number; limit?: number; allowTruncated?: boolean }): Promise<string>"],
+                    )
+                    .summary("The whole file as a string; past the read cap it throws unless allowTruncated."),
+                )
+                .binding(
+                    ScriptBinding::new("read.json", &["(path: string): Promise<any>"])
+                        .summary("Parse a JSON file."),
+                )
+                .binding(
+                    ScriptBinding::new("read.lines", &["(path: string): Promise<string[]>"])
+                        .summary("The file as lines, without line endings."),
+                ),
+            serde_json::json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "File path, absolute or relative to the working directory." },
@@ -64,9 +95,9 @@ impl Read {
                 "required": ["path"],
                 "additionalProperties": false
             }),
-            asyncness: Async::Never,
-            concurrency: Concurrency::Parallel,
-        }
+            Async::Never,
+            Concurrency::Parallel,
+        )
     }
 }
 

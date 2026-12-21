@@ -36,6 +36,7 @@ impl HeldWork {
             parameters: json!({"type":"object","properties":{}}),
             asyncness: Async::Sometimes,
             concurrency: Concurrency::Parallel,
+            doc: None,
         }
     }
 }
@@ -288,6 +289,7 @@ async fn a_running_command_s_output_streams_resumes_and_ends() {
         parameters: json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"}},"required":["command"]}),
         asyncness: Async::Sometimes,
         concurrency: Concurrency::Parallel,
+        doc: None,
     };
     let command = "printf 'one\\n'; sleep 1; printf 'two\\n' >&2; sleep 0.3; printf 'three\\n'";
     let args = json!({"command": command, "background": true}).to_string();

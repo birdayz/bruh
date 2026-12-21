@@ -134,6 +134,7 @@ async fn capture_during_a_foreground_tool_keeps_the_unanswered_call() {
                 parameters: serde_json::json!({"type": "object", "properties": {}}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Exclusive,
+                doc: None,
             },
         )
         .unwrap();

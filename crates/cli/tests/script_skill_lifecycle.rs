@@ -400,6 +400,7 @@ async fn cancelling_the_real_typescript_execution_keeps_a_submitted_skill_load()
                 parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
                 asyncness: Async::Never,
                 concurrency: Concurrency::Parallel,
+                doc: None,
             },
         )
         .unwrap();
