@@ -331,19 +331,24 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.
-  - **proposed** (replaces `bash.nothrow`, `bash.text`, `bash.json` and the
-    exit-1 answers; no compatibility kept): `bash(cmd, opts?)` resolves to the
-    command's output as text, exactly what the direct `bash` tool shows: stdout
-    and stderr combined, and on a nonzero exit the same `(exit N)` footer. A
-    nonzero exit never rejects, so one failing command does not throw away the
-    independent work of the rest of the script; the footer in the returned text
-    is how the model sees it. `bash.status(cmd, opts?)` resolves
-    `{exitCode, output}` for code that branches on the status. Rejections are
-    left for failures with no exit status: refusals, timeouts, signal deaths,
-    SSH and elevation launcher failures. Parsing is the script's (`JSON.parse`).
-    Measured in the full Terminal-Bench run on gpt-6.2-sol: 11% of 5,208
-    scripts failed, two thirds of them because a `bash()` exited nonzero, and
-    160 scripts worked around it with `|| true`.
+  - **proposed** (replaces `bash.nothrow`, `bash.text`, `bash.json`, JSON
+    auto-parsing and the exit-1 answers; no compatibility kept):
+    `bash(cmd, opts?)` resolves to a plain object
+    `{exitCode, stdout, stderr}`: the two streams separately, so a script can
+    compose them (parse stdout, show stderr only on failure, pass one command's
+    stdout into the next), and a nonzero exit is data, never a rejection, so
+    one failing command does not throw away the independent work of the rest
+    of the script. Its `toString()` is `stdout` (non-enumerable), so
+    `${await bash('pwd')}` and string concatenation use the output; returning
+    or logging the object shows all three fields once, as YAML-like text.
+    Rejections are left for failures with no exit status: refusals, timeouts,
+    signal deaths, SSH and elevation launcher failures. Spilled streams keep
+    their spill path in the field that spilled. Measured in the full
+    Terminal-Bench run on gpt-6.2-sol: 11% of 5,208 scripts failed, two thirds
+    of them because a `bash()` exited nonzero, and 160 scripts worked around it
+    with `|| true`. The behaviour is pinned by tests (exit codes, stream
+    separation, toString, spills, rejections) and compared against a real model
+    before it replaces the current one.
   - Today: ordinary `bash` (also `bash.text` and `bash.json`) stops dependent work on
     a failed command and `bash.nothrow(cmd, opts?)` does not:
     `{ok, exitCode, output}` on normal command exit.
