@@ -1,4 +1,4 @@
-((catalog, revision, namespaces) => {
+((catalog, revision, namespaces, lenientEdits) => {
   const submit = globalThis.__submit, awaitHandoff = globalThis.__await;
   delete globalThis.__submit; delete globalThis.__await;
   const parse = JSON.parse, stringify = JSON.stringify;
@@ -704,6 +704,14 @@
           return patchCall(payload);
         }
         if (typeof pathOrArgs === 'string') {
+          // `[old, new]` where `[[old, new]]` was meant: two strings have one meaning.
+          if (lenientEdits && Array.isArray(a) && a.length === 2 && typeof a[0] === 'string' && typeof a[1] === 'string') {
+            const opts = b && typeof b === 'object' ? b : undefined;
+            const payload = { path: pathOrArgs, old: a[0], new: a[1] };
+            if (wantAll(opts)) payload.replace_all = true;
+            if (opts && opts.computer !== undefined) payload.computer = opts.computer;
+            return editCall(payload);
+          }
           if (Array.isArray(a)) {
             const opts = b && typeof b === 'object' ? b : undefined;
             const payload = { path: pathOrArgs, edits: normEdits(a, wantAll(opts)) };

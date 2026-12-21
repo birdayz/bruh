@@ -164,6 +164,12 @@ registry reconfigures those tools, executor and definition, at the next
 model-step snapshot ([tools](tools.md#strategies)). An unknown value retains
 the last accepted configuration.
 
+`tools.edit.lenient` (`true` by default) makes `edit` apply mistakes with
+one meaning (a no-op edit, an `old` re-indented as a whole) and `script`
+accept `edit(path, [old, new])` and name the files a failed script had already
+changed ([core tools](core-tools.md#lenient-edits)). It travels with the edit
+strategy and takes effect at the same next model-step snapshot.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

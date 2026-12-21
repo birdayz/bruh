@@ -240,6 +240,9 @@ impl Style for ExactFeedback {
 
 pub struct Edit {
     strategy: EditStrategy,
+    /// `tools.edit.lenient`: apply the mistakes that have one meaning (a
+    /// no-op edit, `old` re-indented as a whole) instead of failing.
+    lenient: bool,
 }
 
 impl Default for Edit {
@@ -250,7 +253,16 @@ impl Default for Edit {
 
 impl Edit {
     pub fn new(strategy: EditStrategy) -> Self {
-        Self { strategy }
+        Self {
+            strategy,
+            lenient: true,
+        }
+    }
+
+    /// With `tools.edit.lenient` set to `lenient`.
+    pub fn lenient(mut self, lenient: bool) -> Self {
+        self.lenient = lenient;
+        self
     }
 
     pub fn definition(&self) -> ToolDef {
@@ -279,7 +291,7 @@ impl Tool for Edit {
         settings: &BuiltinSettings,
         def: &ToolDef,
     ) -> Option<(Arc<dyn Tool>, ToolDef)> {
-        if settings.edit == self.strategy {
+        if settings.edit == self.strategy && settings.edit_lenient == self.lenient {
             return None;
         }
         let next = settings.edit;
@@ -304,7 +316,10 @@ impl Tool for Edit {
                 None => object.remove("required"),
             };
         }
-        Some((Arc::new(Edit::new(next)), def))
+        Some((
+            Arc::new(Edit::new(next).lenient(settings.edit_lenient)),
+            def,
+        ))
     }
 
     async fn run_on_computer(
@@ -409,10 +424,18 @@ impl Edit {
             Ok(c) => c,
             Err(e) => return ToolOut::err(e),
         };
-        let mut replacements = match self.plan(&content, &edits, &path, "`old`", at) {
+        let (mut replacements, notes) = match self.plan(&content, &edits, &path, "`old`", at) {
             Ok(r) => r,
             Err(e) => return ToolOut::err(e),
         };
+        if replacements.is_empty() {
+            // Only no-op edits: nothing to write, and nothing went wrong.
+            return ToolOut::ok(format!(
+                "unchanged {}: {}",
+                path.display(),
+                notes.join("; ")
+            ));
+        }
         let (updated, changed) = match apply(&content, &mut replacements, |i| format!("edits[{i}]"))
         {
             Ok(done) => done,
@@ -420,7 +443,7 @@ impl Edit {
         };
         let first = first_lines(&content, &replacements, edits.len());
         let count = replacements.len();
-        let summary = format!(
+        let mut summary = format!(
             "edited {} ({} replacement{}{})",
             path.display(),
             count,
@@ -438,6 +461,10 @@ impl Edit {
                 format!(" at line {}", first[0])
             },
         );
+        for note in &notes {
+            summary.push('\n');
+            summary.push_str(note);
+        }
         match computer.write(&path, updated.as_bytes()).await {
             Ok(()) => ToolOut::ok(self.style().edited(summary, &updated, &changed)),
             Err(e) => ToolOut::err(format!(
@@ -450,7 +477,8 @@ impl Edit {
 
     /// Resolve every edit against the file as it was read. Matching against
     /// the result of an earlier edit would ask the model to predict a file
-    /// state it has never seen.
+    /// state it has never seen. Besides the replacements, the notes a lenient
+    /// edit owes the model: what it took a mistake to mean.
     fn plan(
         &self,
         content: &str,
@@ -458,8 +486,9 @@ impl Edit {
         path: &Path,
         what: &str,
         at: impl Fn(usize) -> String,
-    ) -> Result<Vec<Replacement>, String> {
+    ) -> Result<(Vec<Replacement>, Vec<String>), String> {
         let mut out = Vec::new();
+        let mut notes = Vec::new();
         for (i, e) in edits.iter().enumerate() {
             if e.old.is_empty() {
                 // `"".match_indices` yields a hit between every character, so
@@ -471,10 +500,28 @@ impl Edit {
                 ));
             }
             if e.old == e.new {
+                if self.lenient {
+                    notes.push(format!(
+                        "{}old and new are identical, so it changed nothing",
+                        at(i)
+                    ));
+                    continue;
+                }
                 return Err(format!("{}old and new are identical", at(i)));
             }
             let hits: Vec<usize> = content.match_indices(&e.old).map(|(o, _)| o).collect();
             match hits.len() {
+                0 if self.lenient
+                    && let Some(found) = reindented(content, &e.old, &e.new) =>
+                {
+                    notes.push(format!("{}{what} {}", at(i), found.note));
+                    out.push(Replacement {
+                        start: found.start,
+                        end: found.end,
+                        new: found.new,
+                        from: i,
+                    });
+                }
                 0 => {
                     return Err(format!(
                         "{}{}: {}",
@@ -509,7 +556,7 @@ impl Edit {
                 })),
             }
         }
-        Ok(out)
+        Ok((out, notes))
     }
 
     /// Apply a patch body: every file it names is planned and checked
@@ -950,9 +997,10 @@ impl Edit {
                     replace_all: false,
                 })
                 .collect();
-            let mut replacements = self.plan(&content, &ones, &path, "the SEARCH text", |k| {
-                label(edits[k].0)
-            })?;
+            let (mut replacements, notes) =
+                self.plan(&content, &ones, &path, "the SEARCH text", |k| {
+                    label(edits[k].0)
+                })?;
             for (i, text) in appended {
                 replacements.push(Replacement {
                     start: content.len(),
@@ -975,7 +1023,7 @@ impl Edit {
                 .iter()
                 .map(|r| line_at(&content, r.start))
                 .collect();
-            let summary = format!(
+            let mut summary = format!(
                 "edited {} ({} replacement{} from {} block{}, at line{} {})",
                 path.display(),
                 count,
@@ -985,6 +1033,10 @@ impl Edit {
                 plural(lines.len()),
                 joined(&lines)
             );
+            for note in &notes {
+                summary.push('\n');
+                summary.push_str(note);
+            }
             planned.push(Planned::Write {
                 result: self.style().edited(summary, &updated, &changed),
                 path,
@@ -1499,6 +1551,165 @@ fn indent(line: &str) -> String {
         (0, t) => name(t, "tab"),
         (s, t) => format!("{} and {}", name(t, "tab"), name(s, "space")),
     }
+}
+
+/// A line's leading spaces and tabs, and the rest.
+fn split_lead(line: &str) -> (&str, &str) {
+    let rest = line.trim_start_matches([' ', '\t']);
+    (&line[..line.len() - rest.len()], rest)
+}
+
+/// How the file's indentation differs from `old`'s on every non-blank line:
+/// by a prefix more (`Add`) or less (`Remove`).
+#[derive(Debug, PartialEq, Eq)]
+enum Shift {
+    Add(String),
+    Remove(String),
+}
+
+impl Shift {
+    /// The shift from indentation `old` to `file`, when one is a prefix of
+    /// the other; tabs never become spaces.
+    fn between(old: &str, file: &str) -> Option<Shift> {
+        if let Some(more) = file.strip_prefix(old) {
+            Some(Shift::Add(more.to_string()))
+        } else {
+            old.strip_prefix(file)
+                .map(|less| Shift::Remove(less.to_string()))
+        }
+    }
+
+    /// One line of `new` shifted the same way; `None` when it lacks the
+    /// indentation to remove.
+    fn apply(&self, line: &str) -> Option<String> {
+        if split_lead(line).1.is_empty() {
+            return Some(line.to_string());
+        }
+        match self {
+            Shift::Add(prefix) => Some(format!("{prefix}{line}")),
+            Shift::Remove(prefix) => line.strip_prefix(prefix.as_str()).map(str::to_string),
+        }
+    }
+}
+
+/// `old` found only with its indentation adjusted.
+struct Reindented {
+    start: usize,
+    end: usize,
+    new: String,
+    /// Says so, after the name of the matched text.
+    note: String,
+}
+
+/// `old` that is not in the file but matches exactly one place when each
+/// line's leading whitespace is ignored, where the file's indentation differs
+/// from `old`'s by the same prefix, added or removed, on every non-blank
+/// line: that span, and `new` shifted the same way. The one meaning of such a
+/// miss is the block as a whole, re-indented. `None` for no such place, more
+/// than one, a tab-for-spaces difference, or a line of `new` that lacks the
+/// indentation to remove.
+///
+/// `old` may start after the file line's indentation (a first line with
+/// none): when no shift fits all lines, the first line is then matched by its
+/// text alone and left as `new` has it.
+fn reindented(content: &str, old: &str, new: &str) -> Option<Reindented> {
+    if content.contains('\r') || old.contains('\r') {
+        return None;
+    }
+    let (body, newline) = match old.strip_suffix('\n') {
+        Some(body) => (body, true),
+        None => (old, false),
+    };
+    let want: Vec<&str> = body.split('\n').collect();
+    if want.iter().all(|l| split_lead(l).1.is_empty()) {
+        return None;
+    }
+    let lines: Vec<&str> = content.split('\n').collect();
+    let n = want.len();
+    if n > lines.len() || lines.len().saturating_mul(n) > SEARCH_BUDGET {
+        return None;
+    }
+    let matches = |whole_first: bool| -> Vec<(usize, Shift)> {
+        (0..=lines.len() - n)
+            .filter_map(|at| {
+                // With a newline after it, which the last line need not have.
+                if newline && at + n == lines.len() {
+                    return None;
+                }
+                let mut shift: Option<Shift> = None;
+                for (k, w) in want.iter().enumerate() {
+                    let (w_lead, w_rest) = split_lead(w);
+                    let (f_lead, f_rest) = split_lead(lines[at + k]);
+                    if w_rest != f_rest {
+                        return None;
+                    }
+                    if w_rest.is_empty() || (k == 0 && !whole_first) {
+                        continue;
+                    }
+                    let this = Shift::between(w_lead, f_lead)?;
+                    match &shift {
+                        None => shift = Some(this),
+                        Some(seen) if *seen == this => {}
+                        Some(_) => return None,
+                    }
+                }
+                shift
+                    .filter(|s| !matches!(s, Shift::Add(p) | Shift::Remove(p) if p.is_empty()))
+                    .map(|s| (at, s))
+            })
+            .take(2)
+            .collect()
+    };
+    let mut whole_first = true;
+    let mut found = matches(true);
+    if found.is_empty() && n > 1 && split_lead(want[0]).0.is_empty() {
+        whole_first = false;
+        found = matches(false);
+    }
+    let [(at, shift)]: [(usize, Shift); 1] = found.try_into().ok()?;
+    let shifted: Option<Vec<String>> = new
+        .split('\n')
+        .enumerate()
+        .map(|(k, line)| {
+            if k == 0 && !whole_first {
+                Some(line.to_string())
+            } else {
+                shift.apply(line)
+            }
+        })
+        .collect();
+    let line_start = |i: usize| -> usize { lines[..i].iter().map(|l| l.len() + 1).sum() };
+    let start = line_start(at)
+        + if whole_first {
+            0
+        } else {
+            split_lead(lines[at]).0.len()
+        };
+    let last = at + n - 1;
+    let end = line_start(last) + lines[last].len() + usize::from(newline);
+    let span = if n == 1 {
+        format!("line {}", at + 1)
+    } else {
+        format!("lines {}-{}", at + 1, last + 1)
+    };
+    let note = match &shift {
+        Shift::Add(p) => format!(
+            "matched {span} only with its indentation adjusted: the file has {} more on \
+             each line, so the replacement was indented by as much",
+            indent(p)
+        ),
+        Shift::Remove(p) => format!(
+            "matched {span} only with its indentation adjusted: the file has {} less on \
+             each line, so the replacement was dedented by as much",
+            indent(p)
+        ),
+    };
+    Some(Reindented {
+        start,
+        end,
+        new: shifted?.join("\n"),
+        note,
+    })
 }
 
 /// What differs between a line of `old` and the file's line, in a few words.
@@ -2678,19 +2889,228 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_a_no_op() {
+    async fn a_no_op_is_a_note_when_lenient_and_an_error_when_not() {
         let (_d, ctx) = fixture();
         write(&ctx, "m.txt", "abc");
+        let args = json!({ "path": "m.txt", "old": "abc", "new": "abc" });
+
+        let out = run(&Edit::default(), &ctx, args.clone()).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.starts_with("unchanged "), "{}", out.text);
+        assert!(out.text.contains("identical"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.txt"), "abc");
+
+        let out = run(&Edit::default().lenient(false), &ctx, args).await;
+        assert!(out.is_error);
+        assert!(out.text.contains("identical"), "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn a_no_op_in_a_batch_is_skipped_and_the_rest_applies() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", SRC);
 
         let out = run(
             &Edit::default(),
             &ctx,
-            json!({ "path": "m.txt", "old": "abc", "new": "abc" }),
+            json!({
+                "path": "m.rs",
+                "edits": [
+                    { "old": "\"a\"", "new": "\"a\"" },
+                    { "old": "\"b\"", "new": "\"z\"" }
+                ]
+            }),
         )
         .await;
 
-        assert!(out.is_error);
-        assert!(out.text.contains("identical"), "{}", out.text);
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text
+                .contains("edits[0]: old and new are identical, so it changed nothing"),
+            "{}",
+            out.text
+        );
+        assert_eq!(
+            read(&ctx, "m.rs"),
+            "fn main() {\n    println!(\"a\");\n    println!(\"z\");\n}\n"
+        );
+    }
+
+    const NESTED: &str =
+        "impl A {\n    fn f(&self) {\n        if x {\n            go();\n        }\n    }\n}\n";
+
+    #[tokio::test]
+    async fn old_with_less_indentation_matches_once_and_new_is_indented_alike() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", NESTED);
+
+        // The block as the model remembered it, two levels too shallow.
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({
+                "path": "m.rs",
+                "old": "if x {\n    go();\n}\n",
+                "new": "if x {\n    go();\n    stop();\n}\n"
+            }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text.contains(
+                "`old` matched lines 3-5 only with its indentation adjusted: the file has 8 \
+                 spaces more on each line, so the replacement was indented by as much"
+            ),
+            "{}",
+            out.text
+        );
+        assert_eq!(
+            read(&ctx, "m.rs"),
+            "impl A {\n    fn f(&self) {\n        if x {\n            go();\n            stop();\n        }\n    }\n}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn old_with_more_indentation_is_dedented_with_new() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.py", "def f():\n    a = 1\n    return a\n");
+
+        let out = run(
+            &exact(),
+            &ctx,
+            json!({
+                "path": "m.py",
+                "old": "        a = 1\n        return a",
+                "new": "        a = 2\n\n        return a"
+            }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("4 spaces less"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), "def f():\n    a = 2\n\n    return a\n");
+    }
+
+    #[tokio::test]
+    async fn old_starting_after_the_indentation_keeps_its_first_line() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", NESTED);
+
+        // The first line copied from after its indentation, the rest shallow.
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({
+                "path": "m.rs",
+                "old": "if x {\n        go();\n    }",
+                "new": "if y {\n        go();\n    }"
+            }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("4 spaces more"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.rs"), NESTED.replace("if x", "if y"));
+    }
+
+    #[tokio::test]
+    async fn reindentation_that_is_ambiguous_or_inconsistent_stays_an_error() {
+        let (_d, ctx) = fixture();
+        let twice = "fn a() {\n    if x {\n        go();\n    }\n}\nfn b() {\n    if x {\n        go();\n    }\n}\n";
+        write(&ctx, "two.rs", twice);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "two.rs", "old": "  if x {\n      go();", "new": "  if y {\n      go();" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("not found"), "{}", out.text);
+        assert_eq!(read(&ctx, "two.rs"), twice);
+
+        // One line two levels off, the other one: not one shift.
+        write(&ctx, "m.rs", NESTED);
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.rs", "old": "    if x {\n      go();", "new": "    if y {\n      go();" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "m.rs"), NESTED);
+
+        // A line of `new` without the indentation to take away.
+        write(&ctx, "m.py", "def f():\n    a = 1\n");
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({ "path": "m.py", "old": "        a = 1", "new": "  a = 2" }),
+        )
+        .await;
+        assert!(out.is_error, "{}", out.text);
+        assert_eq!(read(&ctx, "m.py"), "def f():\n    a = 1\n");
+    }
+
+    #[tokio::test]
+    async fn reindentation_is_not_tried_when_not_lenient() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", NESTED);
+
+        let out = run(
+            &Edit::default().lenient(false),
+            &ctx,
+            json!({ "path": "m.rs", "old": "if x {\n    go();\n}\n", "new": "if y {\n    go();\n}\n" }),
+        )
+        .await;
+
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("indentation"), "{}", out.text);
+        assert_eq!(read(&ctx, "m.rs"), NESTED);
+    }
+
+    #[tokio::test]
+    async fn a_search_replace_block_is_reindented_too() {
+        let (_d, ctx) = fixture();
+        write(&ctx, "m.rs", NESTED);
+
+        let out = run(
+            &Edit::default(),
+            &ctx,
+            json!({
+                "path": "m.rs",
+                "patch": "<<<<<<< SEARCH\nif x {\n    go();\n}\n=======\nif y {\n    go();\n}\n>>>>>>> REPLACE\n"
+            }),
+        )
+        .await;
+
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text
+                .contains("the SEARCH text matched lines 3-5 only with its indentation adjusted"),
+            "{}",
+            out.text
+        );
+        assert_eq!(read(&ctx, "m.rs"), NESTED.replace("if x", "if y"));
+    }
+
+    #[test]
+    fn configure_switches_leniency_without_touching_the_definition() {
+        let edit = Edit::default();
+        let def = edit.definition();
+        let strict = BuiltinSettings {
+            edit_lenient: false,
+            ..BuiltinSettings::default()
+        };
+        let (_tool, strict_def) = edit.configure(&strict, &def).unwrap();
+        assert_eq!(strict_def.description, def.description);
+        assert_eq!(strict_def.parameters, def.parameters);
+        assert!(
+            Edit::default()
+                .lenient(false)
+                .configure(&strict, &def)
+                .is_none()
+        );
     }
 
     #[tokio::test]

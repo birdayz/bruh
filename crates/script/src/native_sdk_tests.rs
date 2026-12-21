@@ -1047,6 +1047,113 @@ async fn run_script(registry: &bruh_core::Registry, cwd: &std::path::Path, sourc
     agent.run("Run it.", &tx).await.unwrap();
 }
 
+/// What the model read back from the one `script` call `source` made.
+async fn registry_script_result(
+    registry: &bruh_core::Registry,
+    cwd: &std::path::Path,
+    source: &str,
+) -> (String, bool) {
+    let script_spec: Script = serde_json::from_value(json!({
+        "steps": [
+            { "calls": [{ "id": "call-1", "name": "script", "args": json!({ "source": source, "timeout_ms": 60_000 }).to_string() }] },
+            { "text": "done" }
+        ]
+    }))
+    .unwrap();
+    let mut agent = Agent::new(
+        Arc::new(Mock::new(script_spec)),
+        registry.clone(),
+        ToolCtx {
+            cwd: cwd.to_path_buf(),
+        },
+    );
+    let (tx, _rx) = bruh_core::event::channel();
+    agent.run("Run it.", &tx).await.unwrap();
+    agent
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            Item::ToolResult {
+                output, is_error, ..
+            } => Some((output.clone(), *is_error)),
+            _ => None,
+        })
+        .expect("a tool result")
+}
+
+/// `tools.edit.lenient` reaches scripts: `edit(path, [old, new])` is one
+/// replacement, and a failed script names the files it had already changed.
+/// Turned off, both are as before.
+#[tokio::test]
+async fn lenient_edits_in_scripts_follow_the_setting() {
+    use bruh_core::tool::{BuiltinSettings, ToolSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    std::fs::write(cwd.join("a.py"), "x = 1\ny = 2\n").unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let settings = |lenient| ToolSettings {
+        exposure: ExposurePolicy::DirectOnly(["script"].into_iter().map(String::from).collect()),
+        read_max_bytes: tools::DEFAULT_READ_MAX_BYTES,
+        builtins: BuiltinSettings {
+            edit_lenient: lenient,
+            ..BuiltinSettings::default()
+        },
+    };
+    let (policy, publisher) = bruh_core::managed::channel(settings(true));
+    registry.set_exposure_policy(policy);
+
+    let (text, is_error) = registry_script_result(
+        &registry,
+        &cwd,
+        r#"
+        await edit('a.py', ['x = 1', 'x = 10']);
+        await write('b.txt', 'new\n');
+        fs.writeFileSync('c.txt', 'node\n');
+        await edit('a.py', 'z = 3', 'z = 30');
+        "#,
+    )
+    .await;
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains(
+            "Before it failed, this script had already changed (not rolled back): a.py (edit), \
+             b.txt (write), c.txt (write)."
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.py")).unwrap(),
+        "x = 10\ny = 2\n"
+    );
+
+    publisher.replace(settings(false));
+    let (text, is_error) = registry_script_result(
+        &registry,
+        &cwd,
+        r#"
+        let refused = null;
+        try { await edit('a.py', ['x = 10', 'x = 11']); } catch (err) { refused = err.message; }
+        await write('b.txt', 'newer\n');
+        throw new Error('stopped: ' + refused);
+        "#,
+    )
+    .await;
+    assert!(is_error, "{text}");
+    assert!(
+        text.contains("stopped: edit: edits[0] must be { old, new } or [old, new]"),
+        "{text}"
+    );
+    assert!(!text.contains("already changed"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("a.py")).unwrap(),
+        "x = 10\ny = 2\n"
+    );
+}
+
 /// `edit(path, patch)` and `edit(patch)` send a patch body when the edit
 /// strategy takes one; with `exact` they reject, and `describe('edit')` and
 /// the pointer follow the strategy.
@@ -1068,6 +1175,7 @@ async fn edit_takes_patch_bodies_only_under_a_strategy_that_accepts_them() {
         read_max_bytes: tools::DEFAULT_READ_MAX_BYTES,
         builtins: BuiltinSettings {
             edit,
+            edit_lenient: true,
             write: WriteExisting::Warn,
         },
     };

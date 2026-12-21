@@ -13,7 +13,7 @@ impl TypeScriptTool {
         Self {
             engine: TypeScriptEngine {
                 limits,
-                secret_guard: None,
+                ..TypeScriptEngine::default()
             },
         }
     }
@@ -38,6 +38,20 @@ impl Tool for TypeScriptTool {
     }
     fn renderer(&self) -> Option<&dyn bruh_core::tool::ToolRenderer> {
         Some(self)
+    }
+    /// `tools.edit.lenient` reaches scripts too: the `[old, new]` call form
+    /// and the files a failed script had already changed.
+    fn configure(
+        &self,
+        settings: &bruh_core::tool::BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(std::sync::Arc<dyn Tool>, ToolDef)> {
+        if settings.edit_lenient == self.engine.lenient_edits {
+            return None;
+        }
+        let mut next = self.clone();
+        next.engine.lenient_edits = settings.edit_lenient;
+        Some((std::sync::Arc::new(next), def.clone()))
     }
     async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
         ToolOut::err("script requires an invocation-scoped host")

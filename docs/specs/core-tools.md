@@ -688,9 +688,46 @@ punctuation of the whole file.
 - `old` must not be empty. `"".matches(s)` hits between every character, so an
   empty `old` would splice `new` through the entire file. The model wanted
   `write`. **implemented**
-- `old == new` is an error. **implemented**
+- `old == new` is an error, unless [lenient](#lenient-edits): then that
+  edit is skipped with a note. **implemented**
 - A result identical to the original is an error, even when a match was found —
   it means the edit did not do what the model thought. **intended**
+
+### Lenient edits
+
+**implemented.** `tools.edit.lenient` (default `true`) applies the mistakes
+that have exactly one meaning instead of failing on them, and says in the
+result what it took them to mean. Each was a failed step in the benchmark
+transcripts, re-emitting the whole script, and none of them is a guess:
+
+- **`old == new`.** The edit changes nothing, so it is skipped and the result
+  says so (`edits[1]: old and new are identical, so it changed nothing`).
+  Other edits of the batch still apply; when every edit is such a no-op the
+  file is not written and the result is `unchanged <path>: …`, not an error.
+- **Re-indented `old`.** When `old` is not in the file, but exactly one place
+  matches it line by line once leading spaces and tabs are set aside, and the
+  file's indentation differs from `old`'s by the same prefix on every
+  non-blank line (the file has `P` more on each, or `P` less), `old` is the
+  block as a whole, re-indented. The span is replaced by `new` shifted the
+  same way: `P` added to, or removed from, each non-blank line. The result
+  names the lines and the shift (`` `old` matched lines 3-5 only with its
+  indentation adjusted: the file has 8 spaces more on each line, so the
+  replacement was indented by as much ``). An `old` whose first line has no
+  indentation may start after the file line's indentation: when no shift fits
+  every line, the first is matched by its text alone and left as `new` has it.
+  Tabs never stand for spaces; two candidate places, lines shifted by
+  different amounts, whitespace differences elsewhere in a line, or a line of
+  `new` lacking the indentation to remove all stay a not-found error with the
+  nearest match. CRLF files are not re-indented. SEARCH/REPLACE blocks use the
+  same matching, so the same rules hold for them.
+- In [script](scripting.md), `edit(path, [old, new])` (an array of exactly two
+  strings where `[[old, new]]` was meant) is one replacement, and a failed
+  script names the files it had already changed
+  ([scripting](scripting.md#edit-and-write-in-scripts)).
+
+Ambiguous matches stay errors: an exact `old` that matches twice needs the
+model's intent. With `lenient: false` every case above fails as without it,
+which is how a benchmark compares both on one binary.
 
 ### Batching
 

@@ -147,11 +147,23 @@ impl Default for ToolsSettings {
     }
 }
 
-/// `tools.edit`: which design `edit` uses (`docs/specs/tools.md#strategies`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `tools.edit`: which design `edit` uses (`docs/specs/tools.md#strategies`),
+/// and whether it applies mistakes that have one meaning
+/// (`docs/specs/core-tools.md#lenient-edits`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EditSettings {
     pub strategy: bruh_core::tools::EditStrategy,
+    pub lenient: bool,
+}
+
+impl Default for EditSettings {
+    fn default() -> Self {
+        Self {
+            strategy: bruh_core::tools::EditStrategy::default(),
+            lenient: true,
+        }
+    }
 }
 
 impl EditSettings {
@@ -206,6 +218,7 @@ impl ToolsSettings {
             read_max_bytes: usize::try_from(self.read_max_bytes).unwrap_or(usize::MAX),
             builtins: bruh_core::tool::BuiltinSettings {
                 edit: self.edit.strategy,
+                edit_lenient: self.edit.lenient,
                 write: self.write.existing,
             },
         }
@@ -2622,6 +2635,24 @@ mod tests {
         let builtins = exact.tools.tool_settings().builtins;
         assert_eq!(builtins.edit, bruh_core::tools::EditStrategy::Exact);
         assert_eq!(builtins.write, bruh_core::tools::WriteExisting::Allow);
+        assert!(defaults.tools.edit.lenient);
+        assert!(
+            builtins.edit_lenient,
+            "lenient edits are on unless turned off"
+        );
+        let strict: Config = serde_yaml::from_str(
+            "tools: {edit: {lenient: false}}
+",
+        )
+        .unwrap();
+        let strict_builtins = strict.tools.tool_settings().builtins;
+        assert!(!strict_builtins.edit_lenient);
+        assert_eq!(
+            strict_builtins.edit,
+            bruh_core::tools::EditStrategy::ExactFeedback
+        );
+        let saved_strict = serde_yaml::to_string(&strict).unwrap();
+        assert!(saved_strict.contains("lenient: false"), "{saved_strict}");
         let saved = serde_yaml::to_string(&exact).unwrap();
         assert!(saved.contains("strategy: exact"), "{saved}");
         assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), exact);
