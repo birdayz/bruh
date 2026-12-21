@@ -6,6 +6,7 @@ Synthetic Harbor trial directories, shaped like the real ones: a bruh trial with
 the adapter's metadata, a Claude Code trial with an ATIF trajectory.
 """
 
+import argparse
 import importlib.util
 import json
 import os
@@ -472,6 +473,55 @@ class BuildCache(unittest.TestCase):
             self.assertEqual(tbench.prune_build_cache(), 1)
         self.assertEqual([c for c in calls if "prune" in c],
                          [["docker", "buildx", "prune", "-f", "--filter", "id=ours1"]])
+
+
+class Parts(unittest.TestCase):
+    CFG = {
+        "defaults": {"model": "m", "effort": "e", "arms": ["x"], "attempts": 1, "concurrency": 2,
+                     "max_retries": 0, "chunk": 2},
+        "datasets": {"tb": {"name": "org/tb", "version": "sha256:1"},
+                     "swe": {"name": "org/swe", "version": "sha256:2"}},
+        "arms": {"x": {"agent": "bench.harbor.bruh_agent:Bruh", "kwargs": {"config": {"tools": {"mode": "script"}}}}},
+        "suites": {
+            "tb-only": {"dataset": "tb", "tasks": ["a", "b", "c"]},
+            "mixed": {"parts": [{"suite": "tb-only"}, {"dataset": "swe", "tasks": ["d", "e"]}]},
+        },
+    }
+
+    @staticmethod
+    def args(suite, tasks=None):
+        return argparse.Namespace(suite=suite, prune=None, arms=None, tasks=tasks)
+
+    def test_a_suite_of_several_datasets_runs_each_in_its_own_jobs(self):
+        plan = tbench.resolve(self.CFG, self.args("mixed"))
+        self.assertEqual(plan["tasks"], ["a", "b", "c", "d", "e"])
+        self.assertEqual([(p["dataset"]["key"], p["tasks"]) for p in plan["parts"]],
+                         [("tb", ["a", "b", "c"]), ("swe", ["d", "e"])])
+        self.assertEqual(plan["dataset"]["key"], "tb")
+        job = tbench.job_config(plan, Path("/runs/r"), "job-03", ["d", "e"], source=plan["parts"][1]["dataset"])
+        self.assertEqual(job["datasets"], [{"name": "org/swe", "version": "sha256:2", "task_names": ["org/d", "org/e"]}])
+        self.assertEqual(job["agents"][0]["kwargs"]["config"], {"tools": {"mode": "script"}})
+
+    def test_tasks_option_filters_parts(self):
+        plan = tbench.resolve(self.CFG, self.args("mixed", "e,b"))
+        self.assertEqual([(p["dataset"]["key"], p["tasks"]) for p in plan["parts"]], [("tb", ["b"]), ("swe", ["e"])])
+        with self.assertRaises(SystemExit):
+            tbench.resolve(self.CFG, self.args("mixed", "zz"))
+
+    def test_single_dataset_suites_are_unchanged(self):
+        plan = tbench.resolve(self.CFG, self.args("tb-only", "q"))
+        self.assertNotIn("parts", plan)
+        self.assertEqual((plan["dataset"]["key"], plan["tasks"]), ("tb", ["q"]))
+
+    def test_the_configured_mixed_suites_resolve(self):
+        cfg = tbench.load_suites()
+        for suite in ("script-tune-x2", "script-holdout-x2"):
+            plan = tbench.resolve(cfg, self.args(suite))
+            self.assertEqual([p["dataset"]["key"] for p in plan["parts"]], ["hlb-tb21", "hlb-deepswe"])
+            self.assertEqual(len(plan["parts"][1]["tasks"]), 30)
+        tune = tbench.resolve(cfg, self.args("script-tune-x2"))["tasks"]
+        held = tbench.resolve(cfg, self.args("script-holdout-x2"))["tasks"]
+        self.assertFalse(set(tune) & set(held))
 
 
 class Staleness(unittest.TestCase):

@@ -84,6 +84,11 @@ Anthropic API key (`ANTHROPIC_API_KEY`).
 (many edits, searching history, an interactive program, an image as input,
 long careful forensics); `tbench.toml` says which task is there for what.
 
+A suite may span datasets: `parts = [{ suite = "<suite>" }, { dataset = "<key>",
+tasks = [...] }]` runs each part's tasks in their own Harbor jobs (chunked per
+part) with the suite's model, effort, attempts and arms; `script-tune-x2` and
+`script-holdout-x2` mix Terminal-Bench and DeepSWE that way.
+
 An arm is one agent configuration. `bruh`, `bruh-script` (`tools.mode: script`),
 `bruh-minimal` and `claude-code` are defined; a new variant is a new
 `[arms.<name>]` entry with `kwargs`: `tool_mode`, `only` (an `--only` tool list),
@@ -155,7 +160,15 @@ It prints pass (sum of per-task means) with the 95% bootstrap interval of the
 difference and an exact sign test, token ratios with task-bootstrap intervals,
 and per arm the counters of `harbor/journal.py`'s `mechanisms`: edits, failed
 edits, re-reads of a just-edited file, whole-file writes, script errors, result
-bytes, clipped results. Trials under a run's `infra-excluded/` are skipped;
+bytes, clipped results. A second table breaks down the rest: poll-only steps (a
+step whose calls only collected or checked background tasks or slept), task
+collects that answered `ready: false`, stubbed results (lines starting with
+`journal.STUB_MARKER`), edit failures by class (ambiguous, not found,
+indentation-only not found, identical old/new, argument shape, overlap, left
+unsettled) and script errors by class (syntax, NUL, ReferenceError/TypeError,
+timeout, edit, a command's non-zero exit, thrown by the script, other).
+Indentation-only misses are recognised from the edit tool's diagnosis, which
+older binaries did not write. Trials under a run's `infra-excluded/` are skipped;
 other unscored trials are listed. The hill-climb procedure is
 `.bruh/skills/hillclimb/SKILL.md`; its ledgers live in `bench/hillclimb/`.
 

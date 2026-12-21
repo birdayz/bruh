@@ -117,12 +117,46 @@ def resolve(cfg: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     unknown = [a for a in plan["arms"] if a not in cfg["arms"]]
     if unknown:
         sys.exit(f"tbench: unknown arm(s) {unknown}; have {', '.join(cfg['arms'])}")
-    plan["dataset"] = {"key": plan["dataset"], **cfg["datasets"][plan["dataset"]]}
-    if isinstance(plan["tasks"], str) and plan["tasks"].startswith("@hlb:"):
-        _, benchmark, subset = plan["tasks"].split(":")
-        plan["tasks"] = json.loads(SUBSETS.read_text())[benchmark][subset]
+    if "parts" in cfg["suites"][args.suite]:
+        resolve_parts(cfg, plan, args.tasks)
+    else:
+        plan["dataset"] = {"key": plan["dataset"], **cfg["datasets"][plan["dataset"]]}
+        plan["tasks"] = task_list(plan["tasks"])
     plan["arm_specs"] = {a: cfg["arms"][a] for a in plan["arms"]}
     return plan
+
+
+def task_list(tasks: Any) -> Any:
+    """A suite's tasks: a list, `"*"`, or `"@hlb:<benchmark>:<subset>"`."""
+    if isinstance(tasks, str) and tasks.startswith("@hlb:"):
+        _, benchmark, subset = tasks.split(":")
+        return json.loads(SUBSETS.read_text())[benchmark][subset]
+    return tasks
+
+
+def resolve_parts(cfg: dict[str, Any], plan: dict[str, Any], only: str | None) -> None:
+    """A suite of several datasets: `parts`, each `{dataset, tasks}` or
+    `{suite = "<name>"}` (that suite's dataset and tasks). Every Harbor job
+    runs one part's tasks; `--tasks` keeps only the named ones of each part.
+    Model, effort, attempts and arms are the suite's, the same for all parts."""
+    parts = []
+    for part in plan["parts"]:
+        if "suite" in part:
+            part = cfg["suites"][part["suite"]]
+        tasks = task_list(part["tasks"])
+        if not isinstance(tasks, list):
+            sys.exit(f"tbench: suite {plan['suite']}: a part needs a task list")
+        parts.append({"dataset": {"key": part["dataset"], **cfg["datasets"][part["dataset"]]}, "tasks": tasks})
+    if only:
+        wanted = [t.strip() for t in only.split(",") if t.strip()]
+        known = {t for p in parts for t in p["tasks"]}
+        if missing := [t for t in wanted if t not in known]:
+            sys.exit(f"tbench: not in suite {plan['suite']}: {', '.join(missing)}")
+        parts = [{**p, "tasks": [t for t in p["tasks"] if t in wanted]} for p in parts]
+        parts = [p for p in parts if p["tasks"]]
+    plan["parts"] = parts
+    plan["dataset"] = parts[0]["dataset"]  # what a single-dataset reader shows
+    plan["tasks"] = [t for p in parts for t in p["tasks"]]
 
 
 def agent_config(arm: str, spec: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
@@ -139,18 +173,19 @@ def agent_config(arm: str, spec: dict[str, Any], plan: dict[str, Any]) -> dict[s
 
 
 def job_config(plan: dict[str, Any], run_dir: Path, name: str, tasks: list[str] | None,
-               ready: bool = False) -> dict[str, Any]:
-    if "repo" in plan["dataset"]:
+               ready: bool = False, source: dict[str, Any] | None = None) -> dict[str, Any]:
+    source = source or plan["dataset"]  # a part's dataset, in a suite of several
+    if "repo" in source:
         # A dataset pinned to a repository commit: Harbor runs the local copy.
-        dataset: dict[str, Any] = {"path": str(git_dataset(plan["dataset"]))}
+        dataset: dict[str, Any] = {"path": str(git_dataset(source))}
     else:
-        dataset = {"name": plan["dataset"]["name"], "version": plan["dataset"]["version"]}
-    if tasks is not None and "repo" in plan["dataset"]:
+        dataset = {"name": source["name"], "version": source["version"]}
+    if tasks is not None and "repo" in source:
         # Harbor matches a local copy's tasks by directory name.
         dataset["task_names"] = [t.split("/")[-1] for t in tasks]
     elif tasks is not None:
         # Harbor matches package names: `terminal-bench/fix-git`, not `fix-git`.
-        org = plan["dataset"]["name"].split("/")[0]
+        org = source["name"].split("/")[0]
         dataset["task_names"] = [t if "/" in t else f"{org}/{t}" for t in tasks]
     return {
         "job_name": name,
@@ -572,9 +607,12 @@ def ready_wanted(plan: dict[str, Any], args: argparse.Namespace) -> bool:
 
 def cmd_prepare(args: argparse.Namespace) -> int:
     plan = resolve(load_suites(), args)
-    tasks = None if plan["tasks"] == "*" else list(plan["tasks"])
-    ready = prepare_images(plan, tasks, harbor_env(), parallel=args.parallel)
-    for task, image in sorted(ready["images"].items()):
+    images: dict[str, Any] = {}
+    for part in plan.get("parts") or [{"dataset": plan["dataset"], "tasks": plan["tasks"]}]:
+        tasks = None if part["tasks"] == "*" else list(part["tasks"])
+        images.update(prepare_images({**plan, "dataset": part["dataset"]}, tasks, harbor_env(),
+                                     parallel=args.parallel)["images"])
+    for task, image in sorted(images.items()):
         print(f"{task:28} {image['ready']}  {(image['id'] or '')[:19]}")
     return 0
 
@@ -625,13 +663,19 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     if tasks is None and plan["chunk"]:
         tasks = all_task_names(plan["dataset"], harbor_env())
-    chunks: list[list[str] | None]
-    if tasks is not None and plan["chunk"]:
-        chunks = [tasks[i:i + plan["chunk"]] for i in range(0, len(tasks), plan["chunk"])]
-    else:
-        chunks = [tasks]
+    # (dataset, tasks) per job: a suite of several datasets chunks each part
+    # on its own, since a Harbor job here runs one dataset.
+    chunks: list[tuple[dict[str, Any], list[str] | None]] = []
+    for part in plan.get("parts") or [{"dataset": plan["dataset"], "tasks": tasks}]:
+        part_tasks = part["tasks"]
+        if part_tasks is not None and plan["chunk"]:
+            chunks += [(part["dataset"], part_tasks[i:i + plan["chunk"]])
+                       for i in range(0, len(part_tasks), plan["chunk"])]
+        else:
+            chunks.append((part["dataset"], part_tasks))
 
-    jobs = [(f"job-{i + 1:02d}" if len(chunks) > 1 else "job", c) for i, c in enumerate(chunks)]
+    jobs = [(f"job-{i + 1:02d}" if len(chunks) > 1 else "job", c) for i, (_, c) in enumerate(chunks)]
+    job_datasets = {name: dataset for (name, _), (dataset, _) in zip(jobs, chunks)}
     use_ready = ready_wanted(plan, args)
     manifest = {
         "run": run_id,
@@ -640,6 +684,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         "label": args.label,
         "note": args.note,
         "dataset": plan["dataset"],
+        # Suites of several datasets only: which dataset each job runs.
+        **({"job_datasets": job_datasets} if plan.get("parts") else {}),
         "tasks": tasks if tasks is not None else "*",
         "model": plan["model"],
         "effort": plan["effort"],
@@ -659,7 +705,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "ready_images": None,
     }
     if args.dry_run:
-        print(json.dumps({"manifest": manifest, "jobs": [job_config(plan, run_dir, n, c, use_ready)
+        print(json.dumps({"manifest": manifest, "jobs": [job_config(plan, run_dir, n, c, use_ready, job_datasets[n])
                                                         for n, c in jobs]}, indent=2))
         return 0
     # Ready images are built per job, just before it runs, so a chunked sweep
@@ -670,7 +716,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     for name, chunk in jobs:
         (run_dir / f"{name}.json").write_text(
-            json.dumps(job_config(plan, run_dir, name, chunk, use_ready), indent=2) + "\n")
+            json.dumps(job_config(plan, run_dir, name, chunk, use_ready, job_datasets[name]), indent=2) + "\n")
     print(f"tbench: {run_id}: {len(plan['arms'])} arm(s) x "
           f"{len(tasks) if tasks is not None else 'all'} task(s) x {plan['attempts']} attempt(s), "
           f"{plan['model']} at effort {plan['effort']}", file=sys.stderr)
@@ -706,7 +752,8 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
             job = json.loads((run_dir / f"{name}.json").read_text())
             names = job["datasets"][0].get("task_names")
             tasks = [t.split("/")[-1] for t in names] if names is not None else None
-            plan = {"dataset": manifest["dataset"], "arm_specs": manifest["arms"]}
+            dataset = (manifest.get("job_datasets") or {}).get(name, manifest["dataset"])
+            plan = {"dataset": dataset, "arm_specs": manifest["arms"]}
             try:
                 ready = prepare_images(plan, tasks, env, parallel=4)
             except ReadyImageError as e:
@@ -1285,7 +1332,9 @@ def render(report: dict[str, Any]) -> str:
         b = m.get("bruh_binary") or {}
         src = m.get("source") or {}
         out.append(f"## {run}\n")
-        out.append(f"{m['suite']} · {m['dataset']['name']}@{(m['dataset'].get('version') or m['dataset'].get('commit', ''))[:19]} · {m['model']} · "
+        names = sorted({d['name'] for d in (m.get('job_datasets') or {}).values()} - {m['dataset']['name']})
+        more = f" + {', '.join(names)}" if names else ""
+        out.append(f"{m['suite']} · {m['dataset']['name']}@{(m['dataset'].get('version') or m['dataset'].get('commit', ''))[:19]}{more} · {m['model']} · "
                    f"effort {m['effort']} · {m['attempts']} attempt(s) · checkout {src.get('commit', '')[:10]}"
                    f"{' (dirty)' if src.get('dirty') else ''} · bruh {b.get('sha256', '–')[:12]}\n")
     arms = report["arms"]
@@ -1518,8 +1567,10 @@ def cmd_suites(_: argparse.Namespace) -> int:
     cfg = load_suites()
     d = cfg["defaults"]
     for name, s in cfg["suites"].items():
-        tasks = s["tasks"]
-        print(f"{name:8} {cfg['datasets'][s['dataset']]['name']:36} "
+        parts = [cfg["suites"][p["suite"]] if "suite" in p else p for p in s.get("parts") or [s]]
+        tasks = "*" if any(p["tasks"] == "*" for p in parts) else [t for p in parts for t in p["tasks"]]
+        datasets = " + ".join(dict.fromkeys(cfg["datasets"][p["dataset"]]["name"] for p in parts))
+        print(f"{name:8} {datasets:36} "
               f"{'all' if tasks == '*' else len(tasks):>4} tasks x {s.get('attempts', d['attempts'])}")
     print("arms: " + ", ".join(cfg["arms"]))
     return 0

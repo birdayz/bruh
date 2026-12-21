@@ -11,7 +11,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from bench import compare_arms
-from bench.harbor.journal import mechanisms
+from bench.harbor import journal
+from bench.harbor.journal import edit_failure_kind, mechanisms, script_error_kind
 
 
 def usage(tokens):
@@ -68,6 +69,132 @@ class Mechanisms(unittest.TestCase):
         self.assertEqual((m["cut_results"], m["large_results"]), (1, 1))
 
 
+def call(call_id, name="script", source=""):
+    return {"kind": "item", "data": {"type": "tool_call", "id": call_id, "name": name,
+                                     "args": json.dumps({"source": source})}}
+
+
+def ran(call_id, calls, output="ok", is_error=False):
+    """A script's result and its nested calls: (name, arguments, result, is_error)."""
+    return [
+        {"kind": "item", "data": {"type": "tool_result", "id": call_id, "output": output, "is_error": is_error}},
+        {"kind": "execution", "data": {"call_id": call_id, "calls": [
+            {"name": n, "arguments": json.dumps(a), "result": r, "is_error": e} for n, a, r, e in calls]}},
+    ]
+
+
+NOT_READY = json.dumps({"id": "t:1", "state": "running", "ready": False})
+
+
+class Detail(unittest.TestCase):
+    def count(self, records):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+            return mechanisms(path)
+
+    def test_poll_steps_and_not_ready(self):
+        m = self.count([
+            # step 1: a test run in the background, not a poll
+            call("a", source="await bash('make test', {background: true})"), usage(100),
+            *ran("a", [("bash", {"command": "make test"}, "{}", False)]),
+            # step 2: collect now, not ready -> a poll step
+            call("b", source="await tasks.collect(id, {now: true})"), usage(200),
+            *ran("b", [("tasks", {"action": "collect", "id": "t:1", "now": True}, NOT_READY, False)]),
+            # step 3: two scripts, a status and a bare sleep -> one poll step
+            call("c", source="await tasks.status(id)"), call("d", source="await sleep(20000)"), usage(300),
+            *ran("c", [("tasks", {"action": "status", "id": "t:1"}, NOT_READY, False)]),
+            *ran("d", []),
+            # step 4: collect plus reading a file -> not a poll step
+            call("e", source="await tasks.collect(id); await read('x')"), usage(400),
+            *ran("e", [("tasks", {"action": "collect", "id": "t:1"}, '{"ready": true}', False),
+                       ("read", {"path": "x"}, "x", False)]),
+            # step 5: bash sleep then collect -> a poll step
+            call("f", source="await bash('sleep 30'); await tasks.collect(id)"), usage(500),
+            *ran("f", [("bash", {"command": "sleep 30"}, "", False),
+                       ("tasks", {"action": "collect", "id": "t:1"}, "done", False)]),
+            # step 6: a direct tasks call (tool mode), not ready
+            call("g", name="tasks"), usage(600),
+            {"kind": "item", "data": {"type": "tool_result", "id": "g", "output": NOT_READY}},
+            # step 7: a script with no calls is not a poll
+            call("h", source="return 1 + 1"), usage(700), *ran("h", []),
+        ])
+        self.assertEqual(m["poll_steps"], 4)  # b, c+d, f, g
+        self.assertEqual(m["not_ready"], 3)
+
+    def test_stubs(self):
+        marker = journal.STUB_MARKER
+        m = self.count([
+            {"kind": "context", "data": {"items": [{"output": f"{marker} of step 3: 12 KB]"}]}},
+            call("a", source=f"// {marker} in a source is not one"), usage(1),
+            *ran("a", [], output=f"head\n{marker} of step 1: 9 KB]\nmid {marker} not at line start"),
+        ])
+        self.assertEqual(m["stubs"], 2)
+
+    def test_edit_failure_classes(self):
+        cases = {
+            "edits[1]: /a.go: `old` matches 2 times, at lines 3, 7; add context": "ambiguous",
+            "/a.py: `old` not found": "not_found",
+            "/a.py: `old` not found; it must match the file exactly, including whitespace. The most "
+            "similar text is at lines 4-5:\n  line 4: indentation: the file has 4 spaces where old has 8 spaces\n"
+            "  line 5: indentation: the file has no indentation where old has 2 spaces\n4\tx": "indent",
+            "/a.py: `old` not found; it must match the file exactly, including whitespace. The most "
+            "similar text is at lines 4-5:\n  line 4: indentation: the file has 4 spaces where old has 8 spaces\n"
+            "  line 5: the file has `b` where old has `a`\n4\tx": "not_found",
+            "/a.py: `old` not found; it must match the file exactly, including whitespace, and no lines "
+            "in the file are similar to it": "not_found",
+            "edits[0]: old and new are identical": "identical",
+            "TypeError: edit: edits[0] must be { old, new } or [old, new]": "shape",
+            "bad arguments: `edits` is empty": "shape",
+            "edits[3]: old is empty; use `write` to replace a whole file": "shape",
+            "edits[0] and edits[1] overlap; the result would depend on which was applied first": "overlap",
+            "[uncertain: operation did not settle before execution ended]": "unsettled",
+            "/a.py: No such file or directory (os error 2)": "other",
+        }
+        for message, kind in cases.items():
+            self.assertEqual(edit_failure_kind(message), kind, message)
+
+    def test_script_error_classes(self):
+        stack = "\n    at script.ts:3:1\n    at async script.ts:9:1"
+        cases = [
+            ("\n  x Expected `,` or `]` but found `string`\n   ,-[script.ts:8:63]", "", False, "syntax"),
+            ("\n  x Invalid Unicode escape sequence\n", "", False, "syntax"),
+            ("String contained internal null bytes: nul byte found in provided data at position: 9", "", False, "nul"),
+            ("TypeError: bash: the command contains a NUL character. In a JavaScript string" + stack, "", True, "nul"),
+            ("ReferenceError: log is not defined" + stack, "", False, "reference_type"),
+            ("TypeError: read.text(...).trim is not a function" + stack, "", False, "reference_type"),
+            ("Uncaught [RangeError: Maximum call stack size exceeded]", "", False, "reference_type"),
+            ("Error: (timed out after 25000ms and was stopped, no output)" + stack, "", True, "timeout"),
+            ("Error: edits[1]: /a.go: `old` matches 2 times, at lines 3, 7" + stack, "", True, "edit"),
+            ("TypeError: edit: edits[0] must be { old, new } or [old, new]" + stack, "", False, "edit"),
+            ("Error: Error: /a.ts: `old` not found" + stack + "\n\nTask duration: 443ms" + stack, "", True, "edit"),
+            ("Error: fatal: not a git repository\n(exit 128)" + stack, "", True, "exit"),
+            ("Error: count mismatch 3 4" + stack, "if (a !== b) throw new Error('count mismatch')", False,
+             "model_thrown"),
+            ("Error: Access to this API has been restricted" + stack, "throw x", False, "other"),
+            ("Error: /a.go: No such file or directory (os error 2)" + stack, "", True, "other"),
+            ("result byte limit of 1.0 MiB exceeded (3.5 MiB)", "", False, "other"),
+        ]
+        for output, source, failed, kind in cases:
+            self.assertEqual(script_error_kind(output, source, failed), kind, output)
+
+    def test_classes_are_counted_once(self):
+        shape = "TypeError: edit: edits[0] must be { old, new } or [old, new]\n    at script.ts:2:1"
+        m = self.count([
+            call("a", source="await edit(p, ['x', 'y'])"), usage(1), *ran("a", [], output=shape, is_error=True),
+            call("b", source="await edit(p, 'x', 'x')"), usage(2),
+            *ran("b", [("edit", {"path": "p"}, "old and new are identical", True)],
+                 output="Error: old and new are identical\n    at script.ts:1:1", is_error=True),
+            call("c", source="await bash('false')"), usage(3),
+            *ran("c", [("bash", {"command": "false"}, "(exit 1, no output)", True)],
+                 output="Error: (exit 1, no output)\n    at script.ts:1:1", is_error=True),
+        ])
+        self.assertEqual((m["edit_fail_shape"], m["edit_fail_identical"]), (1, 1))
+        self.assertEqual((m["script_err_edit"], m["script_err_exit"]), (2, 1))
+        self.assertEqual(m["edit_failures"], 1)  # the refused shape never reached the edit tool
+        self.assertEqual(sum(m[f"script_err_{k}"] for k in journal.SCRIPT_ERRORS), m["script_errors"])
+
+
 class Compare(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -110,6 +237,7 @@ class Compare(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("new vs base:", text)
         self.assertIn("excluded (not scored): new RuntimeError x1", text)
+        self.assertRegex(text, r"script_err_syntax +1\.7 +0\.0")
 
     def test_sign_test(self):
         self.assertEqual(compare_arms.sign_test(0, 0), 1.0)
