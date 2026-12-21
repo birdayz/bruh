@@ -51,6 +51,7 @@ pub mod snapshot;
 pub mod spool;
 pub mod state;
 pub mod stop;
+pub mod stub;
 pub mod switching;
 pub mod task;
 pub mod tool;

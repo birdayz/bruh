@@ -66,6 +66,19 @@ class Mechanisms(unittest.TestCase):
         self.assertEqual(m["writes"], 1)
         self.assertEqual((m["script_calls"], m["script_errors"]), (3, 1))
         self.assertEqual((m["cut_results"], m["large_results"]), (1, 1))
+        self.assertEqual((m["stubbed_results"], m["stub_passes"], m["stubbed_bytes"]), (0, 0, 0))
+
+    def test_stubs(self):
+        def stubbed(results, size):
+            return {"kind": "usage", "data": {"input": 10, "stubbed_results": results, "stubbed_bytes": size}}
+        journal = [usage(10), stubbed(2, 9000), stubbed(2, 9000), stubbed(5, 30000),
+                   *script("c1", [("read", {"path": "/s/outputs/bruh-result-c1-00ff.txt"}, False)])]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.jsonl"
+            path.write_text("\n".join(json.dumps(r) for r in journal) + "\n")
+            m = mechanisms(path)
+        self.assertEqual((m["stubbed_results"], m["stub_passes"], m["stubbed_bytes"]), (5, 2, 48000))
+        self.assertEqual(m["stub_reads"], 1)
 
 
 class Compare(unittest.TestCase):

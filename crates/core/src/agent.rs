@@ -1760,6 +1760,11 @@ impl Agent {
             if self.inbox.take_control_work() {
                 self.state.mark_owed();
             }
+            let stub = self
+                .tools
+                .builtins()
+                .and_then(|builtins| builtins.stub)
+                .map(|policy| (policy, self.scratchpad.clone()));
             let result = {
                 // Synchronous journal/projection access only. Middleware and
                 // provider awaits never hold this lock, so controls can commit
@@ -1779,6 +1784,7 @@ impl Agent {
                     inbox: &self.inbox,
                     waiting: &provider_wait,
                     cx,
+                    stub,
                 };
                 poll_controls(chain.run(call), &self.inbox, || {
                     let mut host = host.lock().unwrap();
@@ -1897,11 +1903,13 @@ impl Agent {
                 ttft,
                 elapsed,
                 thinking,
+                stubbed,
             } = measurement.unwrap_or(UsageRecord {
                 usage: resp.usage,
                 ttft: resp.ttft,
                 elapsed,
                 thinking: Vec::new(),
+                stubbed: Default::default(),
             });
             let mut conversation = self
                 .invoked
@@ -1931,7 +1939,9 @@ impl Agent {
                 .map(SessionRecord::Item)
                 .collect();
             records.push(SessionRecord::Usage(
-                UsageSample::timed(usage, elapsed, ttft).thinking(thinking.clone()),
+                UsageSample::timed(usage, elapsed, ttft)
+                    .thinking(thinking.clone())
+                    .stubbed(stubbed),
             ));
             let final_text = calls
                 .is_empty()
@@ -2929,13 +2939,16 @@ impl Agent {
             elapsed,
             ttft,
             thinking,
+            stubbed,
         } = measured;
         let mut next = self.state.clone();
         next.record_usage(usage);
         self.commit_state(
             next,
             &[SessionRecord::Usage(
-                UsageSample::timed(usage, elapsed, ttft).thinking(thinking.clone()),
+                UsageSample::timed(usage, elapsed, ttft)
+                    .thinking(thinking.clone())
+                    .stubbed(stubbed),
             )],
             tx,
         )?;
@@ -3317,6 +3330,8 @@ struct UsageRecord {
     ttft: Option<std::time::Duration>,
     /// See [`UsageSample::thinking`]; only main requests measure it.
     thinking: Vec<Option<std::time::Duration>>,
+    /// See [`UsageSample::stubbed`]; only main requests stub.
+    stubbed: crate::stub::Stubbed,
 }
 
 struct AuxiliaryRecord {
@@ -3445,6 +3460,7 @@ impl InterceptorCx for NativeInterceptorCx {
                     elapsed,
                     ttft: response.ttft,
                     thinking: Vec::new(),
+                    stubbed: Default::default(),
                 };
                 attempt.finish(
                     AuxiliaryOutcome::Completed {
@@ -3463,6 +3479,7 @@ impl InterceptorCx for NativeInterceptorCx {
                         elapsed,
                         ttft: failure.ttft(),
                         thinking: Vec::new(),
+                        stubbed: Default::default(),
                     });
                 attempt.finish(
                     AuxiliaryOutcome::Failed {
@@ -3492,6 +3509,9 @@ struct ModelChain<'a, 'host> {
     inbox: &'a Inbox,
     waiting: &'a crate::delivery::Waiting,
     cx: NativeInterceptorCx,
+    /// `tools.results.stub` as accepted for this step, and the scratchpad
+    /// that holds stubbed results' full text.
+    stub: Option<(crate::stub::StubPolicy, Option<PathBuf>)>,
 }
 
 #[async_trait]
@@ -3523,6 +3543,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 inbox: self.inbox,
                 waiting: self.waiting,
                 cx: self.cx.clone(),
+                stub: self.stub.clone(),
             };
             let mut cx = self.cx.clone();
             cx.conversation = conversation;
@@ -3548,7 +3569,8 @@ impl ModelNext for ModelChain<'_, '_> {
                     plugins,
                     &[SessionRecord::Usage(
                         UsageSample::timed(usage.usage, usage.elapsed, usage.ttft)
-                            .thinking(usage.thinking.clone()),
+                            .thinking(usage.thinking.clone())
+                            .stubbed(usage.stubbed),
                     )],
                     self.tx,
                 )?;
@@ -3589,6 +3611,26 @@ impl ModelNext for ModelChain<'_, '_> {
             (context, invocation)
         };
         let mut sendable = encode(&context);
+        // Old, large results become stubs in this copy only; history and the
+        // journal keep them whole. Before projection, so a stub keeps its
+        // result's metadata and its file holds the body as history has it.
+        let stubbed = match self.stub.clone() {
+            Some((policy, scratchpad)) => {
+                let mut items = std::mem::take(&mut sendable.items);
+                let (items, stubbed) = tokio::task::spawn_blocking(move || {
+                    let stubbed = match crate::tools::spill::output_dir(scratchpad.as_deref()) {
+                        Ok(dir) => crate::stub::apply(&mut items, &policy, &dir),
+                        Err(_) => Default::default(),
+                    };
+                    (items, stubbed)
+                })
+                .await
+                .expect("stubbing does not panic");
+                sendable.items = items;
+                stubbed
+            }
+            None => Default::default(),
+        };
         crate::result::project(&mut sendable.items);
         // Fitted to this provider, from the originals history keeps.
         sendable.items = crate::images::view(sendable.items, call.model_info.request_limits).await;
@@ -3630,6 +3672,7 @@ impl ModelNext for ModelChain<'_, '_> {
                 ttft: response.ttft,
                 elapsed,
                 thinking,
+                stubbed,
             }),
             Err(error) => error
                 .downcast_ref::<ResponseFailure>()
@@ -3638,6 +3681,7 @@ impl ModelNext for ModelChain<'_, '_> {
                     ttft: failure.ttft(),
                     elapsed,
                     thinking: Vec::new(),
+                    stubbed,
                 }),
         };
         response
@@ -3695,6 +3739,7 @@ mod tests {
     mod journal_env;
     mod native_facts;
     mod resample;
+    mod result_stubs;
     mod saved_effort;
     mod scratchpad;
     mod silence;

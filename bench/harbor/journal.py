@@ -239,6 +239,8 @@ _SHOW = re.compile(r"\b(cat|sed -n|head|tail|nl)\b")
 _CUT = ("[truncated:", "cut …]")
 # A clipped script result's spill file, read back by the model.
 _SPILL = ("bruh-script-output", "outputs/")
+# The file holding an old result that requests carry as a stub.
+_STUB = "bruh-result-"
 
 
 def mechanisms(path: Path) -> dict[str, int]:
@@ -252,17 +254,31 @@ def mechanisms(path: Path) -> dict[str, int]:
     `writes`: whole-file writes. `script_calls`, `script_errors`: `script` calls
     and those that failed. `result_bytes`, `large_results` (over 8 KB),
     `cut_results`: what came back to the model, and how often it was clipped;
-    `spill_reads`: reads of a clipped result's spill file.
+    `spill_reads`: reads of a clipped result's spill file. `stubbed_results`: old
+    results sent as stubs (`tools.results.stub`), the most any request carried;
+    `stub_passes`: requests that stubbed more than the one before (each a prompt
+    cache rewrite); `stubbed_bytes`: result bytes kept out of requests, summed
+    over requests; `stub_reads`: reads of a stubbed result's file.
     """
     counts = dict.fromkeys(("edits", "edit_failures", "rereads", "writes", "script_calls", "script_errors",
-                            "result_bytes", "large_results", "cut_results", "spill_reads"), 0)
+                            "result_bytes", "large_results", "cut_results", "spill_reads",
+                            "stubbed_results", "stub_passes", "stubbed_bytes", "stub_reads"), 0)
+    last_stubbed = 0
     names: dict[str, str] = {}
     edited_before: set[str] = set()
     for record in _records(path):
         kind, data = record.get("kind"), record.get("data")
         if not isinstance(data, dict):
             continue
-        if kind == "item" and data.get("type") == "tool_call":
+        if kind == "usage":
+            stubbed = int(data.get("stubbed_results") or 0)
+            counts["stubbed_results"] = max(counts["stubbed_results"], stubbed)
+            counts["stub_passes"] += stubbed > last_stubbed
+            counts["stubbed_bytes"] += int(data.get("stubbed_bytes") or 0)
+            last_stubbed = stubbed
+        elif kind == "compacted":
+            last_stubbed = 0
+        elif kind == "item" and data.get("type") == "tool_call":
             names[data.get("id", "")] = data.get("name", "?")
             if data.get("name") == "script":
                 counts["script_calls"] += 1
@@ -299,11 +315,13 @@ def mechanisms(path: Path) -> dict[str, int]:
                     counts["writes"] += 1
                 elif name in ("read", "fs.open"):
                     counts["spill_reads"] += any(mark in str(target) for mark in _SPILL)
+                    counts["stub_reads"] += _STUB in str(target)
                     if target:
                         shown.add(target)
                 elif name == "bash":
                     command = str(arguments.get("command", ""))
                     counts["spill_reads"] += _SPILL[0] in command
+                    counts["stub_reads"] += _STUB in command
                     if _SHOW.search(command):
                         counts["rereads"] += sum(1 for p in edited_before if p.rsplit("/", 1)[-1] in command)
             counts["rereads"] += len(shown & edited_before)

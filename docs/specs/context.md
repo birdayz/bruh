@@ -59,6 +59,54 @@ a file in a nested directory does not discover another context file, and editing
 a loaded context file does not mutate an already-running session. `:cd` (even to
 the same directory) or a restart reloads context files.
 
+## Old tool results
+
+**implemented.** `tools.results.stub` shortens the request, never the
+history: a tool result that is old and large is sent as one line naming a file
+that holds its full text. The journal, `--resume`, compaction and every
+frontend keep the result whole; only the copy assembled for the provider
+changes (`bruh_core::stub`, applied at the model dispatch boundary before
+result metadata is projected, so a stub keeps its result's metadata header).
+
+```yaml
+tools:
+  results:
+    stub: {after_steps: 10, min_bytes: 4096, batch_tokens: 20000}   # the default; also `on`
+    # stub: off
+```
+
+- A result is **old** once `after_steps` later model responses have seen it,
+  and **large** at `min_bytes` bytes or more. Results that carry images are
+  never stubbed: a file cannot hold what the model was shown.
+- Stubs are applied **in batches**. The old, large results not yet stubbed are
+  stubbed together, and only once their size, estimated at 4 bytes a token,
+  reaches `batch_tokens`. A stub changes the prompt from its position on, so
+  it costs the provider's cached prefix behind it; one batch costs it once and
+  saves at least `batch_tokens` on every later request. Stubbing every old
+  result as it ages would rewrite the cache on every step.
+- A stubbed result **stays stubbed**. Which results are stubs is a function of
+  the history and the policy alone: core replays the requests the history was
+  sent in (one before each model response it holds, and the next) and applies
+  the batch rule at each. The same history therefore yields byte-identical
+  requests on every step between batches and after a resume, and needs no
+  journal state of its own. A changed policy or a compaction re-derives the
+  stubs once, as either already changes the prompt.
+- The stub is one line, enough to decide whether to read the file again:
+
+  ```text
+  [older tool result omitted to save context: 23514 bytes, 611 lines, first line: "diff --git a/src/lib.rs b/src/lib.rs"; full text in <scratchpad>/outputs/bruh-result-call_8Kx2-6f1c0e0d9a3b2c41.txt]
+  ```
+
+  The first non-blank line is quoted, control characters replaced, at most
+  120 characters. The file lives in the session scratchpad's private
+  `outputs/` directory (the system temporary directory without a scratchpad),
+  is named by the call id and a hash of the text, is written once, owner-only,
+  and holds the result exactly as history does. A result whose file cannot be
+  written, or a scratchpad that is not owner-only, leaves the result whole.
+- Each main request's usage record says what it stubbed: `stubbed_results`
+  and `stubbed_bytes` ([token accounting](token-accounting.md)).
+- Auxiliary requests (compaction summaries, naming) see results whole.
+
 ## Working directory
 
 **implemented.** The session's working directory is where bruh started, until
