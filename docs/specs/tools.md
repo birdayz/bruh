@@ -186,6 +186,11 @@ strategy's documentation is what every delivery form shows. A strategy is
 part of the snapshot, so switching it takes effect at the next model step, and
 a benchmark arm is a configuration rather than a separate binary.
 
+Strategies are for choosing between designs that are both worth keeping (per
+model, per benchmark arm); they are not a compatibility mechanism. When one
+design is simply better, the other is removed: no aliases, no deprecated
+spellings kept for old scripts.
+
 ## Request boundary
 
 Core takes one immutable `CatalogSnapshot` immediately before each model step.

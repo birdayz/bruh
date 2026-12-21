@@ -331,32 +331,24 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.
-  - Use ordinary `bash` (also `bash.text` and `bash.json`) to stop dependent work on
-    a failed command. Use `bash.nothrow(cmd, opts?)` when a nonzero exit is an
-    outcome to inspect or other independent work should continue. It resolves
-    `{ok, exitCode, output}` on normal command exit, reporting the actual exit
-    status even when the output spilled. `stdout`, `stderr`, `value` and
-    `error` remain readable as non-enumerable aliases, so returning or logging the
-    result shows the output once. `output` is
-    the Bash tool's combined stdout/stderr diagnostic as text. Check `ok` before
-    consuming output as successful and return or log the result to see it.
+  - **proposed** (replaces `bash.nothrow`, `bash.text`, `bash.json` and the
+    exit-1 answers; no compatibility kept): `bash(cmd, opts?)` resolves to the
+    command's output as text, exactly what the direct `bash` tool shows: stdout
+    and stderr combined, and on a nonzero exit the same `(exit N)` footer. A
+    nonzero exit never rejects, so one failing command does not throw away the
+    independent work of the rest of the script; the footer in the returned text
+    is how the model sees it. `bash.status(cmd, opts?)` resolves
+    `{exitCode, output}` for code that branches on the status. Rejections are
+    left for failures with no exit status: refusals, timeouts, signal deaths,
+    SSH and elevation launcher failures. Parsing is the script's (`JSON.parse`).
+    Measured in the full Terminal-Bench run on gpt-6.2-sol: 11% of 5,208
+    scripts failed, two thirds of them because a `bash()` exited nonzero, and
+    160 scripts worked around it with `|| true`.
+  - Today: ordinary `bash` (also `bash.text` and `bash.json`) stops dependent work on
+    a failed command and `bash.nothrow(cmd, opts?)` does not:
+    `{ok, exitCode, output}` on normal command exit.
     Refusals, timeouts, signal deaths without an exit code, and other failures
-    without a reliable shell exit status still reject. This includes SSH and
-    native elevation failures, where a launcher can report the same codes as
-    a shell. Use `try/catch` or `Promise.allSettled` to handle those failures.
-    `bash.nothrow` rejects both `background: true` and `detach: true` because
-    neither mode observes the command exit. Use `bash.bg` for a task receipt or
-    `bash(command, {detach: true})` for a process group ID.
-    A nonzero exit that rejects carries `error.details.exitCode` alongside the
-    error text. Both modes leave a nonzero exit recorded as a failed nested call.
-  - Exit 1 from a command whose last line ends in one that uses it as an answer
-    (`grep`, `egrep`, `fgrep`, `rg`, `find`, `diff`, `cmp`, `test`, `[`, `[[`,
-    `git diff`, `git grep`; past assignments, `sudo`, `command` and `timeout N`)
-    does not throw: ordinary `bash` resolves to what it printed, `''` for no
-    match, as Claude Code's Code Mode does. An SSH or elevation launcher that
-    reports exit 1 still participates in this legacy lookup rule, without claiming
-    that status is the command's own. For other confirmed exit 1 results without
-    output, the error points to `bash.nothrow` for expected statuses.
+    without a reliable shell exit status reject in both.
   - The `bash.bg` description states that work stops at one-shot exit and points
     to local `bash(command, {detach: true})` only for services that must outlive the session.
   - `bash(command, {detach: true})` launches a local Unix command to outlive bruh
