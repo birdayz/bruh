@@ -718,11 +718,9 @@ mod tests {
         );
     }
     fn fixture() -> (tempfile::TempDir, Docker) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("docker");
-        std::fs::write(&cli, include_str!("../tests/fixtures/docker.py")).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        bruh_testkit::write_executable(&cli, include_str!("../tests/fixtures/docker.py"), 0o700);
         let mut docker = Docker::new(
             "fixture".into(),
             DockerConfig {

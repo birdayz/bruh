@@ -126,8 +126,7 @@ exec sleep 300
         let path = dir.join(format!("bruh-fresh-fake-firefox-{:016x}", hasher.finish()));
         if std::fs::read_to_string(&path).ok().as_deref() != Some(BODY) {
             let staging = dir.join(format!(".bruh-fresh-fake-firefox-{}", std::process::id()));
-            std::fs::write(&staging, BODY).unwrap();
-            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bruh_testkit::write_executable(&staging, BODY, 0o755);
             std::fs::rename(&staging, &path).unwrap();
         }
         path

@@ -955,18 +955,13 @@ async fn a_plan_for_posting_rechecks_the_open_threads() {
     let (repo, head) = new_repo();
     let base = git_t(repo.path(), &["rev-parse", "HEAD~1"]);
     let gh = repo.path().join("fake-gh");
-    std::fs::write(
+    bruh_testkit::write_executable(
         &gh,
         format!(
             "#!/bin/sh\necho '{{\"number\": 7, \"headRefOid\": \"{head}\", \"baseRefOid\": \"{base}\", \"baseRefName\": \"main\", \"title\": \"T\", \"body\": \"\", \"url\": \"https://github.com/o/r/pull/7\"}}'\n"
         ),
-    )
-    .unwrap();
-    std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&gh)
-        .status()
-        .unwrap();
+        0o755,
+    );
     let on = |rule: &str, path: &str, line: i64| {
         let f = Finding {
             rule: rule.into(),

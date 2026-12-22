@@ -368,20 +368,16 @@ mod tests {
 
     #[tokio::test]
     async fn gcloud_tokens_are_cached_and_fetched_once_under_concurrency() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("gcloud");
         let count = dir.path().join("count");
-        std::fs::write(
+        // Never open for writing here, so a concurrent test's fork cannot hold
+        // a write descriptor to it (ETXTBSY).
+        bruh_testkit::write_executable(
             &script,
             format!("#!/bin/sh\n[ \"$1\" = auth ] || exit 0\necho x >> {}\nsleep 0.2\necho ya29.token\n", count.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // A concurrent test's fork may briefly hold the write descriptor (ETXTBSY).
-        while std::process::Command::new(&script).status().is_err() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+            0o755,
+        );
         let mut auth = Auth::new(Credentials::Gcloud);
         auth.gcloud = script;
         let (a, b) = tokio::join!(auth.token(), auth.token());
@@ -489,23 +485,19 @@ mod tests {
 
     #[tokio::test]
     async fn invalidate_if_clears_only_the_matching_cached_token() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("gcloud");
         let count = dir.path().join("count");
         std::fs::write(&count, "0\n").unwrap();
-        std::fs::write(
+        // Never open for writing here (ETXTBSY under concurrent forks).
+        bruh_testkit::write_executable(
             &script,
             format!(
                 "#!/bin/sh\n[ \"$1\" = auth ] || exit 0\nn=$(($(cat {c}) + 1))\necho \"$n\" > {c}\necho \"ya29.$n\"\n",
                 c = count.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        while std::process::Command::new(&script).status().is_err() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+            0o755,
+        );
         let mut auth = Auth::new(Credentials::Gcloud);
         auth.gcloud = script;
         let first = auth.token().await.unwrap();

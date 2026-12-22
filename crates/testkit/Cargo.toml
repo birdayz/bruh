@@ -1,0 +1,10 @@
+[package]
+name = "bruh-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Helpers for tests only: nothing outside a [dev-dependencies] table (or a
+# crate's own test-support feature) may depend on this crate.
+[dependencies]

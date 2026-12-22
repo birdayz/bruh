@@ -16,7 +16,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -159,9 +158,7 @@ pub fn binary() -> &'static Path {
         let path = dir.join(format!("bruh-fake-firefox-{:016x}", hasher.finish()));
         if std::fs::read_to_string(&path).ok().as_deref() != Some(SCRIPT) {
             let staging = dir.join(format!(".bruh-fake-firefox-{}", std::process::id()));
-            std::fs::write(&staging, SCRIPT).expect("write the fake firefox");
-            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))
-                .expect("make the fake firefox executable");
+            bruh_testkit::write_executable(&staging, SCRIPT, 0o755);
             std::fs::rename(&staging, &path).expect("put the fake firefox in place");
         }
         path

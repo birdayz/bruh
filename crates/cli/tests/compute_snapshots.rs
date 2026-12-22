@@ -1,10 +1,7 @@
 //! Script-only compute tool with a stateful offline Docker fixture; no network.
 use bruh_core::{Item, session::SessionRecord};
 use serde_json::{Value, json};
-use std::{
-    os::unix::fs::PermissionsExt,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 #[test]
 fn snapshot_actions_round_trip_through_the_tool_api() {
@@ -12,12 +9,11 @@ fn snapshot_actions_round_trip_through_the_tool_api() {
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
     let docker = bin.join("docker");
-    std::fs::write(
+    bruh_testkit::write_executable(
         &docker,
         include_str!("../../compute-docker/tests/fixtures/docker.py"),
-    )
-    .unwrap();
-    std::fs::set_permissions(docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     std::fs::create_dir(dir.path().join(".bruh")).unwrap();
     std::fs::write(
         dir.path().join(".bruh/config.yaml"),

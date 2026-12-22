@@ -21,6 +21,7 @@ tempfile = { version = "3", optional = true }
 testutil = ["dep:axum", "dep:tempfile", "tokio/net"]
 
 [dev-dependencies]
+bruh-testkit.workspace = true
 axum = "0.8"
 tempfile = "3"
 tokio = { workspace = true, features = ["net"] }

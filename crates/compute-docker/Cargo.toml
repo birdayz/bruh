@@ -18,4 +18,5 @@ libc = "0.2"
 url = "2"
 
 [dev-dependencies]
+bruh-testkit.workspace = true
 tempfile = "3"

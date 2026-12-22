@@ -57,6 +57,7 @@ zeroize = "1.9"
 libc = "0.2"
 
 [dev-dependencies]
+bruh-testkit.workspace = true
 bruh-core = { workspace = true, features = ["test-support"] }
 connectrpc = { version = "0.9", features = ["server"] }
 buffa = "0.9"

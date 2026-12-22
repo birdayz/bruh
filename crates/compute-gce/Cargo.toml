@@ -21,5 +21,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 ring = "0.17"
 
 [dev-dependencies]
+bruh-testkit.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
