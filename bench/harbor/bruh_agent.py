@@ -45,6 +45,7 @@ from harbor.agents.options import Cli, InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
+from bench.harbor import claude_auth
 from bench.harbor.journal import session_stats, trajectory
 from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider
 from bench.provider import ProviderId, provider_selector
@@ -277,6 +278,17 @@ class Bruh(BaseInstalledAgent):
             raise ValueError(f"{path}: no Codex access token; sign in with codex on the host")
         return json.dumps({**auth, "tokens": tokens})
 
+    def claude_auth_text(self) -> str:
+        """The host's Claude subscription sign-in for a guest, without its refresh token.
+
+        Read from `BRUH_CLAUDE_AUTH` (default: the Claude CLI's own file). Access
+        tokens live hours, so the host refreshes first when the token would
+        expire within two hours (bench/harbor/claude_auth.py); the guest gets
+        only `claudeAiOauth`, never the refresh token.
+        """
+        path = Path(self._get_env("BRUH_CLAUDE_AUTH") or claude_auth.default_path()).expanduser()
+        return claude_auth.guest_text(path)
+
     async def _upload_home_file(
         self, environment: BaseEnvironment, home: str, relative: str, content: str
     ) -> None:
@@ -373,6 +385,9 @@ class Bruh(BaseInstalledAgent):
         if self._provider["type"] == "codex":
             await self._upload_home_file(environment, home, ".codex/auth.json", self.codex_auth_text())
             await self.exec_as_agent(environment, command=f"chmod 600 {shlex.quote(home + '/.codex/auth.json')}")
+        elif self._provider["type"] == "claude-subscription":
+            await self._upload_home_file(environment, home, ".claude/.credentials.json", self.claude_auth_text())
+            await self.exec_as_agent(environment, command=f"chmod 600 {shlex.quote(home + '/.claude/.credentials.json')}")
         if (config := self.guest_config()) is not None:
             await self._install_config(environment, home, config)
 

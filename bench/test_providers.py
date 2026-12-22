@@ -504,6 +504,79 @@ class HarborProviders(unittest.TestCase):
         self.assertFalse(hasattr(context, "n_input_tokens"))
 
 
+class ClaudeSubscriptionAuth(unittest.TestCase):
+    """The guest's Claude sign-in: no refresh token, refreshed on the host when short-lived."""
+
+    def setUp(self):
+        from bench.harbor import claude_auth
+        self.auth = claude_auth
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.path = self.dir / "credentials.json"
+        self.lock = self.dir / "lock"
+
+    def write(self, expires_in_ms):
+        now = int(__import__("time").time() * 1000)
+        self.path.write_text(json.dumps({"other": {"keep": True}, "claudeAiOauth": {
+            "accessToken": "old-access", "refreshToken": "old-refresh",
+            "refreshTokenExpiresAt": now + 10**9, "expiresAt": now + expires_in_ms,
+            "scopes": ["user:inference"], "subscriptionType": "max"}}))
+
+    def guest(self, refresh):
+        return json.loads(self.auth.guest_text(self.path, refresh=refresh, lock=self.lock))
+
+    def test_long_lived_token_is_uploaded_without_refresh_token(self):
+        self.write(5 * 3600 * 1000)
+        guest = self.guest(lambda token: self.fail("no refresh expected"))
+        self.assertEqual(list(guest), ["claudeAiOauth"])
+        oauth = guest["claudeAiOauth"]
+        self.assertEqual(oauth["accessToken"], "old-access")
+        self.assertNotIn("refreshToken", oauth)
+        self.assertNotIn("refreshTokenExpiresAt", oauth)
+        self.assertEqual(oauth["subscriptionType"], "max")
+
+    def test_short_lived_token_is_refreshed_and_saved_on_the_host(self):
+        self.write(30 * 60 * 1000)
+        seen = []
+        guest = self.guest(lambda token: seen.append(token) or {
+            "access_token": "new-access", "refresh_token": "new-refresh", "expires_in": 28800})
+        self.assertEqual(seen, ["old-refresh"])
+        self.assertEqual(guest["claudeAiOauth"]["accessToken"], "new-access")
+        self.assertNotIn("refreshToken", guest["claudeAiOauth"])
+        host = json.loads(self.path.read_text())
+        self.assertEqual(host["other"], {"keep": True})
+        self.assertEqual(host["claudeAiOauth"]["refreshToken"], "new-refresh")
+        self.assertEqual(host["claudeAiOauth"]["accessToken"], "new-access")
+        self.assertEqual(host["claudeAiOauth"]["scopes"], ["user:inference"])
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.suffix == ".tmp"], [])
+
+    def test_sign_in_changed_during_refresh_is_not_overwritten(self):
+        self.write(30 * 60 * 1000)
+
+        def refresh(token):
+            data = json.loads(self.path.read_text())
+            data["claudeAiOauth"]["accessToken"] = "relogin"
+            self.path.write_text(json.dumps(data))
+            return {"access_token": "new-access", "expires_in": 3600}
+
+        with self.assertRaisesRegex(RuntimeError, "changed while refreshing"):
+            self.guest(refresh)
+        self.assertEqual(json.loads(self.path.read_text())["claudeAiOauth"]["accessToken"], "relogin")
+
+    def test_errors_never_carry_tokens(self):
+        self.write(30 * 60 * 1000)
+        with self.assertRaises(RuntimeError) as caught:
+            self.guest(lambda token: {"access_token": ""})
+        self.assertNotIn("old-", str(caught.exception))
+
+    def test_claude_vendor_is_file_authenticated(self):
+        from bench.harbor.provider import credentials, selected_provider
+        provider = selected_provider("claude/claude-sonnet-5-6", None)
+        self.assertEqual(provider, {"type": "claude-subscription", "name": "default"})
+        self.assertEqual(credentials(provider, lambda name: None, None, has_config=False), {})
+
+
 class OSWorldProviders(unittest.TestCase):
     def test_default_and_named_launch_selectors(self):
         for argv, expected in (([], "openai-compat/default"), (["-p", "openai-compat/work"], "openai-compat/work")):
