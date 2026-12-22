@@ -2047,6 +2047,9 @@ pub struct CatalogSnapshot {
     /// first asked: building a conversation registers its tools one source at
     /// a time, and each registration is a revision nobody advertises.
     advertised: Arc<std::sync::OnceLock<Vec<ToolSpec>>>,
+    /// Whether completion notices carry results (`tools.tasks.poll_wait`),
+    /// which the advertised background sentences follow.
+    notices_deliver: bool,
 }
 
 impl CatalogSnapshot {
@@ -2090,7 +2093,12 @@ impl CatalogSnapshot {
     /// present to carry them.
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.advertised
-            .get_or_init(|| advertisement(&self.tools, &self.nested, !self.coordinators.is_empty()))
+            .get_or_init(|| {
+                advertise_delivery(
+                    advertisement(&self.tools, &self.nested, !self.coordinators.is_empty()),
+                    self.notices_deliver,
+                )
+            })
             .clone()
     }
 
@@ -2548,10 +2556,12 @@ fn reconfigure(entries: &mut BTreeMap<String, Arc<Entry>>, builtins: &BuiltinSet
 }
 
 /// Reconfigure every source for new built-in settings; whether any tool
-/// changed.
+/// changed, or what the catalog advertises about completion notices.
 fn configure_sources(inner: &mut Inner, builtins: BuiltinSettings) -> bool {
+    let delivered =
+        |settings: Option<BuiltinSettings>| settings.unwrap_or_default().poll_wait.is_some();
+    let mut changed = delivered(inner.applied_builtins) != delivered(Some(builtins));
     inner.applied_builtins = Some(builtins);
-    let mut changed = false;
     for entries in inner.sources.values_mut() {
         changed |= reconfigure(entries, &builtins);
     }
@@ -2630,6 +2640,11 @@ fn rebuild(inner: &mut Inner) {
         nested: Arc::new(nested),
         coordinators: Arc::new(coordinators),
         advertised: Arc::default(),
+        notices_deliver: inner
+            .applied_builtins
+            .unwrap_or_default()
+            .poll_wait
+            .is_some(),
     };
 }
 
@@ -2675,16 +2690,45 @@ fn advertisement(
 
 const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
     {\"future_id\": \"<id>\"} immediately, never a result. You \
+    will receive a completion notice; collect the result with that future_id. \
+    Unfinished work stops at one-shot exit.";
+
+const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
+    {\"future_id\": \"<id>\"} immediately instead of a result. A \
+    user message notifies you when it finishes; collect the result with that future_id. \
+    Input arriving during a foreground wait queues for the next model request \
+    after the current tool batch results. Unfinished work stops at one-shot exit.";
+
+/// [`ALWAYS_ADVERTISED`] while completion notices carry results
+/// (`tools.tasks.poll_wait`).
+const ALWAYS_ADVERTISED_DELIVERED: &str = "This tool always runs in the background. It returns \
+    {\"future_id\": \"<id>\"} immediately, never a result. You \
     will receive a completion notice; collect the result with that future_id unless \
     the notice includes it. \
     Unfinished work stops at one-shot exit.";
 
-const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
+/// [`SOMETIMES_ADVERTISED`] while completion notices carry results.
+const SOMETIMES_ADVERTISED_DELIVERED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
     user message notifies you when it finishes; collect the result with that future_id \
     unless the notice includes it. \
     Input arriving during a foreground wait queues for the next model request \
     after the current tool batch results. Unfinished work stops at one-shot exit.";
+
+/// What the provider is told about background results, as
+/// `tools.tasks.poll_wait` makes completion notices: definitions carry the
+/// collect sentences, and while notices include results they say so.
+fn advertise_delivery(mut specs: Vec<ToolSpec>, delivered: bool) -> Vec<ToolSpec> {
+    if delivered {
+        for spec in &mut specs {
+            spec.description = spec
+                .description
+                .replace(ALWAYS_ADVERTISED, ALWAYS_ADVERTISED_DELIVERED)
+                .replace(SOMETIMES_ADVERTISED, SOMETIMES_ADVERTISED_DELIVERED);
+        }
+    }
+    specs
+}
 
 /// Turn a definition into what the provider is told.
 ///
@@ -4012,16 +4056,57 @@ mod tests {
 
         let specs = advertised(&derived);
         assert_eq!(
-            specs["sometimes"].matches(SOMETIMES_ADVERTISED).count(),
+            specs["sometimes"]
+                .matches(SOMETIMES_ADVERTISED_DELIVERED)
+                .count(),
             1,
             "{}",
             specs["sometimes"]
         );
         assert_eq!(
-            specs["always"].matches(ALWAYS_ADVERTISED).count(),
+            specs["always"].matches(ALWAYS_ADVERTISED_DELIVERED).count(),
             1,
             "{}",
             specs["always"]
         );
+    }
+
+    /// With `tools.tasks.poll_wait` off, the background sentences are the
+    /// ones that say to collect; on, they say a notice may include the result.
+    #[test]
+    fn background_sentences_follow_poll_wait() {
+        let registry = Registry::new();
+        registry
+            .register(Arc::new(Stub), def("sometimes", Async::Sometimes))
+            .unwrap();
+        registry
+            .register(Arc::new(Stub), def("always", Async::Always))
+            .unwrap();
+        let settings = |poll_wait| ToolSettings {
+            exposure: ExposurePolicy::Source,
+            read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
+            builtins: BuiltinSettings {
+                poll_wait,
+                ..BuiltinSettings::default()
+            },
+        };
+        let (policy, publisher) = crate::managed::channel(settings(None));
+        registry.set_exposure_policy(policy);
+        let specs = advertised(&registry);
+        assert!(
+            specs["sometimes"].ends_with(SOMETIMES_ADVERTISED),
+            "{}",
+            specs["sometimes"]
+        );
+        assert!(
+            specs["always"].ends_with(ALWAYS_ADVERTISED),
+            "{}",
+            specs["always"]
+        );
+        assert!(!specs["sometimes"].contains("unless the notice includes it"));
+        publisher.replace(settings(Some(crate::task::DEFAULT_POLL_WAIT)));
+        let specs = advertised(&registry);
+        assert!(specs["sometimes"].ends_with(SOMETIMES_ADVERTISED_DELIVERED));
+        assert!(specs["always"].ends_with(ALWAYS_ADVERTISED_DELIVERED));
     }
 }
