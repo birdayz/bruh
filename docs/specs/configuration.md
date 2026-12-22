@@ -164,6 +164,14 @@ registry reconfigures those tools, executor and definition, at the next
 model-step snapshot ([tools](tools.md#strategies)). An unknown value retains
 the last accepted configuration.
 
+`tools.tasks.poll_wait` (120 by default: a positive integer of seconds, or
+`off`) is how long a check of running background work is held before it
+answers "not ready", and turns on completion notices that carry results; `off`
+answers checks at once and notices only name the task ([core
+tools](core-tools.md#held-polls)). It travels with the exposure policy like
+`tools.edit`: the `tasks` and `script` definitions change at the next
+model-step snapshot.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

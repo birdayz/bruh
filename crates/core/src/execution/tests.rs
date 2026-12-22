@@ -60,6 +60,7 @@ fn host(invocation: Invocation) -> InvocationHost {
         scope: std::sync::OnceLock::new(),
         files: crate::fs_op::Files::default(),
         changes: Mutex::default(),
+        work: tokio::sync::watch::channel(false).0,
     }
 }
 #[test]
@@ -387,6 +388,9 @@ impl Coordinator for CollectionProgram {
             args["prework_secs"].as_u64().unwrap(),
         ))
         .await;
+        if args.get("echo_first").is_some() {
+            host.call("echo", json!({"value": 1})).await?;
+        }
         host.call("tasks", args["collect"].clone()).await
     }
 }
@@ -406,6 +410,9 @@ fn collection_program() -> Invocation {
     def.asyncness = Async::Sometimes;
     def.parameters = json!({"type":"object"});
     registry.register(Arc::new(CollectionProgram), def).unwrap();
+    registry
+        .register(Arc::new(Echo(Arc::default())), definition("echo"))
+        .unwrap();
     let mut invocation = invocation(&registry);
     let tasks = Arc::new(crate::tools::TasksTool(invocation.tasks.clone()));
     registry
@@ -486,6 +493,8 @@ async fn only_long_bounded_collects_inside_the_automatic_window_are_shortened() 
     ] {
         let invocation = collection_program();
         let tasks = &invocation.tasks;
+        // Answered as asked: held polls have their own test.
+        tasks.set_poll_wait(None);
         let id = tasks.spawn("build", "{}", async move {
             tokio::time::sleep(Duration::from_secs(build_secs)).await;
             Done::json(json!({"built":true}))
@@ -525,6 +534,97 @@ async fn only_long_bounded_collects_inside_the_automatic_window_are_shortened() 
             assert_eq!(value, json!({"built":true}), "{mode}");
         }
     }
+}
+
+/// A script that only polls running work is held until the work ends, and
+/// gets its result; one that first did something else is answered at once.
+#[tokio::test(start_paused = true)]
+async fn a_script_that_only_polls_is_held_until_the_work_ends() {
+    use std::time::Duration;
+    for (mode, extra, build_secs) in [
+        ("now", json!({}), 30),
+        ("short-wait", json!({}), 30),
+        ("status", json!({}), 30),
+        ("after-other-work", json!({"echo_first": true}), 30),
+        ("window", json!({}), 300),
+    ] {
+        let invocation = collection_program();
+        let tasks = &invocation.tasks;
+        let id = tasks.spawn("build", "{}", async move {
+            tokio::time::sleep(Duration::from_secs(build_secs)).await;
+            Done::json(json!({"built":true}))
+        });
+        let handle = tasks.public_id(id);
+        let collect = match mode {
+            "short-wait" => json!({"action":"collect", "id":handle, "wait_ms":5000}),
+            "status" => json!({"action":"status", "id":handle}),
+            _ => json!({"action":"collect", "id":handle, "now":true}),
+        };
+        let mut args = json!({"prework_secs":0, "collect":collect});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let started = tokio::time::Instant::now();
+        let reply = run_collection_program(&invocation, args).await;
+        let value = &reply["result"];
+        match mode {
+            "now" | "short-wait" => {
+                assert_eq!(started.elapsed(), Duration::from_secs(30), "{mode}");
+                assert_eq!(value, &json!({"built":true}), "{mode}");
+            }
+            "status" => {
+                assert_eq!(started.elapsed(), Duration::from_secs(30), "{mode}");
+                assert_eq!(value["state"], "finished", "{mode}: {value}");
+                assert_eq!(value["ready"], true, "status consumes nothing");
+            }
+            "after-other-work" => {
+                assert_eq!(started.elapsed(), Duration::ZERO, "{mode}");
+                assert_eq!(value["ready"], false, "{mode}: {value}");
+                assert!(value.get("reason").is_none(), "{mode}: {value}");
+            }
+            _ => {
+                // Still running at the cutoff: answered before the script
+                // would become a task, and the work goes on.
+                assert!(reply.get("future_id").is_none(), "{mode}: {reply}");
+                assert_eq!(
+                    started.elapsed(),
+                    crate::tool::FOREGROUND_WAIT - COLLECT_RETURN_MARGIN,
+                    "{mode}"
+                );
+                assert_eq!(value["ready"], false, "{mode}: {value}");
+                assert_eq!(value["reason"], "foreground_window", "{mode}: {value}");
+                assert!(tasks.is_pending(id));
+            }
+        }
+    }
+}
+
+/// New input releases a held poll at once, so a human is never kept waiting.
+#[tokio::test(start_paused = true)]
+async fn input_releases_a_held_poll() {
+    use std::time::Duration;
+    let invocation = collection_program();
+    let tasks = &invocation.tasks;
+    let id = tasks.spawn("build", "{}", async {
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        Done::ok("built")
+    });
+    let handle = tasks.public_id(id);
+    let inbox = invocation.inbox.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        inbox.push_user("are you done?");
+    });
+    let started = tokio::time::Instant::now();
+    let reply = run_collection_program(
+        &invocation,
+        json!({"prework_secs":0, "collect":{"action":"collect", "id":handle, "now":true}}),
+    )
+    .await;
+    assert_eq!(started.elapsed(), Duration::from_secs(7));
+    assert_eq!(reply["result"]["ready"], false, "{reply}");
+    assert_eq!(reply["result"]["reason"], "input_arrived", "{reply}");
+    assert_eq!(reply["result"]["waited_ms"], 7000, "{reply}");
 }
 
 struct BackgroundProgram;

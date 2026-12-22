@@ -1129,10 +1129,15 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
                     .is_some_and(|task| task.state == expected_state)
             })
             .await;
-        assert_eq!(
-            attached.link.listing()[0].ready,
-            expected_state != TaskState::Cancelled
-        );
+        if expected_state != TaskState::Cancelled {
+            // The completion notice delivers the whole result to the idle
+            // root, so the task is no longer ready to collect afterwards.
+            attached.event(|event| matches!(event, Event::Item(Item::Message { text, .. }) if text == "completion observed")).await;
+            attached
+                .until(|link| link.listing().first().is_some_and(|task| !task.ready))
+                .await;
+        }
+        assert!(!attached.link.listing()[0].ready);
         let elapsed = attached
             .link
             .elapsed(task_id)
@@ -1149,7 +1154,7 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
                 assert_eq!(result.presentation, done.presentation);
                 assert_eq!(result.is_error, done.is_error);
                 assert_eq!(result.elapsed, Some(elapsed));
-                assert_eq!(attached.link.tally().ready, 1);
+                assert_eq!(attached.link.tally().ready, 0);
             }
         }
         tokio::time::sleep(Duration::from_millis(15)).await;

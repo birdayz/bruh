@@ -490,8 +490,9 @@ events may still use local numeric IDs under their owning table.
 A kickoff receipt or a foreground handoff is not a result. It names the original
 operation, which keeps running. The receipt points to the automatic completion
 notice rather than asking the model to start a wait for every receipt. The model
-can continue independent work or wait for that notice before collecting; use
-`tasks status` to inspect work without consuming its result.
+can continue independent work or wait for that notice, which carries the result
+while polls are held ([held polls](#held-polls)) and otherwise says to collect it;
+use `tasks status` to inspect work without consuming its result.
 
 A blocking `tasks collect` waits for the named task's final result by default.
 An optional nonnegative `wait_ms` limits only how long it observes, not how long
@@ -499,7 +500,8 @@ the work may run. `now: true` is immediate (also when `wait_ms` is supplied), as
 is `wait_ms: 0`. If the result is still pending when observation ends, collection
 returns `{id, state, ready: false}` for the **original task**, not a new receipt.
 It does not consume an outcome or suppress its later completion notice. Queued
-input never ends the wait, and collection itself creates no new task. Waiting
+input never ends a blocking or explicitly bounded wait (a held poll is the one
+exception, below), and collection itself creates no new task. Waiting
 uses versioned state notifications, not polling. Result consumption stays atomic
 and suppresses the collected operation's redundant notification. Collecting a
 background task again returns the same result, prefixed with a line saying it
@@ -512,10 +514,51 @@ interrupting collection cancels the observer, not the background task it observe
 Completion or failure queues a runtime-authored user message naming the scoped task handle,
 tool, and final state while the session is still running. A one-shot run does
 not wait for later notifications after its root and child turns are finished.
-The message does not copy process output; the
-model retrieves the bounded, typed result through `tasks collect`. If the model
-already collected the result when its marker reaches a boundary, no notification
-is delivered.
+While polls are held (`tools.tasks.poll_wait` set, the default), the message
+also names the runtime and carries the task's result: its model-facing text,
+already bounded by the tool that produced it (a spilled `bash` or `script`
+output keeps its file marker). The model needs no step to collect it.
+Delivering the whole result counts as collecting it: the task is no longer
+ready, and an explicit `tasks collect` afterwards returns that result unchanged
+(a value a script can still use) rather than the collected-before form. The
+notice carries at most 32 KiB of text per task; a longer result, or one with
+images (a user message cannot show them), is shown as its head, marked
+incomplete with what is missing, and stays ready for `tasks collect`. With
+`poll_wait: off` the message does not copy output; the model retrieves the
+bounded, typed result through `tasks collect`. If the model already collected
+the result when its marker reaches a boundary, no notification is delivered.
+
+### Held polls
+
+A model that started work in the background and then checks on it gains nothing
+from an immediate "not yet": it spends a whole model step to learn that, and
+checks again. So a *poll* of running work is held until there is something to
+say. A poll is `tasks collect` with `now: true` or a `wait_ms` shorter than
+the poll wait, or `tasks status`, of a task that is queued or running. It is
+held until the first of:
+
+- the polled task ends (a collect then returns its result);
+- another task of the same agent that was running when the hold began ends;
+- input arrives for the agent (a user message, a reply, a notice), so an
+  interactive frontend stays responsive;
+- the poll wait elapses (`tools.tasks.poll_wait`, 120 s by default);
+- inside a `script`: the script starts anything other than `tasks` `list`,
+  `status` or `collect`, or the cutoff just before its automatic foreground
+  handoff is reached (the same cutoff a bounded collect uses).
+
+A script's polls are held only while the script has done nothing but poll; a
+script that already ran a command, read a file or called another tool gets the
+answer it asked for at once. A held poll whose task is still pending answers
+as before (`{id, state, ready: false}` for a collect, the status entry for
+`status`) plus `waited_ms` and a `reason`: `another_task_finished`,
+`input_arrived`, `other_work_started`, `poll_wait_elapsed` or
+`foreground_window`. Holding never stops, restarts or consumes the work, and
+direct and nested calls follow the same rule (a direct call is only ever a
+poll). A blocking collect and a `wait_ms` at least the poll wait are unchanged.
+
+`tools.tasks.poll_wait: off` turns both halves off: polls answer at once and
+notices name tasks without their results. The `tasks` and `script`
+descriptions say which applies.
 
 Completion enters the core-owned agent inbox as a structured task marker. At
 the next delivery boundary, adjacent completion markers are combined into one

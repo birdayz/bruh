@@ -421,6 +421,22 @@ struct InvocationHost {
     files: crate::fs_op::Files,
     /// Files it may have changed, as they were before; diffed at its end.
     changes: Mutex<crate::fs_op::changes::Changes>,
+    /// Whether this execution has started anything but polls of tasks
+    /// ([`is_poll`]). While it has not, its polls of running work may be held
+    /// (`tools.tasks.poll_wait`); starting other work releases them.
+    work: tokio::sync::watch::Sender<bool>,
+}
+
+/// A nested call that only looks at tasks: `tasks` `list`, `status` or
+/// `collect`. An execution made only of these is waiting on work.
+fn is_poll(name: &str, arguments: &str) -> bool {
+    name == "tasks"
+        && serde_json::from_str::<Value>(arguments).is_ok_and(|args| {
+            matches!(
+                args.get("action").and_then(Value::as_str),
+                Some("list" | "status" | "collect")
+            )
+        })
 }
 
 /// Allow host delivery, guest promise settlement, and result publication before
@@ -476,6 +492,55 @@ impl Collected {
 }
 
 impl InvocationHost {
+    /// A collect bounded by `limit` ends just before the automatic foreground
+    /// handoff rather than letting the execution become a task while it waits.
+    async fn bounded_collect(
+        &self,
+        tasks: &crate::task::Tasks,
+        id: u64,
+        limit: Option<std::time::Duration>,
+        future: crate::tool::Work,
+    ) -> Done {
+        let cutoff = limit
+            .zip(self.foreground_handoff)
+            .and_then(|(limit, handoff)| {
+                let now = tokio::time::Instant::now();
+                let cutoff = handoff - COLLECT_RETURN_MARGIN;
+                (now < handoff && limit > cutoff.saturating_duration_since(now)).then_some(cutoff)
+            });
+        match cutoff {
+            Some(cutoff) => {
+                drop(future);
+                tasks.collect_before_handoff(id, cutoff).await
+            }
+            None => future.await,
+        }
+    }
+
+    /// Until when a poll is held, and whether that is the cutoff before the
+    /// automatic foreground handoff: only while the execution has done
+    /// nothing but poll, and only if holding waits longer than the poll asked.
+    fn poll_hold(
+        &self,
+        hold: std::time::Duration,
+        limit: Option<std::time::Duration>,
+    ) -> Option<(tokio::time::Instant, bool)> {
+        if *self.work.borrow() {
+            return None;
+        }
+        let now = tokio::time::Instant::now();
+        let mut until = now + hold;
+        let mut window = false;
+        if let Some(handoff) = self.foreground_handoff {
+            let cutoff = handoff.checked_sub(COLLECT_RETURN_MARGIN)?;
+            if cutoff < until {
+                until = cutoff;
+                window = true;
+            }
+        }
+        (until > now + limit.unwrap_or_default()).then_some((until, window))
+    }
+
     fn native_trace(&self, traced: Traced, ordinal: u64) -> facts::NativeTrace {
         facts::NativeTrace {
             ordinal,
@@ -523,6 +588,9 @@ impl InvocationHost {
     /// [`Self::begin`], and the call's place among all this execution's calls
     /// as the audit orders them, itemized or counted.
     fn begin_ordered(&self, name: &str, arguments: &str) -> (Traced, u64) {
+        if !*self.work.borrow() && !is_poll(name, arguments) {
+            self.work.send_replace(true);
+        }
         let mut collected = self.collected.lock().unwrap();
         // Calls the audit has recorded, itemized or counted: this one's place.
         let ordinal = (collected.trace.len() + collected.omitted.calls) as u64;
@@ -691,6 +759,7 @@ impl Invocation {
                 files: crate::fs_op::Files::default(),
                 changes: Mutex::default(),
                 scope: std::sync::OnceLock::new(),
+                work: tokio::sync::watch::channel(false).0,
             });
             // The whole execution, not each host await, owns the detachable task.
             return ToolOut::coordinate(started, background, yield_after, async move {
@@ -1408,19 +1477,31 @@ impl Host for InvocationHost {
                         done
                     }
                     WaitMode::Collect { tasks, id, limit } => {
-                        let cutoff =
-                            limit
-                                .zip(self.foreground_handoff)
-                                .and_then(|(limit, handoff)| {
-                                    let now = tokio::time::Instant::now();
-                                    let cutoff = handoff - COLLECT_RETURN_MARGIN;
-                                    (now < handoff && limit > cutoff.saturating_duration_since(now))
-                                        .then_some(cutoff)
-                                });
-                        let done = match cutoff {
-                            Some(cutoff) => {
+                        let done = self.bounded_collect(&tasks, id, limit, future).await;
+                        crate::scheduling::apply_maps(done, maps).await
+                    }
+                    WaitMode::Poll {
+                        tasks,
+                        id,
+                        kind,
+                        limit,
+                        hold,
+                    } => {
+                        let done = match self.poll_hold(hold, limit) {
+                            Some((until, window)) => {
                                 drop(future);
-                                tasks.collect_before_handoff(id, cutoff).await
+                                let start = tokio::time::Instant::now();
+                                let why = match tasks
+                                    .hold_poll(id, until, Some(self.work.subscribe()))
+                                    .await
+                                {
+                                    crate::task::Held::Limit if window => crate::task::Held::Window,
+                                    why => why,
+                                };
+                                tasks.poll_answer(id, kind, Some((why, start.elapsed())))
+                            }
+                            None if kind == crate::task::PollKind::Collect => {
+                                self.bounded_collect(&tasks, id, limit, future).await
                             }
                             None => future.await,
                         };
@@ -1452,7 +1533,9 @@ impl Host for InvocationHost {
         match &outcome {
             // A shell command's nonzero exit is code's value, and still a
             // failed call in the trace, shown as the model would see it.
-            Ok(_) if done.is_error => trace.settle(&done.text, true, done.metadata.computer.clone()),
+            Ok(_) if done.is_error => {
+                trace.settle(&done.text, true, done.metadata.computer.clone())
+            }
             Ok(value) => trace.settle(&value.to_string(), false, done.metadata.computer.clone()),
             Err(error) => trace.settle(&error.message, true, done.metadata.computer.clone()),
         }

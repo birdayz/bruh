@@ -85,6 +85,24 @@ impl Batch {
                 (self.tasks.clone(), id, true, Default::default(), None)
             }
             WaitMode::Collect { tasks, id, .. } => (tasks, id, false, maps, Some(future)),
+            // A direct poll is the whole of what the call asks: hold it until
+            // there is something to say (`tools.tasks.poll_wait`).
+            WaitMode::Poll {
+                tasks,
+                id,
+                kind,
+                limit: _,
+                hold,
+            } => {
+                drop(future);
+                let held = tasks.clone();
+                let wait: crate::tool::Work = Box::pin(async move {
+                    let start = tokio::time::Instant::now();
+                    let why = held.hold_poll(id, start + hold, None).await;
+                    held.poll_answer(id, kind, Some((why, start.elapsed())))
+                });
+                (tasks, id, false, maps, Some(wait))
+            }
         };
         waiting.observe(id);
         let mut cancellation = Attached {

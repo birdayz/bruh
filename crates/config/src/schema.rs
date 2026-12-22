@@ -134,6 +134,8 @@ pub struct ToolsSettings {
     pub edit: EditSettings,
     #[serde(skip_serializing_if = "WriteSettings::is_default")]
     pub write: WriteSettings,
+    #[serde(skip_serializing_if = "TasksSettings::is_default")]
+    pub tasks: TasksSettings,
 }
 
 impl Default for ToolsSettings {
@@ -143,7 +145,109 @@ impl Default for ToolsSettings {
             read_max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
             edit: EditSettings::default(),
             write: WriteSettings::default(),
+            tasks: TasksSettings::default(),
         }
+    }
+}
+
+/// `tools.tasks`: how the model waits for background work
+/// (`docs/specs/core-tools.md#held-polls`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TasksSettings {
+    pub poll_wait: PollWait,
+}
+
+impl TasksSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// `tools.tasks.poll_wait`: how long a check of running work is held before
+/// it answers "not ready", written as a positive integer of seconds or `off`.
+/// Off, checks answer at once and completion notices name tasks without
+/// their results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollWait {
+    Seconds(u64),
+    Off,
+}
+
+impl Default for PollWait {
+    fn default() -> Self {
+        Self::Seconds(bruh_core::task::DEFAULT_POLL_WAIT.as_secs())
+    }
+}
+
+impl PollWait {
+    /// `None` for [`PollWait::Off`].
+    pub fn duration(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Seconds(seconds) => Some(std::time::Duration::from_secs(seconds)),
+            Self::Off => None,
+        }
+    }
+}
+
+impl Serialize for PollWait {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Seconds(seconds) => serializer.serialize_u64(*seconds),
+            Self::Off => serializer.serialize_str("off"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PollWait {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = PollWait;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("poll_wait as a positive integer of seconds or `off`")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, seconds: u64) -> Result<PollWait, E> {
+                if seconds == 0 {
+                    return Err(E::custom(
+                        "poll_wait must be positive; use `off` to turn it off",
+                    ));
+                }
+                Ok(PollWait::Seconds(seconds))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, seconds: i64) -> Result<PollWait, E> {
+                match u64::try_from(seconds) {
+                    Ok(seconds) => self.visit_u64(seconds),
+                    Err(_) => Err(E::custom(
+                        "poll_wait must be positive; use `off` to turn it off",
+                    )),
+                }
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<PollWait, E> {
+                match value {
+                    "off" => Ok(PollWait::Off),
+                    other => Err(E::custom(format!(
+                        "poll_wait must be a positive integer of seconds or `off`, not `{other}`"
+                    ))),
+                }
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<PollWait, E> {
+                // `false` is off too; `true` names no wait.
+                if value {
+                    Err(E::custom(
+                        "poll_wait must be a positive integer of seconds or `off`",
+                    ))
+                } else {
+                    Ok(PollWait::Off)
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -207,6 +311,7 @@ impl ToolsSettings {
             builtins: bruh_core::tool::BuiltinSettings {
                 edit: self.edit.strategy,
                 write: self.write.existing,
+                poll_wait: self.tasks.poll_wait.duration(),
             },
         }
     }
@@ -2629,6 +2734,40 @@ mod tests {
             "tools: {edit: {strategy: fuzzy}}",
             "tools: {edit: {mode: exact}}",
             "tools: {write: {existing: deny}}",
+        ] {
+            assert!(
+                serde_yaml::from_str::<Config>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        // tools.tasks.poll_wait: on by default, seconds or `off`.
+        assert_eq!(
+            Config::default().tools.tool_settings().builtins.poll_wait,
+            Some(bruh_core::task::DEFAULT_POLL_WAIT)
+        );
+        for (yaml, expected) in [
+            ("tools: {tasks: {poll_wait: off}}\n", None),
+            ("tools: {tasks: {poll_wait: 'off'}}\n", None),
+            (
+                "tools: {tasks: {poll_wait: 30}}\n",
+                Some(std::time::Duration::from_secs(30)),
+            ),
+        ] {
+            let config: Config = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!(
+                config.tools.tool_settings().builtins.poll_wait,
+                expected,
+                "{yaml}"
+            );
+            let saved = serde_yaml::to_string(&config).unwrap();
+            assert!(saved.contains("poll_wait"), "{saved}");
+            assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
+        }
+        for invalid in [
+            "tools: {tasks: {poll_wait: 0}}",
+            "tools: {tasks: {poll_wait: -1}}",
+            "tools: {tasks: {poll_wait: forever}}",
+            "tools: {tasks: {wait: 30}}",
         ] {
             assert!(
                 serde_yaml::from_str::<Config>(invalid).is_err(),

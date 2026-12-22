@@ -1132,6 +1132,17 @@ pub(crate) enum WaitMode {
         id: u64,
         limit: Option<std::time::Duration>,
     },
+    /// A check of running work (`collect` with `now` or a short `wait_ms`,
+    /// or `status`) that the observer may hold for up to `hold` before
+    /// answering ([`crate::task::Tasks::hold_poll`]). The future is the
+    /// unheld answer.
+    Poll {
+        tasks: crate::task::Tasks,
+        id: u64,
+        kind: crate::task::PollKind,
+        limit: Option<std::time::Duration>,
+        hold: std::time::Duration,
+    },
 }
 
 /// Owned continuation plus its observation contract. Awaiting it directly is
@@ -1267,6 +1278,41 @@ impl ToolOut {
                 }
             }),
             mode: WaitMode::Collect { tasks, id, limit },
+            started: tokio::time::Instant::now(),
+            maps: Default::default(),
+            yield_after: None,
+        })
+    }
+}
+
+impl ToolOut {
+    /// A poll of running work: answered as asked unless its observer holds
+    /// it first (`tools.tasks.poll_wait`). `limit` is the caller's own wait
+    /// for a collect, `None` for an immediate one.
+    pub(crate) fn poll(
+        tasks: crate::task::Tasks,
+        id: u64,
+        kind: crate::task::PollKind,
+        limit: Option<std::time::Duration>,
+        hold: std::time::Duration,
+    ) -> Self {
+        let observed = tasks.clone();
+        Self::Deferred(Pending {
+            future: Box::pin(async move {
+                match (kind, limit) {
+                    (crate::task::PollKind::Collect, Some(limit)) => {
+                        observed.collect_for(id, limit).await
+                    }
+                    _ => observed.poll_answer(id, kind, None),
+                }
+            }),
+            mode: WaitMode::Poll {
+                tasks,
+                id,
+                kind,
+                limit,
+                hold,
+            },
             started: tokio::time::Instant::now(),
             maps: Default::default(),
             yield_after: None,
@@ -1809,12 +1855,26 @@ pub trait ToolPolicy: Send + Sync + 'static {
 }
 
 /// What configuration chooses about the built-in tools themselves
-/// (`tools.edit`, `tools.write`). Part of the catalog snapshot: the
-/// registry reconfigures its tools through [`Tool::configure`] when it changes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// (`tools.edit`, `tools.write`, `tools.tasks`). Part of the catalog
+/// snapshot: the registry reconfigures its tools through [`Tool::configure`]
+/// when it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinSettings {
     pub edit: crate::tools::EditStrategy,
     pub write: crate::tools::WriteExisting,
+    /// `tools.tasks.poll_wait`: how long a poll of running work is held,
+    /// and that completion notices carry results; `None` turns both off.
+    pub poll_wait: Option<std::time::Duration>,
+}
+
+impl Default for BuiltinSettings {
+    fn default() -> Self {
+        Self {
+            edit: Default::default(),
+            write: Default::default(),
+            poll_wait: Some(crate::task::DEFAULT_POLL_WAIT),
+        }
+    }
 }
 
 impl ToolPolicy for ExposurePolicy {
@@ -2601,12 +2661,14 @@ fn advertisement(
 
 const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
     {\"future_id\": \"<id>\"} immediately, never a result. You \
-    will receive a completion notice; collect the result with that future_id. \
+    will receive a completion notice; collect the result with that future_id unless \
+    the notice includes it. \
     Unfinished work stops at one-shot exit.";
 
 const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
-    user message notifies you when it finishes; collect the result with that future_id. \
+    user message notifies you when it finishes; collect the result with that future_id \
+    unless the notice includes it. \
     Input arriving during a foreground wait queues for the next model request \
     after the current tool batch results. Unfinished work stops at one-shot exit.";
 
@@ -3503,7 +3565,11 @@ mod tests {
         let settings = |edit, write| ToolSettings {
             exposure: ExposurePolicy::Source,
             read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
-            builtins: BuiltinSettings { edit, write },
+            builtins: BuiltinSettings {
+                edit,
+                write,
+                ..BuiltinSettings::default()
+            },
         };
         let (policy, publisher) =
             crate::managed::channel(settings(EditStrategy::ExactFeedback, WriteExisting::Warn));

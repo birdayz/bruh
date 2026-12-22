@@ -273,7 +273,8 @@ user-role items when their wire protocol requires alternating roles.
 A task completion enters as a structured task-id marker, not as process output and
 not as preformatted prose. At delivery, core atomically claims the corresponding
 uncollected result's notification state. Adjacent deliverable task markers become
-one runtime-authored user message naming each task id, tool, and final state. A
+one runtime-authored user message naming each task id, tool, and final state, each
+with its bounded result while polls are held ([core tools](core-tools.md#held-polls)). A
 message accepted between them is never crossed to make a larger task batch.
 If `tasks collect` claimed the result first, its stale marker produces no
 conversation item and cannot start an otherwise empty provider request.
