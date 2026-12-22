@@ -179,11 +179,38 @@ fn is_detached(pgid: i32) -> bool {
 ///
 /// `kill_on_drop` as well: on platforms without process groups it at least
 /// kills the direct child.
+///
+/// The child starts with every signal at its default disposition, as libuv
+/// (and so Node's `child_process`) does. A group is stopped by signalling it
+/// (`SIGINT` at a one-shot's end, a caller's kill signal on a timeout), and a
+/// signal ignored when bruh was started — a shell's background job ignores
+/// `SIGINT` and `SIGQUIT` — would otherwise stay ignored in every child,
+/// turning each graceful stop into a `SIGKILL` after the grace.
 pub fn isolate(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
     cmd.kill_on_drop(true);
     #[cfg(unix)]
-    cmd.process_group(0);
+    {
+        cmd.process_group(0);
+        // SAFETY: runs in the child between fork and exec and only calls
+        // `signal`, which is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(default_signal_dispositions);
+        }
+    }
     cmd
+}
+
+/// Reset every catchable signal to `SIG_DFL` (in a child, before exec).
+/// Handlers are reset by exec anyway; this undoes inherited `SIG_IGN`s.
+#[cfg(unix)]
+fn default_signal_dispositions() -> std::io::Result<()> {
+    for signal in 1..32 {
+        if signal != libc::SIGKILL && signal != libc::SIGSTOP {
+            // SAFETY: async-signal-safe; an invalid number only returns SIG_ERR.
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
+    }
+    Ok(())
 }
 
 /// A set of owned process groups that is torn down together.
