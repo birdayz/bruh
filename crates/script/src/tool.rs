@@ -57,7 +57,7 @@ impl TypeScriptTool {
         Self {
             engine: TypeScriptEngine {
                 limits,
-                secret_guard: None,
+                ..TypeScriptEngine::default()
             },
             poll_wait: Some(bruh_core::task::DEFAULT_POLL_WAIT),
         }
@@ -89,22 +89,26 @@ impl Tool for TypeScriptTool {
         Some(self)
     }
     /// `tools.tasks.poll_wait` changes what the description says about
-    /// collecting background results.
+    /// collecting background results; `tools.edit.lenient` reaches scripts
+    /// too: the `[old, new]` call form and the files a failed script had
+    /// already changed.
     fn configure(
         &self,
         settings: &bruh_core::tool::BuiltinSettings,
         def: &ToolDef,
     ) -> Option<(std::sync::Arc<dyn Tool>, ToolDef)> {
-        if settings.poll_wait == self.poll_wait {
+        let poll_same = settings.poll_wait == self.poll_wait;
+        if poll_same && settings.edit_lenient == self.engine.lenient_edits {
             return None;
         }
         let mut def = def.clone();
-        def.description = retell(&def.description, self.poll_wait, settings.poll_wait);
-        let tool = Self {
-            poll_wait: settings.poll_wait,
-            ..self.clone()
-        };
-        Some((std::sync::Arc::new(tool), def))
+        if !poll_same {
+            def.description = retell(&def.description, self.poll_wait, settings.poll_wait);
+        }
+        let mut next = self.clone();
+        next.poll_wait = settings.poll_wait;
+        next.engine.lenient_edits = settings.edit_lenient;
+        Some((std::sync::Arc::new(next), def))
     }
     async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
         ToolOut::err("script requires an invocation-scoped host")

@@ -1861,6 +1861,9 @@ pub trait ToolPolicy: Send + Sync + 'static {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinSettings {
     pub edit: crate::tools::EditStrategy,
+    /// `tools.edit.lenient`: `edit` applies the mistakes that have one
+    /// meaning, and `script` names the files a failed script already changed.
+    pub edit_lenient: bool,
     pub write: crate::tools::WriteExisting,
     /// `tools.tasks.poll_wait`: how long a poll of running work is held,
     /// and that completion notices carry results; `None` turns both off.
@@ -1871,6 +1874,7 @@ impl Default for BuiltinSettings {
     fn default() -> Self {
         Self {
             edit: Default::default(),
+            edit_lenient: true,
             write: Default::default(),
             poll_wait: Some(crate::task::DEFAULT_POLL_WAIT),
         }
@@ -3567,6 +3571,7 @@ mod tests {
             read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
             builtins: BuiltinSettings {
                 edit,
+                edit_lenient: true,
                 write,
                 ..BuiltinSettings::default()
             },

@@ -168,12 +168,16 @@ pub type SecretHandleCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct TypeScriptEngine {
     pub limits: bruh_core::managed::Managed<Limits>,
     pub secret_guard: Option<SecretHandleCheck>,
+    /// `tools.edit.lenient`: `edit(path, [old, new])` is one replacement, and
+    /// a failed script's error names the files it had already changed.
+    pub lenient_edits: bool,
 }
 impl Default for TypeScriptEngine {
     fn default() -> Self {
         Self {
             limits: bruh_core::managed::Managed::fixed(Limits::default()),
             secret_guard: None,
+            lenient_edits: true,
         }
     }
 }
@@ -249,15 +253,27 @@ impl bruh_core::execution::Coordinator for TypeScriptEngine {
         }
         let logs = Logs::default();
         let scratchpad = host.scratchpad();
-        match execute_logged_with_guard(
+        let changed = Changed::default();
+        match execute_with(
             source,
             host,
             limits,
             logs.clone(),
             self.secret_guard.clone(),
+            Options {
+                lenient_edits: self.lenient_edits,
+                changed: changed.clone(),
+            },
         )
         .await
-        {
+        .map_err(|mut error| {
+            if self.lenient_edits {
+                error
+                    .0
+                    .push_str(&changed_before_failure(&changed.lock().unwrap()));
+            }
+            error
+        }) {
             Ok(execution) => {
                 let text = result::cap_text(execution.text(), cap, scratchpad).await;
                 let mut shown = serde_json::json!({"logs": execution.logs, "text": text});
@@ -293,6 +309,84 @@ impl bruh_core::execution::Coordinator for TypeScriptEngine {
         })
     }
 }
+/// The files a failed script had already changed, which stay changed: the
+/// model would otherwise re-run the whole script against a half-done change.
+fn changed_before_failure(changed: &[String]) -> String {
+    if changed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nBefore it failed, this script had already changed (not rolled back): {}.",
+        changed.join(", ")
+    )
+}
+
+/// Files a script changed, in order, each once: `path (edit)`.
+type Changed = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// What `tools.edit.lenient` changes about one execution.
+struct Options {
+    lenient_edits: bool,
+    changed: Changed,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            lenient_edits: true,
+            changed: Changed::default(),
+        }
+    }
+}
+
+fn note_change(changed: &Changed, path: &str, how: &str) {
+    let entry = format!("{path} ({how})");
+    let mut changed = changed.lock().unwrap();
+    if !changed.contains(&entry) {
+        changed.push(entry);
+    }
+}
+
+/// The files a successful `edit` or `write` call changed: its `path`, or
+/// for a patch without one, the files its result names.
+fn tool_changes(name: &str, path: Option<&str>, value: &Value) -> Vec<(String, &'static str)> {
+    let how = if name == "edit" { "edit" } else { "write" };
+    if let Some(path) = path {
+        return vec![(path.to_owned(), how)];
+    }
+    let text = value
+        .as_str()
+        .or_else(|| value.get("text").and_then(Value::as_str))
+        .unwrap_or("");
+    text.lines()
+        .filter_map(|line| {
+            ["edited ", "created ", "deleted ", "moved "]
+                .iter()
+                .find_map(|verb| line.strip_prefix(verb))
+        })
+        .filter_map(|rest| rest.split(" (").next())
+        .map(|path| (path.split(" to ").next().unwrap_or(path).to_owned(), how))
+        .collect()
+}
+
+/// What a Node `fs` call changes, named for the error of a failed script.
+fn fs_change(
+    request: &bruh_core::fs_op::Request,
+    cwd: Option<&std::path::Path>,
+) -> Option<(String, &'static str)> {
+    use bruh_core::fs_op::Request as R;
+    let (path, how) = match request {
+        R::WriteFile { path, .. } => (path, "write"),
+        R::Unlink { path } | R::Rm { path, .. } => (path, "removed"),
+        R::Rename { to, .. } => (to, "renamed"),
+        _ => return None,
+    };
+    let shown = cwd
+        .and_then(|cwd| path.strip_prefix(cwd).ok())
+        .unwrap_or(path);
+    Some((shown.display().to_string(), how))
+}
+
 /// What the model reads of a failed execution: its logs, then the error.
 /// Failures before the script ran are plain text.
 fn failure_text(error: &str) -> String {
@@ -530,6 +624,21 @@ pub async fn execute_logged_with_guard(
     logs: Logs,
     secret_guard: Option<SecretHandleCheck>,
 ) -> Result<Execution, ScriptError> {
+    execute_with(source, host, limits, logs, secret_guard, Options::default()).await
+}
+
+async fn execute_with(
+    source: impl Into<String>,
+    host: Arc<dyn Host>,
+    limits: Limits,
+    logs: Logs,
+    secret_guard: Option<SecretHandleCheck>,
+    options: Options,
+) -> Result<Execution, ScriptError> {
+    let Options {
+        lenient_edits,
+        changed,
+    } = options;
     let source = source.into();
     limits.source.validate().map_err(ScriptError)?;
     if source.len() > limits.source.bytes {
@@ -558,6 +667,7 @@ pub async fn execute_logged_with_guard(
     let operations = host.operations();
     let handoffs = host.handoffs();
     let cwd = host.cwd();
+    let changes_cwd = cwd.clone();
     let scratchpad = host.scratchpad();
     let cancel = Cancel(Arc::new(AtomicBool::new(false)));
     let flag = cancel.0.clone();
@@ -582,6 +692,7 @@ pub async fn execute_logged_with_guard(
             operations,
             routes,
             limits,
+            lenient_edits,
             flag,
             requests,
             response_rx,
@@ -617,11 +728,16 @@ pub async fn execute_logged_with_guard(
                 let host=host.clone();let responses=responses.clone();
                 let contract=contracts.get(&name).cloned();
                 let live=live.clone();
+                let changed=changed.clone();
                 tasks.spawn(async move {
                     let call=async move {
                         let (input,output)=contract.ok_or_else(|| "operation absent from snapshot".to_owned())?;
                         bruh_core::execution::validation::validate(&input,&args).map_err(|e|format!("invalid host input: {e}"))?;
+                        let target=matches!(name.as_str(),"edit"|"write").then(|| args.get("path").and_then(Value::as_str).map(str::to_owned));
                         let value=host.call_with_details(&name,args).await?;
+                        if let Some(path)=target {
+                            for (path,how) in tool_changes(&name,path.as_deref(),&value) {note_change(&changed,&path,how);}
+                        }
                         if let Some(output)=output {bruh_core::execution::validation::validate(&output,&value).map_err(|e|format!("invalid host output: {e}"))?;}
                         Ok(value)
                     };
@@ -660,8 +776,11 @@ pub async fn execute_logged_with_guard(
                     continue;
                 }
                 let host=host.clone();let responses=responses.clone();
+                let change=fs_change(&request,changes_cwd.as_deref());
+                let changed=changed.clone();
                 tasks.spawn(async move {
                     let result=host.fs(request).await;
+                    if let (Ok(_),Some((path,how)))=(&result,&change) {note_change(&changed,path,how);}
                     let _=responses.send((id,Response::Fs(result)));
                 });
             }
@@ -996,6 +1115,7 @@ fn run(
     operations: Vec<Operation>,
     routes: discovery::Routes,
     limits: Limits,
+    lenient_edits: bool,
     cancel: Arc<AtomicBool>,
     requests: tokio::sync::mpsc::UnboundedSender<Request>,
     responses: mpsc::Receiver<(u32, Response)>,
@@ -1208,7 +1328,7 @@ fn run(
                 .map_err(|e| js_error(&ctx, e))?;
             let namespace_list: Vec<&str> = namespaces.iter().map(String::as_str).collect();
             let complete: Function = boot
-                .call((catalog_value, revision.as_str(), namespace_list))
+                .call((catalog_value, revision.as_str(), namespace_list, lenient_edits))
                 .map_err(|e| js_error(&ctx, e))?;
             let serialize: Function = ctx
                 .globals()

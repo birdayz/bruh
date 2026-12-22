@@ -334,6 +334,9 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   including the nearest match. Without a patch, several files are several calls:
   one call is one file's all-or-nothing write. `describe('edit')` comments the
   function with the strategy's summary and, with `patch`, the patch forms.
+  With `tools.edit.lenient` ([core tools](core-tools.md#lenient-edits)),
+  `edit(path, [old, new])`, an array of exactly two strings, is one
+  replacement rather than a `TypeError` about its entries.
 - **`bash(cmdOrArgs, options?)`**: accepts `(command, {timeoutMs?, timeout_ms?, background?, detach?, sudo?, computer?})`,
   POSIX-quoted tagged templates `` bash`rg ${pattern} ${dir}` ``, and
   `bash.bg(cmd, opts?)` returning a `TaskHandle`.
@@ -1071,6 +1074,19 @@ execution. Supplying an arbitrary path cannot read a journal. No store supplied
 means those capabilities are absent. `self.inspect` exposes effective public
 settings, not credentials, provider clients or private interpreter state. It also
 exposes the current optional `scratchpad` path ([scratchpad](scratchpad.md)).
+
+### Edit and write in scripts
+
+A script stops at its first uncaught error; what it changed before stays
+changed. With `tools.edit.lenient`, the error the model reads ends with the
+files the script had changed by then, in order and each once:
+`Before it failed, this script had already changed (not rolled back): src/a.rs
+(edit), src/b.rs (write).` These are the successful `edit` and `write` calls
+(a patch without `path` contributes the files its result names) and Node `fs`
+writes, removals and renames (paths relative to the working directory). Without
+it the model has to infer from its own source which half of a change landed,
+and often re-runs the whole script, whose first edits then fail because they
+already applied. Off, the error is unchanged.
 
 ## Presentation
 
