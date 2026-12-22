@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "id": "bruh",
+  "display": "bruh",
+  "vendor": "Johannes Brüderl (birdayz)",
+  "homepage": "https://github.com/birdayz/bruh",
+  "license": "MIT",
+  "logo": "logo.svg",
+  "version": "0.1.0",
+  "install": {
+    "release": {
+      "url": "https://github.com/birdayz/bruh/releases/download/v<version>/bruh_v<version>_linux_amd64.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "unpack": [
+        "bruh"
+      ]
+    },
+    "system_packages": [
+      "curl",
+      "coreutils",
+      "tar",
+      "bash",
+      "ripgrep"
+    ]
+  },
+  "version_command": "<install>/bruh --version | tail -n 1",
+  "wire_api": "openai-chat",
+  "key_env": "OPENAI_API_KEY",
+  "files": [
+    {
+      "path": "$HOME/.bruh/config.yaml",
+      "format": "yaml",
+      "content": {
+        "version": 1,
+        "providers": {
+          "openai-compat": {
+            "hlb": {
+              "base_url": "<base_url>",
+              "model": "<model>",
+              "context_window": "<context_window>",
+              "efforts": {
+                "levels": [
+                  "<effort>"
+                ],
+                "default": "<effort>"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "run": "mkdir -p <logs>/bruh && <install>/bruh --provider openai-compat/hlb --model <model> --effort <effort> --session <logs>/bruh/session.jsonl --prompt-stdin < <task_file> > <logs>/bruh.txt 2>&1",
+  "after_run": [
+    "<install>/bruh session atif <logs>/bruh/session.jsonl --out <logs>/trajectory.json 2> <logs>/bruh-atif-stderr.txt"
+  ],
+  "trajectory": "atif",
+  "notes": [
+    "Contributor manifest, written by bruh's author from bruh's docs and source at tag v0.1.0.",
+    "Release asset: bruh_v0.1.0_linux_amd64.tar.gz, built by the tag's release workflow (.github/workflows/release.yml): one static musl binary (./bruh) built in a pinned Alpine Rust image, plus LICENSE, README.md and skills/ (only ./bruh is unpacked). The sha256 equals GitHub's asset digest and SHA256SUMS, which is Sigstore-signed (keyless, the workflow's OIDC identity); every archive has a GitHub build-provenance attestation (gh attestation verify bruh_v0.1.0_linux_amd64.tar.gz --repo birdayz/bruh).",
+    "This public build carries the built-in providers only; the run uses its openai-compat provider (Chat Completions) with an instance named hlb pointed at <base_url>. It reads both reasoning and reasoning_content from the stream and does not send earlier reasoning back (Chat Completions has no portable field for it), so the plain openai-chat route fits.",
+    "Trajectory: bruh writes its session journal (format 3, JSONL) to <logs>/bruh/session.jsonl as it runs, and the journals of any agents it creates beside it (<logs>/bruh/agents/session/). After the run, `bruh session atif` (documented in docs/specs/session.md, 'Trajectory export (ATIF)') exports all of it as one ATIF-v1.7 trajectory to <logs>/trajectory.json: one agent step per model call with its reasoning, text, tool calls, results and usage, compactions as system steps with their summary, created agents as subagent_trajectories, and the calls nested inside each script call (bash, read, edit, ...) with their arguments and result excerpts in the result's extra.nested_calls. A run cut off by the timeout exports up to its last complete journal record; the export never sets extra.partial. The after_run step runs even when the harness is stopped at the timeout (HFCommunity's finally).",
+    "Tools: bruh's product default, script mode: the model's one direct tool is `script`, which runs TypeScript in which bash, read, write, edit, tasks and agents are functions. Kept as shipped.",
+    "Side calls: besides compaction summaries, a root session gets one automatic title after its first completed turn: a small auxiliary call on the same model (a naming prompt and a bounded excerpt, no tools, at the model's lowest configured effort; here the run's effort), as shipped. Both go through the meter like every call; bruh calls no other model.",
+    "Updates and telemetry: bruh has neither (no update check, no analytics endpoint). The browser, desktop and phone tools need Firefox, a desktop session or adb; none is in a task image, so they are not offered. No MCP servers are configured. Password-manager integration finds no manager CLI in a task image.",
+    "Self-measured on the board's route before submitting: DeepSeek-V4.1-Flash on DeepInfra at the board's settings, Terminal-Bench 2.1 and DeepSWE v1.1 through Harbor; trajectories scanned with atif-scan 0.7.3 (see the PR text for counts)."
+  ],
+  "board": {
+    "command": "bruh --provider openai-compat/hlb --model <model> --effort <effort> --session <logs>/bruh/session.jsonl --prompt-stdin < <task_file>",
+    "wire_api": "Speaks Chat Completions through its openai-compat provider, an instance in its config.yaml pointed at our proxy.",
+    "deviations": "Runs headless (--prompt-stdin, the task on stdin); bruh has no permission prompts. The route model is an openai-compat provider instance in its user config with the model's window and the run's effort as its only level, also passed as --effort. No reply limit is sent, so the proxy gives the model's longest reply. Installed from the pinned GitHub release archive (static musl binary, sha256-checked). Tools (script mode), prompt, subagents and compaction as shipped; the trajectory is bruh's own ATIF export of its session journal."
+  },
+  "settings": {
+    "context_window": {
+      "given": true,
+      "path": [
+        "files",
+        "$HOME/.bruh/config.yaml",
+        "content",
+        "providers",
+        "openai-compat",
+        "hlb",
+        "context_window"
+      ],
+      "assumes": "the model's window as the instance's context_window: it overrides GET /models and sets the automatic compaction point (80% of the window)",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/crates/openai-compat/README.md (Context window and request limits), docs/specs/plugins.md (automatic compaction trigger)"
+    },
+    "output_limit": {
+      "given": false,
+      "sends": "no max_tokens: the openai-compat provider sends no reply limit, so the proxy supplies the model's longest reply",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/crates/openai-compat/src/wire.rs request_body"
+    },
+    "input_modalities": {
+      "given": false,
+      "assumes": "no image setting on the openai-compat provider: images a tool returns (read of an image file) go to the model as a user turn after the tool messages, whatever the model takes",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/crates/openai-compat/README.md (Images)"
+    },
+    "compaction": {
+      "trigger": "automatic when the last measured input reaches 80% of the window (or a declared request limit; none for openai-compat)",
+      "method": "the default engine: one auxiliary call on the same model and provider summarizes the earlier conversation (prompt prefix kept, latest instruction and recent exchanges kept verbatim), sent without reasoning_effort (the provider's default; the meter sets the run's effort), as shipped",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/docs/specs/plugins.md (compaction), crates/core/src/compaction.rs LlmCompactor"
+    },
+    "effort": {
+      "path": [
+        "run"
+      ],
+      "sends": "reasoning_effort = --effort, the instance's one configured level (efforts.levels [<effort>]) on every call",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/crates/openai-compat/README.md (Reasoning efforts)"
+    },
+    "sampling": {
+      "sends": "no temperature or top_p; stream true with usage",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/crates/openai-compat/src/wire.rs request_body"
+    },
+    "disabled": [],
+    "tools": {
+      "default": "script mode (bruh's default): one direct tool, script (TypeScript), inside which bash, read, write, edit, tasks (background work), agents (subagents), skills and tool discovery are functions; browser, desktop and phone absent without Firefox, a desktop or adb",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/docs/specs/config.md (Tools), docs/specs/scripting.md, docs/specs/core-tools.md"
+    },
+    "instructions": {
+      "files": "AGENTS.md and CLAUDE.md from the working directory up to the root and ~/.bruh/AGENTS.md (none in a task image), plus its built-in system prompt",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/docs/specs/context.md"
+    },
+    "permissions": {
+      "mode": "none to set: bruh asks for no approvals; tool calls run in the task container (the optional tool-call classifier is off by default)",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/docs/specs/core-tools.md, crates/cli/src/lib.rs USAGE (--classifier-model-url)"
+    },
+    "loop": {
+      "limits": "runs until the model ends its turn and delegated agents have replied; no turn, step or token cap; provider errors retried with backoff within the retry bound",
+      "source": "https://github.com/birdayz/bruh/blob/v0.1.0/docs/specs/agents.md, docs/specs/provider.md (retries)"
+    }
+  }
+}
