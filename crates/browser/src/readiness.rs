@@ -6,9 +6,12 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{DOM_QUIET_MS, LOAD_POLL, arm_dom_script, bidi, eval};
+use crate::{
+    DOM_QUIET_MS, LOAD_POLL, ScriptException, arm_dom_script, bidi, eval, eval_main_world,
+};
 
-/// A literal visible-text condition or a visible CSS match in the top document.
+/// A literal visible-text condition, a visible CSS match in the top document,
+/// or a JavaScript expression that is truthy in the page.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WaitFor {
@@ -16,13 +19,21 @@ pub(crate) struct WaitFor {
     text: Option<String>,
     #[serde(default)]
     selector: Option<String>,
+    /// Evaluated in the page's own realm, where its globals are: data a page
+    /// keeps in a variable (`window.g_listviews`) changes no DOM to wait for.
+    #[serde(default)]
+    js: Option<String>,
 }
 
 impl WaitFor {
     pub(crate) fn validate(&self) -> Result<()> {
-        match (&self.text, &self.selector) {
-            (Some(text), None) | (None, Some(text)) if !text.trim().is_empty() => Ok(()),
-            _ => bail!("`wait_for` needs exactly one nonempty `text` or `selector`"),
+        match (&self.text, &self.selector, &self.js) {
+            (Some(text), None, None) | (None, Some(text), None) | (None, None, Some(text))
+                if !text.trim().is_empty() =>
+            {
+                Ok(())
+            }
+            _ => bail!("`wait_for` needs exactly one nonempty `text`, `selector` or `js`"),
         }
     }
 
@@ -34,6 +45,18 @@ impl WaitFor {
                 .selector
                 .as_deref()
                 .is_some_and(|s| broker.contains_active_handle_str(s))
+            || self
+                .js
+                .as_deref()
+                .is_some_and(|s| broker.contains_active_handle_str(s))
+    }
+
+    /// The page-realm check for a `js` condition: truthy, awaited, and an
+    /// exception (a global not defined yet) is simply not yet.
+    fn js_probe(&self) -> Option<String> {
+        self.js.as_deref().map(|js| {
+            format!("(async () => {{ try {{ return !!(await ({js}\n)); }} catch (_) {{ return false; }} }})()")
+        })
     }
 }
 
@@ -90,8 +113,14 @@ fn held(sample: &Observation) -> bool {
     settled(sample) && sample.matched_ms >= MATCH_HOLD_MS
 }
 
-fn script(condition: Option<&WaitFor>, reset: bool, epoch: u64) -> String {
-    let condition = condition.map(|c| json!({ "text": c.text, "selector": c.selector }));
+fn script(
+    condition: Option<&WaitFor>,
+    js_matched: Option<bool>,
+    reset: bool,
+    epoch: u64,
+) -> String {
+    let condition = condition
+        .map(|c| json!({ "text": c.text, "selector": c.selector, "js_matched": js_matched }));
     format!(
         r##"(() => {{
   const __bruhReadiness = true;
@@ -147,6 +176,9 @@ fn script(condition: Option<&WaitFor>, reset: bool, epoch: u64) -> String {
   // Range geometry establishes whether text renders; CSS white-space and
   // block/BR boundaries determine the literal text a reader sees.
   const textOf = start => {{
+  // A document can be between roots: a framework replacing it, or a
+  // redirect tearing it down. Nothing rendered is empty text, not an error.
+  if (!start) return '';
   let text = '', preserved = false, structuralBreaks = 0, nativeTail = false;
   const lineBreak = (count = 1, explicit = false) => {{
     if (!preserved && !nativeTail) text = text.replace(/[ \t]+$/, '');
@@ -178,7 +210,7 @@ fn script(condition: Option<&WaitFor>, reset: bool, epoch: u64) -> String {
     return eligible;
   }};
   const languageOf = node => {{
-    for (let el = node.parentElement || node.parentNode.host; el; el = el.parentElement || el.getRootNode().host) {{
+    for (let el = node.parentElement || (node.parentNode && node.parentNode.host); el; el = el.parentElement || el.getRootNode().host) {{
       const declared = el.getAttribute('lang') ?? el.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang');
       if (declared !== null) {{
         try {{ return Intl.getCanonicalLocales(declared)[0]; }} catch (_) {{ return undefined; }}
@@ -188,7 +220,7 @@ fn script(condition: Option<&WaitFor>, reset: bool, epoch: u64) -> String {
   }};
   const renderText = node => {{
     if (node.nodeType === Node.TEXT_NODE) {{
-      const owner = node.assignedSlot || node.parentElement || node.parentNode.host;
+      const owner = node.assignedSlot || node.parentElement || (node.parentNode && node.parentNode.host);
       if (!owner || !renderedInDetails(node) || !effectiveVisibility(owner)) return;
       const range = node.ownerDocument.createRange();
       range.selectNodeContents(node);
@@ -272,6 +304,7 @@ fn script(condition: Option<&WaitFor>, reset: bool, epoch: u64) -> String {
   let matched = !condition, error = null;
   // A no-break space looks like a space, and `text` reports it as one.
   const spaces = value => value.replace(/[\u00a0\u202f]/g, ' ');
+  if (condition && condition.js_matched != null) matched = condition.js_matched;
   if (condition && condition.text != null) matched = spaces(text).includes(spaces(condition.text));
   if (condition && condition.selector != null) {{
     try {{ matched = roots.some(root => Array.from(root.querySelectorAll(condition.selector)).some(visible)); }}
@@ -382,7 +415,10 @@ impl Readiness {
 }
 
 /// Each evaluate is itself bounded by the remaining budget. A script refusal
-/// during a redirect is transient; an invalid selector is a caller error.
+/// during a redirect is transient; an invalid selector is a caller error. An
+/// exception thrown by the observation script itself is retried until the
+/// deadline — a document being replaced can fail any sample once — and only
+/// reported when no sample succeeded after it.
 pub(crate) async fn wait(
     client: &bidi::Client,
     context: &str,
@@ -397,15 +433,41 @@ pub(crate) async fn wait(
     let mut previous_url = None;
     let mut last = None;
     let mut transitioning = false;
+    let mut script_error: Option<anyhow::Error> = None;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             break;
         }
-        let expression = script(condition, first, epoch);
+        let js_matched = match condition.and_then(WaitFor::js_probe) {
+            Some(probe) => {
+                match tokio::time::timeout(remaining, eval_main_world(client, context, &probe))
+                    .await
+                {
+                    Ok(Ok(raw)) => Some(raw == "true"),
+                    Ok(Err(error)) if transient_realm_error(&error) => {
+                        transitioning = true;
+                        Some(false)
+                    }
+                    // The probe catches what the expression throws, so what
+                    // escapes it is the expression failing to parse.
+                    Ok(Err(error)) if error.downcast_ref::<ScriptException>().is_some() => {
+                        bail!("invalid wait_for js: {error}");
+                    }
+                    Ok(Err(error)) => {
+                        return Err(error).context("readiness observation failed");
+                    }
+                    Err(_) => break,
+                }
+            }
+            None => None,
+        };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let expression = script(condition, js_matched, first, epoch);
         first = false;
         match tokio::time::timeout(remaining, eval(client, context, &expression)).await {
             Ok(Ok(raw)) => {
+                script_error = None;
                 let sample = serde_json::from_str::<Observation>(&raw)
                     .context("the browser returned an invalid readiness observation")?;
                 {
@@ -435,6 +497,10 @@ pub(crate) async fn wait(
                 }
             }
             Ok(Err(error)) if transient_realm_error(&error) => transitioning = true,
+            Ok(Err(error)) if error.downcast_ref::<ScriptException>().is_some() => {
+                transitioning = true;
+                script_error = Some(error);
+            }
             Ok(Err(error)) => return Err(error).context("readiness observation failed"),
             Err(_) => break,
         }
@@ -442,6 +508,9 @@ pub(crate) async fn wait(
             LOAD_POLL.min(deadline.saturating_duration_since(tokio::time::Instant::now())),
         )
         .await;
+    }
+    if let Some(error) = script_error {
+        return Err(error).context("readiness observation failed");
     }
     let state = if transitioning || last.as_ref().is_some_and(|sample| sample.redirect) {
         "redirecting"
@@ -457,7 +526,7 @@ pub(crate) async fn wait(
     ))
 }
 
-/// Realm replacement is the one retryable script failure here. A missing tab,
+/// Realm replacement is the one retryable protocol failure here. A missing tab,
 /// dead transport, invalid selector, or ordinary script error must retain its
 /// diagnostic instead of becoming a successful redirect timeout.
 fn transient_realm_error(error: &anyhow::Error) -> bool {
@@ -566,6 +635,32 @@ mod tests {
         assert!(!ready(&s));
     }
 
+    #[test]
+    fn a_js_condition_is_one_of_three_and_its_probe_forgives_what_it_throws() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<WaitFor>(v).unwrap();
+        let js = parse(json!({ "js": "window.g_listviews" }));
+        assert!(js.validate().is_ok());
+        let probe = js.js_probe().unwrap();
+        assert!(
+            probe.contains("await (window.g_listviews\n)")
+                && probe.contains("catch (_) { return false; }"),
+            "{probe}"
+        );
+        assert!(parse(json!({ "text": "a" })).js_probe().is_none());
+        for bad in [
+            json!({ "js": " " }),
+            json!({ "js": "x", "selector": "y" }),
+            json!({}),
+        ] {
+            assert!(parse(bad.clone()).validate().is_err(), "{bad}");
+        }
+        // The observation script compares the page realm's answer, and a
+        // document between roots reads as empty text rather than throwing.
+        let observed = script(Some(&js), Some(true), false, 0);
+        assert!(observed.contains("\"js_matched\":true"), "{observed}");
+        assert!(observed.contains("if (!start) return '';"));
+    }
+
     #[tokio::test]
     #[ignore = "needs a real Firefox; controlled page clock, no network"]
     async fn effective_visibility_changes_restart_the_quiet_window() {
@@ -598,32 +693,37 @@ mod tests {
         let condition = WaitFor {
             text: None,
             selector: Some("#ready".into()),
+            js: None,
         };
-        let first: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), true, 0)).await)
-                .unwrap();
+        let first: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, true, 0)).await,
+        )
+        .unwrap();
         assert!(!first.matched && !first.content);
         evaluate(
             &browser,
             "window.clock=1200; document.getElementById('veil').style.opacity=1; 'revealed'",
         )
         .await;
-        let revealed: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let revealed: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert!(revealed.matched && revealed.content);
         assert_eq!(revealed.quiet_ms, 0.0, "the reveal must restart DOM quiet");
         assert!(!ready(&revealed));
         evaluate(&browser, "window.clock=1699").await;
-        let early: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let early: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert_eq!(early.quiet_ms, 499.0);
         assert!(!ready(&early));
         evaluate(&browser, "window.clock=1700").await;
-        let quiet: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let quiet: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert_eq!(quiet.quiet_ms, 500.0);
         assert!(ready(&quiet));
 
@@ -631,22 +731,26 @@ mod tests {
         let condition = WaitFor {
             text: Some("Done".into()),
             selector: None,
+            js: None,
         };
-        let _: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), true, 0)).await)
-                .unwrap();
+        let _: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, true, 0)).await,
+        )
+        .unwrap();
         let churn = r#"(() => { document.querySelector('[hidden]').setAttribute('aria-busy', String(window.clock % 3 === 0)); document.getElementById('hiddenInput').value=String(window.clock); const root=document.getElementById('host').shadowRoot; root.querySelector('[hidden]').setAttribute('aria-busy', String(window.clock % 3 !== 0)); root.getElementById('hiddenShadowInput').value=String(window.clock); return 'churn'; })()"#;
         evaluate(&browser, &format!("window.clock=1200; {churn}")).await;
-        let hidden: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let hidden: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert_eq!(hidden.quiet_ms, 1200.0);
         assert!(hidden.matched && hidden.content && !hidden.busy && ready(&hidden));
 
         evaluate(&browser, &format!("window.clock=1300; document.getElementById('visible').textContent='Done final'; document.getElementById('host').shadowRoot.getElementById('visibleShadow').textContent='Shadow final'; {churn}")).await;
-        let text_change: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let text_change: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert_eq!(text_change.quiet_ms, 0.0);
         assert!(
             !ready(&text_change),
@@ -654,9 +758,10 @@ mod tests {
         );
 
         evaluate(&browser, &format!("window.clock=1800; document.getElementById('host').shadowRoot.getElementById('visibleShadow').value='updated'; {churn}")).await;
-        let property_change: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let property_change: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert_eq!(property_change.quiet_ms, 0.0);
         assert!(
             !ready(&property_change),
@@ -664,24 +769,27 @@ mod tests {
         );
 
         evaluate(&browser, &format!("window.clock=2300; {churn}")).await;
-        let quiet: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 0)).await)
-                .unwrap();
+        let quiet: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 0)).await,
+        )
+        .unwrap();
         assert_eq!(quiet.quiet_ms, 500.0);
         assert!(ready(&quiet));
 
         evaluate(&browser, "window.clock=3500").await;
-        let new_wait: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 1)).await)
-                .unwrap();
+        let new_wait: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 1)).await,
+        )
+        .unwrap();
         assert_eq!(new_wait.age_ms, 0.0, "a wait owns its observation epoch");
         assert_eq!(new_wait.quiet_ms, 0.0);
         assert!(!ready(&new_wait));
 
         evaluate(&browser, "window.clock=5000; dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true})); 'restored'").await;
-        let reactivated: Observation =
-            serde_json::from_str(&evaluate(&browser, &script(Some(&condition), false, 1)).await)
-                .unwrap();
+        let reactivated: Observation = serde_json::from_str(
+            &evaluate(&browser, &script(Some(&condition), None, false, 1)).await,
+        )
+        .unwrap();
         assert_eq!(
             reactivated.age_ms, 0.0,
             "reactivation restarts grace even within the same wait"

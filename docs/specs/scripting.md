@@ -472,7 +472,8 @@ camelCase ([browser](browser.md#what-code-receives)).
   expression instead: `eval('document.title', opts?)`. A value cut for size or
   depth rejects, saying why, unless `opts.allowTruncated`. `undefined` stays
   `undefined`.
-- `text(opts?)` resolves to the page's text. `readPage(opts?)` resolves to
+- `text(opts?)` resolves to the page's text; `text({filter: 'main'})` to its
+  main content only ([browser](browser.md#actions)). `readPage(opts?)` resolves to
   `{elements, truncated, nextCursor, blockedFrames?}`; `readPage({cursor})`
   continues it.
 - `click(target, opts?)` and `move(target, opts?)` (alias `hover`) take a ref,
@@ -487,14 +488,24 @@ camelCase ([browser](browser.md#what-code-receives)).
   `{[ref]: value}`, `[{ref, value}]` or `[[ref, value]]`. `fill` is
   `formInput` given a ref and a value, `formFill` given fields.
 - `screenshot(opts?)` attaches the viewport to the script's result.
-- `waitFor({text} | {selector}, opts?)` waits as `wait_for` does, for visible
-  content and DOM quiet, up to `opts.timeoutMs`. It resolves to the readiness
-  and rejects when the deadline passes first.
+- `waitFor({text} | {selector} | {js}, opts?)` waits as `wait_for` does, for
+  the condition and DOM quiet, up to `opts.timeoutMs`. A function is a `js`
+  condition run in the page: `waitFor(() => window.g_listviews?.items)`. It
+  resolves to the readiness and rejects when the deadline passes first. Every
+  method takes `waitFor` in its options too, which is how a script waits for
+  late content after `navigate` or `click` instead of sleeping.
 - `console()` resolves to the entries logged since the last check.
 - `tabs()` resolves to `[{index, url, current}]`. `tab(index)` returns this
   same API bound to that tab, every method passing `tab: index`, plus
-  `activate()`, the `tab` action.
+  `activate()`, the `tab` action. `newTab(url?, opts?)` opens a background tab
+  (the `new_tab` action), navigates it when given a URL, and resolves to the
+  API bound to it.
 - `setViewport(width, height)` or `setViewport('1920x1080')`; `close()`.
+
+Every page method sends `owner`, one token per script run, so the browser
+refuses a call whose tab another script or a direct call moved to another page
+since this run last used it ([browser](browser.md#concurrent-callers)). Scripts
+that run alongside others use `newTab()`. The raw tool sends no owner.
 
 An action that changes the page takes **no screenshot** here unless asked
 (`{screenshot: true}`): a script that clicks through five pages would otherwise

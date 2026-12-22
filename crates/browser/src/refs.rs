@@ -505,12 +505,19 @@ pub fn page_text() -> String {
       if (el.shadowRoot) { shadows.push(el); hosts(el.shadowRoot); }
     }
   };
-  const textOf = (root) => [...root.children].map(c => safeText(c)).join('\n').trim();
+  // A shadow root's own <style> is not text, and innerText of an element
+  // that does not render is its raw textContent: skip both, and hosts that
+  // do not render at all.
+  const rendered = (el) => !el.checkVisibility || el.checkVisibility();
+  const textOf = (root) => [...root.children]
+    .filter(c => !/^(STYLE|SCRIPT|TEMPLATE|LINK|NOSCRIPT)$/.test(c.tagName) && rendered(c))
+    .map(c => safeText(c)).join('\n').trim();
   if (document.body) {
     parts.push(safeText(document.body));
     hosts(document.body);
   }
   for (const host of shadows) {
+    if (!rendered(host)) continue;
     const text = textOf(host.shadowRoot);
     if (text) parts.push('[in <' + host.tagName.toLowerCase() + '>]\n' + text);
   }
@@ -521,6 +528,66 @@ pub fn page_text() -> String {
     } catch (e) {}
   }
   return parts.join('\n\n');
+})()"##;
+    script.replace("/* sensitive helpers */", SENSITIVE_FIELD)
+}
+
+/// The page's main content as text: the `main` landmark (or the one
+/// substantial `article`, or the body), without navigation, header, footer,
+/// sidebars, dialogs (consent banners are dialogs or fixed overlays) and
+/// advertising, recognised by landmark, role, and the names consent and ad
+/// vendors give their elements. Open shadow roots inside the content are
+/// read in place; frames are not read at all. A heuristic, like any reader
+/// mode: when it finds nothing, it returns the body's text instead.
+pub fn main_text() -> String {
+    let script = r##"(() => {
+  /* sensitive helpers */
+  const FURNITURE = 'nav,header,footer,aside,dialog,menu,form[role=search],[role=dialog],[role=alertdialog],'
+    + '[aria-modal=true],[role=banner],[role=navigation],[role=contentinfo],[role=complementary],[role=search],'
+    + '[hidden],[aria-hidden=true],script,style,noscript,template,iframe,frame,object,embed,svg,canvas,button,select';
+  const NOISE = /(^|[\s_-])(consent|cookies?|gdpr|cmp|onetrust|didomi|usercentrics|quantcast|privacy-?banner|ads?|advert\w*|sponsor\w*|promo\w*|banners?|popup|modal|overlay|newsletter|share|social|related|recommend\w*|sidebar|breadcrumbs?|outbrain|taboola|teads|paywall)($|[\s_-])/i;
+  const VENDOR = /^(cnx|ad|ads|gpt|google|taboola|outbrain|teads|primis|aniview|vidazoo)-|-(ad|ads)(-|$)/;
+  const noisy = (el) => {
+    // An article's own header holds its title, and its footer its byline.
+    if (el.matches('header,footer') && el.parentElement && el.parentElement.closest('article')) return false;
+    if (el.matches(FURNITURE)) return true;
+    if (VENDOR.test(el.localName)) return true;
+    const names = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
+    if (NOISE.test(names)) return true;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return true;
+    // A consent or ad overlay sits on top of the page, fixed in place.
+    return (style.position === 'fixed' || style.position === 'sticky') && el !== document.body;
+  };
+  const visible = (el) => !el.checkVisibility || el.checkVisibility();
+  const roots = [...document.querySelectorAll('main,[role=main]')].filter(visible);
+  const articles = [...document.querySelectorAll('article')].filter(visible)
+    .filter(a => (a.innerText || '').trim().length >= 200);
+  const root = roots[0] || (articles.length === 1 ? articles[0] : null) || document.body;
+  if (!root) return '';
+  const blocky = (el) => !getComputedStyle(el).display.startsWith('inline');
+  const clean = (el) => {
+    for (const child of el.querySelectorAll('*')) {
+      if (child.shadowRoot || noisy(child)) return false;
+    }
+    return true;
+  };
+  const read = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent.replace(/\s+/g, ' ');
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    if (node !== root && noisy(node)) return '';
+    if (!node.shadowRoot && node.tagName !== 'SLOT' && clean(node)) {
+      const text = safeText(node);
+      return blocky(node) ? '\n' + text + '\n' : text;
+    }
+    let children = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+    if (node.tagName === 'SLOT' && node.assignedNodes({ flatten: true }).length) children = node.assignedNodes({ flatten: true });
+    const text = [...children].map(read).join('');
+    return blocky(node) ? '\n' + text + '\n' : text;
+  };
+  let text = read(root).split('\n').map(line => line.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!text && document.body) text = safeText(document.body).trim();
+  return text;
 })()"##;
     script.replace("/* sensitive helpers */", SENSITIVE_FIELD)
 }

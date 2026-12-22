@@ -665,7 +665,7 @@ impl Host for FakeBrowser {
                     "action": { "type": "string", "enum": [
                         "navigate", "back", "click", "move", "type", "eval", "text", "read_page",
                         "form_fill", "form_input", "tabs", "tab", "screenshot", "set_viewport",
-                        "scroll", "key", "close"
+                        "scroll", "key", "close", "new_tab"
                     ] },
                     "url": { "type": "string" },
                 },
@@ -710,6 +710,9 @@ impl Host for FakeBrowser {
                 json!({ "tabs": [{ "index": 0, "url": "https://shop.example/", "current": true }] })
             }
             "close" => json!({ "closed": true }),
+            "new_tab" => {
+                json!({ "result": "opened tab 3", "index": 3, "url": "about:blank", "title": null })
+            }
             _ => with(json!({
                 "result": format!("did {}", args["action"].as_str().unwrap()),
                 "elements": ["button \"Save\" [ref_ab_1]"],
@@ -874,6 +877,32 @@ async fn browser_is_a_page_api_not_an_action_tool() {
     );
 
     let calls = host.calls.lock().unwrap().clone();
+    // Every page method names this script run as its owner, so the browser can
+    // refuse a tab another caller moved; the raw tool and session-wide calls
+    // carry none.
+    let owners: std::collections::HashSet<&str> =
+        calls.iter().filter_map(|c| c["owner"].as_str()).collect();
+    assert_eq!(owners.len(), 1, "{calls:?}");
+    assert!(
+        owners.iter().all(|o| o.starts_with("script-")),
+        "{owners:?}"
+    );
+    for unowned in ["tabs", "close", "back"] {
+        assert!(
+            calls
+                .iter()
+                .filter(|c| c["action"] == unowned)
+                .all(|c| c.get("owner").is_none()),
+            "{unowned}: {calls:?}"
+        );
+    }
+    let calls: Vec<Value> = calls
+        .into_iter()
+        .map(|mut c| {
+            c.as_object_mut().unwrap().remove("owner");
+            c
+        })
+        .collect();
     let expected = [
         json!({ "action": "navigate", "url": "https://shop.example/", "wait_for": { "text": "Cart" }, "fresh_profile": true, "screenshot": false }),
         json!({ "action": "navigate", "url": "https://raw.example/", "screenshot": false }),
@@ -918,6 +947,48 @@ async fn browser_is_a_page_api_not_an_action_tool() {
     assert_eq!(rest[13], json!({ "action": "back" }));
     assert_eq!(rest[14], json!({ "action": "close" }));
     assert_eq!(rest.len(), 15);
+}
+
+/// A page condition as a function or `{js}`, and a tab of the script's own
+/// that every later call through it is scoped to.
+#[tokio::test]
+async fn browser_waits_for_page_conditions_and_opens_a_tab_of_its_own() {
+    let host = Arc::new(FakeBrowser {
+        calls: Mutex::default(),
+    });
+    let exec = execute(
+        r#"
+        const byFn = await browser.waitFor(() => window.g_listviews?.items, { timeoutMs: 500 });
+        const byJs = await browser.waitFor({ js: 'window.ready' });
+        let bad;
+        try { await browser.waitFor('Done'); } catch (e) { bad = e.message; }
+        const own = await browser.newTab('https://own.example/');
+        const text = await own.text();
+        return { byFn: byFn.state, byJs: byJs.state, bad, text, describes: describe('browser').includes('newTab') };
+        "#,
+        host.clone(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    let v = &exec.value;
+    assert_eq!(v["byFn"], "ready");
+    assert_eq!(v["byJs"], "ready");
+    assert!(v["bad"].as_str().unwrap().contains("{js}"), "{v}");
+    assert_eq!(v["text"], "the page");
+    assert_eq!(v["describes"], true, "{v}");
+    let calls = host.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls[0]["wait_for"],
+        json!({ "js": "(() => window.g_listviews?.items)()" })
+    );
+    assert_eq!(calls[1]["wait_for"], json!({ "js": "window.ready" }));
+    assert_eq!(calls[2], json!({ "action": "new_tab" }));
+    assert_eq!(calls[3]["action"], "navigate");
+    assert_eq!(calls[3]["tab"], 3);
+    assert_eq!(calls[4]["action"], "text");
+    assert_eq!(calls[4]["tab"], 3);
+    assert_eq!(calls.len(), 5);
 }
 
 #[cfg(unix)]

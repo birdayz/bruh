@@ -234,6 +234,9 @@ pub struct Browser {
     /// Selecting a context and acting on it is one operation, including its
     /// output. Another call must not change the active tab halfway through.
     operation: tokio::sync::Mutex<()>,
+    /// Per tab, which caller last changed its page: concurrent scripts share
+    /// this browser, and one must not read a page another navigated to.
+    owners: std::sync::Mutex<HashMap<String, TabOwners>>,
     /// `None` until the first call needs a browser. Starting Firefox at
     /// registration would put a window on the user's screen for a session that
     /// never asks for one.
@@ -404,6 +407,7 @@ impl Browser {
             last_shot: tokio::sync::Mutex::new(HashMap::new()),
             last_elements: tokio::sync::Mutex::new(HashMap::new()),
             operation: tokio::sync::Mutex::new(()),
+            owners: std::sync::Mutex::new(HashMap::new()),
             live: tokio::sync::Mutex::new(None),
             pending_died: tokio::sync::Mutex::new(None),
             shared: Arc::new(live::Shared::new(catalog.clone())),
@@ -629,6 +633,10 @@ impl Browser {
         if fresh {
             self.last_shot.lock().await.clear();
             self.last_elements.lock().await.clear();
+            self.owners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             let headless = requested_headless
                 .or(pending_died.as_ref().map(|d| d.headless))
                 .unwrap_or(self.config.headless);
@@ -738,14 +746,22 @@ impl Browser {
             bail!("`timeout_ms` must be between 0 and 30000");
         }
         if (args.wait_for.is_some() || args.timeout_ms.is_some())
-            && matches!(args.action, Action::Tabs | Action::Close)
+            && matches!(args.action, Action::Tabs | Action::NewTab | Action::Close)
         {
             bail!("`wait_for` and `timeout_ms` need a tab-scoped action");
         }
-        if matches!(args.action, Action::Tabs) && args.screenshot == Some(true) {
+        if matches!(args.action, Action::Tabs | Action::NewTab) && args.screenshot == Some(true) {
             bail!(
-                "`tabs` is session-wide and does not accept `screenshot: true`; use action `screenshot` with a tab index"
+                "`{}` is session-wide and does not accept `screenshot: true`; use action `screenshot` with a tab index",
+                if matches!(args.action, Action::Tabs) {
+                    "tabs"
+                } else {
+                    "new_tab"
+                }
             );
+        }
+        if args.filter.as_deref() == Some("main") && !matches!(args.action, Action::Text) {
+            bail!("filter `main` is for `text`");
         }
         Ok(match args.action {
             Action::Close => Plan::Close,
@@ -875,8 +891,15 @@ impl Browser {
                     delta_y,
                 }
             }
-            Action::Text => Plan::Text,
+            Action::Text => Plan::Text {
+                main: match args.filter.as_deref() {
+                    None | Some("page") => false,
+                    Some("main") => true,
+                    Some(other) => bail!("`{other}` is not a text filter: page or main"),
+                },
+            },
             Action::Tabs => Plan::Tabs,
+            Action::NewTab => Plan::NewTab,
             Action::SetViewport => {
                 let spec = need(args.viewport.as_deref(), "set_viewport", "viewport")?;
                 let (w, h) = viewport(spec).ok_or_else(|| {
@@ -1260,7 +1283,7 @@ impl Browser {
         }
         let mut code = None;
         let happened = match plan {
-            Plan::Close => unreachable!("handled above"),
+            Plan::Close | Plan::NewTab => unreachable!("handled above"),
             Plan::Navigate(url) => {
                 client
                     .call_within(
@@ -1596,7 +1619,7 @@ impl Browser {
                 };
                 format!("scrolled ({delta_x}, {delta_y}) at ({x}, {y}) — {outcome}")
             }
-            Plan::Text => {
+            Plan::Text { main: false } => {
                 let mut text = eval(client, context, &refs::page_text()).await?;
                 for part in frame_texts(client, context).await {
                     text.push_str("\n\n");
@@ -1606,8 +1629,17 @@ impl Browser {
                 code = Some(Code::Text(text.clone()));
                 format!("page text:\n{}", truncate(text, PAGE_TEXT_MAX))
             }
+            // The article, not the page around it: no frames, which is where
+            // most advertising lives.
+            Plan::Text { main: true } => {
+                let text = plain_spaces(eval(client, context, &refs::main_text()).await?);
+                code = Some(Code::Text(text.clone()));
+                format!("main content text:\n{}", truncate(text, PAGE_TEXT_MAX))
+            }
             Plan::Eval(script) => {
-                let remote = eval_deep(client, context, script).await?;
+                let remote = eval_deep(client, context, script)
+                    .await
+                    .map_err(cyclic_hint)?;
                 let result = Evaluated::from_remote(&remote);
                 let line = result.line();
                 code = Some(Code::Eval(result));
@@ -1681,6 +1713,86 @@ impl Browser {
         Ok((happened, code))
     }
 
+    /// Refuse a call whose tab another caller has moved to a different page
+    /// since this caller last used it (`docs/specs/browser.md#tabs`). A
+    /// navigation takes the tab over and is never refused; neither is a call
+    /// without an owner, or an owner's first call on a tab.
+    fn check_owner(&self, plan: &Plan, owner: Option<&str>, context: &str) -> Result<()> {
+        let Some(owner) = owner else { return Ok(()) };
+        if matches!(plan, Plan::Navigate(_) | Plan::Tab(_)) {
+            return Ok(());
+        }
+        let owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(tab) = owners.get(context) else {
+            return Ok(());
+        };
+        match tab.seen.get(owner) {
+            Some(seen) if *seen != tab.generation && tab.changed_by != owner => {
+                let url = tab.url.as_deref().unwrap_or("another page");
+                let by = if tab.changed_by.is_empty() {
+                    "a direct browser call".to_string()
+                } else {
+                    "another script".to_string()
+                };
+                bail!(
+                    "this tab was moved to {url} by {by} since this script last used it, so its page \
+                     is not the one this script loaded; nothing was done. Navigate again to take the \
+                     tab back, or work in a tab of your own: browser.newTab() (action `new_tab`) \
+                     opens one, and its `tab` index scopes every call"
+                );
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn record_owner(&self, navigated: bool, owner: Option<&str>, context: &str, url: Option<&str>) {
+        let owner = owner.unwrap_or("");
+        let mut owners = self.owners.lock().unwrap_or_else(|e| e.into_inner());
+        let tab = owners.entry(context.to_string()).or_default();
+        if navigated || (tab.url.is_some() && tab.url.as_deref() != url) {
+            tab.generation += 1;
+            tab.changed_by = owner.to_string();
+        }
+        tab.url = url.map(str::to_string);
+        if tab.seen.len() >= OWNERS_MAX {
+            let keep = tab.changed_by.clone();
+            tab.seen.retain(|key, _| *key == keep);
+        }
+        tab.seen.insert(owner.to_string(), tab.generation);
+    }
+
+    /// Open a background tab and say its index: the way for concurrent
+    /// callers to stop sharing tab 0.
+    async fn new_tab(&self, client: &bidi::Client, note: Option<String>) -> Result<Done> {
+        let created = client
+            .call(
+                "browsingContext.create",
+                json!({ "type": "tab", "background": true }),
+            )
+            .await?;
+        let id = created["context"]
+            .as_str()
+            .ok_or_else(|| anyhow!("the browser did not say which tab it opened"))?
+            .to_string();
+        // The caller asked for this tab; later results need not announce it.
+        let _ = client.tabs().await;
+        let tree = client.call("browsingContext.getTree", json!({})).await?;
+        self.reconcile_output_caches(&tree).await;
+        let index = tree["contexts"]
+            .as_array()
+            .and_then(|tabs| tabs.iter().position(|tab| tab["context"] == id.as_str()))
+            .ok_or_else(|| anyhow!("the tab just opened is not in the browser's tab list"))?;
+        let mut text =
+            format!("opened tab {index} (about:blank); pass `tab: {index}` to act on it");
+        let mut value =
+            json!({ "result": text, "index": index, "url": "about:blank", "title": null });
+        if let Some(note) = note {
+            text.push_str(&format!("\n{note}"));
+            value["note"] = json!(note);
+        }
+        Ok(Done::ok(text).with_value(value))
+    }
+
     #[cfg(test)]
     async fn act(&self, args: Args, cwd: &Path) -> Result<Done> {
         let mut resolved_out = None;
@@ -1734,6 +1846,9 @@ impl Browser {
                     args.persistent,
                 )
                 .await?;
+            if let Plan::NewTab = plan {
+                return self.new_tab(&client, note).await;
+            }
             let context = if matches!(plan, Plan::Tabs) {
                 previous
             } else {
@@ -1982,6 +2097,9 @@ impl Browser {
         secret_exec: Option<&SecretExec<'_>>,
     ) -> Result<Done> {
         let navigation = matches!(plan, Plan::Navigate(_) | Plan::Reload | Plan::Traverse(_));
+        if !matches!(plan, Plan::Tabs) {
+            self.check_owner(plan, args.owner.as_deref(), &context)?;
+        }
         let requested_wait = args.wait_for.is_some() || args.timeout_ms.is_some();
         let automatic_settle = plan.settles() && !navigation && !requested_wait;
         // Only automatic input settling consumes a pre-action sample. The
@@ -2062,6 +2180,10 @@ impl Browser {
             if let bidi::TabChange::Closed { context } = &change {
                 self.last_shot.lock().await.remove(context);
                 self.last_elements.lock().await.remove(context);
+                self.owners
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(context);
             }
             match change {
                 // The tab being driven is not a new tab, whatever order the
@@ -2097,6 +2219,12 @@ impl Browser {
         }
 
         let place = location(client, &context).await;
+        self.record_owner(
+            navigation || matches!(plan, Plan::Tab(_)),
+            args.owner.as_deref(),
+            &context,
+            place.as_ref().map(|(url, _)| url.as_str()),
+        );
         value["url"] = json!(place.as_ref().map(|(url, _)| url));
         value["title"] = json!(place.as_ref().map(|(_, title)| title));
         if let Some((url, title)) = &place {
@@ -2316,10 +2444,16 @@ enum Plan {
         delta_x: i64,
         delta_y: i64,
     },
-    Text,
+    /// `main`: the main content only, without navigation, consent
+    /// dialogs, advertising or other page furniture.
+    Text {
+        main: bool,
+    },
     Eval(String),
     Console,
     Tabs,
+    /// Open a tab of its own for a caller working alongside others.
+    NewTab,
     Tab(usize),
     /// Re-pin the coordinate space for this and every later tab.
     SetViewport(u32, u32),
@@ -2333,7 +2467,7 @@ impl Plan {
     fn waits_before(&self) -> bool {
         matches!(
             self,
-            Plan::Text | Plan::ReadPage(_) | Plan::Console | Plan::Screenshot
+            Plan::Text { .. } | Plan::ReadPage(_) | Plan::Console | Plan::Screenshot
         )
     }
 
@@ -2342,10 +2476,11 @@ impl Plan {
     fn photographs(&self) -> bool {
         !matches!(
             self,
-            Plan::Text
+            Plan::Text { .. }
                 | Plan::Eval(_)
                 | Plan::Console
                 | Plan::Tabs
+                | Plan::NewTab
                 | Plan::Close
                 // A read is the alternative to looking, not an addition to it.
                 | Plan::ReadPage(_)
@@ -2491,7 +2626,9 @@ the normal configured profile; call close before changing this choice.\n\
                    whatever scrolls under that point (the page by default, an inner list, or a\n\
                    frame, cross-origin ones included), and reports what moved and where it now is\n\
                  - text: the page as plain text, no screenshot — including cross-origin frames,\n\
-                   each under `[in frame <origin>]`; no-break spaces come back as plain spaces\n\
+                   each under `[in frame <origin>]`; no-break spaces come back as plain spaces.\n\
+                   filter = \"main\" returns only the main content: no navigation, consent\n\
+                   dialogs, advertising or frames\n\
                  - eval: script, a JavaScript expression evaluated in the page; promises are awaited\n\
                    and the result is plain JSON (return the object, no JSON.stringify needed).\n\
                    In a script, await browser.eval(() => ..., arg) resolves to the value itself,\n\
@@ -2500,6 +2637,8 @@ the normal configured profile; call close before changing this choice.\n\
                    at the first check: a recording browser reads every value a page logs,\n\
                    which pages can detect\n\
                  - tabs: list the open tabs (session-wide)\n\
+                 - new_tab: open a background tab and say its index, for work alongside\n\
+                   other scripts using the browser\n\
                  - tab: index — activate and inspect one tab for this call\n\
                  - set_viewport: viewport = WIDTHxHEIGHT, e.g. 1920x1080 — resize the page to a\n\
                    size users have, for this and every later tab; later screenshots and\n\
@@ -2520,17 +2659,18 @@ the normal configured profile; call close before changing this choice.\n\
                             "navigate", "back", "forward", "reload", "screenshot",
                             "click", "move", "drag", "type", "key", "scroll",
                             "text", "read_page", "scroll_to", "form_input", "form_fill",
-                            "eval", "console", "tabs", "tab", "set_viewport", "close"
+                            "eval", "console", "tabs", "new_tab", "tab", "set_viewport", "close"
                         ],
                         "description": "What to do."
                     },
                     "url": { "type": "string", "description": "For navigate. A bare host gets https://." },
                     "wait_for": {
                         "type": "object",
-                        "description": "Wait for exactly one nonempty visible text literal or visible CSS selector in the top document including open shadow roots, plus DOM quiet — or, while the page keeps changing, the condition matching for 1.5s. Text uses native rendered subtrees; bare text at shadow/visibility cuts has limited CSS whitespace/casing fallback, so prefer selectors for exact readiness there. Before reads; after eval, resize, and mutations. Timeout is reported, not hidden.",
+                        "description": "Wait for exactly one nonempty condition: a visible text literal, a visible CSS selector in the top document including open shadow roots, or js, a JavaScript expression truthy in the page (its own globals, e.g. \"window.g_listviews && g_listviews.items.data.length >= 30\"; promises awaited, throwing counts as not yet) — plus DOM quiet, or, while the page keeps changing, the condition matching for 1.5s. Use it instead of sleeping after navigate or click. Text uses native rendered subtrees; bare text at shadow/visibility cuts has limited CSS whitespace/casing fallback, so prefer selectors for exact readiness there. Before reads; after eval, resize, and mutations. Timeout is reported, not hidden.",
                         "properties": {
                             "text": { "type": "string", "minLength": 1 },
-                            "selector": { "type": "string", "minLength": 1 }
+                            "selector": { "type": "string", "minLength": 1 },
+                            "js": { "type": "string", "minLength": 1 }
                         },
                         "additionalProperties": false
                     },
@@ -2548,9 +2688,10 @@ the normal configured profile; call close before changing this choice.\n\
                     "script": { "type": "string", "description": "For eval: a JavaScript expression." },
                     "index": { "type": "integer", "minimum": 0, "description": "For legacy action tab: which tab to activate and inspect for this call, as listed by `tabs`." },
                     "tab": { "type": "integer", "minimum": 0, "description": "Tab index for any tab-scoped action; defaults to 0 on every call. tabs and close are session-wide. Legacy action tab uses index instead." },
+                    "owner": { "type": "string", "description": "Set by the script SDK, one token per script run: a call is refused when another caller moved its tab to another page since this owner last used it." },
                     "viewport": { "type": "string", "description": "For set_viewport: WIDTHxHEIGHT in CSS pixels, e.g. 1920x1080." },
                     "ref": { "type": "string", "description": "An opaque element ref from read_page, e.g. ref_abcd_12. Copy the entire issued ref including its page namespace. Preferred over x/y; type can use it to focus, type and verify in one action." },
-                    "filter": { "type": "string", "enum": ["page", "viewport", "focused"], "description": "For read_page. Default page: everything interactive; focused: nearest dialog, form or landmark around focus." },
+                    "filter": { "type": "string", "enum": ["page", "viewport", "focused", "main"], "description": "For read_page. Default page: everything interactive; focused: nearest dialog, form or landmark around focus. For text: main returns only the main content, without navigation, header, footer, consent dialogs, advertising or frames." },
                     "root_ref": { "type": "string", "description": "For read_page: read this element and descendants instead of the whole page. Not combined with focused or cursor." },
                     "cursor": { "type": "string", "description": "For read_page: next_cursor from the preceding snapshot page. Continue without filter/root_ref; stale cursors require a fresh read." },
                     "max_items": { "type": "integer", "minimum": 1, "maximum": 200, "description": "For read_page: items per page, default 200." },
@@ -2929,6 +3070,7 @@ enum Action {
     Eval,
     Console,
     Tabs,
+    NewTab,
     Tab,
     SetViewport,
     Close,
@@ -3002,6 +3144,10 @@ struct Args {
     wait_for: Option<readiness::WaitFor>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    /// Who is calling, when several callers share this browser: the script
+    /// SDK sends one token per script run.
+    #[serde(default)]
+    owner: Option<String>,
 }
 
 /// One field of a `form_fill`.
@@ -3250,10 +3396,55 @@ async fn evaluate_in(
         let text = result["exceptionDetails"]["text"]
             .as_str()
             .unwrap_or("the script threw");
-        bail!("{text}");
+        return Err(ScriptException(text.to_string()).into());
     }
     Ok(result["result"].clone())
 }
+
+/// `JSON.stringify` in the page throws on the back-references real page data
+/// has (rows pointing at their list). `eval` serializes values itself and marks
+/// a cycle `"[circular]"`, so the fix is to return the value, and the failure
+/// says so instead of only repeating the page's error.
+fn cyclic_hint(error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<ScriptException>().is_some()
+        && format!("{error}").to_ascii_lowercase().contains("cyclic")
+    {
+        return anyhow!(
+            "{error} — JSON.stringify in the page cannot serialize back-references. Return the \
+             value itself instead: eval converts it to JSON and writes each cycle as \"[circular]\""
+        );
+    }
+    error
+}
+
+/// The evaluated script threw, as opposed to the protocol failing: readiness
+/// retries one of these while a document is being replaced.
+#[derive(Debug)]
+pub(crate) struct ScriptException(String);
+
+impl std::fmt::Display for ScriptException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ScriptException {}
+
+/// Which caller last changed one tab's page, and what each caller last saw.
+#[derive(Default)]
+struct TabOwners {
+    /// Bumped whenever a call leaves the tab on a different page.
+    generation: u64,
+    /// The owner (`""` for a call without one) of the last change.
+    changed_by: String,
+    url: Option<String>,
+    /// The generation each owner's last call on this tab left it at.
+    seen: HashMap<String, u64>,
+}
+
+/// More owners than this on one tab, and the ones not involved in its last
+/// change are forgotten: a forgotten owner is treated as new to the tab.
+const OWNERS_MAX: usize = 64;
 
 /// An `eval` answer as plain JSON: one bounded line for the model, one object
 /// for code (`docs/specs/browser.md`, Actions).
@@ -4190,6 +4381,7 @@ mod tests {
                 "eval",
                 "console",
                 "tabs",
+                "new_tab",
                 "tab",
                 "set_viewport",
                 "close",
@@ -4825,6 +5017,62 @@ mod tests {
     }
 
     #[test]
+    fn a_call_is_refused_when_another_caller_moved_its_tab() {
+        let b = Browser::at(PathBuf::from("firefox"));
+        let read = Plan::Text { main: false };
+        let nav = Plan::Navigate("http://a.test/".into());
+        b.record_owner(true, Some("a"), "ctx", Some("http://a.test/"));
+        assert!(b.check_owner(&read, Some("a"), "ctx").is_ok());
+        b.record_owner(true, Some("b"), "ctx", Some("http://b.test/"));
+        let refused = b
+            .check_owner(&read, Some("a"), "ctx")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("http://b.test/")
+                && refused.contains("another script")
+                && refused.contains("new_tab"),
+            "{refused}"
+        );
+        // Navigating takes the tab over; no owner, the mover and a newcomer
+        // are never refused; another tab is unaffected.
+        assert!(b.check_owner(&nav, Some("a"), "ctx").is_ok());
+        assert!(b.check_owner(&read, None, "ctx").is_ok());
+        assert!(b.check_owner(&read, Some("b"), "ctx").is_ok());
+        assert!(b.check_owner(&read, Some("c"), "ctx").is_ok());
+        assert!(b.check_owner(&read, Some("a"), "other").is_ok());
+        // A read that leaves the page where it was changes nothing.
+        b.record_owner(false, Some("b"), "ctx", Some("http://b.test/"));
+        assert!(b.check_owner(&read, Some("a"), "ctx").is_err());
+        b.record_owner(true, Some("a"), "ctx", Some("http://a.test/"));
+        assert!(b.check_owner(&read, Some("a"), "ctx").is_ok());
+        // A click that moved the page counts as moving it.
+        b.record_owner(false, None, "ctx", Some("http://m.test/"));
+        let refused = b
+            .check_owner(&read, Some("a"), "ctx")
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("a direct browser call"), "{refused}");
+    }
+
+    #[test]
+    fn text_takes_a_main_filter_and_new_tab_is_session_wide() {
+        assert!(matches!(
+            plan_of(json!({ "action": "new_tab" })).unwrap(),
+            Plan::NewTab
+        ));
+        assert!(plan_of(json!({ "action": "new_tab", "screenshot": true })).is_err());
+        assert!(plan_of(json!({ "action": "new_tab", "timeout_ms": 5 })).is_err());
+        assert!(plan_of(json!({ "action": "read_page", "filter": "main" })).is_err());
+        assert!(plan_of(json!({ "action": "text", "filter": "viewport" })).is_err());
+        assert!(plan_of(json!({ "action": "text", "wait_for": { "js": "window.x" } })).is_ok());
+        assert!(
+            plan_of(json!({ "action": "text", "wait_for": { "js": "a", "text": "b" } })).is_err()
+        );
+        assert!(plan_of(json!({ "action": "text", "owner": "script-1" })).is_ok());
+    }
+
+    #[test]
     fn set_viewport_takes_a_size_users_have_and_refuses_the_rest() {
         match plan_of(json!({ "action": "set_viewport", "viewport": "1920x1080" })).unwrap() {
             Plan::SetViewport(w, h) => assert_eq!((w, h), (1920, 1080)),
@@ -4975,7 +5223,11 @@ mod tests {
         ));
         assert!(matches!(
             plan_of(json!({ "action": "text" })).unwrap(),
-            Plan::Text
+            Plan::Text { main: false }
+        ));
+        assert!(matches!(
+            plan_of(json!({ "action": "text", "filter": "main" })).unwrap(),
+            Plan::Text { main: true }
         ));
         assert!(matches!(
             plan_of(json!({ "action": "console" })).unwrap(),
