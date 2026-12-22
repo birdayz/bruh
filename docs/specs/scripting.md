@@ -368,21 +368,22 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     or captured output. Use a shell redirection for logging, and check readiness
     separately. To stop the process group while it belongs to that launch, use
     `kill -- -PGID`.
-  - **Commands keep their backslashes.** In a string or template literal that is
-    the command of `bash`, its helpers or `execSync` (as the first argument, its
-    `command` property, or a tagged template), an escape JavaScript would only
-    strip — `\(`, `\.`, `\d`, `\|`, `\1` — and `\b` keep their backslash,
-    so `bash(\`rg 'New\('\`)` runs what it says. Escapes with a meaning
-    (`\\`, `\``, `\$`, quotes, `\x..`, `\u..`) cook as JavaScript
-    cooks them, so correctly doubled backslashes are unchanged. In a template
-    literal `\n`, `\t` and `\r` also keep their backslash: the template takes
-    its newlines from its own line breaks, so a typed `\n` is the command's
-    (a heredoc's Python string, `printf`, `sed`). In a string literal they cook. The compiler does
-    this; it is the one place source text means something other than JavaScript.
-    In a tagged template, interpolated values are already shell-quoted; do not
-    put `${value}` inside shell quotes. Write `\${...}` for literal shell
-    expansion syntax, and double a backslash if an escape such as `\x41` must
-    reach the shell or another interpreter as text.
+  - **Commands keep their backslashes.** A template literal that is the command
+    of `bash`, its helpers or `execSync` (as the first argument, its `command`
+    property, or a tagged template) is the command as written: every backslash
+    reaches the shell, so `bash\`grep -E "a|\"User"\`` and
+    `bash(\`rg 'New\('\`)` run what they say, and `\\`, `\n`, `\x41` arrive
+    unchanged for the shell, `sed`, `printf` or a heredoc's Python. Only the
+    two escapes the template needs for its own syntax unescape: \` for a
+    backtick and `\${` for literal shell expansion syntax. A string literal in
+    that position keeps the backslash of an escape JavaScript would only strip
+    (`\(`, `\.`, `\d`, `\|`, `\b`) and of the quote that is not its
+    delimiter; its own quote, `\\`, `\n`, `\x..` and `\u..` cook as
+    JavaScript cooks them. The compiler does this; it is the one place source
+    text means something other than JavaScript. It exists because models write
+    shell text between the backticks, and a rule to double backslashes is one
+    they forget. In a tagged template, interpolated values are already
+    shell-quoted; do not put `${value}` inside shell quotes.
   - **Values for code are whole.** A bash stream the tool spilled past its
     model-facing cap (each stream that spilled has a file of its own, apart from
     the model's file of both), and a `read.text` past the read cap, are read

@@ -158,17 +158,18 @@ async fn shell_commands_keep_the_backslashes_javascript_would_drop() {
         const called = await bash(`rg -c 'a\.b\b' f && grep "x\|y" f`);
         const quoted = await bash("sed -E 's/(a)\(/\1/'");
         const escaped = await bash(`rg 'New\\(' \` \${HOME} \n`);
+        const quoted_tag = await bash`grep -E "a|\"User|b" ${p}`;
         const background = await bash.bg(`grep "x\|y" f`);
-        return { tagged, called, quoted, escaped, background };
+        return { tagged, called, quoted, escaped, quoted_tag, background };
     "#)
     .await;
     let command = |key: &str| value[key]["args"]["command"].as_str().unwrap().to_owned();
     assert_eq!(command("tagged"), r"rg -n 'func New\(' 'a.go'");
     assert_eq!(command("called"), r#"rg -c 'a\.b\b' f && grep "x\|y" f"#);
     assert_eq!(command("quoted"), r"sed -E 's/(a)\(/\1/'");
-    // What JavaScript escapes on purpose is unchanged, but a template keeps a
-    // typed \n for the command (its newlines are its own line breaks).
-    assert_eq!(command("escaped"), "rg 'New\\(' ` ${HOME} \\n");
+    // A template is the command as written: only \` and \${ unescape.
+    assert_eq!(command("escaped"), r"rg 'New\\(' ` ${HOME} \n");
+    assert_eq!(command("quoted_tag"), r#"grep -E "a|\"User|b" 'a.go'"#);
     assert_eq!(command("background"), r#"grep "x\|y" f"#);
     assert_eq!(value["background"]["args"]["background"], true);
 }
