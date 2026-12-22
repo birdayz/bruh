@@ -227,7 +227,7 @@ kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https
 # (bench/harbor/opencode.py), on the same route as bruh-deepinfra.
 agent = "bench.harbor.opencode:BoardOpenCode"
 credential_env = ["DEEPSEEK_API_KEY"]
-kwargs = { version = "2.2.6", base_url = "https://api.deepinfra.com/v1/openai", key_env = "DEEPSEEK_API_KEY", context_window = 1048576, max_output_tokens = 393216, input_modalities = ["text", "image"] }
+kwargs = { version = "2.2.6", route_url = "https://api.deepinfra.com/v1/openai", key_env = "DEEPSEEK_API_KEY", context_window = 1048576, max_output_tokens = 393216, input_modalities = ["text", "image"] }
 
 [arms.bruh-script]
 # Script-first: the model gets `script` and reaches the other tools through it.

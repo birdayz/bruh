@@ -58,7 +58,8 @@ _ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 
 
 class BoardOpenCodeOptions(OpenCodeV2Options):
-    base_url: str = Field(description="The route's OpenAI-compatible base URL (the board's meter, here the provider).")
+    # Not `base_url`: that is Harbor's own --base-url override, which this adapter does not take.
+    route_url: str = Field(description="The route's OpenAI-compatible base URL (the board's meter, here the provider).")
     key_env: str = Field(default="DEEPSEEK_API_KEY", description="Host variable holding the route's key.")
     context_window: int = Field(description="The model's window: limit.context.")
     max_output_tokens: int = Field(description="The model's longest reply: limit.output.")
@@ -93,7 +94,7 @@ def host_binary(version: str, musl: bool) -> Path:
 
 
 class BoardOpenCode(OpenCodeV2):
-    """OpenCode 2 with the board's configuration, pointed at `base_url`."""
+    """OpenCode 2 with the board's configuration, pointed at `route_url`."""
 
     options_model = BoardOpenCodeOptions
     options: BoardOpenCodeOptions
@@ -134,7 +135,7 @@ class BoardOpenCode(OpenCodeV2):
                  "capabilities": {"input": o.input_modalities}}
         if o.reasoning_effort is None:
             raise ValueError("the board sets an effort on every call; give reasoning_effort")
-        provider = {**PROVIDER, "settings": {"baseURL": o.base_url}, "models": {self._route_model: entry}}
+        provider = {**PROVIDER, "settings": {"baseURL": o.route_url}, "models": {self._route_model: entry}}
         return {"providers": {"huggingface": provider}, "permissions": DENY_IMAGE_TOOL, "websearch": False}
 
     @override
