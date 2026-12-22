@@ -1382,10 +1382,18 @@ impl Host for InvocationHost {
                 let journal = self.invocation.journal.clone();
                 match mode {
                     WaitMode::New { background: true } => {
-                        let work = journal.enter(async move {
+                        let work = journal.clone().enter(async move {
                             crate::scheduling::apply_maps(future.await, maps).await
                         });
-                        let id = self.invocation.tasks.spawn_with(name, &args, work, started);
+                        // Recorded as this agent's (with no call of its own),
+                        // so a restart reports it rather than forgets it.
+                        let id = self.invocation.tasks.spawn_in(
+                            journal.clone(),
+                            name,
+                            &args,
+                            work,
+                            started,
+                        );
                         self.invocation.tasks.promote(id)
                     }
                     WaitMode::Coordinate { .. } => {

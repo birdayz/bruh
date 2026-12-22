@@ -781,6 +781,65 @@ impl Agent {
         self.publish_snapshot();
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
+        self.reattach_tasks();
+    }
+
+    /// Take back the background tasks this session's journal recorded and did
+    /// not settle, under the handles they were issued with
+    /// (docs/specs/lifecycle.md, background tasks across a restart). A task of
+    /// a detached tool started by one of this agent's calls runs that call
+    /// again, which reattaches to its supervised command; any other task ran
+    /// inside a process that is gone and is reported lost.
+    fn reattach_tasks(&mut self) {
+        let Some(path) = self.session_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let fold = crate::durable::Durable::fold(self.records());
+        self.tasks.restore_issued(fold.issued_by(&path));
+        let open = fold.tasks_of(&path);
+        // Spawning needs a runtime; a journal replayed without one (a test,
+        // a listing) only learns which handles it issued.
+        if open.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let catalog = self.tools.snapshot();
+        let base = crate::process::Journal::new(Some(&path)).with_scratchpad(self.scratchpad());
+        for open in open {
+            // This live table already owns it: a reload of its own history.
+            if self.tasks.parse_public_id(&open.task.id).is_ok() {
+                continue;
+            }
+            let tool = catalog
+                .get(&open.task.tool)
+                .filter(|_| catalog.effect(&open.task.tool) == crate::tool::Effect::Detached);
+            match (tool, open.task.call.as_deref()) {
+                (Some(tool), Some(call)) => {
+                    let args =
+                        serde_json::from_str(&open.task.args).unwrap_or(serde_json::Value::Null);
+                    let ctx = ToolCtx {
+                        cwd: self.ctx.cwd.clone(),
+                    };
+                    let work = async move {
+                        match tool.run(args, &ctx).await {
+                            crate::tool::ToolOut::Done(done) => done,
+                            crate::tool::ToolOut::Deferred(pending) => {
+                                crate::scheduling::apply_maps(pending.future.await, pending.maps)
+                                    .await
+                            }
+                        }
+                    };
+                    self.tasks
+                        .reattach(&open, base.clone().with_call(call), work);
+                }
+                _ => {
+                    let journal = match open.task.call.as_deref() {
+                        Some(call) => base.clone().with_call(call),
+                        None => base.clone(),
+                    };
+                    self.tasks.restore_lost(&open, journal);
+                }
+            }
+        }
     }
 
     /// Queue what the journal's durable inbox still holds (RFC 0035).
@@ -2847,6 +2906,15 @@ impl Agent {
         );
         for (_, task) in ready.iter() {
             use std::fmt::Write as _;
+            if task.lost {
+                let _ = write!(
+                    message,
+                    "\n- Task {} (`{}`) was lost when bruh restarted: it ran inside bruh, so it \
+                     was stopped and its result is gone. It may have partly run.",
+                    task.id, task.tool
+                );
+                continue;
+            }
             let _ = write!(
                 message,
                 "\n- Task {} (`{}`) {}.",
@@ -3009,16 +3077,29 @@ impl Agent {
         // batch: there is no moment where the journal holds the turn's input
         // but not the fact that work began (RFC 0035).
         let starts = !self.working && next.phase() != Phase::Idle;
+        // What background tasks did since the last batch goes with this one:
+        // a receipt in it is journaled together with its task.
+        let tasks = self.tasks.take_facts();
         let started;
-        let records = if starts {
-            started = std::iter::once(SessionRecord::Durable(crate::durable::Fact::TurnStarted))
+        let records = if starts || !tasks.facts.is_empty() {
+            started = starts
+                .then_some(SessionRecord::Durable(crate::durable::Fact::TurnStarted))
+                .into_iter()
                 .chain(records.iter().cloned())
+                .chain(tasks.facts.into_iter().map(SessionRecord::Durable))
                 .collect::<Vec<_>>();
             started.as_slice()
         } else {
             records
         };
         commit_records(&mut self.session, &mut self.plugins, records, tx)?;
+        // Settled tasks are journaled now: their spools have nothing left to
+        // tell a later executor.
+        if !tasks.spools.is_empty()
+            && let Some(journal) = self.session_path()
+        {
+            crate::spool::collect(journal, &tasks.spools);
+        }
         self.track_working(records, tx);
         self.state = next;
         if self.scratchpad.is_none() {
@@ -3699,6 +3780,7 @@ mod tests {
     mod scratchpad;
     mod silence;
     mod snapshots;
+    mod task_reattach;
     mod thinking;
     mod turn_state;
 

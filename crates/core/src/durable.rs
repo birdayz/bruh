@@ -54,6 +54,39 @@ pub enum Fact {
     RequestAccepted { from: String, id: String },
     /// The reply to request `id` is in the requester's durable inbox.
     Replied { id: String },
+    /// A background task was handed a receipt. Committed in the same batch as
+    /// the result that names it, so a journaled receipt always has its task.
+    TaskStarted(StartedTask),
+    /// The completion notices of these tasks were accepted into history.
+    TaskNotified { ids: Vec<String> },
+    /// Nothing more can be asked of these tasks: collected, cancelled, or
+    /// reported lost. Their spools may go once this is journaled.
+    TaskSettled { ids: Vec<String> },
+}
+
+/// A background task as its journal records it: enough for a later executor
+/// of the same session to take it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedTask {
+    /// Its `future_id`, as the model holds it.
+    pub id: String,
+    pub tool: String,
+    /// What the model asked for, verbatim.
+    pub args: String,
+    /// The agent's tool call that started it; none for work a script started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// The journal that wrote this fact. A fork copies its source's history,
+    /// and with it these facts: they are not the fork's tasks.
+    pub journal: String,
+}
+
+/// A recorded background task that was not settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTask {
+    pub task: StartedTask,
+    /// Its completion notice was delivered before.
+    pub notified: bool,
 }
 
 /// What the journal says about execution.
@@ -71,6 +104,11 @@ pub struct Durable {
     pub last: Option<Outcome>,
     /// Requests accepted and not yet replied to: id → requesting agent.
     pub owed: std::collections::BTreeMap<String, String>,
+    /// Background tasks recorded and not settled, by `future_id`, oldest first.
+    pub tasks: Vec<OpenTask>,
+    /// Every `future_id` a recorded task was ever issued, settled or not,
+    /// with the journal that recorded it.
+    pub issued: std::collections::BTreeMap<String, String>,
 }
 
 impl Durable {
@@ -112,6 +150,23 @@ impl Durable {
                 Fact::Replied { id } => {
                     self.owed.remove(id);
                 }
+                Fact::TaskStarted(task) => {
+                    self.issued.insert(task.id.clone(), task.journal.clone());
+                    if !self.tasks.iter().any(|open| open.task.id == task.id) {
+                        self.tasks.push(OpenTask {
+                            task: task.clone(),
+                            notified: false,
+                        });
+                    }
+                }
+                Fact::TaskNotified { ids } => {
+                    for open in &mut self.tasks {
+                        if ids.contains(&open.task.id) {
+                            open.notified = true;
+                        }
+                    }
+                }
+                Fact::TaskSettled { ids } => self.tasks.retain(|open| !ids.contains(&open.task.id)),
             },
             // Progress is what the model or a tool produced. Input, including
             // the note recovery itself queues, is not: a turn that crashes the
@@ -153,6 +208,32 @@ impl Recover {
         }
     }
 }
+
+impl Durable {
+    /// The open tasks the journal at `journal` recorded itself: never those a
+    /// fork copied from its source.
+    pub fn tasks_of(&self, journal: &std::path::Path) -> Vec<OpenTask> {
+        let journal = journal.to_string_lossy();
+        self.tasks
+            .iter()
+            .filter(|open| open.task.journal == journal)
+            .cloned()
+            .collect()
+    }
+
+    /// Every `future_id` the journal at `journal` issued itself.
+    pub fn issued_by(&self, journal: &std::path::Path) -> Vec<String> {
+        let journal = journal.to_string_lossy();
+        self.issued
+            .iter()
+            .filter(|(_, by)| **by == journal)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+/// The result of a background task that could not survive a restart.
+pub const TASK_LOST: &str = "(lost: bruh restarted while this background task was running. It ran inside bruh, so it was stopped and its result is gone. It may have partly run: check its effects before repeating it.)";
 
 /// The result recorded for a call recovery answered as lost.
 pub const LOST: &str = "(interrupted: bruh restarted while this call was running. It may have partly run: check its effects before repeating it.)";
