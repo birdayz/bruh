@@ -3,14 +3,13 @@
 //! A model writes `bash(\`rg 'func New\(' a.go\`)` meaning the shell to see
 //! `\(`. JavaScript cooks `\(` to `(` (an identity escape) and `\b` to a
 //! backspace, so the search silently means something else or fails to parse.
-//! In the command argument of `bash`, its helpers and `execSync`, such escapes
-//! keep their backslash. Escapes that mean something in JavaScript and in the
-//! commands models write (`\\`, `\``, `\$`, quotes, `\x..`, `\u..`) cook as
-//! before, so correctly escaped code is unchanged. In a template, `\n`, `\t`
-//! and `\r` keep their backslash too: a template takes its newlines from its
-//! own line breaks, so one typed as `\n` is meant for the command (a heredoc,
-//! `printf`, `sed`, an inline Python string). A string literal cooks them, as
-//! it has no other way to write one.
+//! A template literal in that position is the command as written: every
+//! backslash reaches the shell (`\"` inside the shell's double quotes, `\\`,
+//! `\n` for a heredoc's Python string, `\x41` for `printf`), except the two
+//! escapes a template needs for its own syntax, \` and \${. A string literal
+//! keeps the backslash of every escape JavaScript would only drop and of the
+//! quote that is not its delimiter; escapes with a meaning in JavaScript
+//! (`\\`, its own quote, `\n`, `\x..`, `\u..`) cook as before.
 
 use oxc_allocator::{Allocator, FromIn};
 use oxc_ast::ast::*;
@@ -88,7 +87,8 @@ impl<'a> VisitMut<'a> for ShellLiterals<'a> {
 impl<'a> ShellLiterals<'a> {
     fn template(&self, t: &mut TemplateLiteral<'a>) {
         for quasi in t.quasis.iter_mut() {
-            if let Some(text) = cook_as(quasi.value.raw.as_str(), true) {
+            let text = literal(quasi.value.raw.as_str());
+            if quasi.value.cooked.as_ref().map(|c| c.as_str()) != Some(text.as_str()) {
                 quasi.value.raw = Str::from_in(template_raw(&text), self.allocator);
                 quasi.value.cooked = Some(Str::from_in(text, self.allocator));
             }
@@ -100,21 +100,43 @@ impl<'a> ShellLiterals<'a> {
         if raw.len() < 2 {
             return;
         }
-        if let Some(text) = cook(&raw[1..raw.len() - 1]) {
+        let quote = raw.chars().next().unwrap_or('"');
+        if let Some(text) = cook(&raw[1..raw.len() - 1], quote) {
             s.value = Str::from_in(text, self.allocator);
             s.raw = None;
         }
     }
 }
 
-/// The literal's value with shell-meaningful backslashes kept, or `None` when
-/// it is what JavaScript would produce anyway.
-pub(crate) fn cook(raw: &str) -> Option<String> {
-    cook_as(raw, false)
+/// A shell template's text as written: what the model typed between the
+/// backticks is what the command gets. Only the two escapes a template needs
+/// to hold its own syntax, \` and \$, lose their backslash; `\\`, `\"`,
+/// `\x41` and the rest reach the shell unchanged.
+pub(crate) fn literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(e @ ('`' | '$')) => out.push(e),
+            Some(e) => {
+                out.push('\\');
+                out.push(e);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
-/// As [`cook`]; a `template` also keeps the backslash of `\n`, `\t` and `\r`.
-fn cook_as(raw: &str, template: bool) -> Option<String> {
+/// A string literal's value with shell-meaningful backslashes kept, or `None`
+/// when it is what JavaScript would produce anyway. `quote` is the literal's
+/// delimiter: escaping it is JavaScript's; escaping the other quote is the
+/// command's (`'grep "a\"b"'`).
+pub(crate) fn cook(raw: &str, quote: char) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut kept = false;
     let mut chars = raw.chars().peekable();
@@ -128,12 +150,8 @@ fn cook_as(raw: &str, template: bool) -> Option<String> {
             break;
         };
         match e {
-            '\\' | '`' | '$' | '\'' | '"' => out.push(e),
-            'n' | 't' | 'r' if template => {
-                kept = true;
-                out.push('\\');
-                out.push(e);
-            }
+            '\\' | '`' | '$' => out.push(e),
+            '\'' | '"' if e == quote => out.push(e),
             'n' => out.push('\n'),
             'r' => out.push('\r'),
             't' => out.push('\t'),
@@ -204,35 +222,55 @@ fn template_raw(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::cook;
+    use super::{cook, literal};
 
     #[test]
     fn identity_escapes_keep_their_backslash() {
         assert_eq!(
-            cook(r"rg 'func New\('").as_deref(),
+            cook(r"rg 'func New\('", '"').as_deref(),
             Some(r"rg 'func New\('")
         );
-        assert_eq!(cook(r"rg '\bcode\b'").as_deref(), Some(r"rg '\bcode\b'"));
-        assert_eq!(cook(r"a\.b \d+ \n").as_deref(), Some("a\\.b \\d+ \n"));
+        assert_eq!(
+            cook(r"rg '\bcode\b'", '"').as_deref(),
+            Some(r"rg '\bcode\b'")
+        );
+        assert_eq!(cook(r"a\.b \d+ \n", '"').as_deref(), Some("a\\.b \\d+ \n"));
     }
 
     #[test]
-    fn templates_keep_newline_escapes_for_the_command() {
-        use super::cook_as;
+    fn a_template_is_the_command_as_written() {
+        // grep -E "a|\"User|b": the \" is the shell's, inside its double quotes.
+        assert_eq!(
+            literal(r#"grep -E "a|\"User|b""#),
+            r#"grep -E "a|\"User|b""#
+        );
         // python3 - <<'E' ... o.write('a,b\n') ... E: the \n is Python's.
         assert_eq!(
-            cook_as(r"o.write('period,count\n') \t \r", true).as_deref(),
-            Some(r"o.write('period,count\n') \t \r")
+            literal(r"o.write('a,b\n') \t \r \x41 \u0042 \\"),
+            r"o.write('a,b\n') \t \r \x41 \u0042 \\"
         );
-        // Everything else still cooks as JavaScript does.
-        assert_eq!(cook_as(r"a\\b \` \x41", true), None);
+        // Only the template's own syntax unescapes.
+        assert_eq!(literal(r"echo \` \${HOME}"), "echo ` ${HOME}");
+    }
+
+    #[test]
+    fn a_string_keeps_escapes_javascript_would_only_drop() {
+        // Escaping the other quote is the command's, the delimiter is JavaScript's.
+        assert_eq!(
+            cook(r#"grep "a\"b" f"#, '\'').as_deref(),
+            Some(r#"grep "a\"b" f"#)
+        );
+        assert_eq!(cook(r#"it\'s"#, '\''), None);
         // A string literal has no other way to write a newline.
-        assert_eq!(cook(r"a\nb"), None);
+        assert_eq!(cook(r"a\nb", '"'), None);
     }
 
     #[test]
     fn meaningful_escapes_cook_as_javascript_does() {
-        assert_eq!(cook(r"rg 'New\\(' \` \${x} \n \t \x41 \u0042 \u{43}"), None);
-        assert_eq!(cook(r"a\\(\b").as_deref(), Some(r"a\(\b"));
+        assert_eq!(
+            cook(r"rg 'New\\(' \` \${x} \n \t \x41 \u0042 \u{43}", '"'),
+            None
+        );
+        assert_eq!(cook(r"a\\(\b", '"').as_deref(), Some(r"a\(\b"));
     }
 }
