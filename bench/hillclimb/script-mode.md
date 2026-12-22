@@ -235,3 +235,49 @@ Reading: a new maximum confirmed on the full benchmarks. Pass is not worse
 (slightly up, within noise), steps −4%, input −6%, output −4% (all CIs exclude
 1 pooled), and scripts fail half to a quarter as often. Next lever: the
 remaining 6.9% failed scripts on DeepSWE.
+
+### Round 5 (Claude Sonnet 5.6): poll-wait, lenient edits, result stubs
+
+Model switched from gpt-6.2-sol to claude-sonnet-5-6 (effort medium, Claude
+subscription) while the Codex weekly limit was exhausted, so this round's
+baseline is not comparable with earlier rounds. One binary (hc/v5-combo
+10a9354e) with each variant switched by configuration; `hc5-off` behaves like
+main. Suite `script-tune-x2` (45 Terminal-Bench + 30 DeepSWE tasks), 2 attempts
+per arm, all arms in the same Harbor jobs. Nine infrastructure failures (a full
+disk) were excluded and re-run; 14 agent timeouts count as failures, one
+verifier timeout is excluded. About 16% of trials, evenly spread, fell back to
+Sonnet 5.5 after a safety refusal of 5.6.
+
+| Arm | Pass (75 tasks) | Diff (95% CI) | Tasks +/− | Steps | Input | Uncached | Output | Mechanism |
+|---|---|---|---|---|---|---|---|---|
+| hc5-off | 63.0 (84.0%) | | | 12.7 | 917k | 74k | 23.1k | |
+| hc5-poll (#41) | 59.5 | −4.7 [−10.7, +2.0] | +5/−12 | 1.02× | 1.03× | 1.15× [1.00, 1.32] | 1.00× | poll steps 64 → 68, not-ready 6.5 → 15 |
+| hc5-lenient (#39) | 62.5 | −0.7 [−5.3, +4.0] | +5/−6 | 1.02× | 1.00× | 1.02× | 1.00× | edit failures 41.5 → 41.0 |
+| hc5-stubs (#40) | 57.5 | **−7.3 [−14.0, −1.3]** | +5/−14 | 1.06× | **0.84×** | **1.39×** [1.19, 1.60] | 1.06× | edit failures (other) 4 → 78 |
+
+Readings:
+
+- **Poll-wait** misses its own target on Sonnet: polling does not drop and
+  not-ready collects double. Its hint ("wait for its completion notice")
+  invites Sonnet to end the turn, which in a one-shot run killed the task
+  (below). Rejected.
+- **Lenient edits** have nothing to fix: Sonnet's edits rarely fail in the
+  ways it relaxes (unsettled 20 → 12, but not-found and other up). Neutral;
+  rejected as complexity without a gain.
+- **Result stubs** cut input 16% but break the prompt cache (uncached +39%) and
+  make the model edit text it can no longer see. Pass is significantly lower.
+  Rejected. The `stubs` counter read 0 throughout; stubbing happens per request
+  and is not journaled, so the counter does not see it.
+- The stubs arm on Terminal-Bench alone (where trials are too short to stub)
+  showed −5 points against an identical configuration: that is the noise level
+  of 45 tasks × 2 attempts.
+
+Finding: in a one-shot run bruh stopped background tasks at the final answer.
+Sonnet ends turns with "I'll continue when the build finishes"; 22 of 464
+trials ended with a task running and 13 of those failed (gpt-6.2-sol: 38 of
+522, 4 failed, since Codex-trained models poll until done). Claude Code and
+OpenCode wait for background work in headless mode; Codex and Gemini CLI do
+not. PR #43 makes `-p` wait a bounded time and deliver completion notices; it
+is measured next.
+
+Decision: no round-5 variant merges; no held-out run.
