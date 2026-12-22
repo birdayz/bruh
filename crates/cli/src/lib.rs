@@ -5,6 +5,7 @@
 //! that decides anything lives in `bruh-core`.
 
 mod agents;
+mod atif;
 mod attach;
 mod automatic_names;
 mod classifier;
@@ -76,6 +77,7 @@ Usage:
   bruh session list [--json]        # saved sessions and live message owners
   bruh session send <id-or-name> <message> [--request|--wait] [--json]
   bruh session wait <request-id> [--json]
+  bruh session atif <journal> [--out <path>]  # the journal as an ATIF trajectory
   bruh review [target] [--post]    # code review: report.md on stdout; exit 0 ACK, 4 NAK,
                                    # 3 the PR moved on (nothing posted), 1 error
 
