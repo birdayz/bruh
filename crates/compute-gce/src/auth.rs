@@ -375,7 +375,10 @@ mod tests {
         // a write descriptor to it (ETXTBSY).
         bruh_testkit::write_executable(
             &script,
-            format!("#!/bin/sh\n[ \"$1\" = auth ] || exit 0\necho x >> {}\nsleep 0.2\necho ya29.token\n", count.display()),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = auth ] || exit 0\necho x >> {}\nsleep 0.2\necho ya29.token\n",
+                count.display()
+            ),
             0o755,
         );
         let mut auth = Auth::new(Credentials::Gcloud);

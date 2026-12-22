@@ -34,7 +34,11 @@ pub fn write_executable(path: impl AsRef<Path>, contents: impl AsRef<[u8]>, mode
         .write_all(contents.as_ref())
         .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
     let status = child.wait().expect("wait for sh");
-    assert!(status.success(), "writing {} failed: {status}", path.display());
+    assert!(
+        status.success(),
+        "writing {} failed: {status}",
+        path.display()
+    );
 }
 
 #[cfg(test)]

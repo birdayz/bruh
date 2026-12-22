@@ -326,9 +326,8 @@ impl Mounts {
                     // (as with a forward's ssh). The ended process's drain is
                     // the one that reaches end-of-file first; wait for it,
                     // bounded, since a child of it could hold the pipe open.
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(2), mount._drains.join_next())
-                            .await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), mount._drains.join_next())
+                        .await;
                     mount.refresh();
                     bail!(
                         "mount failed: {}; record retained, unmount before retrying",

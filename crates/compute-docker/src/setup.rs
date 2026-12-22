@@ -527,7 +527,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for name in ["docker", "ssh"] {
             let path = dir.path().join(name);
-            bruh_testkit::write_executable(&path, include_str!("../tests/fixtures/setup.py"), 0o700);
+            bruh_testkit::write_executable(
+                &path,
+                include_str!("../tests/fixtures/setup.py"),
+                0o700,
+            );
         }
         let setup = Setup {
             docker: dir.path().join("docker"),
