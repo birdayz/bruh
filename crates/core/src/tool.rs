@@ -2602,13 +2602,15 @@ fn advertisement(
 const ALWAYS_ADVERTISED: &str = "This tool always runs in the background. It returns \
     {\"future_id\": \"<id>\"} immediately, never a result. You \
     will receive a completion notice; collect the result with that future_id. \
-    Unfinished work stops at one-shot exit.";
+    A one-shot run waits a bounded time for unfinished work to report back, \
+    then stops what is left.";
 
 const SOMETIMES_ADVERTISED: &str = "With \"background\": true this returns \
     {\"future_id\": \"<id>\"} immediately instead of a result. A \
     user message notifies you when it finishes; collect the result with that future_id. \
     Input arriving during a foreground wait queues for the next model request \
-    after the current tool batch results. Unfinished work stops at one-shot exit.";
+    after the current tool batch results. A one-shot run waits a bounded time for \
+    unfinished work to report back, then stops what is left.";
 
 /// Turn a definition into what the provider is told.
 ///

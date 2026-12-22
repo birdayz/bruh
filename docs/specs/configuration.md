@@ -152,6 +152,10 @@ is present. The script tool explains built-in bindings, MCP nesting, discovery,
 task handles, skill loading and agent orchestration so hiding direct definitions
 does not hide how to reach them.
 
+`tools.one_shot_background_wait_secs` (default 600) bounds how long a one-shot
+run waits, once the model is idle, for its own background tasks to report back
+([lifecycle](lifecycle.md)); `0` stops them at the final answer.
+
 `tools.read_max_bytes` (default 150,000, positive) caps the text one `read`
 returns, direct or nested; see [core tools](core-tools.md). It is published with
 the exposure policy and taken up at the same next model-step snapshot.

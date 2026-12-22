@@ -1910,6 +1910,13 @@ async fn app(extensions: Extensions) -> Result<()> {
     let config_diagnostics = configuration::diagnostics(&components.runtime, notice);
     components.runtime.attach(config_handle.clone())?;
     components.runtime.settle(&config_handle).await?;
+    let background_wait = std::time::Duration::from_secs(
+        config_handle
+            .current()
+            .value
+            .tools
+            .one_shot_background_wait_secs,
+    );
     let connector = Arc::new(
         connector
             .await??
@@ -2225,7 +2232,8 @@ async fn app(extensions: Extensions) -> Result<()> {
         match prompt {
             Some(p) => match prompt_turn(&mut agent, &p, opts.goal, opts.think).await {
                 Ok(()) => {
-                    finish_agent_work(&mut agent, &session_agents, opts.think).await?;
+                    finish_agent_work(&mut agent, &session_agents, opts.think, background_wait)
+                        .await?;
                     let tasks = agent.tasks().clone();
                     let (_, named) = tokio::join!(
                         tasks.interrupt_and_shutdown(bruh_core::process::GRACE),
@@ -2473,21 +2481,36 @@ async fn compact(agent: &mut Agent, think: bool) -> Result<()> {
     }
 }
 
-/// A finite frontend still owns accepted agent work after root's first turn,
-/// but unfinished root background operations do not keep it alive.
+/// Run what is left for the model before an ending: queued input, replies
+/// from child agents, and, for up to `background_wait` at a time, completion
+/// notices of its own background tasks (`docs/specs/lifecycle.md`). The
+/// window restarts after each turn; once it expires the caller stops what is
+/// still running.
 async fn finish_agent_work(
     agent: &mut Agent,
     agents: &bruh_agents::Agents,
     think: bool,
+    background_wait: std::time::Duration,
 ) -> Result<()> {
     let inbox = agent.inbox();
+    let tasks = agent.tasks().clone();
     let mut activity = agents.subscribe();
+    let mut task_changes = tasks.subscribe_changes();
+    let mut deadline = tokio::time::Instant::now() + background_wait;
+    let mut announced = false;
     loop {
         if !inbox.is_empty() {
             pending_turn(agent, think).await?;
+            deadline = tokio::time::Instant::now() + background_wait;
+            announced = false;
             continue;
         }
-        if !agents.has_pending_turns() {
+        let awaited = if background_wait.is_zero() || tokio::time::Instant::now() >= deadline {
+            0
+        } else {
+            tasks.awaited()
+        };
+        if !agents.has_pending_turns() && awaited == 0 {
             // Child completion publishes its reply before clearing activity.
             // Recheck after observing idle to close the completion race.
             if inbox.is_empty() {
@@ -2495,13 +2518,24 @@ async fn finish_agent_work(
             }
             continue;
         }
+        if awaited > 0 && !announced {
+            announced = true;
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            eprintln!(
+                "\x1b[2mwaiting for {awaited} background task{} (up to {})\x1b[0m",
+                if awaited == 1 { "" } else { "s" },
+                bruh_core::fmt::duration(left),
+            );
+        }
         tokio::select! {
             _ = inbox.notified() => {},
             changed = activity.changed() => {
-                if changed.is_err() {
+                if changed.is_err() && awaited == 0 {
                     return Ok(());
                 }
             }
+            _ = task_changes.changed(), if awaited > 0 => {},
+            () = tokio::time::sleep_until(deadline), if awaited > 0 => {},
         }
     }
 }
@@ -2663,7 +2697,8 @@ async fn repl(
             Idle::Line(line) => {
                 naming_due = false;
                 let Some(line) = line? else {
-                    return finish_agent_work(agent, agents, think).await;
+                    return finish_agent_work(agent, agents, think, std::time::Duration::ZERO)
+                        .await;
                 };
                 prompt_visible = false;
                 line

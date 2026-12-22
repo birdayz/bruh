@@ -68,8 +68,8 @@ never adopted into bruh's scopes or crash reaper. It has no pipes to bruh, no
 background task, and a shutdown or crash of bruh does not signal it. A launch
 is refused if its owner or the process-wide scope is closing when it begins.
 This is not a guarantee against container, service manager, or system shutdown. The
-ordinary `background: true` mode keeps ownership; a one-shot run stops any
-remaining root background work once it has finished its turns.
+ordinary `background: true` mode keeps ownership; a one-shot run waits a
+bounded time for remaining root background work, then stops it.
 
 ## Detached commands
 
@@ -229,13 +229,29 @@ returns from that turn, then flushes the events it already buffered. It does
 not wait for background operations to drop their event senders.
 
 A one-shot run (started with a prompt argument or `--prompt-stdin`) drains accepted inbox
-work and still waits for pending child-agent turns. Once idle, it does not
-wait for root background tasks to finish their work or deliver more results.
-It closes root task admission and gives its owned process groups `SIGINT` and
+work and still waits for pending child-agent turns. Once the model is idle, it
+also waits for its own root background tasks: while one is still open, or has
+finished with a completion notice not yet delivered, the run stays up, prints
+`waiting for N background tasks` to stderr, and delivers each notice as the
+next turn, exactly as an interactive session would. The model decides what
+follows; a turn that answers without collecting simply ends again. The wait
+is bounded by `tools.one_shot_background_wait_secs` (default 600, ten
+minutes), restarted after every turn; `0` restores stopping at the final
+answer. It is an ending in waiting, not a nudge: nothing is sent to the model
+except the completion notices the session already produces. A service that
+must outlive the run uses `detach: true` (below); an ordinary background
+server left running simply holds the run until the bound.
+
+When nothing is awaited, or the bound expires, the run closes root task
+admission and gives its owned process groups `SIGINT` and
 up to `process::GRACE` (2 s) to exit, then `SIGKILL`s the rest and cancels
 remaining futures. Two seconds matches ordinary graceful shutdown: enough
 for most interrupt handlers without leaving a finished command waiting long.
-Other shutdown paths, including piped-input EOF, keep their existing signals.
+A signal during the wait is handled as during a turn: the first `SIGINT` or
+`SIGTERM` starts this graceful teardown, a second one exits at once and kills
+every owned group.
+Other shutdown paths, including piped-input EOF, keep their existing signals
+and do not wait for background tasks.
 A user-requested local service that must outlive the invocation may use Bash's
 explicit `detach: true`, outside this ownership tree.
 

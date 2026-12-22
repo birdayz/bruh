@@ -134,6 +134,11 @@ pub struct ToolsSettings {
     pub edit: EditSettings,
     #[serde(skip_serializing_if = "WriteSettings::is_default")]
     pub write: WriteSettings,
+    /// How long a one-shot run (`-p`, `--prompt-stdin`) keeps waiting, once
+    /// the model is idle, for its own background tasks to finish and report
+    /// back, in seconds. `0` stops them at the final answer.
+    #[serde(skip_serializing_if = "ToolsSettings::is_default_one_shot_background_wait")]
+    pub one_shot_background_wait_secs: u64,
 }
 
 impl Default for ToolsSettings {
@@ -143,9 +148,14 @@ impl Default for ToolsSettings {
             read_max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
             edit: EditSettings::default(),
             write: WriteSettings::default(),
+            one_shot_background_wait_secs: DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS,
         }
     }
 }
+
+/// Ten minutes: long enough for a typical build or test run, bounded for a
+/// service that never ends.
+pub const DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS: u64 = 600;
 
 /// `tools.edit`: which design `edit` uses (`docs/specs/tools.md#strategies`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +201,10 @@ impl ToolsSettings {
 
     fn is_default_read_max_bytes(bytes: &u64) -> bool {
         *bytes == Self::default().read_max_bytes
+    }
+
+    fn is_default_one_shot_background_wait(secs: &u64) -> bool {
+        *secs == DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -2582,7 +2596,11 @@ mod tests {
         );
         let standard: Config = serde_yaml::from_str("tools: {mode: standard}\n").unwrap();
         assert_eq!(standard.tools.exposure_policy(), ExposurePolicy::Source);
-        assert!(serde_yaml::to_string(&standard).unwrap().contains("mode: standard"));
+        assert!(
+            serde_yaml::to_string(&standard)
+                .unwrap()
+                .contains("mode: standard")
+        );
         assert!(defaults.sections().contains(&"tools"));
         assert!(!serde_yaml::to_string(&defaults).unwrap().contains("tools:"));
         let minimal: Config = serde_yaml::from_str("tools: {mode: minimal}\n").unwrap();
