@@ -918,6 +918,9 @@
       return out;
     };
     const fail = (where, message) => { throw new TypeError('browser.' + where + ': ' + message); };
+    // One owner per script run: the browser refuses a call whose tab another
+    // script (or a direct call) moved to another page since this run used it.
+    const owner = 'script-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     const options = (opts, where) => {
       if (opts === undefined || opts === null) return {};
       if (!plain(opts)) fail(where, 'options must be an object');
@@ -949,7 +952,7 @@
       const act = (action, args, opts, quiet, raw = false) => {
         let payload;
         try {
-          payload = { ...(quiet ? { screenshot: false } : {}), ...options(opts, action), ...scoped, ...args, action };
+          payload = { owner, ...(quiet ? { screenshot: false } : {}), ...options(opts, action), ...scoped, ...args, action };
         } catch (error) {
           return Promise.reject(error);
         }
@@ -1028,7 +1031,9 @@
         });
       }));
       hide(p, 'waitFor', guard((condition, opts) => {
-        if (!plain(condition)) fail('waitFor', 'expected {text} or {selector}');
+        // A function is a condition in the page: waitFor(() => window.data?.length > 0).
+        if (typeof condition === 'function') condition = { js: '(' + expression(condition, 'waitFor') + ')()' };
+        if (!plain(condition)) fail('waitFor', 'expected {text}, {selector}, {js} or a function run in the page');
         return act('eval', { script: 'undefined', wait_for: condition }, opts, false, true).then(value => {
           const readiness = camelize(value.readiness);
           if (readiness && readiness.timedOut) {
@@ -1087,12 +1092,17 @@
       hide(scoped, 'activate', (opts = {}) => {
         let o;
         try { o = options(opts, 'activate'); } catch (error) { return Promise.reject(error); }
-        return call('browser', { screenshot: false, ...o, index, action: 'tab' }).then(camelize);
+        return call('browser', { owner, screenshot: false, ...o, index, action: 'tab' }).then(camelize);
       });
       hide(scoped, 'toJSON', () => ({ tab: index }));
       return Object.freeze(scoped);
     });
     hide(browserFn, 'tabs', () => call('browser', { action: 'tabs' }).then(value => camelize(value.tabs)));
+    // A tab of this script's own, for work alongside other scripts.
+    hide(browserFn, 'newTab', (url, opts) => call('browser', { action: 'new_tab' }).then(value => {
+      const scoped = browserFn.tab(value.index);
+      return url === undefined ? scoped : scoped.navigate(url, opts).then(() => scoped);
+    }));
     hide(browserFn, 'close', () => call('browser', { action: 'close' }).then(() => undefined));
     handleCache.set('browser', browserFn);
     sdk.browser = browserFn;
@@ -1280,6 +1290,7 @@
     }
     node('browser.tab', { kind: 'fn', sig: '(index: number): Page', doc: 'The same API for tab index, plus activate().', native: true });
     node('browser.tabs', { kind: 'fn', sig: '(): Promise<{ index: number; url: string; title: string }[]>', doc: 'Open tabs.', native: true });
+    node('browser.newTab', { kind: 'fn', sig: '(url?: string, opts?: Options): Promise<Page>', doc: "A background tab of this script's own, as tab(i) binds it: for work alongside other scripts, which share tab 0.", native: true });
   }
   node('describe', { kind: 'fn', native: true, sig: '(target?: string | object, opts?: { depth?: number }): string', doc: 'This listing: describe() the whole SDK, describe(\'mcp.x\') or describe(obj) one part.' });
   node('search', { kind: 'fn', native: true, sig: '(words: string, opts?: { limit?: number; offset?: number }): string', doc: 'Declarations of functions matching the words, anywhere in the SDK.' });

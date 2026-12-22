@@ -106,7 +106,7 @@ async fn browser_discovery_is_small_and_never_repeats_schemas() {
     let host: Arc<dyn Host> = Arc::new(Catalog(vec![browser(), read()]));
     let expanded = crate::aliases::Aliases::new(host.clone()).operations();
     // `eval` cannot be an alias name; it stays an action of the parent.
-    assert_eq!(expanded.len(), 2 + 21);
+    assert_eq!(expanded.len(), 2 + 22);
     let before = old_search_bytes(&expanded);
     let old_describe = {
         let op = expanded.iter().find(|op| op.name == "browser").unwrap();
@@ -152,7 +152,7 @@ async fn browser_discovery_is_small_and_never_repeats_schemas() {
         hit["summary"],
         "Drive a real Firefox: look at a page, click, type, scroll, read its text, run JS."
     );
-    assert_eq!(hit["actions"].as_array().unwrap().len(), 22);
+    assert_eq!(hit["actions"].as_array().unwrap().len(), 23);
     // As a set: key order depends on whether serde_json's `preserve_order`
     // feature is unified in by another crate of the build.
     let mut keys: Vec<_> = hit.as_object().unwrap().keys().collect();

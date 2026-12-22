@@ -312,6 +312,43 @@ that completed action into a failure and encourage a duplicate retry.
 there is no tab-scoped screenshot target; request `screenshot` with a tab index
 as a separate action instead.
 
+### Concurrent callers
+
+One agent's scripts share its browser, and with it tab 0: a background script
+and a foreground one (or the model's own calls) can drive the same tab at once.
+The operation lock keeps each call whole, but nothing keeps a sequence of calls
+together, so a script that navigates, sleeps and reads can read the page
+another caller navigated to in between and never know.
+
+A lock held for a script's lifetime would make one long scrape stall every
+other browser call, the model's included, and a tab per script by default would
+hide the page the model is looking at from the scripts it starts. The browser
+instead **detects** the interference and refuses to act on it, and gives
+scripts a way to stop sharing:
+
+- Every call may carry `owner`, an opaque token. The script SDK sends one per
+  script run on every page method; the model's direct calls carry none and
+  count as one owner, `""`.
+- Per tab, the browser records a generation, bumped whenever a call leaves the
+  tab at a different URL or navigates it (`navigate`, `back`, `forward`,
+  `reload`, `tab`), the owner of that change, and the generation each owner's
+  last call left the tab at.
+- A call with an owner whose last call on that tab saw an older generation,
+  when the change since was made by someone else, fails before doing anything:
+  the tab was moved to another URL by another script (or a direct call), so its
+  page is not the one this script loaded. `navigate` and `tab` are never
+  refused: they take the tab over. Neither is an owner's first call on a tab,
+  nor a call without an owner.
+- `new_tab` opens a background tab and answers its index (`{index, url,
+  title, result}`), and the SDK's `browser.newTab(url?)` binds the page API to
+  it as `tab(i)` does. A script that works alongside others uses its own tab
+  and never conflicts. Indices are positional: closing an earlier tab shifts
+  them.
+
+State is per context, forgotten when the tab closes or the browser restarts;
+at most 64 owners are remembered per tab. This is a check at call admission,
+not isolation: a page can still change on its own between calls.
+
 The legacy `action: "tab", index: n` remains a one-call way to activate and
 inspect tab n; its `index` takes precedence over `tab`. It does not establish a
 persistent target for later calls. Calls serialize target selection through
@@ -650,7 +687,14 @@ or `unobserved`. A matching condition can still time out on document loading,
 busy state or hydration grace, and on DOM quiet when the budget ends before the
 condition has held for its grace (below); zero budget makes no observation.
 
-Any tab-scoped action may specify `wait_for: {text: "…"}` (visible body text
+Any tab-scoped action may specify `wait_for: {js: "…"}`, a JavaScript
+expression evaluated in the page's own realm (where its globals live) before
+each sample: truthy, a promise awaited, means matched; an exception means not
+yet, so `window.g_listviews.items.data.length >= 30` can be written before the
+global exists. A page that keeps its data in a variable changes no DOM a text or
+selector condition could wait for, and DOM quiet arrives before the data does.
+An expression that does not parse fails the call. It may also specify
+`wait_for: {text: "…"}` (visible body text
 contains the literal string, with no-break spaces — U+00A0 and U+202F — on
 either side compared as plain spaces, the same normalization `text` applies)
 or `wait_for: {selector: "…"}` (a CSS selector
@@ -670,7 +714,7 @@ fallback rather than universally exact CSS rendering; uncommon transformations
 there may not match the displayed literal. Prefer a visible-selector condition
 when exact text at such a boundary is ambiguous. Extraction never wraps or
 reparents live DOM nodes and never changes the selection.
-Exactly one nonempty condition is required. Read-only actions wait before reading; mutating actions wait after
+Exactly one nonempty condition (`text`, `selector` or `js`) is required. Read-only actions wait before reading; mutating actions wait after
 acting. `eval` always waits after running its script because arbitrary JavaScript
 can mutate the page; viewport changes also wait after resizing. `timeout_ms` bounds readiness observation (0–30000 ms, default eight
 seconds, or the configured load wait). This bounds DOM observation, not total
@@ -691,6 +735,14 @@ quiet, because it has no condition to trust instead. Invalid selectors fail
 clearly. If the condition is not met by the deadline, the result says so rather
 than claiming success. Timeouts apply to each protocol read as well as the
 polling loop.
+
+A document being replaced can make one observation throw: a client-side
+redirect right after load, or a framework that removes the root element and
+puts it back. A document between roots is empty text, not an error, and an
+exception thrown by the observation script itself is retried as a transition
+until the deadline. It is reported, as the failure, only when no later sample
+succeeded; a protocol failure (a closed tab, a dead transport) still fails at
+once.
 
 ## Screenshots are the result, not a description of it
 
@@ -869,7 +921,17 @@ happened.
   order and every press is paired with a release: a modifier left down would be
   down for every later call in the session.
 - `text` returns the page as plain text, cross-origin frames included (above),
-  bounded at 8,000 bytes. No-break spaces (U+00A0, and the narrow U+202F that
+  bounded at 8,000 bytes. Open shadow roots are read after the body; their own
+  `<style>`, `<script>` and `<template>` elements and hosts that do not render
+  are skipped, since `innerText` of an element that does not render is its raw
+  source (a component's CSS). `filter: "main"` returns only the main content,
+  as a reader mode does: the `main` landmark, else the one substantial
+  `article`, else the body, without navigation, header and footer (an
+  article's own are kept), sidebars, dialogs and fixed overlays (consent
+  banners), hidden elements, controls, and elements named by consent and ad
+  vendors' conventions (`consent`, `onetrust`, `ad-`, `cnx-`, …); open shadow
+  roots inside it are read in place and frames not at all. It is a heuristic;
+  when it finds nothing it returns the body's text. No-break spaces (U+00A0, and the narrow U+202F that
   French and some currency formats use) become plain spaces: a page that prints
   `2.459\u00a0€` looks like `2.459 €` and must match a regex written that way.
   Other characters are left as the page rendered them.
@@ -889,7 +951,9 @@ happened.
   Unlike it, nothing is silently lost: `NaN`, `Infinity` and `-Infinity` are
   those strings, a `BigInt` its decimal string; `-0` is `0`. A `Date` is its ISO
   string and a `RegExp` its `/source/flags`. A repeated reference is written
-  out again; a cycle is `"[circular]"`. What JSON cannot hold is a short
+  out again; a cycle is `"[circular]"`. A script that calls `JSON.stringify`
+  itself on such data throws in the page (`cyclic object value`); that
+  failure says to return the value instead. What JSON cannot hold is a short
   descriptor: an element `"[element a#home.nav]"`, a text node
   `"[text \"Hello\"]"`, a document `"[document]"`, a window `"[window]"`, a
   function `"[function]"` (likewise promises, symbols, errors and the rest).
@@ -1094,6 +1158,8 @@ Then per action:
 - `console` adds `entries`, one string per entry.
 - `tabs` is `{tabs: [{index, url, current}]}`, `current` marking the last
   targeted tab. It has no location: it is session-wide.
+- `new_tab` is `{index, url, title, result}`: the tab it opened, which no
+  later result announces as new.
 - `close` is `{closed}`, whether a browser was open.
 
 `Async::Never`, because the result is the point: a click whose screenshot
@@ -1435,6 +1501,16 @@ agent that says it finished without finishing scores zero.
 
 It found the `contextCreated`-replay bug on its first run, which is the argument
 for having it.
+
+`tests/scraping.rs` replays a scraping session's failures against loopback
+pages: a search that replaces itself right after load and documents whose root
+or body briefly leaves (readiness must not fail), listview rows that point back
+at their list (cycles), data that arrives in a page global, late or in chunks
+(`wait_for: {js}`), an article under a consent dialog, an ad component's
+shadow root and page furniture (`text` precision and recall), and two scripts
+scraping different pages through one browser (wrong-page reads). Its
+`scraping_report` prints every measurement as JSON, so the same scenarios can
+be run against an older build.
 
 `tests/native_selection.rs` is a local fake-checkout regression, not a payment
 attempt. Three distinct loopback origins exercise nested cross-origin inputs;
