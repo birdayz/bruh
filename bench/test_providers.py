@@ -570,6 +570,36 @@ class ClaudeSubscriptionAuth(unittest.TestCase):
             self.guest(lambda token: {"access_token": ""})
         self.assertNotIn("old-", str(caught.exception))
 
+    def test_sync_keeps_a_sanitized_private_copy_current(self):
+        self.write(5 * 3600 * 1000)
+        cache = self.dir / "cache"
+        target = self.auth.sync(self.path, cache_dir=cache, lock=self.lock,
+                                refresh=lambda token: self.fail("no refresh expected"))
+        self.assertEqual(target, cache / ".credentials.json")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
+        copy = json.loads(target.read_text())
+        self.assertEqual(list(copy), ["claudeAiOauth"])
+        self.assertNotIn("refreshToken", copy["claudeAiOauth"])
+        self.assertEqual(copy["claudeAiOauth"]["accessToken"], "old-access")
+        # The host refreshes (here: a short lifetime forces it); the copy follows.
+        data = json.loads(self.path.read_text())
+        data["claudeAiOauth"]["expiresAt"] = 0
+        self.path.write_text(json.dumps(data))
+        self.auth.sync(self.path, cache_dir=cache, lock=self.lock,
+                       refresh=lambda token: {"access_token": "new-access", "expires_in": 28800})
+        copy = json.loads(target.read_text())
+        self.assertEqual(copy["claudeAiOauth"]["accessToken"], "new-access")
+        self.assertNotIn("refreshToken", copy["claudeAiOauth"])
+        self.assertEqual(json.loads(self.path.read_text())["claudeAiOauth"]["refreshToken"], "old-refresh")
+        self.assertEqual(sorted(p.name for p in cache.iterdir()), [".credentials.json"])
+
+    def test_mount_is_the_copy_directory_read_only_never_the_host_file(self):
+        mount = self.auth.mount(self.dir / "cache")
+        self.assertEqual(mount, {"type": "bind", "source": str(self.dir / "cache"),
+                                 "target": self.auth.GUEST_DIR, "read_only": True})
+        self.assertNotEqual(Path(mount["source"]), self.auth.default_path().parent)
+
     def test_claude_vendor_is_file_authenticated(self):
         from bench.harbor.provider import credentials, selected_provider
         provider = selected_provider("claude/claude-sonnet-5-6", None)
