@@ -321,10 +321,20 @@ impl Mounts {
             mount.refresh();
             match mount.entry.state.as_str() {
                 "mounted" => return Ok(mount.entry.clone()),
-                "disconnected" => bail!(
-                    "mount failed: {}; record retained, unmount before retrying",
-                    mount.entry.error.as_deref().unwrap_or("transport closed")
-                ),
+                "disconnected" => {
+                    // A process ended, but its stderr may still be in the pipe
+                    // (as with a forward's ssh). The ended process's drain is
+                    // the one that reaches end-of-file first; wait for it,
+                    // bounded, since a child of it could hold the pipe open.
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), mount._drains.join_next())
+                            .await;
+                    mount.refresh();
+                    bail!(
+                        "mount failed: {}; record retained, unmount before retrying",
+                        mount.entry.error.as_deref().unwrap_or("transport closed")
+                    )
+                }
                 _ if tokio::time::Instant::now() >= deadline => {
                     bail!(
                         "mount readiness timed out; record retained, use list/unmount before retrying"
