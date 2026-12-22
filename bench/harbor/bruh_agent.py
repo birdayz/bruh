@@ -45,6 +45,7 @@ from harbor.agents.options import Cli, InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
+from bench.harbor import claude_auth
 from bench.harbor.journal import session_stats, trajectory
 from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider
 from bench.provider import ProviderId, provider_selector
@@ -277,6 +278,36 @@ class Bruh(BaseInstalledAgent):
             raise ValueError(f"{path}: no Codex access token; sign in with codex on the host")
         return json.dumps({**auth, "tokens": tokens})
 
+    def claude_auth_text(self) -> str:
+        """The host's Claude subscription sign-in for a guest, without its refresh token.
+
+        Read from `BRUH_CLAUDE_AUTH` (default: the Claude CLI's own file), refreshed
+        on the host first when it would expire within two hours. Only for a guest
+        without the mounted copy (bench/harbor/claude_auth.py), as under a bare
+        `harbor run`: such a guest fails once that token expires.
+        """
+        return claude_auth.guest_text(claude_auth.host_path(self._get_env))
+
+    async def _link_claude_auth(self, environment: BaseEnvironment, home: str) -> None:
+        """Point the guest's Claude credentials at the read-only mounted copy.
+
+        `bench/tbench.py` mounts the host's sanitized copy and keeps it current, so
+        a trial of any length sees each refreshed access token. Without the mount
+        (a bare `harbor run`), upload a copy instead.
+        """
+        claude_auth.sync(claude_auth.host_path(self._get_env))
+        mounted = shlex.quote(f"{claude_auth.GUEST_DIR}/{claude_auth.FILE}")
+        target = shlex.quote(f"{home}/.claude/{claude_auth.FILE}")
+        result = await self.exec_as_agent(environment, command=(
+            f"if [ -r {mounted} ]; then mkdir -p {shlex.quote(home + '/.claude')} && "
+            f"ln -sfn {mounted} {target} && echo linked; fi; true"))
+        if "linked" in result.stdout.splitlines():
+            return
+        self.logger.warning("no mounted Claude sign-in at %s; uploading a copy that cannot be refreshed",
+                            claude_auth.GUEST_DIR)
+        await self._upload_home_file(environment, home, f".claude/{claude_auth.FILE}", self.claude_auth_text())
+        await self.exec_as_agent(environment, command=f"chmod 600 {target}")
+
     async def _upload_home_file(
         self, environment: BaseEnvironment, home: str, relative: str, content: str
     ) -> None:
@@ -373,6 +404,8 @@ class Bruh(BaseInstalledAgent):
         if self._provider["type"] == "codex":
             await self._upload_home_file(environment, home, ".codex/auth.json", self.codex_auth_text())
             await self.exec_as_agent(environment, command=f"chmod 600 {shlex.quote(home + '/.codex/auth.json')}")
+        elif self._provider["type"] == "claude-subscription":
+            await self._link_claude_auth(environment, home)
         if (config := self.guest_config()) is not None:
             await self._install_config(environment, home, config)
 

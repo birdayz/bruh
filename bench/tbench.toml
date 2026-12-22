@@ -53,8 +53,9 @@ name = "datacurve/deep-swe"
 repo = "https://github.com/datacurve-ai/deep-swe.git"
 commit = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
 subdir = "tasks"
-# chatgpt.com: the Codex subscription provider's model endpoint.
-agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com"]
+# chatgpt.com: the Codex subscription provider's model endpoint; api.anthropic.com:
+# the Claude subscription provider's.
+agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com", "api.anthropic.com"]
 
 # ------------------------------------------------------------------ suites --
 
@@ -357,7 +358,7 @@ name = "terminal-bench/terminal-bench"
 repo = "https://github.com/harbor-framework/terminal-bench.git"
 commit = "4070d6cef56a7d20cb5dc98d5e10ada88a6b9440"
 subdir = "tasks"
-agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com"]
+agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com", "api.anthropic.com"]
 
 [suites.tb41]
 # TB 4.1 without the 3 tasks that need an H100 (fp8-rmsnorm-gemm, jax-speedrun-gpu, math-eval-grader).

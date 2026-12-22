@@ -50,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # real Harbor package; the repository root is what imports resolve against.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != Path(__file__).resolve().parent]
 sys.path.insert(0, str(ROOT))
+from bench.harbor import claude_auth  # noqa: E402  (stdlib only)
 from bench.harbor.journal import session_stats  # noqa: E402  (stdlib only)
 from bench.harbor.provider import API_KEY_ENV, credentials, selected_provider  # noqa: E402
 from bench.provider import credential_env  # noqa: E402
@@ -172,6 +173,18 @@ def agent_config(arm: str, spec: dict[str, Any], plan: dict[str, Any]) -> dict[s
     return agent
 
 
+def claude_subscription(arms: dict[str, Any], model: str) -> bool:
+    """Whether any bruh arm runs on the Claude subscription (bench/harbor/claude_auth.py)."""
+    def provider(spec: dict[str, Any]) -> str | None:
+        try:
+            return selected_provider(model, spec.get("env", {}).get("BRUH_PROVIDER",
+                                                                   os.environ.get("BRUH_PROVIDER")))["type"]
+        except ValueError:  # reported by credential_source
+            return None
+    return any("bruh_agent:" in spec["agent"] and provider(spec) == "claude-subscription"
+               for spec in arms.values())
+
+
 def job_config(plan: dict[str, Any], run_dir: Path, name: str, tasks: list[str] | None,
                ready: bool = False, source: dict[str, Any] | None = None) -> dict[str, Any]:
     source = source or plan["dataset"]  # a part's dataset, in a suite of several
@@ -194,7 +207,10 @@ def job_config(plan: dict[str, Any], run_dir: Path, name: str, tasks: list[str] 
         "n_concurrent_trials": plan["concurrency"],
         "retry": {"max_retries": plan["max_retries"], "min_wait_sec": 30, "max_wait_sec": 300},
         "environment": {"type": "docker", "delete": True,
-                        **({"extra_docker_compose": [str(READY_COMPOSE)]} if ready else {})},
+                        **({"extra_docker_compose": [str(READY_COMPOSE)]} if ready else {}),
+                        # The sanitized sign-in, read-only, agent container only.
+                        **({"mounts": [claude_auth.mount()]}
+                           if claude_subscription(plan["arm_specs"], plan["model"]) else {})},
         "datasets": [dataset],
         "agents": [agent_config(a, s, plan) for a, s in plan["arm_specs"].items()],
     }
@@ -737,6 +753,13 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     credential_source(manifest["arms"], manifest["model"])
+    stop_sync = None
+    if claude_subscription(manifest["arms"], manifest["model"]):
+        # The mounted copy exists before any trial and follows every refresh.
+        try:
+            stop_sync = claude_auth.keep_synced(claude_auth.host_path())
+        except (OSError, ValueError, RuntimeError) as error:
+            sys.exit(f"tbench: Claude sign-in: {error}")
     lanes = max(1, lanes or manifest.get("lanes") or 1)
     lock = threading.Lock()
 
@@ -781,8 +804,12 @@ def execute(run_dir: Path, prune_images: bool, lanes: int | None = None) -> int:
                 prune_ready(images, before)
         return code
 
-    with ThreadPoolExecutor(lanes) as pool:
-        codes = list(pool.map(run_job, manifest["jobs"]))
+    try:
+        with ThreadPoolExecutor(lanes) as pool:
+            codes = list(pool.map(run_job, manifest["jobs"]))
+    finally:
+        if stop_sync:
+            stop_sync()
     status = next((c for c in codes if c), 0)
     report = build_report([run_dir])
     write_report(run_dir, report)

@@ -502,6 +502,14 @@ class Parts(unittest.TestCase):
         self.assertEqual(job["datasets"], [{"name": "org/swe", "version": "sha256:2", "task_names": ["org/d", "org/e"]}])
         self.assertEqual(job["agents"][0]["kwargs"]["config"], {"tools": {"mode": "script"}})
 
+    def test_claude_subscription_jobs_mount_the_sanitized_sign_in_read_only(self):
+        plan = tbench.resolve(self.CFG, self.args("tb-only"))
+        self.assertNotIn("mounts", tbench.job_config(plan, Path("/runs/r"), "job-00", ["a"])["environment"])
+        plan["model"] = "claude/claude-sonnet-5-6"
+        mounts = tbench.job_config(plan, Path("/runs/r"), "job-00", ["a"])["environment"]["mounts"]
+        self.assertEqual(mounts, [{"type": "bind", "source": str(tbench.claude_auth.CACHE_DIR),
+                                   "target": "/run/bruh-claude-auth", "read_only": True}])
+
     def test_tasks_option_filters_parts(self):
         plan = tbench.resolve(self.CFG, self.args("mixed", "e,b"))
         self.assertEqual([(p["dataset"]["key"], p["tasks"]) for p in plan["parts"]], [("tb", ["b"]), ("swe", ["e"])])

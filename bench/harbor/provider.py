@@ -3,11 +3,12 @@
 from bench.provider import credential_env, parse_provider, provider_selector
 
 VENDORS = {"anthropic": "anthropic", "openai": "openai-compat", "moonshot": "kimi-code", "deepseek": "deepseek",
-           "codex": "codex"}
+           "codex": "codex", "claude": "claude-subscription"}
 
 # Subscription providers authenticate with a file, not an API key: the adapter
-# uploads it (bench/harbor/bruh_agent.py, codex_auth_text) and no key is needed.
-FILE_AUTH = {"codex"}
+# uploads it (bench/harbor/bruh_agent.py, codex_auth_text and claude_auth_text)
+# and no key is needed.
+FILE_AUTH = {"codex", "claude-subscription"}
 API_KEY_ENV = {
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai-compat": ("OPENAI_API_KEY",),

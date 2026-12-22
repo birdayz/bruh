@@ -190,7 +190,19 @@ extended binary with the private provider plugins, pinned as
 model needs that binary: the adapter uploads the host's Codex sign-in
 (`BRUH_CODEX_AUTH` names another file) without its refresh token, so a guest
 cannot sign the host out but its token expires a few days after the host last
-signed in; refresh on the host before a long run.
+signed in; refresh on the host before a long run. A `claude/*` model (the
+`claude-subscription` provider) works the same way with the Claude CLI's
+sign-in (`BRUH_CLAUDE_AUTH` names another file): the guest gets only
+`claudeAiOauth` without the refresh token, never the host's file itself.
+`tbench.py` keeps that sanitized copy in `bench/.cache/claude-auth/` (mode
+0600) and bind-mounts the directory read-only into the agent's container; the
+adapter links the guest's Claude credentials path to it. Access tokens live
+only hours, so while trials run `tbench.py` checks every minute, refreshes the
+host's sign-in when it would expire within two hours, and copies every host
+refresh into the mounted copy ([`harbor/claude_auth.py`](harbor/claude_auth.py)),
+so trials of any length see a current token and no guest can rotate the
+refresh token. A bare `harbor run` has no mount and gets an uploaded copy
+that expires with its token.
 
 `BRUH_BUILD_REV=<commit> ./bench/build.sh` builds a commit exported clean rather
 than the working tree: an old commit as a baseline, or HEAD while the checkout
