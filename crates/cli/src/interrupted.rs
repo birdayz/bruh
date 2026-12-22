@@ -33,7 +33,7 @@ pub fn find(store: &dyn SessionStore, skip: Option<&Path>) -> Vec<PathBuf> {
         let Ok((writer, loaded)) = store.open_and_load(&path) else {
             continue;
         };
-        let needs_work = Durable::fold(&loaded.records).needs_work();
+        let needs_work = Durable::fold(&loaded.records).needs_work_at(&path);
         drop(writer);
         if needs_work {
             found.push(path);

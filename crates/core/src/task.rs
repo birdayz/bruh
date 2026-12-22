@@ -86,10 +86,14 @@ pub struct Task {
     output: Option<Arc<output::Output>>,
     /// The journal (and call) of the agent whose work admitted it.
     journal: crate::process::Journal,
-    /// Its journal has, or is about to get, its `TaskStarted` fact.
-    recorded: bool,
+    /// Open in its journal: it has (or its next batch carries) a
+    /// `TaskStarted` fact and no `TaskSettled` yet.
+    open_in_journal: bool,
     /// Taken back after a restart that it could not survive.
     lost: bool,
+    /// The agent's call whose result holds this task's receipt: its own, or
+    /// the coordinator call (a script) whose host call started it.
+    receipt_call: Option<String>,
 }
 
 impl Task {
@@ -174,8 +178,8 @@ pub(crate) struct Notification {
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
     pub facts: Vec<crate::durable::Fact>,
-    /// Call ids whose spools ([`crate::spool::collect`]) may go once the
-    /// facts are journaled: those of settled tasks.
+    /// Spool directory names ([`crate::spool::collect_dirs`]) that may go
+    /// once the facts are journaled: those of settled tasks.
     pub spools: Vec<String>,
 }
 
@@ -234,6 +238,9 @@ struct Inner {
     scope: crate::process::Scope,
     /// Facts not yet committed to the journal.
     facts: Facts,
+    /// `TaskStarted` facts waiting for the batch that commits the result of
+    /// the agent's call holding their receipt (none: any batch).
+    started: Vec<(Option<String>, crate::durable::Fact)>,
     /// Handles issued before a restart, of tasks taken back: handle → id.
     aliases: std::collections::HashMap<String, u64>,
     /// Every handle this session's journal recorded, kept or not.
@@ -253,14 +260,13 @@ impl Inner {
         let Some(task) = self.tasks.get_mut(&id) else {
             return;
         };
-        if !task.recorded || !task.visible {
+        if !task.open_in_journal || !task.visible {
             return;
         }
-        task.recorded = false;
+        task.open_in_journal = false;
         let handle = task.public_id.clone();
         if let Some(call) = task.journal.call() {
-            self.facts.spools.push(call.to_owned());
-            self.facts.spools.push(crate::spool::task_call(call));
+            self.facts.spools.extend(crate::spool::task_spools(call));
         }
         self.facts
             .facts
@@ -491,6 +497,9 @@ struct Origin {
     handle: Option<String>,
     /// Its completion notice was delivered before a restart.
     notified: bool,
+    /// The agent's call whose result will hold its receipt, when its journal
+    /// carries no call (work a script's host call started).
+    receipt_call: Option<String>,
 }
 
 /// Outstanding work, whether or not it has started.
@@ -595,6 +604,7 @@ impl Tasks {
                 changes: changes.clone(),
                 scope: scope.clone(),
                 facts: Facts::default(),
+                started: Vec::new(),
                 aliases: Default::default(),
                 issued: Default::default(),
             })),
@@ -707,6 +717,7 @@ impl Tasks {
     pub(crate) fn spawn_in(
         &self,
         journal: crate::process::Journal,
+        receipt_call: &str,
         tool: impl Into<String>,
         args: impl Into<String>,
         fut: impl std::future::Future<Output = Done> + Send + 'static,
@@ -721,6 +732,7 @@ impl Tasks {
             Some(self.background_slots.clone()),
             Origin {
                 journal: Some(journal),
+                receipt_call: Some(receipt_call.to_owned()),
                 ..Origin::default()
             },
         )
@@ -745,12 +757,15 @@ impl Tasks {
                 journal: Some(journal),
                 handle: Some(open.task.id.clone()),
                 notified: open.notified,
+                receipt_call: None,
             },
         )
     }
 
     /// Take back a task its journal recorded before a restart that it could
     /// not survive: it is failed and lost, and its completion notice says so.
+    /// One whose completion notice was delivered before had finished: its
+    /// result is gone, but it is not announced again as stopped.
     pub(crate) fn restore_lost(
         &self,
         open: &crate::durable::OpenTask,
@@ -762,7 +777,11 @@ impl Tasks {
             let mut g = self.inner.lock().unwrap();
             g.next += 1;
             let id = g.next;
-            let done = Done::err(crate::durable::TASK_LOST);
+            let done = Done::err(if open.notified {
+                crate::durable::TASK_NOT_KEPT.to_owned()
+            } else {
+                format!("(this task {})", crate::durable::TASK_LOST)
+            });
             g.tasks.insert(
                 id,
                 Task {
@@ -775,14 +794,15 @@ impl Tasks {
                     state: State::Failed,
                     result: Some(done.clone()),
                     collected: None,
-                    notified: false,
+                    notified: open.notified,
                     visible: true,
                     observers: 0,
                     handle: None,
                     output: Some(output),
                     journal,
-                    recorded: true,
-                    lost: true,
+                    open_in_journal: true,
+                    lost: !open.notified,
+                    receipt_call: None,
                 },
             );
             g.aliases.insert(open.task.id.clone(), id);
@@ -790,9 +810,39 @@ impl Tasks {
             Self::announce(&self.tx, id, &open.task.tool, State::Failed, Some(&done));
             id
         };
-        self.inbox.push_task_finished(id);
+        if !open.notified {
+            self.inbox.push_task_finished(id);
+        }
         self.changed();
         id
+    }
+
+    /// Whether some task is open in its journal: recorded, not settled.
+    pub(crate) fn open_in_journal(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .any(|task| task.open_in_journal)
+    }
+
+    /// Whether an open task of call `call` may still need that call's own
+    /// spool: a command moved to the background after its foreground wait
+    /// runs in it, and only settling the task may remove it.
+    pub(crate) fn holds_spool(&self, call: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .values()
+            .any(|task| task.open_in_journal && task.journal.call() == Some(call))
+    }
+
+    /// Spools of settled tasks that could not be removed yet (their command
+    /// was still being stopped): offered again with the next batch.
+    pub(crate) fn retry_spools(&self, dirs: Vec<String>) {
+        self.inner.lock().unwrap().facts.spools.extend(dirs);
     }
 
     /// The handles this session's journal recorded, so one that was not kept
@@ -801,10 +851,21 @@ impl Tasks {
         self.inner.lock().unwrap().issued.extend(handles);
     }
 
-    /// Facts to commit with the agent's next batch, and the spools that may go
-    /// once they are journaled.
-    pub(crate) fn take_facts(&self) -> Facts {
-        std::mem::take(&mut self.inner.lock().unwrap().facts)
+    /// Facts to commit with the agent's next batch, which commits the results
+    /// of the calls `results`, and the spools that may go once they are
+    /// journaled. A task's `TaskStarted` goes only with the result holding its
+    /// receipt: a journal never has a task whose receipt it lacks.
+    pub(crate) fn take_facts(&self, results: &[&str]) -> Facts {
+        let mut g = self.inner.lock().unwrap();
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut g.started)
+            .into_iter()
+            .partition(|(call, _)| call.as_deref().is_none_or(|call| results.contains(&call)));
+        g.started = later;
+        let mut facts = std::mem::take(&mut g.facts);
+        facts
+            .facts
+            .splice(0..0, now.into_iter().map(|(_, fact)| fact));
+        facts
     }
 
     /// Own foreground work without announcing it as a background task. A later
@@ -869,12 +930,12 @@ impl Tasks {
             let id = g.next;
             let closed = g.closed;
             let guard = (!closed).then(|| WorkerGuard::new(&self.workers));
-            let recorded = origin.handle.is_some();
+            let open_in_journal = origin.handle.is_some();
             let public_id = origin
                 .handle
                 .clone()
                 .unwrap_or_else(|| format!("{}:{id}", self.owner));
-            if recorded {
+            if open_in_journal {
                 g.aliases.insert(public_id.clone(), id);
             }
             g.tasks.insert(
@@ -899,8 +960,12 @@ impl Tasks {
                     handle: None,
                     output: Some(output.clone()),
                     journal: journal.clone(),
-                    recorded,
+                    open_in_journal,
                     lost: false,
+                    receipt_call: origin
+                        .receipt_call
+                        .clone()
+                        .or_else(|| journal.call().map(str::to_owned)),
                 },
             );
             forget_old_outputs(&mut g);
@@ -1236,7 +1301,7 @@ impl Tasks {
             // The receipt is about to be a result in the journal: the task
             // goes with it, so a later executor can take it back.
             let mut fact = None;
-            if !task.recorded
+            if !task.open_in_journal
                 && let Some(path) = task.journal.path()
             {
                 fact = Some(crate::durable::Fact::TaskStarted(
@@ -1248,9 +1313,10 @@ impl Tasks {
                         journal: path.to_string_lossy().into_owned(),
                     },
                 ));
-                task.recorded = true;
+                task.open_in_journal = true;
             }
-            g.facts.facts.extend(fact);
+            let receipt_call = task.receipt_call.clone();
+            g.started.extend(fact.map(|fact| (receipt_call, fact)));
             forget_old_outputs(&mut g);
             (receipt, notify)
         };
@@ -1296,7 +1362,7 @@ impl Tasks {
         if task.lost {
             // Reported is all a lost task can be.
             g.settle(id);
-        } else if task.recorded {
+        } else if task.open_in_journal {
             g.facts.facts.push(crate::durable::Fact::TaskNotified {
                 ids: vec![notification.id.clone()],
             });

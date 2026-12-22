@@ -1389,6 +1389,7 @@ impl Host for InvocationHost {
                         // so a restart reports it rather than forgets it.
                         let id = self.invocation.tasks.spawn_in(
                             journal.clone(),
+                            &self.invocation.call_id,
                             name,
                             &args,
                             work,

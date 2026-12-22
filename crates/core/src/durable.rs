@@ -106,9 +106,8 @@ pub struct Durable {
     pub owed: std::collections::BTreeMap<String, String>,
     /// Background tasks recorded and not settled, by `future_id`, oldest first.
     pub tasks: Vec<OpenTask>,
-    /// Every `future_id` a recorded task was ever issued, settled or not,
-    /// with the journal that recorded it.
-    pub issued: std::collections::BTreeMap<String, String>,
+    /// Every recorded task, settled or not, by `future_id`.
+    pub issued: std::collections::BTreeMap<String, StartedTask>,
 }
 
 impl Durable {
@@ -151,7 +150,7 @@ impl Durable {
                     self.owed.remove(id);
                 }
                 Fact::TaskStarted(task) => {
-                    self.issued.insert(task.id.clone(), task.journal.clone());
+                    self.issued.insert(task.id.clone(), task.clone());
                     if !self.tasks.iter().any(|open| open.task.id == task.id) {
                         self.tasks.push(OpenTask {
                             task: task.clone(),
@@ -221,19 +220,39 @@ impl Durable {
             .collect()
     }
 
-    /// Every `future_id` the journal at `journal` issued itself.
-    pub fn issued_by(&self, journal: &std::path::Path) -> Vec<String> {
+    /// Every task the journal at `journal` recorded itself, settled or not.
+    pub fn issued_by(&self, journal: &std::path::Path) -> Vec<StartedTask> {
         let journal = journal.to_string_lossy();
         self.issued
-            .iter()
-            .filter(|(_, by)| **by == journal)
-            .map(|(id, _)| id.clone())
+            .values()
+            .filter(|task| task.journal == journal)
+            .cloned()
             .collect()
+    }
+
+    /// [`Self::needs_work`] for the journal at `journal`, counting the
+    /// background tasks it recorded and did not settle: a later executor has
+    /// to take them back and deliver their notices. Tasks a fork copied from
+    /// its source do not count.
+    pub fn needs_work_at(&self, journal: &std::path::Path) -> bool {
+        if self.needs_work() {
+            return true;
+        }
+        let canonical = journal.canonicalize();
+        [Some(journal), canonical.as_deref().ok()]
+            .into_iter()
+            .flatten()
+            .any(|path| !self.tasks_of(path).is_empty())
     }
 }
 
-/// The result of a background task that could not survive a restart.
-pub const TASK_LOST: &str = "(lost: bruh restarted while this background task was running. It ran inside bruh, so it was stopped and its result is gone. It may have partly run: check its effects before repeating it.)";
+/// What a background task that could not survive a restart is said to be,
+/// in its completion notice and its result.
+pub const TASK_LOST: &str = "was lost in a restart of bruh: it ran inside bruh, so it was stopped and its result is gone. It may have partly run: check its effects before repeating it.";
+
+/// The result of an in-process background task whose completion was reported
+/// before a restart but whose result was not collected.
+pub const TASK_NOT_KEPT: &str = "(this task finished before bruh restarted, as its completion notice said, but it ran inside bruh and its result was not kept.)";
 
 /// The result recorded for a call recovery answered as lost.
 pub const LOST: &str = "(interrupted: bruh restarted while this call was running. It may have partly run: check its effects before repeating it.)";

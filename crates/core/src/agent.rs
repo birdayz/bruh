@@ -203,6 +203,8 @@ pub struct Agent {
     /// executors look for work. A one-shot run turns it off: its process is
     /// the only executor it should ever have.
     index_working: bool,
+    /// What this agent last told the working index about its journal.
+    listed: bool,
     /// Calls a recovered turn runs before its next model step.
     recovering: Option<Vec<crate::state::PendingCall>>,
     /// Why queued input could not be restored, reported on the next drive.
@@ -337,6 +339,7 @@ impl Agent {
             invoked: Vec::new(),
             announced_repairs: Vec::new(),
             working: false,
+            listed: false,
             suspended: false,
             index_working: true,
             recovering: None,
@@ -756,9 +759,9 @@ impl Agent {
         self.install_replayed(plugins, state);
         if recovery.finished {
             self.working = false;
-            if let Some(session) = &mut self.session {
-                let _ = session.set_working(false);
-            }
+            // Still listed for the background tasks the journal keeps open.
+            self.listed = true;
+            self.sync_working_index(&crate::event::channel().0);
             return Ok(recovery);
         }
         self.working = true;
@@ -775,6 +778,7 @@ impl Agent {
         self.state = state;
         self.startup_effort = None;
         self.working = crate::durable::Durable::fold(self.records()).working;
+        self.listed = self.working;
         self.inbox.new_session();
         self.inbox.set_settings(self.settings());
         self.restore_inbox();
@@ -795,7 +799,20 @@ impl Agent {
             return;
         };
         let fold = crate::durable::Durable::fold(self.records());
-        self.tasks.restore_issued(fold.issued_by(&path));
+        let issued = fold.issued_by(&path);
+        self.tasks
+            .restore_issued(issued.iter().map(|task| task.id.clone()));
+        // Settled tasks' spools that could not be removed when they settled
+        // (their command was still being stopped) go now.
+        let settled: Vec<String> = issued
+            .iter()
+            .filter(|task| !fold.tasks.iter().any(|open| open.task.id == task.id))
+            .filter_map(|task| task.call.as_deref())
+            .flat_map(crate::spool::task_spools)
+            .collect();
+        if !settled.is_empty() {
+            crate::spool::collect_dirs(&path, &settled);
+        }
         let open = fold.tasks_of(&path);
         // Spawning needs a runtime; a journal replayed without one (a test,
         // a listing) only learns which handles it issued.
@@ -840,6 +857,7 @@ impl Agent {
                 }
             }
         }
+        self.sync_working_index(&crate::event::channel().0);
     }
 
     /// Queue what the journal's durable inbox still holds (RFC 0035).
@@ -989,6 +1007,7 @@ impl Agent {
         );
         self.startup_effort = None;
         self.working = crate::durable::Durable::fold(self.records()).working;
+        self.listed = self.working;
         if writer.is_some() {
             self.session = writer;
             self.session_detached = false;
@@ -2217,7 +2236,11 @@ impl Agent {
                 }
                 // The journal has the result now: a detached command's spool
                 // has nothing left to tell a later executor.
-                if let Some(journal) = self.session_path() {
+                // Not while a background task this call became still runs
+                // in it: only settling the task may remove it.
+                if let Some(journal) = self.session_path()
+                    && !self.tasks.holds_spool(&c.id)
+                {
                     crate::spool::collect(journal, std::slice::from_ref(&c.id));
                 }
                 self.announce(tx);
@@ -2909,9 +2932,10 @@ impl Agent {
             if task.lost {
                 let _ = write!(
                     message,
-                    "\n- Task {} (`{}`) was lost when bruh restarted: it ran inside bruh, so it \
-                     was stopped and its result is gone. It may have partly run.",
-                    task.id, task.tool
+                    "\n- Task {} (`{}`) {}",
+                    task.id,
+                    task.tool,
+                    crate::durable::TASK_LOST
                 );
                 continue;
             }
@@ -3025,7 +3049,6 @@ impl Agent {
     /// storage index of journals that may need work in step.
     fn track_working(&mut self, records: &[SessionRecord], tx: &EventTx) {
         use crate::durable::Fact;
-        let before = self.working;
         for record in records {
             match record {
                 SessionRecord::Durable(Fact::TurnStarted) => self.working = true,
@@ -3033,17 +3056,30 @@ impl Agent {
                 _ => {}
             }
         }
-        if before != self.working
-            && self.index_working
-            && let Some(session) = &mut self.session
-            && let Err(error) = session.set_working(self.working)
-        {
+        self.sync_working_index(tx);
+    }
+
+    /// List the journal in the store's working index while some executor has
+    /// to act on it: a running turn, or a background task open in it whose
+    /// notice a later executor must deliver (docs/specs/daemon.md).
+    fn sync_working_index(&mut self, tx: &EventTx) {
+        let want = self.working || self.tasks.open_in_journal();
+        if want == self.listed || !self.index_working {
+            return;
+        }
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        match session.set_working(want) {
+            Ok(()) => self.listed = want,
             // The index is derived: a missed update costs a resume or a
             // wasted load, never the journal.
-            let _ = tx.send(Event::Error(format!(
-                "could not update the index of running sessions: {}",
-                diagnostic_error(&error)
-            )));
+            Err(error) => {
+                let _ = tx.send(Event::Error(format!(
+                    "could not update the index of running sessions: {}",
+                    diagnostic_error(&error)
+                )));
+            }
         }
     }
 
@@ -3079,7 +3115,14 @@ impl Agent {
         let starts = !self.working && next.phase() != Phase::Idle;
         // What background tasks did since the last batch goes with this one:
         // a receipt in it is journaled together with its task.
-        let tasks = self.tasks.take_facts();
+        let results: Vec<&str> = records
+            .iter()
+            .filter_map(|record| match record {
+                SessionRecord::Item(Item::ToolResult { id, .. }) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let tasks = self.tasks.take_facts(&results);
         let started;
         let records = if starts || !tasks.facts.is_empty() {
             started = starts
@@ -3098,7 +3141,10 @@ impl Agent {
         if !tasks.spools.is_empty()
             && let Some(journal) = self.session_path()
         {
-            crate::spool::collect(journal, &tasks.spools);
+            let left = crate::spool::collect_dirs(journal, &tasks.spools);
+            if !left.is_empty() {
+                self.tasks.retry_spools(left);
+            }
         }
         self.track_working(records, tx);
         self.state = next;

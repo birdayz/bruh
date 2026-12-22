@@ -194,7 +194,7 @@ impl Server {
                 let queued = store
                     .durable_inbox(path)
                     .is_some_and(|inbox| inbox.list().map_or(true, |list| !list.is_empty()));
-                !Durable::fold(&loaded.records).needs_work() && !queued
+                !Durable::fold(&loaded.records).needs_work_at(path) && !queued
             })
         })
         .await
