@@ -423,8 +423,10 @@ fn a_one_shot_stops_background_work_when_its_wait_runs_out() {
         {"text": "started"},
     ]});
     background_wait(dir.path(), 1);
-    let mut run = start_one_shot(dir, script, false);
+    // Started before bruh: the wait begins only after the model's answer, so
+    // this is a lower bound however long startup took.
     let started = Instant::now();
+    let mut run = start_one_shot(dir, script, false);
     let status = run.exit();
     assert!(status.success(), "{status:?}");
     let elapsed = started.elapsed();
