@@ -13,9 +13,10 @@ retried.
 
 ## Instance settings
 
-`Settings` has optional `base_url`, `api_key` and `model` string fields;
-unknown fields are rejected, explicit values must not be blank, and `base_url`
-must be an absolute HTTP(S) URL. Omitted fields fall back to `DEEPSEEK_BASE_URL`
+`Settings` has optional `base_url`, `api_key` and `model` string fields and
+an optional `max_output_tokens` positive integer; unknown fields are rejected,
+explicit values must not be blank or zero, and `base_url` must be an absolute
+HTTP(S) URL. Omitted fields fall back to `DEEPSEEK_BASE_URL`
 (otherwise `https://api.deepseek.com`), `DEEPSEEK_API_KEY` (otherwise none) and
 `DEEPSEEK_MODEL` (otherwise `deepseek-v4-pro`). Construction is local; `ready()`
 reports a missing key.
@@ -35,23 +36,51 @@ providers:
       api_key: sk-...
 ```
 
+The same wire serves other hosts of DeepSeek's open checkpoints. DeepInfra, for
+example (key in `DEEPSEEK_API_KEY` or `api_key`):
+
+```yaml
+providers:
+  deepseek:
+    deepinfra:
+      base_url: https://api.deepinfra.com/v1/openai
+      model: deepseek-ai/DeepSeek-V4.1-Flash
+      max_output_tokens: 393216
+```
+
 ## Models
 
 `GET /models` (fetched once, cached) gives each model's `name` (display
 label), `context_window`, `input_modalities` (`image` means it takes images)
 and `effort.supported_levels`/`default_level`. Observed 2026-12-05:
 `deepseek-flash` takes text and images, `deepseek-v4-pro` text only, both
-1,048,576 tokens and `low`/`high`/`max` with `high` the default. When the
-catalog is unreachable or omits a field: 1,048,576 tokens, those three efforts,
-and images only for ids containing `flash`.
+1,048,576 tokens and `low`/`high`/`max` with `high` the default.
+
+DeepInfra's catalog (`GET /v1/openai/models`, observed 2026-12-22) has another
+shape: no top-level fields but `metadata.context_length` (the window) and
+`metadata.tags` (`vision` means it takes images); its `metadata.max_tokens`
+is the window again, not a reply limit, so it is not read. No efforts.
+
+When the catalog is unreachable or omits a field: 1,048,576 tokens, those three
+efforts, and images only for ids containing `flash` (any case).
 
 ## Output limit
 
 Each request sends the catalog's `max_output_tokens` for the model as
 `max_tokens` (393,216 for `deepseek-flash`, observed 2026-12-19); without it the
-API cuts a reply at 65,536 tokens, which a long stretch of thinking reaches. A
-model the catalog does not list gets the API's default. A reply that still ends
-with `finish_reason: "length"` is a resample failure
+API cuts a reply at 65,536 tokens, which a long stretch of thinking reaches.
+Where the catalog has none for the model (DeepInfra's never does), the
+instance's `max_output_tokens` setting is sent; without either, the host's
+default applies.
+
+A host may refuse a request whose input plus `max_tokens` passes the window
+(DeepInfra: `400`, "accepts at most N combined input and output tokens",
+observed 2026-12-22 with 700,010 input tokens and 393,216 asked). Such a refusal
+of a request that carried `max_tokens` is answered by sending the same request
+once more without it, so the host gives the reply the room left; a second
+refusal is terminal.
+
+A reply that still ends with `finish_reason: "length"` is a resample failure
 ([provider spec](../../docs/specs/provider.md)): nothing of it is committed, and
 the step is sampled again within the retry bound.
 

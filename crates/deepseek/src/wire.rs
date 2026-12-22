@@ -28,6 +28,15 @@ pub struct Shape {
     pub max_output: Option<u64>,
 }
 
+/// Whether a `400` body refuses a request for its input plus `max_tokens`
+/// passing the window. DeepInfra: "This model configuration accepts at most
+/// 1048576 combined input and output tokens. However, your request has ...";
+/// OpenAI-style hosts: "maximum context length".
+pub fn is_window_refusal(detail: &str) -> bool {
+    let detail = detail.to_ascii_lowercase();
+    detail.contains("combined input and output tokens") || detail.contains("maximum context length")
+}
+
 pub fn request_body(req: &Request<'_>, shape: Shape) -> Value {
     let thinking = req.effort != Some(NO_THINKING);
     let tools: Vec<Value> = req
