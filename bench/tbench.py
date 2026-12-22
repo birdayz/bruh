@@ -672,7 +672,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             # says so; uncommitted changes in the checkout are not in it.
             print("tbench: note: the binary is a clean build of HEAD; uncommitted changes "
                   "in the checkout are not in it", file=sys.stderr)
-        elif built != now and not args.allow_stale:
+        elif built != now and not clean_head and not args.allow_stale:
             sys.exit(f"tbench: {BINARY} was built from {built}, the checkout is {now}. Rebuild "
                      "(bench/build.sh), or pass --allow-stale to measure the old binary on purpose.")
 
