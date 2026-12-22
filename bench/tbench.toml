@@ -370,3 +370,49 @@ arms = ["hcx-new"]
 attempts = 1
 prune = true
 chunk = 15
+
+[datasets.tb41-board]
+# Terminal-Bench 4.1 as the tbench.ai leaderboard runs it: the registry package
+# terminal-bench/terminal-bench@4.1.0 at the digest the board's jobs name (Harbor
+# Hub job config). Same tasks as git tag v4.1.0 (datasets.tb41), but published:
+# digest-pinned prebuilt task images and a separate, prebuilt verifier image per
+# task, where the git copy builds both locally. Agents have the internet on every
+# task, as on the board (no task sets an agent network policy).
+name = "terminal-bench/terminal-bench"
+version = "sha256:bdba8bc617c2c6564db8745ace4339142e1a2c72d134ac7573d806be98980aa6"
+
+[suites.tb41-sonnet]
+# Claude Code against bruh on Sonnet 5.6 at effort max, calibrated against the
+# board's "Sonnet 5.6 (max) | Claude Code" row (Hub job 5559045d-9e34-59e4-b0cf-ef4825aa86b0:
+# k=5, timeout_multiplier 1, task timeouts as published: agent 8 h on every task).
+# 63 of 66 tasks: fp8-rmsnorm-gemm, jax-speedrun-gpu and math-eval-grader need an
+# H100; count them as failures when comparing with the board's 66-task score.
+# Both arms on the Claude subscription. No ready images: each trial installs its
+# agent as the board's trials did (Claude Code: Node from apt, then its installer).
+dataset = "tb41-board"
+tasks = ["atrx-vep-crispr","batched-eval-parity","biped-contact-dynamics","bun-sourcemap-leak","cad-model","cargo-flight-dispatch","coq-block-bound","ctr-optimization","cumulative-layout-shift","data-anonymization","distributed-dedup","embedding-drift-monitor","fin-saccr-rwa","foodstuff-beta-activity","formal-crypto","freecad-impeller","freecad-platform-drawing","freecad-spring-clip","freight-dispatch-shift","glycan-ms2-elucidation","gsea-proteomics","heat-pump-warranty","hof-topology-interpenetration","html-js-filter","interleaved-vigenere","intrastat-meldung","ks-solver-cpp","kv-live-surgery","lake-temp-glm","layout-config-recreation","layout-config-recreation2","legacy-utility-triage","live-database-cutover","medical-claims-processing","mp-checkpoint-consolidation","music-harmony","mvcc-lsm-compaction","nextjs-performance","ontology-kg-querying","payments-pipeline-fix","photonic-waveguide-routing","pretrain-shard-corruption","production-planning","protein-autointerp-disulfide","react-lead-form","retro-console-soc","risk-scorer-replay","roy-polymorph-cn","rs-archive-clone","satb-audio-transcription","session-window-debug","sglang-qwen-burst","shadow-relay","sound-change-cascade","takens-embedding-lean","telecom-entity-resolution","uefi-bootkit","vba-userform-port","vf2-speedup-networkx","vllm-deepseek-streaming","vpp-loss-divergence","wal-recovery-ordering","wdm-design"]
+model = "anthropic/claude-sonnet-5-6"
+effort = "max"
+arms = ["claude-code-board", "bruh-script-claude"]
+attempts = 5
+ready = false
+prune = true
+chunk = 12
+
+[arms.claude-code-board]
+# Claude Code as the board ran it (Hub job 5559045d…): release 2.1.354, --effort
+# (the suite's: max), CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000, no settings layer, the
+# stock tools (web tools on). Signed in with the Claude subscription instead of
+# the board's API key (bench/harbor/claude_code.py).
+agent = "bench.harbor.claude_code:ClaudeCode"
+kwargs = { version = "2.1.354", subscription = true }
+env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS = "128000" }
+
+[arms.bruh-script-claude]
+# bruh in script mode on the Claude subscription (claude-subscription provider,
+# adaptive thinking with output_config.effort = the suite's effort). Needs the
+# extended binary: BRUH_BUILD_EXTRAS=<bruh-extras> ./bench/build.sh, which writes
+# bench/dist/bruh-<commit>-x; pinned to the main commit it was calibrated with.
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-19e0a4cb-x" }
+env = { BRUH_PROVIDER = "claude-subscription/default" }
