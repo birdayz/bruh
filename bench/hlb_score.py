@@ -12,9 +12,11 @@ the resolve rate over every scored trial (three attempts per task); the score is
 the mean over Terminal-Bench 2.1 and DeepSWE; Overall, its default view, is
 70% score and 30% cost, each relative to the best harness of that model and
 effort: 0.7 * 100 * score / best + 0.3 * 100 * cheapest / cost per trial.
-Cost is metered tokens at the board's price for the model (DeepInfra's list
-price for DeepSeek-V4.1-Flash), so a run here is priced like a cell there,
-whichever provider served it. Infrastructure failures are not scored, as there.
+Cost is metered tokens at the board's price for the model, so a run here is
+priced like a cell there, whichever provider served it. The board has one price
+per model (hlb/config.py board_pricing): the cheapest list price among the
+providers its pool admits, judged on a typical trial (PRICE_MIX). For
+DeepSeek-V4.1-Flash that is CoreWeave's, not DeepInfra's. Infrastructure failures are not scored, as there.
 
 A run with fewer tasks or attempts than the board's is still placed, but says
 so: a subset is an estimate, not a cell. `--arm` scores another arm of the
@@ -36,18 +38,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from bench.tbench import load_trials  # noqa: E402
 
 BOARD = "https://huggingface.co/buckets/harness-hub/harness-leaderboard/resolve/results/index.json"
-# USD per million tokens: the board's price for each model it shows (hlb/data/models.json:
-# DeepInfra's list price, its 30% launch promotion not applied), keyed by the
-# job's model without the vendor: DeepSeek's own id, or DeepInfra's (hlb-di-*).
-_FLASH = {"model": "deepseek-ai/DeepSeek-V4.1-Flash", "input": 0.2, "cached_input": 0.006, "output": 0.6}
-PRICES = {"deepseek-flash": _FLASH, "deepseek-ai/DeepSeek-V4.1-Flash": _FLASH}
+# The board's pricing rule (hlb/config.py board_pricing, cheapest_price, trial_cost_at): every trial of
+# a model is priced at one list price, whichever provider served it: that of the provider, among the
+# ones its pool admits and prices (pool_providers), that makes a trial of this mix cheapest.
+PRICE_MIX = {"input": 10_600_000, "cached_share": 0.99, "output": 156_000}
+# USD per million tokens, the priced providers of each model's pool (hlb/data/models.json `pricing`,
+# for the providers `equivalence` admits; zach-h100, also admitted, has no price).
+POOL_PRICES = {
+    "deepseek-ai/DeepSeek-V4.1-Flash": {
+        "deepinfra": {"input": 0.2, "cached_input": 0.006, "output": 0.6},
+        "novita": {"input": 0.3, "cached_input": 0.006, "output": 1.2},
+        "coreweave": {"input": 0.13, "cached_input": 0.002, "output": 0.59},
+    },
+}
+# The job's model without the vendor -> the board's model id: DeepSeek's own id, or DeepInfra's (hlb-di-*).
+MODELS = {"deepseek-flash": "deepseek-ai/DeepSeek-V4.1-Flash",
+          "deepseek-ai/DeepSeek-V4.1-Flash": "deepseek-ai/DeepSeek-V4.1-Flash"}
 BENCHMARKS = {"hlb-tb21": "terminal-bench-2.1", "hlb-deepswe": "deep-swe"}
 FULL = {"terminal-bench-2.1": 87, "deep-swe": 108}
 
 
+def trial_cost_at(price: dict[str, float], mix: dict[str, float] = PRICE_MIX) -> float:
+    cached = mix["input"] * mix["cached_share"]
+    return ((mix["input"] - cached) * price["input"] + cached * price["cached_input"] + mix["output"] * price["output"]) / 1e6
+
+
+def board_pricing(model: str) -> tuple[str, dict]:
+    """The provider and price the board costs every trial of `model` at."""
+    prices = POOL_PRICES[model]
+    provider = min(prices, key=lambda p: trial_cost_at(prices[p]))
+    return provider, {"model": model, "provider": provider, **prices[provider]}
+
+
 def cost(tokens: dict[str, int], price: dict[str, float]) -> float:
-    cached = tokens.get("cache_read", 0)
-    fresh = max(tokens.get("input", 0) - cached, 0)
+    """As the board's scoring.cost_usd: input counts the whole prompt, cached input at its own rate."""
+    cached = min(tokens.get("cache_read", 0), tokens.get("input", 0))
+    fresh = tokens.get("input", 0) - cached
     return (fresh * price["input"] + cached * price["cached_input"] + tokens.get("output", 0) * price["output"]) / 1e6
 
 
@@ -72,7 +98,7 @@ def ours(runs: list[Path], wanted: str | None = None) -> tuple[dict, str, str, s
         trials = load_trials(run)
         arm = pick_arm(trials, wanted, run)
         by_bench[bench] += [t for t in trials if t.arm == arm]
-    price = PRICES[model]
+    price = board_pricing(MODELS[model])[1]
     cells = {}
     for bench, trials in by_bench.items():
         scored = [t for t in trials if t.valid]
@@ -85,6 +111,11 @@ def ours(runs: list[Path], wanted: str | None = None) -> tuple[dict, str, str, s
             "complete": len(tasks) >= FULL[bench],
         }
     return cells, price["model"], effort, arm
+
+
+def price_note(model: str) -> str:
+    provider, p = board_pricing(model)
+    return f"{provider}'s list price, {p['input']} / {p['cached_input']} / {p['output']} USD per 1M input / cached / output"
 
 
 def main() -> int:
@@ -119,6 +150,7 @@ def main() -> int:
     for r in rows.values():
         r["overall"] = 0.7 * 100 * r["macro"] / best + 0.3 * 100 * cheap / r["cost_per_trial"]
     complete = len(benches) == 2 and all(c["complete"] for c in cells.values())
+    print(f"\nPriced as the board prices {model}: {price_note(model)}")
     print(f"\n{model} at {effort}, board release {board['release']} plus {label} "
           f"({'complete' if complete else 'ESTIMATE from a subset'}):")
     print("%3s %-26s %7s %7s %8s" % ("#", "harness", "overall", "score", "USD/trial"))

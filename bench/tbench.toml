@@ -145,7 +145,7 @@ chunk = 8
 
 # The board's cells exactly: DeepSeek-V4.1-Flash through DeepInfra, its reference
 # provider (the checkpoint the board ran, revision 314113f, is DeepInfra's
-# unsuffixed id), priced at DeepInfra's list price. Two arms in the same jobs:
+# unsuffixed id), priced as the board prices it (bench/hlb_score.py). Two arms in the same jobs:
 # bruh, and OpenCode 2.2.6 with the board's settings as the calibration arm, so
 # a gap between OpenCode here and OpenCode on the board shows the setup's own
 # share. Both read the key from DEEPSEEK_API_KEY (a DeepInfra key).
