@@ -271,7 +271,8 @@ def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -
             elif claude_code_subscription(spec):
                 selected = {}  # the mounted sign-in, no key
             else:
-                selected = credential_env(get, ("ANTHROPIC_API_KEY",))
+                # Another harness: the variables its arm names (`credential_env`), else Anthropic's key.
+                selected = credential_env(get, tuple(spec.get("credential_env", ("ANTHROPIC_API_KEY",))))
             overlap = selected.keys() & arm_env.keys()
             if overlap:
                 raise ValueError(f"set {', '.join(sorted(overlap))} in the invoking shell; arm env is saved to disk")

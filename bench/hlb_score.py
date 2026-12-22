@@ -5,7 +5,7 @@
 """Score bench/tbench.py runs the way the Hugging Face Harness Leaderboard does,
 and place bruh among the board's published harnesses for the same model.
 
-    uv run bench/hlb_score.py RUN_DIR [RUN_DIR ...] [--board index.json]
+    uv run bench/hlb_score.py RUN_DIR [RUN_DIR ...] [--board index.json] [--arm ARM]
 
 The board (harness-hub/harness-leaderboard, results/index.json): per benchmark,
 the resolve rate over every scored trial (three attempts per task); the score is
@@ -17,7 +17,10 @@ price for DeepSeek-V4.1-Flash), so a run here is priced like a cell there,
 whichever provider served it. Infrastructure failures are not scored, as there.
 
 A run with fewer tasks or attempts than the board's is still placed, but says
-so: a subset is an estimate, not a cell.
+so: a subset is an estimate, not a cell. `--arm` scores another arm of the
+same runs (default `bruh`; a run with exactly one arm scores that one), such as
+an hlb-di-* run's calibration arm, `opencode-deepinfra`, against the board's
+own OpenCode cells.
 """
 
 from __future__ import annotations
@@ -33,8 +36,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from bench.tbench import load_trials  # noqa: E402
 
 BOARD = "https://huggingface.co/buckets/harness-hub/harness-leaderboard/resolve/results/index.json"
-# USD per million tokens: the board's price for each model it shows (hlb/data/models.json).
-PRICES = {"deepseek-flash": {"model": "deepseek-ai/DeepSeek-V4.1-Flash", "input": 0.2, "cached_input": 0.006, "output": 0.6}}
+# USD per million tokens: the board's price for each model it shows (hlb/data/models.json:
+# DeepInfra's list price, its 30% launch promotion not applied), keyed by the
+# job's model without the vendor: DeepSeek's own id, or DeepInfra's (hlb-di-*).
+_FLASH = {"model": "deepseek-ai/DeepSeek-V4.1-Flash", "input": 0.2, "cached_input": 0.006, "output": 0.6}
+PRICES = {"deepseek-flash": _FLASH, "deepseek-ai/DeepSeek-V4.1-Flash": _FLASH}
 BENCHMARKS = {"hlb-tb21": "terminal-bench-2.1", "hlb-deepswe": "deep-swe"}
 FULL = {"terminal-bench-2.1": 87, "deep-swe": 108}
 
@@ -45,16 +51,27 @@ def cost(tokens: dict[str, int], price: dict[str, float]) -> float:
     return (fresh * price["input"] + cached * price["cached_input"] + tokens.get("output", 0) * price["output"]) / 1e6
 
 
-def ours(runs: list[Path]) -> tuple[dict, str, str]:
+def pick_arm(trials: list, wanted: str | None, run: Path) -> str:
+    """The arm to score: the one asked for, else `bruh`, else a run's only arm."""
+    arms = sorted({t.arm for t in trials})
+    arm = wanted or ("bruh" if "bruh" in arms or len(arms) != 1 else arms[0])
+    if arm not in arms:
+        sys.exit(f"{run}: no trials of arm {arm!r}; it has {', '.join(arms) or 'none'} (--arm)")
+    return arm
+
+
+def ours(runs: list[Path], wanted: str | None = None) -> tuple[dict, str, str, str]:
     by_bench: dict[str, list] = defaultdict(list)
-    model = effort = None
+    model = effort = arm = None
     for run in runs:
         manifest = json.loads((run / "manifest.json").read_text())
         bench = BENCHMARKS.get(manifest["dataset"]["key"])
         if bench is None:
             sys.exit(f"{run}: dataset {manifest['dataset']['key']} is not one of the board's")
         model, effort = manifest["model"].split("/", 1)[1], manifest["effort"]
-        by_bench[bench] += [t for t in load_trials(run) if t.arm == "bruh"]
+        trials = load_trials(run)
+        arm = pick_arm(trials, wanted, run)
+        by_bench[bench] += [t for t in trials if t.arm == arm]
     price = PRICES[model]
     cells = {}
     for bench, trials in by_bench.items():
@@ -67,15 +84,16 @@ def ours(runs: list[Path]) -> tuple[dict, str, str]:
             "cost_per_trial": sum(costs) / len(costs) if costs else None,
             "complete": len(tasks) >= FULL[bench],
         }
-    return cells, price["model"], effort
+    return cells, price["model"], effort, arm
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("runs", nargs="+", type=Path)
     ap.add_argument("--board", help="a saved results/index.json (default: download the live one)")
+    ap.add_argument("--arm", help="the arm to score (default: bruh, or a run's only arm)")
     args = ap.parse_args()
-    cells, model, effort = ours(args.runs)
+    cells, model, effort, label = ours(args.runs, args.arm)
     board = json.loads(Path(args.board).read_text() if args.board else urllib.request.urlopen(BOARD, timeout=60).read())
     benches = sorted(cells)
     for b in benches:
@@ -94,18 +112,19 @@ def main() -> int:
         print(f"\nOne benchmark only: ranked against the board's {bench} cells.")
     rates = [c["rate"] for c in cells.values() if c["rate"] is not None]
     costs = [c["cost_per_trial"] for c in cells.values() if c["cost_per_trial"] is not None]
-    rows["bruh"] = {"macro": sum(rates) / len(rates), "cost_per_trial": sum(costs) / len(costs)}
+    # The board's own row for this harness stays beside ours, under its name.
+    rows[f"{label} (here)"] = {"macro": sum(rates) / len(rates), "cost_per_trial": sum(costs) / len(costs)}
     best = max(r["macro"] for r in rows.values())
     cheap = min(r["cost_per_trial"] for r in rows.values())
     for r in rows.values():
         r["overall"] = 0.7 * 100 * r["macro"] / best + 0.3 * 100 * cheap / r["cost_per_trial"]
     complete = len(benches) == 2 and all(c["complete"] for c in cells.values())
-    print(f"\n{model} at {effort}, board release {board['release']} plus bruh "
+    print(f"\n{model} at {effort}, board release {board['release']} plus {label} "
           f"({'complete' if complete else 'ESTIMATE from a subset'}):")
-    print("%3s %-18s %7s %7s %8s" % ("#", "harness", "overall", "score", "USD/trial"))
+    print("%3s %-26s %7s %7s %8s" % ("#", "harness", "overall", "score", "USD/trial"))
     for i, (h, r) in enumerate(sorted(rows.items(), key=lambda kv: -kv[1]["overall"]), 1):
-        print("%3d %-18s %7.1f %6.1f%% %8.3f%s" % (i, h, r["overall"], r["macro"] * 100, r["cost_per_trial"],
-                                                 "  <-" if h == "bruh" else ""))
+        print("%3d %-26s %7.1f %6.1f%% %8.3f%s" % (i, h, r["overall"], r["macro"] * 100, r["cost_per_trial"],
+                                                 "  <-" if h.endswith(" (here)") else ""))
     return 0
 
 

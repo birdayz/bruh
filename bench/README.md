@@ -361,6 +361,22 @@ uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest   # then hlb-swe-pi
 uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run>
 ```
 
+**On the board's own route.** The `hlb-di-*` suites (`hlb-di-tb`, `hlb-di-swe`, and
+their `-smoke` versions) run the board's setup exactly: DeepSeek-V4.1-Flash as
+DeepInfra serves it (`deepseek-ai/DeepSeek-V4.1-Flash`, the checkpoint the board ran),
+`reasoning_effort` high on every call, and the model's longest reply (393,216) as the
+reply limit, through bruh's DeepSeek provider with a `deepinfra` instance
+(`bruh-deepinfra`). Beside it, in the same jobs, runs a calibration arm: OpenCode 2.2.6
+with the settings the board gives it (`opencode-deepinfra`, `bench/harbor/opencode.py`).
+OpenCode here against OpenCode on the board shows how much of a gap is the setup's.
+Both arms take a DeepInfra key from `DEEPSEEK_API_KEY`:
+
+```
+DEEPSEEK_API_KEY=$(cat <deepinfra key file>) uv run bench/tbench.py run hlb-di-tb --allow-key-in-guest
+uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm bruh-deepinfra
+uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm opencode-deepinfra
+```
+
 To A/B a change on these tasks, run both arms in one job against a pinned baseline
 build (the `bruh-pinned` arm reads `bench/dist/bruh-baseline`):
 

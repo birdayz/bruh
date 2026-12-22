@@ -352,6 +352,13 @@ class ProviderPreflight(unittest.TestCase):
         self.assertTrue(tbench.claude_subscription({"cc": claude}, "anthropic/claude-sonnet-5-6"))
         self.assertFalse(tbench.claude_subscription({"cc": {"agent": claude["agent"]}}, "anthropic/claude-sonnet-5-6"))
 
+    def test_another_harness_names_its_own_key(self):
+        opencode = {"agent": "bench.harbor.opencode:BoardOpenCode", "credential_env": ["DEEPSEEK_API_KEY"]}
+        with mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "fixture-canary"}, clear=True):
+            self.assertEqual(tbench.credential_source({"oc": opencode}, "deepseek/m"), "env DEEPSEEK_API_KEY")
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(SystemExit, "set DEEPSEEK_API_KEY"):
+            tbench.credential_source({"oc": opencode}, "deepseek/m")
+
 
 class Execute(unittest.TestCase):
     def test_a_ready_run_records_its_images_per_job(self):
