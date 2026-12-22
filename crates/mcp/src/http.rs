@@ -50,6 +50,16 @@ mod wire;
 use diagnostics::{Diagnostics, Sink};
 use wire::{SelectLegacy, Wire};
 
+/// A client verifying against the system's trust roots or, on a machine that
+/// has none (the platform verifier then refuses to build), one with no roots:
+/// plain HTTP still works and HTTPS fails its certificate check, instead of
+/// startup failing over servers that may not be configured (docs/specs/mcp.md).
+fn build_client(builder: impl Fn() -> reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
+    builder()
+        .build()
+        .or_else(|_| builder().tls_certs_only(std::iter::empty()).build())
+}
+
 pub struct HttpConnector<C = reqwest::Client> {
     client: C,
     oauth: Arc<dyn OAuthHttpClient>,
@@ -60,17 +70,19 @@ pub struct HttpConnector<C = reqwest::Client> {
 impl HttpConnector {
     pub fn new(auth_directory: PathBuf) -> Result<Self, ConnectError> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| ConnectError::new("Could not create MCP HTTP client"))?;
-        let oauth = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| ConnectError::new("Could not create MCP OAuth client"))?;
+        let client = build_client(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+        })
+        .map_err(|_| ConnectError::new("Could not create MCP HTTP client"))?;
+        let oauth = build_client(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+        })
+        .map_err(|_| ConnectError::new("Could not create MCP OAuth client"))?;
         Ok(Self {
             client,
             oauth: Arc::new(oauth::OAuthNetwork(oauth)),
@@ -886,6 +898,37 @@ impl Tool for RemoteTool {
 
 #[cfg(test)]
 mod tests {
+    /// When the system-roots client cannot be built (here: a setting reqwest
+    /// allows only with explicit roots; on a machine without a CA bundle: the
+    /// platform verifier), `build_client` falls back to a client with no
+    /// roots, which still speaks plain HTTP.
+    #[tokio::test]
+    async fn a_client_without_trust_roots_still_speaks_plain_http() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        assert!(
+            reqwest::Client::builder()
+                .tls_danger_accept_invalid_hostnames(true)
+                .build()
+                .is_err()
+        );
+        let client =
+            build_client(|| reqwest::Client::builder().tls_danger_accept_invalid_hostnames(true))
+                .unwrap();
+        let body = client
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, "ok");
+    }
+
     use super::*;
     use futures_util::stream::BoxStream;
     use http::{HeaderName, HeaderValue};
