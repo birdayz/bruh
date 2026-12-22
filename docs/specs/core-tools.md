@@ -632,14 +632,16 @@ owning its documentation, its arguments and its result and error text
 ([tools](tools.md#strategies)); a reload applies at the next model step.
 
 - `exact-feedback` (default): the [result](#result) shows the changed lines,
-  a miss names the nearest match ([errors](#errors)), an ambiguous match lists
-  the lines of its matches, and `patch` is accepted.
+  text that is not in the file may still match with its indentation shifted
+  ([matching](#matching)), a miss names the nearest match ([errors](#errors)),
+  an ambiguous match lists the lines of its matches, and `patch` is accepted.
 - `exact`: what `edit` was before the feedback: the result is the summary line
   alone, a miss is `` `old` not found ``, an ambiguous match gives only the count,
   and there is no `patch`.
 
-Matching is the same exact substring matching in both. They are kept side by
-side to be compared per model and benchmark arm, not for compatibility.
+Matching is the same exact substring matching in both; only `exact-feedback`
+adds the indentation-shifted layer. They are kept side by side to be compared
+per model and benchmark arm, not for compatibility.
 
 ### Patches
 
@@ -689,7 +691,36 @@ summary (`… from 2 hunks, at lines 4, 17`) with its excerpt, `created …`, or
 Layered. Each layer only runs if the one above found nothing.
 
 1. **Exact.** Byte-for-byte substring of the file. **implemented**
-2. **Normalized.** Retry with both sides put through the same normalization:
+2. **Indentation shifted** (`exact-feedback` only, not with `replace_all`).
+   **implemented.** `old` matches a run of whole file lines once their common
+   leading whitespace is removed from both: every non-blank line differs from
+   the file by the same leading whitespace (a uniform offset), and the
+   relative indentation is identical, character for character. Blank lines
+   match blank lines. As with an exact `old`, a first line without
+   indentation may start mid-line and a last line may end mid-line. The
+   offset may change the kind of whitespace (`old`'s 4 spaces where the file
+   has a tab), but relative indentation is never converted between tabs and
+   spaces: that would be a guess about tab width.
+   `new` is re-indented the same way: `old`'s common indentation becomes the
+   file's on every line that starts with it. A line indented less moves by
+   the offset's width when `old`'s, the file's and its own indentation are
+   all spaces (or all tabs), stopping at the margin, so a preprocessor line
+   stays there; otherwise nothing is applied and the miss is reported as
+   usual. A CRLF file gets CRLF lines.
+   Exactly one such region is applied, and the result says so on the line
+   after the summary: `` `old` matched with its indentation shifted by -2
+   spaces: the file has 8 spaces where it has 10 spaces; `new` was re-indented
+   the same way ``. Two or more regions apply nothing: the error names the
+   count and their lines.
+   Measured on recorded benchmark sessions (DeepSeek-V4.1-Flash, gpt-6.2-sol,
+   Sonnet 5.6), 132 misses were exactly this, almost all with `old` 2 or 4
+   spaces deeper than the file, as copied from a script result that renders
+   file text indented inside a YAML-like block. The nearest-match error
+   already named the offset and models corrected `old` (124 of 132), but at
+   the cost of a model step each, and in `script` the miss aborts the rest of
+   the script. A uniform offset with identical relative indentation leaves no
+   doubt about which text was meant; a non-uniform one is still a miss.
+3. **Normalized.** Retry with both sides put through the same normalization:
    NFKC, trailing whitespace stripped per line, smart quotes → `'` and `"`,
    the unicode dash family → `-`, non-breaking and typographic spaces → space.
    These are the characters a model silently "corrects" while reproducing text.
@@ -700,7 +731,8 @@ boundary, and a partial indent matches the tail of a deeper one. This surprises
 people; it is `str::replace` with a uniqueness check, and the test named
 `matching_is_substring_not_line_anchored` pins it.
 
-If layer 2 matched, say so in the result — `matched after normalizing unicode`.
+If layer 2 or 3 matched, say so in the result — `matched with its indentation
+shifted …`, `matched after normalizing unicode`.
 A fuzzy match that reports itself as exact is how a file quietly loses its
 typography.
 
@@ -808,7 +840,9 @@ Tool failure is data. Every message says what was wrong and what would fix it:
   skipped beyond four million line comparisons. It only reports: matching
   stays exact, nothing is applied from a near match.
 - ambiguous → the occurrence count, with `exact-feedback` the lines of the
-  matches (the first ten), and that more context or `replace_all` resolves it
+  matches (the first ten), and that more context or `replace_all` resolves it;
+  for an `old` found only with its indentation shifted, the count and lines of
+  those regions, and that the file's indentation and more context resolve it
 - batch failures → which index, `edits[2]`, not "an edit"
 
 ### Rejected: hash-addressed lines
