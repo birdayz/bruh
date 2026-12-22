@@ -2,11 +2,7 @@
 // browser.tab(i) is the same API for tab i. Refs ('ref_ab_12') come from
 // readPage() and from every action's `elements`. Options take any other browser
 // tool argument in camelCase: waitFor, timeoutMs, screenshot, headless,
-// freshProfile, ignoreHttpsErrors, tab. waitFor instead of sleep after navigate
-// or click: {text}, {selector}, or {js: 'window.g_listviews?.items'} truthy in the
-// page. Concurrent scripts share tab 0, and a call whose tab another script
-// navigated away since this script used it rejects: browser.newTab() gives a
-// script a tab of its own. Actions take no screenshot unless
+// freshProfile, ignoreHttpsErrors, tab; waitFor, not sleep. Actions take no screenshot unless
 // {screenshot: true}; screenshot() attaches one to this script's result.
 // A failed action rejects with the tool's message. tools.describe('browser',
 // {format: 'schema'}) has the tool's own arguments.
@@ -27,7 +23,7 @@ interface Page {
   // A value cut for size (256 KiB) or depth rejects unless allowTruncated. Also evaluate.
   eval<A, T>(fn: (arg: A) => T, arg?: A, opts?: Options & { allowTruncated?: boolean }): Promise<Awaited<T>>;
   eval(expression: string, opts?: Options & { allowTruncated?: boolean }): Promise<unknown>;
-  text(opts?: Options & { filter?: 'page' | 'main' }): Promise<string>; // the page's text, frames included, up to 256 KiB; filter 'main': the main content only, no nav/consent/ads/frames
+  text(opts?: Options & { filter?: 'page' | 'main' }): Promise<string>; // frames included, up to 256 KiB; 'main': article only
   // ref(role, label): the ref of the first element with that role and accessible name
   // (exact string or RegExp), e.g. page.ref('button', 'Sign in'); throws listing the names seen.
   readPage(opts?: Options & { filter?: 'page' | 'viewport' | 'focused'; rootRef?: Ref; maxItems?: number; cursor?: string }): Promise<{ elements: string[]; truncated: boolean; nextCursor: string | null; blockedFrames?: number; url: string | null; title: string | null; ref(role: string, label: string | RegExp): Ref }>;
@@ -46,8 +42,7 @@ interface Page {
   formInput(ref: Ref, value: Value, opts?: Options): Promise<Done>;
   formFill(fields: Record<Ref, Value> | Array<{ ref: Ref; value: Value }> | Array<[Ref, Value]>, opts?: Options): Promise<Done>;
   fill(ref: Ref, value: Value, opts?: Options): Promise<Done>; // or fill(fields, opts?)
-  // Waits for the condition and DOM quiet; rejects when the deadline passes first. A
-  // function runs in the page: waitFor(() => window.g_listviews?.items.data.length >= 30).
+  // Waits for the condition and DOM quiet; rejects at the deadline. A function runs in the page.
   waitFor(condition: WaitFor | (() => unknown), opts?: { timeoutMs?: number }): Promise<Readiness>;
   console(opts?: Options): Promise<string[]>; // logged since the last check
   setViewport(width: number, height: number, opts?: Options): Promise<Done>; // or setViewport('1920x1080')
@@ -55,7 +50,7 @@ interface Page {
 declare const browser: Page & {
   tab(index: number): Page & { activate(opts?: Options): Promise<Done> };
   tabs(): Promise<Array<{ index: number; url: string; current: boolean }>>;
-  newTab(url?: string, opts?: Options): Promise<Page & { activate(opts?: Options): Promise<Done> }>; // a tab of this script's own
+  newTab(url?: string, opts?: Options): Promise<Page>; // a tab of its own: scripts share tab 0, and a call on a tab another script moved rejects
   close(): Promise<void>;
   (args: { action: string; [arg: string]: unknown }): Promise<unknown>; // the raw tool, snake_case value
 };

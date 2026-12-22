@@ -2626,9 +2626,8 @@ the normal configured profile; call close before changing this choice.\n\
                    whatever scrolls under that point (the page by default, an inner list, or a\n\
                    frame, cross-origin ones included), and reports what moved and where it now is\n\
                  - text: the page as plain text, no screenshot — including cross-origin frames,\n\
-                   each under `[in frame <origin>]`; no-break spaces come back as plain spaces.\n\
-                   filter = \"main\" returns only the main content: no navigation, consent\n\
-                   dialogs, advertising or frames\n\
+                   each under `[in frame <origin>]`; no-break spaces come back as plain spaces;\n\
+                   filter = \"main\": the main content only\n\
                  - eval: script, a JavaScript expression evaluated in the page; promises are awaited\n\
                    and the result is plain JSON (return the object, no JSON.stringify needed).\n\
                    In a script, await browser.eval(() => ..., arg) resolves to the value itself,\n\
@@ -2637,8 +2636,7 @@ the normal configured profile; call close before changing this choice.\n\
                    at the first check: a recording browser reads every value a page logs,\n\
                    which pages can detect\n\
                  - tabs: list the open tabs (session-wide)\n\
-                 - new_tab: open a background tab and say its index, for work alongside\n\
-                   other scripts using the browser\n\
+                 - new_tab: open a background tab and say its index\n\
                  - tab: index — activate and inspect one tab for this call\n\
                  - set_viewport: viewport = WIDTHxHEIGHT, e.g. 1920x1080 — resize the page to a\n\
                    size users have, for this and every later tab; later screenshots and\n\
@@ -2666,7 +2664,7 @@ the normal configured profile; call close before changing this choice.\n\
                     "url": { "type": "string", "description": "For navigate. A bare host gets https://." },
                     "wait_for": {
                         "type": "object",
-                        "description": "Wait for exactly one nonempty condition: a visible text literal, a visible CSS selector in the top document including open shadow roots, or js, a JavaScript expression truthy in the page (its own globals, e.g. \"window.g_listviews && g_listviews.items.data.length >= 30\"; promises awaited, throwing counts as not yet) — plus DOM quiet, or, while the page keeps changing, the condition matching for 1.5s. Use it instead of sleeping after navigate or click. Text uses native rendered subtrees; bare text at shadow/visibility cuts has limited CSS whitespace/casing fallback, so prefer selectors for exact readiness there. Before reads; after eval, resize, and mutations. Timeout is reported, not hidden.",
+                        "description": "Wait for exactly one nonempty condition: a visible text literal, a visible CSS selector in the top document including open shadow roots, or js, an expression truthy in the page (its globals; throwing means not yet) — plus DOM quiet, or, while the page keeps changing, the condition matching for 1.5s. Use it instead of sleeping. Text uses native rendered subtrees; bare text at shadow/visibility cuts has limited CSS whitespace/casing fallback, so prefer selectors for exact readiness there. Before reads; after eval, resize, and mutations. Timeout is reported, not hidden.",
                         "properties": {
                             "text": { "type": "string", "minLength": 1 },
                             "selector": { "type": "string", "minLength": 1 },
@@ -2688,10 +2686,10 @@ the normal configured profile; call close before changing this choice.\n\
                     "script": { "type": "string", "description": "For eval: a JavaScript expression." },
                     "index": { "type": "integer", "minimum": 0, "description": "For legacy action tab: which tab to activate and inspect for this call, as listed by `tabs`." },
                     "tab": { "type": "integer", "minimum": 0, "description": "Tab index for any tab-scoped action; defaults to 0 on every call. tabs and close are session-wide. Legacy action tab uses index instead." },
-                    "owner": { "type": "string", "description": "Set by the script SDK, one token per script run: a call is refused when another caller moved its tab to another page since this owner last used it." },
+                    "owner": { "type": "string", "description": "Set by the script SDK per script run: refuses a call whose tab another caller moved since." },
                     "viewport": { "type": "string", "description": "For set_viewport: WIDTHxHEIGHT in CSS pixels, e.g. 1920x1080." },
                     "ref": { "type": "string", "description": "An opaque element ref from read_page, e.g. ref_abcd_12. Copy the entire issued ref including its page namespace. Preferred over x/y; type can use it to focus, type and verify in one action." },
-                    "filter": { "type": "string", "enum": ["page", "viewport", "focused", "main"], "description": "For read_page. Default page: everything interactive; focused: nearest dialog, form or landmark around focus. For text: main returns only the main content, without navigation, header, footer, consent dialogs, advertising or frames." },
+                    "filter": { "type": "string", "enum": ["page", "viewport", "focused", "main"], "description": "For read_page. Default page: everything interactive; focused: nearest dialog, form or landmark around focus. For text: main is the main content only." },
                     "root_ref": { "type": "string", "description": "For read_page: read this element and descendants instead of the whole page. Not combined with focused or cursor." },
                     "cursor": { "type": "string", "description": "For read_page: next_cursor from the preceding snapshot page. Continue without filter/root_ref; stale cursors require a fresh read." },
                     "max_items": { "type": "integer", "minimum": 1, "maximum": 200, "description": "For read_page: items per page, default 200." },

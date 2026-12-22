@@ -978,9 +978,11 @@ async fn browser_waits_for_page_conditions_and_opens_a_tab_of_its_own() {
     assert_eq!(v["text"], "the page");
     assert_eq!(v["describes"], true, "{v}");
     let calls = host.calls.lock().unwrap().clone();
-    assert_eq!(
-        calls[0]["wait_for"],
-        json!({ "js": "(() => window.g_listviews?.items)()" })
+    // The function crosses as its (transpiled) source, called.
+    let js = calls[0]["wait_for"]["js"].as_str().unwrap();
+    assert!(
+        js.starts_with("((") && js.contains("window.g_listviews?.items") && js.ends_with(")()"),
+        "{js}"
     );
     assert_eq!(calls[1]["wait_for"], json!({ "js": "window.ready" }));
     assert_eq!(calls[2], json!({ "action": "new_tab" }));
