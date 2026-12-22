@@ -91,6 +91,16 @@ pub(crate) struct StoredUsage {
         deserialize_with = "one_or_many"
     )]
     thinking_ms: Vec<Option<u64>>,
+    /// Old results the request sent as stubs, and their size in history
+    /// (`docs/specs/context.md`). Absent when none were.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    stubbed_results: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    stubbed_bytes: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 fn one_or_many<'de, D: serde::Deserializer<'de>>(
@@ -116,6 +126,8 @@ impl From<UsageSample> for StoredUsage {
             elapsed_ms: sample.elapsed.map(ms),
             ttft_ms: sample.ttft.map(ms),
             thinking_ms: sample.thinking.iter().map(|d| d.map(ms)).collect(),
+            stubbed_results: sample.stubbed.results,
+            stubbed_bytes: sample.stubbed.bytes,
         }
     }
 }
@@ -131,6 +143,10 @@ impl From<StoredUsage> for UsageSample {
                 .into_iter()
                 .map(|ms| ms.map(std::time::Duration::from_millis))
                 .collect(),
+            stubbed: bruh_core::stub::Stubbed {
+                results: stored.stubbed_results,
+                bytes: stored.stubbed_bytes,
+            },
         }
     }
 }

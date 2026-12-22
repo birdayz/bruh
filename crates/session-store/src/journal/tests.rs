@@ -246,6 +246,26 @@ fn thinking_times_round_trip_per_item_and_older_forms_still_read() {
 }
 
 #[test]
+fn stubbed_result_counts_round_trip_and_are_absent_when_none() {
+    let stubbed = bruh_core::stub::Stubbed {
+        results: 3,
+        bytes: 40_000,
+    };
+    let sample = UsageSample::from(Usage::default()).stubbed(stubbed);
+    let stored = serde_json::to_value(super::StoredUsage::from(sample)).unwrap();
+    assert_eq!(stored["stubbed_results"], 3);
+    assert_eq!(stored["stubbed_bytes"], 40_000);
+    let back = UsageSample::from(serde_json::from_value::<super::StoredUsage>(stored).unwrap());
+    assert_eq!(back.stubbed, stubbed);
+    let none = serde_json::to_value(super::StoredUsage::from(
+        UsageSample::from(Usage::default()),
+    ))
+    .unwrap();
+    assert_eq!(none.get("stubbed_results"), None);
+    assert_eq!(none.get("stubbed_bytes"), None);
+}
+
+#[test]
 fn legacy_result_defaults_survive_actual_journal_replay() {
     let (_dir, store, path, meta) = setup();
     drop(store.create(&path, &meta).unwrap());

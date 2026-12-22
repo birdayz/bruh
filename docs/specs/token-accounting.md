@@ -170,6 +170,10 @@ was measured: `elapsed_ms`, the same request scope as `Event::Usage::elapsed`
 (setup, queueing, prior retries and streaming included), and `ttft_ms`, the
 time to first nonempty generated output, as defined under Rendering, and
 `thinking_ms`, one entry per reasoning item the step produced, in item order.
+A main request that sent old results as stubs ([context](context.md#old-tool-results))
+also records `stubbed_results`, how many, and `stubbed_bytes`, their size as
+history holds them; both are absent when it sent none. They describe the
+request, not a measurement from the provider: its `input` already reflects them.
 Each stretch of reasoning text in the successful attempt is timed from the
 output before it (the same start as `elapsed` for the first, prior attempts
 included) to its last nonempty reasoning text; a model that writes and then

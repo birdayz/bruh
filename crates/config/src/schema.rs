@@ -136,6 +136,8 @@ pub struct ToolsSettings {
     pub write: WriteSettings,
     #[serde(skip_serializing_if = "TasksSettings::is_default")]
     pub tasks: TasksSettings,
+    #[serde(skip_serializing_if = "ResultsSettings::is_default")]
+    pub results: ResultsSettings,
 }
 
 impl Default for ToolsSettings {
@@ -146,6 +148,98 @@ impl Default for ToolsSettings {
             edit: EditSettings::default(),
             write: WriteSettings::default(),
             tasks: TasksSettings::default(),
+            results: ResultsSettings::default(),
+        }
+    }
+}
+
+/// `tools.results`: how old tool results are sent (`docs/specs/context.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResultsSettings {
+    /// `off`, `on` (the defaults), or `{after_steps, min_bytes,
+    /// batch_tokens}`: old, large results are sent as stubs naming a file.
+    #[serde(with = "stub_setting")]
+    pub stub: Option<bruh_core::stub::StubPolicy>,
+}
+
+impl Default for ResultsSettings {
+    fn default() -> Self {
+        Self {
+            stub: Some(bruh_core::stub::StubPolicy::default()),
+        }
+    }
+}
+
+impl ResultsSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+mod stub_setting {
+    use bruh_core::stub::StubPolicy;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Fields {
+        after_steps: usize,
+        min_bytes: usize,
+        batch_tokens: usize,
+    }
+
+    impl Default for Fields {
+        fn default() -> Self {
+            let StubPolicy {
+                after_steps,
+                min_bytes,
+                batch_tokens,
+            } = StubPolicy::default();
+            Self {
+                after_steps,
+                min_bytes,
+                batch_tokens,
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Word(String),
+        Fields(Fields),
+    }
+
+    pub fn serialize<S: Serializer>(
+        stub: &Option<StubPolicy>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match stub {
+            None => serializer.serialize_str("off"),
+            Some(policy) => Fields {
+                after_steps: policy.after_steps,
+                min_bytes: policy.min_bytes,
+                batch_tokens: policy.batch_tokens,
+            }
+            .serialize(serializer),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<StubPolicy>, D::Error> {
+        match Raw::deserialize(deserializer)? {
+            Raw::Word(word) if word == "off" => Ok(None),
+            Raw::Word(word) if word == "on" => Ok(Some(StubPolicy::default())),
+            Raw::Word(word) => Err(serde::de::Error::custom(format!(
+                "tools.results.stub must be off, on or {{after_steps, min_bytes, batch_tokens}}, not {word:?}"
+            ))),
+            Raw::Fields(fields) => Ok(Some(StubPolicy {
+                after_steps: fields.after_steps,
+                min_bytes: fields.min_bytes,
+                batch_tokens: fields.batch_tokens,
+            })),
         }
     }
 }
@@ -313,6 +407,14 @@ impl ToolsSettings {
         if self.read_max_bytes == 0 {
             return Err("tools.read_max_bytes must be positive".into());
         }
+        if let Some(stub) = self.results.stub {
+            if stub.after_steps == 0 {
+                return Err("tools.results.stub.after_steps must be positive: a result the model has not seen yet is never stubbed".into());
+            }
+            if stub.min_bytes == 0 {
+                return Err("tools.results.stub.min_bytes must be positive".into());
+            }
+        }
         Ok(())
     }
 
@@ -325,6 +427,7 @@ impl ToolsSettings {
                 edit_lenient: self.edit.lenient,
                 write: self.write.existing,
                 poll_wait: self.tasks.poll_wait.duration(),
+                stub: self.results.stub,
             },
         }
     }
@@ -2805,6 +2908,44 @@ mod tests {
                 "{invalid}"
             );
         }
+        assert_eq!(
+            defaults.tools.tool_settings().builtins.stub,
+            Some(bruh_core::stub::StubPolicy::default())
+        );
+        let off: Config = serde_yaml::from_str("tools: {results: {stub: off}}\n").unwrap();
+        assert_eq!(off.tools.tool_settings().builtins.stub, None);
+        let saved = serde_yaml::to_string(&off).unwrap();
+        assert!(saved.contains("stub: off"), "{saved}");
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), off);
+        let on: Config = serde_yaml::from_str("tools: {results: {stub: on}}\n").unwrap();
+        assert_eq!(on, defaults);
+        let tuned: Config = serde_yaml::from_str(
+            "tools: {results: {stub: {after_steps: 20, batch_tokens: 40000}}}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            tuned.tools.results.stub,
+            Some(bruh_core::stub::StubPolicy {
+                after_steps: 20,
+                min_bytes: 4096,
+                batch_tokens: 40_000,
+            })
+        );
+        let saved = serde_yaml::to_string(&tuned).unwrap();
+        assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), tuned);
+        for invalid in [
+            "tools: {results: {stub: sometimes}}",
+            "tools: {results: {stub: {after: 3}}}",
+            "tools: {results: {stubs: off}}",
+        ] {
+            assert!(
+                serde_yaml::from_str::<Config>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        let never_seen: Config =
+            serde_yaml::from_str("tools: {results: {stub: {after_steps: 0}}}\n").unwrap();
+        assert!(never_seen.tools.validate().is_err());
         let read: Config = serde_yaml::from_str("tools: {read_max_bytes: 400000}\n").unwrap();
         assert_eq!(read.tools.read_max_bytes, 400_000);
         assert_eq!(read.tools.mode, ToolMode::Script);

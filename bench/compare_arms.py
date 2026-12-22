@@ -46,7 +46,7 @@ from bench.harbor.journal import EDIT_FAILURES, SCRIPT_ERRORS, mechanisms, sessi
 SCORED_EXCEPTIONS = {"AgentSafetyRefusalError"}
 TOKENS = ("steps", "input", "uncached", "output", "reasoning")
 MECHANISMS = ("edits", "edit_failures", "rereads", "writes", "script_errors", "cut_results",
-              "spill_reads", "large_results")
+              "spill_reads", "large_results", "stubbed_results", "stub_passes", "stub_reads")
 RATIOS = ("steps", "input", "uncached", "output", "reasoning", "result_bytes")
 # Printed as a second table, one row per counter: background polling, stubbed
 # results, and edit failures and script errors by class.

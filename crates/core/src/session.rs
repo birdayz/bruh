@@ -106,6 +106,9 @@ pub struct UsageSample {
     /// for an item that streamed no text of its own (redacted thinking, or a
     /// second item inside one stretch). Empty when nothing was measured.
     pub thinking: Vec<Option<Duration>>,
+    /// Old results this request sent as stubs ([`crate::stub`]). Empty when
+    /// stubbing is off or nothing was old and large enough.
+    pub stubbed: crate::stub::Stubbed,
 }
 
 impl UsageSample {
@@ -119,7 +122,14 @@ impl UsageSample {
             elapsed: Some(whole_ms(elapsed)),
             ttft: ttft.map(whole_ms),
             thinking: Vec::new(),
+            stubbed: Default::default(),
         }
+    }
+
+    /// The same sample with what stubbing removed from its request.
+    pub fn stubbed(mut self, stubbed: crate::stub::Stubbed) -> Self {
+        self.stubbed = stubbed;
+        self
     }
 
     /// The same sample with its reasoning times, to the millisecond.
@@ -142,6 +152,7 @@ impl From<Usage> for UsageSample {
             elapsed: None,
             ttft: None,
             thinking: Vec::new(),
+            stubbed: Default::default(),
         }
     }
 }

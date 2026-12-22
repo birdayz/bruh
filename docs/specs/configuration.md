@@ -178,6 +178,13 @@ accept `edit(path, [old, new])` and name the files a failed script had already
 changed ([core tools](core-tools.md#lenient-edits)). It travels with the edit
 strategy and takes effect at the same next model-step snapshot.
 
+`tools.results.stub` (default `{after_steps: 10, min_bytes: 4096,
+batch_tokens: 20000}`, `on` for the default, or `off`) sends old, large tool
+results as one-line stubs naming a file with the full text; see
+[context](context.md#old-tool-results). It travels with the exposure policy and
+applies from the next model step. `after_steps` and `min_bytes` must be
+positive.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

@@ -1855,9 +1855,9 @@ pub trait ToolPolicy: Send + Sync + 'static {
 }
 
 /// What configuration chooses about the built-in tools themselves
-/// (`tools.edit`, `tools.write`, `tools.tasks`). Part of the catalog
-/// snapshot: the registry reconfigures its tools through [`Tool::configure`]
-/// when it changes.
+/// (`tools.edit`, `tools.write`, `tools.tasks`) and how their old results
+/// are sent (`tools.results`). Part of the catalog snapshot: the registry
+/// reconfigures its tools through [`Tool::configure`] when it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinSettings {
     pub edit: crate::tools::EditStrategy,
@@ -1868,6 +1868,8 @@ pub struct BuiltinSettings {
     /// `tools.tasks.poll_wait`: how long a poll of running work is held,
     /// and that completion notices carry results; `None` turns both off.
     pub poll_wait: Option<std::time::Duration>,
+    /// Old, large results are sent as stubs ([`crate::stub`]); `None` is off.
+    pub stub: Option<crate::stub::StubPolicy>,
 }
 
 impl Default for BuiltinSettings {
@@ -1877,6 +1879,7 @@ impl Default for BuiltinSettings {
             edit_lenient: true,
             write: Default::default(),
             poll_wait: Some(crate::task::DEFAULT_POLL_WAIT),
+            stub: None,
         }
     }
 }
@@ -2419,6 +2422,13 @@ impl Registry {
         let mut inner = self.inner.lock().unwrap();
         refresh_policy(&mut inner);
         inner.catalog.clone()
+    }
+
+    /// The built-in settings last accepted from the managed policy, if any.
+    pub fn builtins(&self) -> Option<BuiltinSettings> {
+        let mut inner = self.inner.lock().unwrap();
+        refresh_policy(&mut inner);
+        inner.applied_builtins
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
@@ -3647,6 +3657,33 @@ mod tests {
         publisher.replace(settings(EditStrategy::ExactFeedback, WriteExisting::Warn));
         let back = edit_spec(&registry.snapshot());
         assert_eq!(back.description, EditStrategy::ExactFeedback.description());
+    }
+
+    /// `tools.results.stub` travels with the built-in settings: the agent
+    /// reads it at each model step, a child inherits it, and turning it off is
+    /// one accepted value.
+    #[test]
+    fn result_stubbing_is_read_from_the_last_accepted_settings() {
+        let registry = Registry::new();
+        assert_eq!(registry.builtins(), None, "no policy, no settings");
+        let settings = |stub| ToolSettings {
+            exposure: ExposurePolicy::Source,
+            read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
+            builtins: BuiltinSettings {
+                stub,
+                ..BuiltinSettings::default()
+            },
+        };
+        let on = crate::stub::StubPolicy::default();
+        let (policy, publisher) = crate::managed::channel(settings(Some(on)));
+        registry.set_exposure_policy(policy);
+        assert_eq!(registry.builtins().unwrap().stub, Some(on));
+        let child = Registry::new();
+        child.inherit_exposure_policy(&registry);
+        assert_eq!(child.builtins().unwrap().stub, Some(on));
+        publisher.replace(settings(None));
+        assert_eq!(registry.builtins().unwrap().stub, None);
+        assert_eq!(child.builtins().unwrap().stub, None);
     }
 
     #[test]
