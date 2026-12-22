@@ -315,7 +315,9 @@ journals that may need work (`SessionStore::working`) and, for each:
 
 Background tasks come back with their conversation: replaying its journal
 re-registers every task whose receipt was journaled and that was not settled,
-under its original `future_id`. A suspended daemon left their supervised
+under its original `future_id`. A journal with such a task stays listed after
+its turn ends and counts as needing work, so the job adopts it even when no
+turn was running. A suspended daemon left their supervised
 commands running, so the next one adopts them and delivers the usual completion
 notice when they end (or at once, for one that ended while no daemon ran);
 work that only lived in the process (a background script) is reported lost in

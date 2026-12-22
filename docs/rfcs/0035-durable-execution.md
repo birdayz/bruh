@@ -249,7 +249,7 @@ attempt still runs out of attempts.
   and `TaskSettled`. Replaying the journal that wrote them re-registers each
   unsettled task under its original `future_id`. A local `bash` task runs its
   call again by call id, against a spool of its own
-  (`<journal>.calls/<call id>+task/`), and so reattaches like a cut-off
+  (`<journal>.calls/<call dir>.task/`, beside the call's own `<call dir>/`), and so reattaches like a cut-off
   detached call; any other task is reported lost in its completion notice.
   See [lifecycle](../specs/lifecycle.md#background-tasks-across-a-restart).
 - **Durable inbox**: `<journal>.inbox/<id>.json`, insert-if-absent by hard

@@ -954,11 +954,15 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   and is not durable, as when there is no session; its group is then not
   detached either. A background command (`background: true`) does not use its
   call's spool, which is collected once the receipt is journaled: it uses
-  `<journal>.calls/<call id>+task/`, so a restart reattaches the *task* by
-  running the call again (a command moved to the background after its
-  foreground wait keeps its call's spool, which stays while it runs). Only local
+  `<journal>.calls/<call dir>.task/` (`<call dir>` is the call id as its own
+  spool names it, with every byte but `[A-Za-z0-9_-]` escaped as `%xx`), so a
+  restart reattaches the *task* by running the call again. A command moved to
+  the background after its foreground wait keeps its call's spool, which is
+  not collected with the call's result while its task is open. Only local
   execution is detached: `bash` routed to a computer is effectful. Spools stay
-  until `spool::collect` removes those of answered calls and of settled tasks,
+  until `spool::collect` removes those of answered calls and
+  `spool::collect_dirs` those of settled tasks (again with a later batch, or
+  when the journal is next replayed, if the command was still being stopped),
   or the session is deleted (`spool::remove_all`). Whether a bruh exit leaves the group running is
   [lifecycle](lifecycle.md#detached-commands).
 - A pipeline stage killed by a signal is reported, for local commands. Without

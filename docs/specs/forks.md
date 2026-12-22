@@ -87,7 +87,10 @@ usage. Family-wide totals cannot sum inherited spend once for every fork.
 Model-facing task receipts and controls use owner-qualified opaque string handles.
 Internal per-owner numeric task IDs may remain implementation details. A copied
 handle cannot collect, cancel, or observe another owner's task, including when
-both tables have internal task 1 or the host has restarted. Bare legacy numeric
+both tables have internal task 1. A fork copies its source's journal facts, but
+never its tasks: the facts name the journal that wrote them. Only a restart of
+the same session keeps the handles its journal recorded
+([lifecycle](lifecycle.md#background-tasks-across-a-restart)). Bare legacy numeric
 controls fail explicitly rather than resolving to unrelated work. This applies
 to direct tools, scripts, task lists, and completion notifications.
 

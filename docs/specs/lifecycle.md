@@ -115,7 +115,9 @@ facts committed in the same batch as the result that names it:
 the journal that wrote the fact), `TaskNotified` when its completion notice is
 accepted into history, and `TaskSettled` once nothing more can be asked of it
 (its result was collected, it was cancelled, or its loss was reported). The
-spool of a settled task is removed only after `TaskSettled` is journaled, so a
+spool of a settled task is removed only after `TaskSettled` is journaled, and
+a call's own spool is not collected with its result while a task of that call
+(a command moved to the background after its foreground wait) is open, so a
 spool that is gone always means a task that is settled or never started.
 
 Replaying a journal (`Agent::recover` and `Agent::resume`) re-registers every
@@ -137,7 +139,14 @@ already owns is left alone.
   groups and were stopped with that process. It is re-registered as failed and
   *lost*: its completion notice names it and says it was lost in the restart,
   and collecting it says the same. Its loss is settled when that notice is
-  accepted, so it is reported once.
+  accepted, so it is reported once. One whose completion notice was delivered
+  before the restart had finished: it is not announced again, and collecting it
+  says its result was not kept.
+
+A journal with a task open in it stays in the store's working index after its
+turn ends (`Durable::needs_work_at` counts the tasks it recorded itself), so a
+daemon restart adopts it like a running turn; it leaves the index once its
+last task is settled and no turn runs.
 
 Whether a reattached command was still running depends on how the last process
 ended: a daemon's suspend leaves it running, so it is adopted; an in-process
