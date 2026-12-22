@@ -313,6 +313,14 @@ journals that may need work (`SessionStore::working`) and, for each:
 - once opened, if the root and every agent are idle, with empty inboxes and
   nothing owed, forgets the entry (`forget_working`).
 
+Background tasks come back with their conversation: replaying its journal
+re-registers every task whose receipt was journaled and that was not settled,
+under its original `future_id`. A suspended daemon left their supervised
+commands running, so the next one adopts them and delivers the usual completion
+notice when they end (or at once, for one that ended while no daemon ran);
+work that only lived in the process (a background script) is reported lost in
+one notice ([lifecycle](lifecycle.md#background-tasks-across-a-restart)).
+
 Before the first adoption it waits until the host's MCP servers have each been
 applied once (ready, failed or waiting for authorization), at most 30 s, so a
 resumed turn does not start without tools it used. Shutdown joins the job before

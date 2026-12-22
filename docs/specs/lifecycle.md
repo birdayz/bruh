@@ -100,6 +100,50 @@ An explicit kill (a timeout, an output cap) is not teardown and still happens.
 A scope that is closing still kills a group adopted into it at once, a reattach
 included.
 
+Only a command with a durable spool (one beside a session journal, named by a
+call of the agent) is detached. A supervised command with a temporary spool (no
+session, or a command a script started) is an ordinary group: nothing could
+reattach it, so a suspend stops it with everything else rather than leaving it
+orphaned.
+
+### Background tasks across a restart
+
+A background task outlives the call that started it: the call's result is only
+its receipt. So the task itself is recorded in its agent's journal, as durable
+facts committed in the same batch as the result that names it:
+`TaskStarted` (its `future_id`, tool, arguments, the call that started it and
+the journal that wrote the fact), `TaskNotified` when its completion notice is
+accepted into history, and `TaskSettled` once nothing more can be asked of it
+(its result was collected, it was cancelled, or its loss was reported). The
+spool of a settled task is removed only after `TaskSettled` is journaled, so a
+spool that is gone always means a task that is settled or never started.
+
+Replaying a journal (`Agent::recover` and `Agent::resume`) re-registers every
+task the journal started and did not settle, under its original `future_id`,
+in the new agent's task table. A fact written by another journal is ignored: a
+fork copies its source's history but never its tasks. A task the live table
+already owns is left alone.
+
+- A task of a *detached* tool started by one of the agent's own calls (local
+  `bash`) runs that call again with its call id, which reattaches it exactly as
+  a cut-off detached call is reattached: a recorded exit is its result, a live
+  supervisor is adopted and waited for, a spool with neither reads as cut off,
+  and no spool at all means it never started, so it starts now. When it ends,
+  the usual completion notice reaches the model, unless one was delivered before
+  the restart, and `tasks collect` with the old id returns its result. A task
+  that finished while bruh was down is delivered the same way, at once.
+- Every other task (a background `script`, a command a script started, any
+  other tool) ran inside the process that ended. Its processes were ordinary
+  groups and were stopped with that process. It is re-registered as failed and
+  *lost*: its completion notice names it and says it was lost in the restart,
+  and collecting it says the same. Its loss is settled when that notice is
+  accepted, so it is reported once.
+
+Whether a reattached command was still running depends on how the last process
+ended: a daemon's suspend leaves it running, so it is adopted; an in-process
+frontend stops it on exit, so `--resume` reports the task cut off. Either way
+the model hears about every task it was waiting for.
+
 ## Stop is not delete
 
 | Operation | Ends | Keeps |
