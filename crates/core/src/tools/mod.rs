@@ -24,7 +24,7 @@ pub use edit::{Edit, EditStrategy};
 pub use read::{
     DEFAULT_MAX_BYTES as DEFAULT_READ_MAX_BYTES, Read, set_max_bytes as set_read_max_bytes,
 };
-pub use tasks::TasksTool;
+pub use tasks::{TasksTool, spoken_wait};
 pub use write::{Write, WriteExisting};
 
 use crate::tool::{Registry, ToolCtx};

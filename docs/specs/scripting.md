@@ -408,6 +408,11 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
   `reason: "foreground_window"` and a hint to wait for the completion notice.
   This does not shorten the work or change collection without a bound. Explicit
   background execution and explicit script deadlines keep their own policies.
+  While `tools.tasks.poll_wait` is set, a script that has done nothing but poll
+  (`tasks.status`, `collect` with `now` or a shorter `waitMs`) has its polls
+  held until a task ends, input arrives, the script starts other work or the
+  wait elapses ([held polls](core-tools.md#held-polls)), and completion notices
+  carry results, so no collect follows them.
   `tasks.cancel(idOrHandle)`
   cancels; `tasks.handle(idOrReceipt)`
   wraps an owner-qualified `future_id`; and `tasks.start(toolOrHandle, args?)`

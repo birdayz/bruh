@@ -3,13 +3,19 @@
 //! Deferring is useless without a way back to the result, and a model has no
 //! sleep primitive — so `collect` observes by default. A caller can limit its
 //! observation without cancelling the work. Queued input does not end the wait.
+//!
+//! A quick check of running work (`now`, a short `wait_ms`, `status`) gains
+//! nothing from an immediate "not yet" but costs the model a step. While
+//! `tools.tasks.poll_wait` is set, such a check is held until there is
+//! something to say: the task or another one ends, input arrives, or the wait
+//! elapses ([`crate::task::Tasks::hold_poll`]).
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use std::time::Duration;
 
-use crate::task::Tasks;
-use crate::tool::{Async, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut};
+use crate::task::{PollKind, Tasks};
+use crate::tool::{Async, BuiltinSettings, Concurrency, Done, Tool, ToolCtx, ToolDef, ToolOut};
 
 #[derive(Deserialize)]
 struct Args {
@@ -28,13 +34,7 @@ impl TasksTool {
     pub fn definition(&self) -> ToolDef {
         ToolDef {
             name: "tasks".into(),
-            description: "Inspect and collect work started in the background. \
-                 `list` shows what is open; `status` inspects one task without consuming its result; \
-                 `collect` returns a task's result, \
-                 including its duration. It waits until ready by default. `wait_ms` limits only \
-                 the wait, not the work; `now: true` checks immediately. A pending result keeps \
-                 the original ID. `cancel` stops the named work."
-                .into(),
+            description: description(self.0.poll_wait()),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -69,8 +69,62 @@ impl TasksTool {
     }
 }
 
+/// The tool's description as `poll_wait` makes it.
+fn description(poll_wait: Option<Duration>) -> String {
+    let mut text = String::from(
+        "Inspect and collect work started in the background. \
+         `list` shows what is open; `status` inspects one task without consuming its result; \
+         `collect` returns a task's result, \
+         including its duration. It waits until ready by default. `wait_ms` limits only \
+         the wait, not the work; `now: true` checks immediately. A pending result keeps \
+         the original ID. `cancel` stops the named work.",
+    );
+    if let Some(wait) = poll_wait {
+        text.push_str(&format!(
+            " A check of running work (`status`, `now`, or a shorter `wait_ms`) is held \
+             until that task or another one ends, input arrives, or up to {}; inside a script \
+             only while the script has done nothing else. Completion notices include results.",
+            spoken_wait(wait)
+        ));
+    }
+    text
+}
+
+/// A wait as a description says it: "2 minutes", "90 seconds".
+pub fn spoken_wait(wait: Duration) -> String {
+    match wait.as_secs() {
+        60 => "1 minute".into(),
+        secs if secs > 60 && secs % 60 == 0 => format!("{} minutes", secs / 60),
+        1 => "1 second".into(),
+        secs if secs > 0 => format!("{secs} seconds"),
+        _ => format!("{} ms", wait.as_millis()),
+    }
+}
+
 #[async_trait]
 impl Tool for TasksTool {
+    /// `tools.tasks.poll_wait` is this table's policy: set it, and say so in
+    /// the description.
+    fn configure(
+        &self,
+        settings: &BuiltinSettings,
+        def: &ToolDef,
+    ) -> Option<(std::sync::Arc<dyn Tool>, ToolDef)> {
+        let current = self.0.poll_wait();
+        if settings.poll_wait == current {
+            return None;
+        }
+        self.0.set_poll_wait(settings.poll_wait);
+        let mut def = def.clone();
+        let old = description(current);
+        let new = description(settings.poll_wait);
+        def.description = match def.description.strip_prefix(&old) {
+            Some(rest) => format!("{new}{rest}"),
+            None => new,
+        };
+        Some((std::sync::Arc::new(TasksTool(self.0.clone())), def))
+    }
+
     fn output_schema(&self) -> Option<serde_json::Value> {
         // Collection preserves whichever typed result the original tool produced.
         Some(serde_json::json!(true))
@@ -101,6 +155,11 @@ impl Tool for TasksTool {
                     Ok(id) => id,
                     Err(error) => return ToolOut::err(error),
                 };
+                if let Some(hold) = self.0.poll_wait()
+                    && self.0.is_pending(id)
+                {
+                    return ToolOut::poll(self.0.clone(), id, PollKind::Status, None, hold);
+                }
                 match self.0.inspect(id) {
                     Some(entry) => ToolOut::Done(Done::json(entry)),
                     None => ToolOut::err(format!("no task {}", self.0.public_id(id))),
@@ -115,10 +174,26 @@ impl Tool for TasksTool {
                     Ok(id) => id,
                     Err(error) => return ToolOut::err(error),
                 };
+                let limit = (!args.now)
+                    .then_some(args.wait_ms.map(Duration::from_millis))
+                    .flatten();
+                let checks = args.now || args.wait_ms.is_some();
+                if let Some(hold) = self.0.poll_wait()
+                    && checks
+                    && limit.is_none_or(|limit| limit < hold)
+                    && self.0.is_pending(id)
+                {
+                    let limit = limit.filter(|limit| !limit.is_zero());
+                    let ToolOut::Deferred(work) =
+                        ToolOut::poll(self.0.clone(), id, PollKind::Collect, limit, hold)
+                    else {
+                        unreachable!()
+                    };
+                    return ToolOut::Deferred(work.map(|done| async { collected(done) }));
+                }
                 if args.now || args.wait_ms == Some(0) {
                     return ToolOut::Done(collected(self.0.collect_now(id)));
                 }
-                let limit = args.wait_ms.map(Duration::from_millis);
                 let ToolOut::Deferred(work) = ToolOut::collect(self.0.clone(), id, limit) else {
                     unreachable!()
                 };
@@ -330,6 +405,53 @@ mod tests {
             "{}",
             out.text
         );
+    }
+
+    /// A direct check of running work is held until the task ends and then
+    /// answers with its result; with `poll_wait` off it answers at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_direct_poll_is_held_until_the_task_ends() {
+        for poll_wait in [Some(Duration::from_secs(120)), None] {
+            let tasks = Tasks::new();
+            tasks.set_poll_wait(poll_wait);
+            let id = tasks.spawn("bash", "{}", async {
+                tokio::time::sleep(Duration::from_secs(40)).await;
+                Done::ok("built")
+            });
+            let t = TasksTool(tasks.clone());
+            let args = json!({ "action": "collect", "id": tasks.public_id(id), "now": true });
+            let started = tokio::time::Instant::now();
+            let out = t.run(args.clone(), &ctx()).await;
+            let batch = crate::scheduling::Batch::new(1, crate::inbox::Inbox::new(), tasks.clone());
+            let done = batch.resolve("tasks", &args.to_string(), out).await;
+            if poll_wait.is_some() {
+                assert_eq!(started.elapsed(), Duration::from_secs(40));
+                assert!(done.text.starts_with("built"), "{}", done.text);
+            } else {
+                assert_eq!(started.elapsed(), Duration::ZERO);
+                assert!(done.text.contains("\"ready\":false"), "{}", done.text);
+            }
+        }
+    }
+
+    /// The setting travels with the catalog: it sets the table's policy and
+    /// the description says which applies.
+    #[test]
+    fn configuring_poll_wait_rewrites_the_description() {
+        let tasks = Tasks::new();
+        let t = TasksTool(tasks.clone());
+        let def = t.definition();
+        assert!(def.description.contains("is held"), "{}", def.description);
+        assert!(t.configure(&BuiltinSettings::default(), &def).is_none());
+        let off = BuiltinSettings {
+            poll_wait: None,
+            ..BuiltinSettings::default()
+        };
+        let (_, def) = t.configure(&off, &def).unwrap();
+        assert_eq!(tasks.poll_wait(), None);
+        assert!(!def.description.contains("is held"), "{}", def.description);
+        assert_eq!(spoken_wait(Duration::from_secs(120)), "2 minutes");
+        assert_eq!(spoken_wait(Duration::from_secs(45)), "45 seconds");
     }
 
     /// A failed task collects as an error, so the model reacts to it rather

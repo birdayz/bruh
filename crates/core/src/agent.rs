@@ -2840,18 +2840,19 @@ impl Agent {
             return Ok(0);
         }
 
-        let mut message = String::from(
+        let delivers = ready.iter().any(|(_, task)| task.result.is_some());
+        let mut message = String::from(if delivers {
+            "Background task notification. The following tasks you started have finished. \
+             Each result is included below, so there is nothing to collect unless a result \
+             says it is incomplete.\n"
+        } else {
             "Background task notification. The following tasks you started have finished. \
              Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
-             inside a script.\n",
-        );
+             inside a script.\n"
+        });
         for (_, task) in ready.iter() {
-            use std::fmt::Write as _;
-            let _ = write!(
-                message,
-                "\n- Task {} (`{}`) {}.",
-                task.id, task.tool, task.state
-            );
+            message.push('\n');
+            message.push_str(&task_notice(task));
         }
         let mut next = self.state.clone();
         let at = next.accept_input_from(message, Some(crate::item::MessageOrigin::Runtime))?;
@@ -3031,6 +3032,53 @@ impl Agent {
         }
         Ok(())
     }
+}
+
+/// One task's entry in a completion notice: what ended, how, and, while
+/// notices carry results, its result, so the model need not spend a step
+/// collecting it.
+fn task_notice(task: &task::Notification) -> String {
+    let Some(result) = &task.result else {
+        return format!("- Task {} (`{}`) {}.", task.id, task.tool, task.state);
+    };
+    let after = result
+        .elapsed
+        .map(|elapsed| format!(" after {}", crate::fmt::tool_duration(elapsed)))
+        .unwrap_or_default();
+    let mut line = format!(
+        "- Task {} (`{}`) {}{after}.",
+        task.id, task.tool, task.state
+    );
+    let mut missing = Vec::new();
+    if result.text.len() < result.total_bytes {
+        missing.push(format!(
+            "this is the first {} of {} bytes",
+            result.text.len(),
+            result.total_bytes
+        ));
+    }
+    if result.images > 0 {
+        missing.push(format!(
+            "{} image{} shown only when collected",
+            result.images,
+            if result.images == 1 { "" } else { "s" }
+        ));
+    }
+    if missing.is_empty() {
+        line.push_str(" Result:\n");
+    } else {
+        line.push_str(&format!(
+            " Result (incomplete: {}; collect this ID for the whole result):\n",
+            missing.join(", ")
+        ));
+    }
+    if result.text.trim().is_empty() {
+        line.push_str("(no output)");
+    } else {
+        line.push_str(&result.text);
+    }
+    line.push('\n');
+    line
 }
 
 /// The journal facts accepting a durable inbox entry, committed in the same
@@ -6860,7 +6908,8 @@ mod tests {
             )),
             "{text}"
         );
-        assert!(text.contains("`return await tasks.collect(id)`"), "{text}");
+        assert!(text.contains("nothing to collect"), "{text}");
+        assert!(text.ends_with(" Result:\nslept 30ms\n"), "{text}");
         assert_eq!(
             p.request(2),
             a.items()[..6],
@@ -6898,11 +6947,12 @@ mod tests {
 
         assert!(a.run_pending(&tx).await.unwrap());
 
+        let elapsed = crate::fmt::tool_duration(a.tasks().elapsed(1).unwrap());
         let notification = Item::user_from(
             format!(
                 "Background task notification. The following tasks you started have finished. \
-                 Collect a result by ID with the `tasks` action `collect` or `return await tasks.collect(id)` \
-                 inside a script.\n\n- Task {id} (`bash`) failed."
+                 Each result is included below, so there is nothing to collect unless a result \
+                 says it is incomplete.\n\n- Task {id} (`bash`) failed after {elapsed}. Result:\nexit 7\n"
             ),
             Some(crate::item::MessageOrigin::Runtime),
         );

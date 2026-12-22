@@ -1069,6 +1069,7 @@ async fn edit_takes_patch_bodies_only_under_a_strategy_that_accepts_them() {
         builtins: BuiltinSettings {
             edit,
             write: WriteExisting::Warn,
+            ..BuiltinSettings::default()
         },
     };
     let (policy, publisher) = bruh_core::managed::channel(settings(EditStrategy::ExactFeedback));

@@ -38,6 +38,54 @@ const OUTPUTS_KEPT: usize = 100;
 /// the ones past the limit start as slots free.
 pub const MAX_RUNNING: usize = 8;
 
+/// How long a poll of running work is held by default (`tools.tasks.poll_wait`).
+pub const DEFAULT_POLL_WAIT: Duration = Duration::from_secs(120);
+
+/// The most of one result a completion notice carries. Over it, or with
+/// images a user message cannot show, the notice carries the head and the
+/// result stays ready for an explicit collect.
+pub(crate) const NOTICE_RESULT_BYTES: usize = 32 * 1024;
+
+/// What a held poll answers once the hold ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PollKind {
+    /// `tasks collect` with `now` or a short `wait_ms`: the result, or the
+    /// pending state.
+    Collect,
+    /// `tasks status`: the state, without consuming a result.
+    Status,
+}
+
+/// Why a held poll stopped waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// The polled task ended.
+    Ended,
+    /// Another task of this table that was running when the hold began ended.
+    OtherTask,
+    /// Input arrived for the agent (a user message, a reply, a notice).
+    Input,
+    /// The execution that polled started other work.
+    Work,
+    /// The configured poll wait elapsed.
+    Limit,
+    /// The cutoff before the polling script's automatic foreground handoff.
+    Window,
+}
+
+impl Held {
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Held::Ended => None,
+            Held::OtherTask => Some("another_task_finished"),
+            Held::Input => Some("input_arrived"),
+            Held::Work => Some("other_work_started"),
+            Held::Limit => Some("poll_wait_elapsed"),
+            Held::Window => Some("foreground_window"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// Accepted, waiting for a slot.
@@ -78,6 +126,9 @@ pub struct Task {
     collected: Option<Done>,
     /// Whether core already turned this completion into a model-visible message.
     notified: bool,
+    /// The completion notice carried the whole result, which then moved to
+    /// `collected`. A later collect returns it as it was, not as a repeat.
+    delivered: bool,
     /// Foreground operations are owned here but do not become background UI.
     visible: bool,
     observers: usize,
@@ -159,6 +210,23 @@ pub(crate) struct Notification {
     pub id: String,
     pub tool: String,
     pub state: State,
+    /// What of the result the notice shows; `None` while polls are not held
+    /// (`tools.tasks.poll_wait: off`), when the model collects it instead.
+    pub result: Option<NoticeResult>,
+}
+
+/// The part of a finished result a completion notice carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NoticeResult {
+    pub elapsed: Option<Duration>,
+    /// The result's model-facing text, at most [`NOTICE_RESULT_BYTES`].
+    pub text: String,
+    /// The result's whole text length in bytes.
+    pub total_bytes: usize,
+    /// Images that only an explicit collect shows.
+    pub images: usize,
+    /// The notice carries the whole result; nothing is left to collect.
+    pub complete: bool,
 }
 
 fn tally(inner: &Inner) -> Tally {
@@ -214,6 +282,10 @@ struct Inner {
     tx: Arc<Mutex<Option<EventTx>>>,
     changes: tokio::sync::watch::Sender<()>,
     scope: crate::process::Scope,
+    /// `tools.tasks.poll_wait`: how long a poll of running work is held;
+    /// `None` answers at once. Held polls and completion notices carrying
+    /// results are one policy: the model need not poll.
+    poll_wait: Option<Duration>,
 }
 
 impl Drop for Inner {
@@ -516,6 +588,7 @@ impl Tasks {
                 tx: tx.clone(),
                 changes: changes.clone(),
                 scope: scope.clone(),
+                poll_wait: Some(DEFAULT_POLL_WAIT),
             })),
             owner: uuid::Uuid::new_v4(),
             inbox,
@@ -673,6 +746,7 @@ impl Tasks {
                     result: None,
                     collected: None,
                     notified: false,
+                    delivered: false,
                     visible,
                     observers: 0,
                     handle: None,
@@ -906,6 +980,11 @@ impl Tasks {
                     }
                     done
                 }
+                // The notice showed it; collecting it now is the first
+                // explicit collect, so it is returned as it was.
+                None if std::mem::take(&mut task.delivered) => {
+                    task.collected.clone().expect("a delivered result is kept")
+                }
                 None => Self::collected_again(task),
             };
             if !task.visible {
@@ -934,10 +1013,152 @@ impl Tasks {
                 });
                 if foreground_limited {
                     value["reason"] = "foreground_window".into();
-                    value["hint"] = "Work continues under this ID. Wait for its completion notice, then collect this same ID.".into();
+                    value["hint"] = self.wait_hint().into();
                 }
                 Done::json(value)
             }
+        }
+    }
+
+    /// What a pending answer advises: wait for the notice, which either
+    /// carries the result or says to collect it.
+    fn wait_hint(&self) -> &'static str {
+        if self.poll_wait().is_some() {
+            "Work continues under this ID. Wait for its completion notice, which includes the result."
+        } else {
+            "Work continues under this ID. Wait for its completion notice, then collect this same ID."
+        }
+    }
+
+    /// `tools.tasks.poll_wait`: how long a poll of running work is held,
+    /// `None` when polls answer at once and notices carry no result.
+    pub fn poll_wait(&self) -> Option<Duration> {
+        self.inner.lock().unwrap().poll_wait
+    }
+
+    /// Set by the `tasks` tool as configuration makes it.
+    pub fn set_poll_wait(&self, wait: Option<Duration>) {
+        self.inner.lock().unwrap().poll_wait = wait;
+    }
+
+    /// Whether the task exists and has not ended.
+    pub(crate) fn is_pending(&self, id: u64) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .tasks
+            .get(&id)
+            .is_some_and(|task| is_open(task.state))
+    }
+
+    /// Hold a poll of running work until something worth answering about
+    /// happens: the polled task ends, another task that was running ends,
+    /// input arrives for the agent, `work` turns true (the polling execution
+    /// started something else), or `until`. Waiting uses change
+    /// notifications, not polling; subscriptions precede every check.
+    pub(crate) async fn hold_poll(
+        &self,
+        id: u64,
+        until: Instant,
+        mut work: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Held {
+        let mut changes = self.subscribe_changes();
+        let mut input = self.inbox.subscribe_changes();
+        let revision = self.inbox.input_revision();
+        let watched: Vec<u64> = {
+            let g = self.inner.lock().unwrap();
+            g.tasks
+                .iter()
+                .filter(|(other, task)| **other != id && task.visible && is_open(task.state))
+                .map(|(other, _)| *other)
+                .collect()
+        };
+        loop {
+            {
+                let g = self.inner.lock().unwrap();
+                if g.tasks.get(&id).is_none_or(|task| !is_open(task.state)) {
+                    return Held::Ended;
+                }
+                if watched
+                    .iter()
+                    .any(|other| g.tasks.get(other).is_none_or(|task| !is_open(task.state)))
+                {
+                    return Held::OtherTask;
+                }
+            }
+            if self.inbox.input_revision() != revision {
+                return Held::Input;
+            }
+            if work.as_mut().is_some_and(|work| *work.borrow_and_update()) {
+                return Held::Work;
+            }
+            let work_changed = async {
+                let changed = match work.as_mut() {
+                    Some(work) => work.changed().await.is_ok(),
+                    None => false,
+                };
+                if !changed {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let input_changed = async {
+                if input.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return Held::Ended;
+                    }
+                }
+                () = input_changed => {}
+                () = work_changed => {}
+                () = tokio::time::sleep_until(until) => return Held::Limit,
+            }
+        }
+    }
+
+    /// Answer a poll at once, saying why a hold ended (and after how long)
+    /// when it was held.
+    pub(crate) fn poll_answer(
+        &self,
+        id: u64,
+        kind: PollKind,
+        held: Option<(Held, Duration)>,
+    ) -> Done {
+        let reason = held.and_then(|(held, _)| held.reason());
+        let annotate = |value: &mut serde_json::Value| {
+            if let Some((_, waited)) = held {
+                value["waited_ms"] = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX).into();
+            }
+            if let Some(reason) = reason {
+                value["reason"] = reason.into();
+            }
+        };
+        match kind {
+            PollKind::Collect => match self.result_or_state(id) {
+                Ok(done) => done,
+                Err(state) => {
+                    let mut value = serde_json::json!({
+                        "id": self.public_id(id),
+                        "state": state.to_string(),
+                        "ready": false,
+                    });
+                    annotate(&mut value);
+                    value["hint"] = self.wait_hint().into();
+                    Done::json(value)
+                }
+            },
+            PollKind::Status => match self.inspect(id) {
+                Some(mut entry) => {
+                    if entry["state"] == "queued" || entry["state"] == "running" {
+                        annotate(&mut entry);
+                    }
+                    Done::json(entry)
+                }
+                None => Done::err(format!("no task {}", self.public_id(id))),
+            },
         }
     }
 
@@ -976,14 +1197,19 @@ impl Tasks {
         }
     }
 
-    fn pending_receipt(task: &Task) -> Done {
+    fn pending_receipt(task: &Task, delivers: bool) -> Done {
+        let receipt_hint = if delivers {
+            "This is not the result. Continue independent work or wait for the completion notice, which includes the result. No polling is needed, and no collect unless the notice says the result is incomplete."
+        } else {
+            "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed."
+        };
         Done::ok(
             serde_json::json!({
                 "future_id": task.public_id,
                 "status": task.state.to_string(),
                 "reason": "background",
                 "notification": "You will receive a user message when this task finishes.",
-                "hint": "This is not the result. Continue independent work or wait for the completion notice, then collect using this future_id. No polling is needed.",
+                "hint": receipt_hint,
             })
             .to_string(),
         )
@@ -995,6 +1221,7 @@ impl Tasks {
     pub(crate) fn promote(&self, id: u64) -> Done {
         let (done, notify) = {
             let mut g = self.inner.lock().unwrap();
+            let delivers = g.poll_wait.is_some();
             let Some(task) = g.tasks.get_mut(&id) else {
                 return Done::err(format!("no task {}", self.public_id(id)));
             };
@@ -1006,7 +1233,7 @@ impl Tasks {
                 task.visible = true;
                 Self::announce(&self.tx, id, &task.tool, task.state, task.result.as_ref());
             }
-            let receipt = Self::pending_receipt(task);
+            let receipt = Self::pending_receipt(task, delivers);
             forget_old_outputs(&mut g);
             (receipt, notify)
         };
@@ -1031,23 +1258,59 @@ impl Tasks {
             .is_some_and(Self::eligible)
     }
 
-    /// Claim one queued completion without consuming its result.
+    /// Claim one queued completion, with the result it delivers.
     ///
     /// The inbox preserves ordering, so it names the id to claim rather than
     /// asking this table for every ready task. A result collected before this
     /// boundary is already model-visible and makes the marker stale.
+    ///
+    /// While polls are held (`tools.tasks.poll_wait`), a result that fits
+    /// the notice whole is delivered by it: it counts as collected, and an
+    /// explicit collect later returns it unchanged. One that does not fit, or
+    /// has images, stays ready to collect. Otherwise the notice only names the
+    /// task and the result stays ready.
     pub(crate) fn take_notification(&self, id: u64) -> Option<Notification> {
-        let mut g = self.inner.lock().unwrap();
-        let task = g.tasks.get_mut(&id)?;
-        if !Self::eligible(task) {
-            return None;
+        let notification = {
+            let mut g = self.inner.lock().unwrap();
+            let delivers = g.poll_wait.is_some();
+            let task = g.tasks.get_mut(&id)?;
+            if !Self::eligible(task) {
+                return None;
+            }
+            task.notified = true;
+            let result = delivers.then(|| {
+                let done = task.result.as_ref().expect("an eligible task has a result");
+                let mut head = done.text.len().min(NOTICE_RESULT_BYTES);
+                while !done.text.is_char_boundary(head) {
+                    head -= 1;
+                }
+                NoticeResult {
+                    elapsed: task.elapsed,
+                    text: done.text[..head].to_owned(),
+                    total_bytes: done.text.len(),
+                    images: done.images.len(),
+                    complete: head == done.text.len() && done.images.is_empty(),
+                }
+            });
+            if result.as_ref().is_some_and(|result| result.complete) {
+                task.collected = task.result.take();
+                task.delivered = true;
+            }
+            Notification {
+                id: task.public_id.clone(),
+                tool: task.tool.clone(),
+                state: task.state,
+                result,
+            }
+        };
+        if notification
+            .result
+            .as_ref()
+            .is_some_and(|result| result.complete)
+        {
+            self.changed();
         }
-        task.notified = true;
-        Some(Notification {
-            id: task.public_id.clone(),
-            tool: task.tool.clone(),
-            state: task.state,
-        })
+        Some(notification)
     }
 
     /// The agent is the owner even when an operation captures a pinned catalog
@@ -2068,13 +2331,23 @@ mod tests {
                 id: t.public_id(id),
                 tool: "bash".into(),
                 state: State::Failed,
+                result: Some(NoticeResult {
+                    elapsed: t.elapsed(id),
+                    text: "exit 1".into(),
+                    total_bytes: 6,
+                    images: 0,
+                    complete: true,
+                }),
             })
         );
     }
 
+    /// With polls answered at once (`poll_wait: off`), the notice only names
+    /// the task, and the result stays for the model to collect.
     #[tokio::test]
-    async fn completion_is_notified_once_without_consuming_its_result() {
+    async fn without_poll_wait_completion_is_notified_once_without_consuming_its_result() {
         let t = Tasks::new();
+        t.set_poll_wait(None);
         let id = t.spawn("bash", "{}", async { Done::ok("built") });
         settle().await;
 
@@ -2084,6 +2357,7 @@ mod tests {
                 id: t.public_id(id),
                 tool: "bash".into(),
                 state: State::Finished,
+                result: None,
             })
         );
         assert_eq!(t.take_notification(id), None, "completion woke twice");
@@ -2094,6 +2368,149 @@ mod tests {
                 ..Done::ok("built")
             })
         );
+    }
+
+    /// The notice delivers a result that fits: it counts as collected, and an
+    /// explicit collect afterwards still returns it, unchanged, once; then the
+    /// ordinary collected-before form.
+    #[tokio::test]
+    async fn completion_is_notified_once_and_delivers_its_result() {
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", async { Done::ok("built") });
+        settle().await;
+        assert_eq!(t.tally().ready, 1);
+
+        assert_eq!(
+            t.take_notification(id),
+            Some(Notification {
+                id: t.public_id(id),
+                tool: "bash".into(),
+                state: State::Finished,
+                result: Some(NoticeResult {
+                    elapsed: t.elapsed(id),
+                    text: "built".into(),
+                    total_bytes: 5,
+                    images: 0,
+                    complete: true,
+                }),
+            })
+        );
+        assert_eq!(t.take_notification(id), None, "completion woke twice");
+        assert_eq!(t.tally().ready, 0, "a delivered result is not ready");
+        assert_eq!(
+            t.collect_now(id),
+            Done {
+                elapsed: t.elapsed(id),
+                ..Done::ok("built")
+            }
+        );
+        assert!(
+            t.collect_now(id)
+                .text
+                .starts_with(&format!("(task {} was collected before", t.public_id(id))),
+            "a repeated collect says so"
+        );
+    }
+
+    /// Too long for the notice, or with images it cannot show: the notice
+    /// carries the head, and the whole result stays ready to collect.
+    #[tokio::test]
+    async fn a_result_the_notice_cannot_carry_whole_stays_ready() {
+        let t = Tasks::new();
+        let long = "é".repeat(NOTICE_RESULT_BYTES);
+        let whole = long.clone();
+        let id = t.spawn("bash", "{}", async move { Done::ok(whole) });
+        let drawn = t.spawn("draw", "{}", async {
+            Done::ok("a plot").with_images(vec![crate::item::Image {
+                media_type: "image/png".into(),
+                data: "png".into(),
+            }])
+        });
+        settle().await;
+
+        let notice = t.take_notification(id).unwrap().result.unwrap();
+        assert!(!notice.complete);
+        assert_eq!(notice.total_bytes, long.len());
+        assert!(notice.text.len() <= NOTICE_RESULT_BYTES);
+        assert!(long.starts_with(&notice.text));
+        let notice = t.take_notification(drawn).unwrap().result.unwrap();
+        assert!(!notice.complete);
+        assert_eq!((notice.text.as_str(), notice.images), ("a plot", 1));
+
+        assert_eq!(t.tally().ready, 2);
+        assert_eq!(t.collect_now(id).text, long);
+        assert_eq!(t.collect_now(drawn).images.len(), 1);
+    }
+
+    /// A held poll ends with whatever happens first, and says what it was.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_poll_ends_at_the_first_thing_worth_answering() {
+        let slow = |secs| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            Done::ok("done")
+        };
+        let at = |secs| Instant::now() + Duration::from_secs(secs);
+
+        // The polled task ends.
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", slow(10));
+        let started = Instant::now();
+        assert_eq!(t.hold_poll(id, at(100), None).await, Held::Ended);
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(t.poll_answer(id, PollKind::Collect, None).text, "done");
+
+        // Another running task ends first.
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", slow(60));
+        t.spawn("bash", "{}", slow(5));
+        assert_eq!(t.hold_poll(id, at(100), None).await, Held::OtherTask);
+        let answer = t.poll_answer(
+            id,
+            PollKind::Collect,
+            Some((Held::OtherTask, Duration::from_secs(5))),
+        );
+        let value: serde_json::Value = serde_json::from_str(&answer.text).unwrap();
+        assert_eq!(value["ready"], false);
+        assert_eq!(value["reason"], "another_task_finished");
+        assert_eq!(value["waited_ms"], 5000);
+        assert!(
+            value["hint"]
+                .as_str()
+                .unwrap()
+                .contains("includes the result")
+        );
+
+        // Input arrives for the agent.
+        let t = Tasks::new();
+        let id = t.spawn("bash", "{}", slow(60));
+        let inbox = t.inbox.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            inbox.push_user("stop waiting");
+        });
+        let started = Instant::now();
+        assert_eq!(t.hold_poll(id, at(100), None).await, Held::Input);
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+
+        // The polling execution starts other work.
+        let (work, watching) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            work.send_replace(true);
+        });
+        assert_eq!(t.hold_poll(id, at(100), Some(watching)).await, Held::Work);
+
+        // Nothing happens before the limit.
+        assert_eq!(t.hold_poll(id, at(4), None).await, Held::Limit);
+        let status = t.poll_answer(
+            id,
+            PollKind::Status,
+            Some((Held::Limit, Duration::from_secs(4))),
+        );
+        let value: serde_json::Value = serde_json::from_str(&status.text).unwrap();
+        assert_eq!(value["state"], "running");
+        assert_eq!(value["reason"], "poll_wait_elapsed");
+        assert!(t.is_pending(id), "a hold never stops the work");
     }
 
     #[tokio::test]
