@@ -452,13 +452,14 @@ impl Tool for Bash {
             //
             // Not the call's spool for a background command: the call's result
             // is its receipt, and once that is journaled the call's spool is
-            // collected while the command still runs. Nothing reattaches a
-            // background task yet (RFC 0035, left for later), so its command
-            // gets a spool of its own that goes with it.
-            let spool_journal = if background {
-                journal.clone().without_call()
-            } else {
-                journal.clone()
+            // collected while the command still runs. The task has a spool of
+            // its own, keyed by the call, which a restart reattaches by
+            // running the call again (docs/specs/lifecycle.md).
+            let spool_journal = match journal.call() {
+                Some(call) if background => {
+                    journal.clone().with_call(&crate::spool::task_call(call))
+                }
+                _ => journal.clone(),
             };
             let mut spool = if cfg!(unix) {
                 crate::spool::Spool::for_call(&spool_journal)
@@ -637,7 +638,14 @@ impl Tool for Bash {
                 // lives in this future: dropping it is what cancellation is.
                 if let Some(spool) = spooled {
                     let pgid = child.id().and_then(|pid| i32::try_from(pid).ok());
-                    let group = crate::process::Group::adopt_detached(child.id());
+                    // Detached only when a later bruh could reattach it: a
+                    // temporary spool goes with this process, so its command
+                    // must too rather than run on orphaned.
+                    let group = if spool.durable() {
+                        crate::process::Group::adopt_detached(child.id())
+                    } else {
+                        crate::process::Group::adopt(child.id())
+                    };
                     let (stdout, stderr) = match (
                         spool.tail("stdout", pgid, true),
                         spool.tail("stderr", pgid, true),

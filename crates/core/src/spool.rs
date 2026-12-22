@@ -103,6 +103,13 @@ pub fn dir_name(call_id: &str) -> String {
     name
 }
 
+/// The call id under which the background task a call started keeps its
+/// spool. Not the call's own: that is collected once the call's result (the
+/// task's receipt) is journaled, while the task may still run.
+pub fn task_call(call_id: &str) -> String {
+    format!("{call_id}+task")
+}
+
 /// What an earlier run of a call left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
