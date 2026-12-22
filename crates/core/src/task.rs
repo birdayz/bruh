@@ -580,6 +580,18 @@ impl Tasks {
             .count()
     }
 
+    /// Background work the model may still hear back from: still open, or
+    /// finished with a completion notice not yet delivered. A one-shot run
+    /// waits while this is nonzero; counting undelivered notices too closes
+    /// the gap between a task ending and its notice reaching the inbox.
+    pub fn awaited(&self) -> usize {
+        let g = self.inner.lock().unwrap();
+        g.tasks
+            .values()
+            .filter(|t| t.visible && (is_open(t.state) || Self::eligible(t)))
+            .count()
+    }
+
     /// Take ownership of a tool's unfinished work and return its id.
     pub fn spawn(
         &self,
@@ -1257,7 +1269,10 @@ mod tests {
         state_is(&tasks, id, State::Finished).await;
         let rest = output.read(first.end);
         assert_eq!(rest.chunks.len(), 1);
-        assert_eq!((rest.chunks[0].stream, rest.chunks[0].text.as_str()), (Stream::Stderr, "warning\n"));
+        assert_eq!(
+            (rest.chunks[0].stream, rest.chunks[0].text.as_str()),
+            (Stream::Stderr, "warning\n")
+        );
         assert!(rest.ended);
         // A hidden foreground operation has none to show.
         let hidden = tasks.spawn_foreground("bash", "{}", async { Done::ok("") }, Instant::now());

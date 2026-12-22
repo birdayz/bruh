@@ -226,6 +226,17 @@ fn a_detached_script_launch_outlives_the_one_shot_run() {
     assert!(!traps.contains("__bruh_pipes"), "{traps}");
 }
 
+/// Set `tools.one_shot_background_wait_secs` in `home`'s config.
+fn background_wait(home: &Path, secs: u64) {
+    let path = home.join(".bruh/config.yaml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!("tools:\n  one_shot_background_wait_secs: {secs}\n"),
+    )
+    .unwrap();
+}
+
 fn start_one_shot(dir: tempfile::TempDir, script: serde_json::Value, prompt_stdin: bool) -> Run {
     let script_path = marker(dir.path(), "script.json");
     std::fs::write(&script_path, script.to_string()).unwrap();
@@ -302,6 +313,7 @@ fn one_shot_interrupts_background_work(
         {"calls": [{"id": "b1", "name": tool, "args": args.to_string()}]},
         {"text": "done", "finish_gate": {"entered": marker(dir.path(), "final"), "release": release}},
     ]});
+    background_wait(dir.path(), 0);
     let mut run = start_one_shot(dir, script, prompt_stdin);
     assert!(group_exists(run.pgid));
     let started = Instant::now();
@@ -366,4 +378,99 @@ fn closing_the_tuis_terminal_leaves_no_orphan() {
         "the background command outlived the terminal"
     );
     assert!(marker(&scratch, "termed").exists());
+}
+
+/// Once the model is idle, a one-shot run waits for its own background task
+/// and hands the completion notice to the model as another turn, as an
+/// interactive session would.
+#[test]
+fn a_one_shot_delivers_a_background_completion_before_it_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = "echo $$ > pgid.tmp; mv pgid.tmp pgid; sleep 1; echo built";
+    let script = serde_json::json!({"steps": [
+        {"calls": [{"id": "b1", "name": "bash",
+            "args": serde_json::json!({"command": command, "background": true}).to_string()}]},
+        {"text": "The build is still running; I'll check it when it finishes."},
+        {"calls": [{"id": "c1", "name": "bash",
+            "args": serde_json::json!({"command": "touch delivered"}).to_string()}]},
+        {"text": "built"},
+    ]});
+    let mut run = start_one_shot(dir, script, false);
+    let started = Instant::now();
+    let status = run.exit();
+    assert!(status.success(), "{status:?}");
+    assert!(
+        marker(run.dir.path(), "delivered").exists(),
+        "the completion notice never reached the model"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+/// The wait is bounded: past `tools.one_shot_background_wait_secs` the run
+/// stops what is left the ordinary way, `SIGINT` first.
+#[test]
+fn a_one_shot_stops_background_work_when_its_wait_runs_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = "trap 'touch interrupted; exit 130' INT; \
+         echo $$ > pgid.tmp; mv pgid.tmp pgid; for i in {1..400}; do sleep 0.1; done";
+    let script = serde_json::json!({"steps": [
+        {"calls": [{"id": "b1", "name": "bash",
+            "args": serde_json::json!({"command": command, "background": true}).to_string()}]},
+        {"text": "started"},
+    ]});
+    background_wait(dir.path(), 1);
+    let mut run = start_one_shot(dir, script, false);
+    let started = Instant::now();
+    let status = run.exit();
+    assert!(status.success(), "{status:?}");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(1),
+        "did not wait: {elapsed:?}"
+    );
+    assert!(elapsed < Duration::from_secs(8), "took {elapsed:?}");
+    wait_until("the process group is gone", Duration::from_secs(3), || {
+        !group_exists(run.pgid)
+    });
+    assert!(
+        marker(run.dir.path(), "interrupted").exists(),
+        "missing SIGINT"
+    );
+}
+
+/// Ctrl-C while the run waits for background work starts the graceful
+/// teardown at once; it does not sit out the wait.
+#[test]
+fn sigint_ends_a_one_shot_waiting_for_background_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let command = "trap 'touch interrupted; exit 130' INT; \
+         echo $$ > pgid.tmp; mv pgid.tmp pgid; for i in {1..400}; do sleep 0.1; done";
+    let script = serde_json::json!({"steps": [
+        {"calls": [{"id": "b1", "name": "bash",
+            "args": serde_json::json!({"command": command, "background": true}).to_string()}]},
+        {"text": "started", "finish_gate": {"entered": marker(dir.path(), "final"), "release": marker(dir.path(), "release")}},
+    ]});
+    let mut run = start_one_shot(dir, script, false);
+    let release = marker(run.dir.path(), "release");
+    wait_until("the final answer", Duration::from_secs(10), || {
+        marker(run.dir.path(), "final").exists()
+    });
+    std::fs::write(release, "").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(group_exists(run.pgid), "stopped without waiting");
+    let started = Instant::now();
+    unsafe { libc::kill(run.child.id() as i32, libc::SIGINT) };
+    run.exit();
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "took {:?}",
+        started.elapsed()
+    );
+    wait_until("the process group is gone", Duration::from_secs(3), || {
+        !group_exists(run.pgid)
+    });
 }
