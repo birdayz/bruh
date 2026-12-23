@@ -218,3 +218,99 @@ async fn a_stale_index_entry_is_forgotten_without_opening_the_conversation() {
     assert!(next.hub.live_any(&id).is_none());
     assert!(!next.store.working().unwrap().contains(&path));
 }
+
+/// In-process background work that never ends, as a script's may.
+struct Background;
+
+#[async_trait]
+impl Tool for Background {
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        ToolOut::deferred(std::future::pending())
+    }
+}
+
+/// A host whose one extra tool is `background`.
+fn background_host(dir: &std::path::Path, steps: Value) -> Arc<Server> {
+    let factory = Arc::new(Fixture {
+        script: json!({"models":["mock-2"], "efforts":["high"], "window":128000, "steps":steps}),
+        retry: Default::default(),
+        closed: Default::default(),
+        agents: false,
+        child_inboxes: Default::default(),
+        extra_tool: Some((
+            Arc::new(Background),
+            ToolDef {
+                name: "background".into(),
+                description: "background".into(),
+                parameters: json!({"type":"object"}),
+                asyncness: Async::Always,
+                concurrency: Concurrency::Parallel,
+            },
+        )),
+        browser: None,
+        shared_browser: None,
+    });
+    let store = Arc::new(bruh_session_store::LocalStore::new(dir).unwrap());
+    let options = Options::new(
+        "127.0.0.1:7777".parse().unwrap(),
+        dir.into(),
+        dir.join("sessions"),
+        TOKEN.into(),
+    )
+    .unwrap();
+    Server::new(factory, store, options)
+}
+
+fn mentions(server: &Server, path: &std::path::Path, text: &str) -> bool {
+    server.store.load(path).is_ok_and(|loaded| {
+        loaded.records.iter().any(|record| matches!(
+            record,
+            SessionRecord::Item(bruh_core::Item::Message { role: bruh_core::Role::User, text: t, .. }) if t.contains(text)
+        ))
+    })
+}
+
+/// A session whose turn ended while background work it started was still
+/// open is adopted by the next host, which takes the task back and tells the
+/// model: open tasks keep it listed and count as work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_session_with_an_open_background_task_is_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = background_host(
+        dir.path(),
+        json!([{"calls":[{"id":"c1","name":"background","args":"{}"}]}, {"text":"started"}]),
+    );
+    let id = create(&server).await;
+    send(&server, &id, "go").await;
+    let path = server.path(&id).unwrap();
+    until_true("the turn ended with the task open", || {
+        server.store.load(&path).is_ok_and(|loaded| {
+            let fold = Durable::fold(&loaded.records);
+            fold.last == Some(Outcome::Done) && fold.tasks.len() == 1
+        })
+    })
+    .await;
+    server.close().await;
+    let next = background_host(dir.path(), json!([{"text":"noted"}]));
+    assert!(
+        next.store.working().unwrap().contains(&path),
+        "a journal with an open task left the index"
+    );
+
+    let mut adoption = Adoption::default();
+    assert_eq!(next.adopt(&mut adoption).await, 1);
+    until_true("the model was told of the lost task", || {
+        mentions(&next, &path, bruh_core::durable::TASK_LOST)
+    })
+    .await;
+    until_true("the settled journal stayed listed", || {
+        !next.store.working().unwrap().contains(&path)
+    })
+    .await;
+    assert!(
+        Durable::fold(&next.store.load(&path).unwrap().records)
+            .tasks
+            .is_empty()
+    );
+    next.close().await;
+}

@@ -220,6 +220,7 @@ that change what recovery may do (`bruh_core::durable`):
 | `Resumed { attempt }` | by `Agent::recover`, before anything else it writes | `Acquire` of a working agent |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox | the outbox of a reply |
+| `TaskStarted` / `TaskNotified` / `TaskSettled` | with the receipt of a background task / with its completion notice / once collected, cancelled or reported lost | a detached call that outlives its turn (not modelled) |
 
 There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send
 the request again), so the fact would only cost a write per step. Assistant
@@ -243,12 +244,21 @@ attempt still runs out of attempts.
   runs. Rerunning the call reattaches: a recorded exit is returned without
   running anything, a live supervisor is waited for, and a spool with neither
   reports the command cut off.
+- **Background tasks**: a task outlives its call, so it has facts of its own:
+  `TaskStarted` (committed with the receipt that names it), `TaskNotified`
+  and `TaskSettled`. Replaying the journal that wrote them re-registers each
+  unsettled task under its original `future_id`. A local `bash` task runs its
+  call again by call id, against a spool of its own
+  (`<journal>.calls/<call dir>.task/`, beside the call's own `<call dir>/`), and so reattaches like a cut-off
+  detached call; any other task is reported lost in its completion notice.
+  See [lifecycle](../specs/lifecycle.md#background-tasks-across-a-restart).
 - **Durable inbox**: `<journal>.inbox/<id>.json`, insert-if-absent by hard
   link. Human input and agent messages are put there when queued; runtime
   notes are not, because recovery regenerates them.
 - **The working index** is one marker file per journal in
   `<sessions>/.working/` (a hash of the path), created with `TurnStarted` or a
-  queued entry and removed with `TurnEnded` once the inbox is empty. It is
+  queued entry, and removed once no turn runs, the inbox is empty and no
+  background task whose completion notice is still owed is open. It is
   derived and conservative; an executor loads and folds each candidate.
 - **Executors**: the daemon (and `bruh web`) adopts on start and every 30 s,
   at most four at a time, skipping journals another writer holds and work
@@ -267,10 +277,6 @@ attempt still runs out of attempts.
 
 ## Left for later
 
-- A background task whose call already returned its receipt keeps running
-  under a suspend, but nothing reattaches its notification after the restart.
-  Its command does not use its call's spool, which is collected as soon as the
-  receipt is journaled: it gets a temporary one that goes with the task.
 - `spool::remove_all` has no caller: sessions cannot be deleted through the
   store yet.
 - Reply delivery after a restart is at least once: a crash between delivering a

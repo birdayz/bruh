@@ -1,0 +1,901 @@
+//! Background tasks across a restart (`docs/specs/lifecycle.md`, background
+//! tasks across a restart): a successor takes back what its journal recorded.
+
+use super::*;
+use crate::durable::{Durable, Fact, StartedTask};
+use std::time::Duration;
+
+/// A journal that keeps its batches, at a real path, so spools sit beside it,
+/// and whether it is listed in the working index.
+struct Kept {
+    path: PathBuf,
+    batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    listed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SessionWriter for Kept {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+    fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
+        self.batches.lock().unwrap().push(records.to_vec());
+        Ok(())
+    }
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn set_working(&mut self, working: bool) -> Result<()> {
+        self.listed.store(working, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Background work that only lives in this process and never ends, as a
+/// script's may.
+struct Hang;
+
+#[async_trait]
+impl Tool for Hang {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        ToolOut::deferred(std::future::pending())
+    }
+}
+
+/// Background work that only lives in this process and ends at once.
+struct Quick;
+
+#[async_trait]
+impl Tool for Quick {
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        ToolOut::deferred(async { Done::ok("quick result") })
+    }
+}
+
+/// A coordinator (as `script` is) that starts `hang` in the background and
+/// returns its receipt.
+struct Code;
+
+#[async_trait]
+impl crate::execution::Coordinator for Code {
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        host: Arc<dyn crate::execution::Host>,
+    ) -> Result<serde_json::Value, String> {
+        host.call("hang", serde_json::json!({})).await
+    }
+}
+
+#[async_trait]
+impl Tool for Code {
+    fn coordinator(&self) -> Option<&dyn crate::execution::Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOut {
+        unreachable!("a coordinator runs through its host")
+    }
+}
+
+fn definition(name: &str, asyncness: Async) -> ToolDef {
+    ToolDef {
+        name: name.into(),
+        description: name.into(),
+        parameters: serde_json::json!({ "type": "object", "properties": {} }),
+        asyncness,
+        concurrency: Concurrency::Parallel,
+    }
+}
+
+/// One session's directory and journal.
+struct Session {
+    _dir: tempfile::TempDir,
+    cwd: PathBuf,
+    path: PathBuf,
+    batches: Arc<Mutex<Vec<Vec<SessionRecord>>>>,
+    listed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Session {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        Session {
+            path: cwd.join("session.jsonl"),
+            cwd,
+            batches: Arc::default(),
+            listed: Arc::default(),
+            _dir: dir,
+        }
+    }
+
+    /// An agent of this session (or of the journal at `path`) answering with
+    /// `steps`.
+    fn agent_at(&self, path: &Path, steps: Vec<Vec<Item>>) -> (Agent, Arc<Script>) {
+        let tools = crate::tools::builtin();
+        tools
+            .register(Arc::new(Hang), definition("hang", Async::Always))
+            .unwrap();
+        tools
+            .register(Arc::new(Quick), definition("quick", Async::Always))
+            .unwrap();
+        tools
+            .register(Arc::new(Code), definition("code", Async::Never))
+            .unwrap();
+        let provider = Script::new(steps);
+        let agent = Agent::new(
+            provider.clone(),
+            tools,
+            ToolCtx {
+                cwd: self.cwd.clone(),
+            },
+        )
+        .with_session(Box::new(Kept {
+            path: path.to_path_buf(),
+            batches: self.batches.clone(),
+            listed: self.listed.clone(),
+        }));
+        (agent, provider)
+    }
+
+    fn agent(&self, steps: Vec<Vec<Item>>) -> (Agent, Arc<Script>) {
+        self.agent_at(&self.path, steps)
+    }
+
+    fn records(&self) -> Vec<SessionRecord> {
+        self.batches.lock().unwrap().concat()
+    }
+
+    fn started(&self) -> Vec<StartedTask> {
+        self.records()
+            .into_iter()
+            .filter_map(|record| match record {
+                SessionRecord::Durable(Fact::TaskStarted(task)) => Some(task),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the journal's fold still has the task `id` open.
+    fn open(&self, id: &str) -> bool {
+        Durable::fold(&self.records())
+            .tasks
+            .iter()
+            .any(|open| open.task.id == id)
+    }
+
+    /// The spool of the background task call `call` started.
+    fn spool(&self, call: &str) -> PathBuf {
+        crate::spool::calls_dir(&self.path).join(crate::spool::task_dir_name(call))
+    }
+
+    /// The spool of call `call` itself.
+    fn call_spool(&self, call: &str) -> PathBuf {
+        crate::spool::calls_dir(&self.path).join(crate::spool::dir_name(call))
+    }
+
+    fn counter(&self) -> String {
+        std::fs::read_to_string(self.cwd.join("counter")).unwrap_or_default()
+    }
+
+    fn release(&self) {
+        std::fs::write(self.cwd.join("release"), "").unwrap();
+    }
+
+    /// The first run: a turn that makes `calls` and then answers. Returns the
+    /// agent and the handles the model was given, in the order of the calls.
+    async fn run_calls(&self, calls: Vec<Item>) -> (Agent, Vec<String>) {
+        self.run_calls_then(calls, Vec::new()).await
+    }
+
+    /// [`Self::run_calls`], with `later` steps for the first agent's later turns.
+    async fn run_calls_then(
+        &self,
+        calls: Vec<Item>,
+        later: Vec<Vec<Item>>,
+    ) -> (Agent, Vec<String>) {
+        let mut steps = vec![calls, vec![Item::assistant("started")]];
+        steps.extend(later);
+        let (mut agent, _) = self.agent(steps);
+        let (tx, _rx) = crate::event::channel();
+        agent.run("go", &tx).await.unwrap();
+        let started = self.started();
+        // Each TaskStarted is in the very batch of the result that names it.
+        for task in &started {
+            let batches = self.batches.lock().unwrap();
+            let batch = batches
+                .iter()
+                .find(|batch| {
+                    batch.iter().any(|record| {
+                        matches!(record, SessionRecord::Item(Item::ToolResult { output, .. }) if output.contains(&task.id))
+                    })
+                })
+                .unwrap_or_else(|| panic!("no result names {}", task.id));
+            assert!(
+                batch.iter().any(|record| matches!(record, SessionRecord::Durable(Fact::TaskStarted(t)) if t.id == task.id)),
+                "TaskStarted is not in the batch of its receipt: {batch:?}"
+            );
+        }
+        (agent, started.into_iter().map(|task| task.id).collect())
+    }
+
+    /// A first run that starts a background command (call `c1`) and, with
+    /// `hang`, in-process background work (call `c2`).
+    async fn first_run(&self, command: &str, hang: bool) -> (Agent, Vec<String>) {
+        self.first_run_then(command, hang, Vec::new()).await
+    }
+
+    async fn first_run_then(
+        &self,
+        command: &str,
+        hang: bool,
+        later: Vec<Vec<Item>>,
+    ) -> (Agent, Vec<String>) {
+        let mut calls = vec![bash_call("c1", command, true)];
+        if hang {
+            calls.push(call("c2", "hang", "{}"));
+        }
+        let (agent, ids) = self.run_calls_then(calls, later).await;
+        let started = self.started();
+        assert_eq!(started.len(), 1 + usize::from(hang), "{started:?}");
+        assert_eq!(started[0].call.as_deref(), Some("c1"));
+        assert_eq!(started[0].journal, self.path.to_string_lossy());
+        (agent, ids)
+    }
+}
+
+fn bash_call(id: &str, command: &str, background: bool) -> Item {
+    let mut args = serde_json::json!({ "command": command });
+    if background {
+        args["background"] = true.into();
+    }
+    call(id, "bash", &args.to_string())
+}
+
+fn collect_call(id: &str, handle: &str) -> Item {
+    call(
+        id,
+        "tasks",
+        &serde_json::json!({ "action": "collect", "id": handle }).to_string(),
+    )
+}
+
+/// A command that waits for the test to release it, so it cannot end inside
+/// the first turn and have its notice delivered there.
+const HELD: &str =
+    "echo ran >> counter; while [ ! -e release ]; do sleep 0.02; done; echo finished";
+
+async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// What the last request sent, and the last message in it.
+fn seen(provider: &Script) -> (String, String) {
+    let request = provider.request(provider.requests() - 1);
+    let last = request
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::Message {
+                role: Role::User,
+                text,
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    (format!("{request:?}"), last)
+}
+
+/// Run test `name` alone in a fresh copy of the test binary with `env` set,
+/// for process-wide state. True in that copy, where the test goes on.
+fn in_own_process(name: &str, env: (&str, &str)) -> bool {
+    const HELPER: &str = "BRUH_TEST_TASK_REATTACH";
+    if std::env::var_os(HELPER).is_some() {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1"])
+        .env(HELPER, "1")
+        .env(env.0, env.1)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+const STATE_QUEUED_OR_RUNNING: [crate::task::State; 2] =
+    [crate::task::State::Queued, crate::task::State::Running];
+
+/// Process-wide state (`suspend_detached`): runs alone, as a daemon's
+/// restart does.
+#[tokio::test]
+async fn a_running_background_command_is_adopted_after_a_restart() {
+    if !in_own_process(
+        "agent::tests::task_reattach::a_running_background_command_is_adopted_after_a_restart",
+        ("BRUH_TEST_SUSPENDS", "1"),
+    ) {
+        return;
+    }
+    let session = Session::new();
+    let (mut first, ids) = session.first_run(HELD, true).await;
+    let (bash, hang) = (ids[0].clone(), ids[1].clone());
+    let spool = session.spool("c1");
+    eventually("the command never started", || session.counter() == "ran\n").await;
+    assert!(
+        session.listed.load(Ordering::SeqCst),
+        "open tasks keep it listed"
+    );
+
+    // The daemon's shutdown: suspend, leave detached commands running, go.
+    crate::process::suspend_detached();
+    first.suspend();
+    let tasks = first.tasks().clone();
+    drop(first);
+    tasks.shutdown(Duration::from_millis(500)).await;
+    drop(tasks);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        matches!(crate::spool::found(&spool), crate::spool::Found::Alive(_)),
+        "the suspend stopped the command"
+    );
+
+    // The successor takes the same journal back.
+    let (mut next, provider) = session.agent(vec![
+        vec![Item::assistant("noted the loss")],
+        vec![collect_call("c3", &bash)],
+        vec![Item::assistant("collected")],
+    ]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).expect("the old handle");
+    assert!(STATE_QUEUED_OR_RUNNING.contains(&next.tasks().state(id).unwrap()));
+    let lost = next
+        .tasks()
+        .parse_public_id(&hang)
+        .expect("the lost handle");
+    assert_eq!(next.tasks().state(lost), Some(crate::task::State::Failed));
+
+    // One notice names the lost task.
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (_, notice) = seen(&provider);
+    assert!(notice.contains(&hang), "{notice}");
+    assert!(notice.contains(crate::durable::TASK_LOST), "{notice}");
+    assert!(!notice.contains(&bash), "{notice}");
+
+    // The adopted command ends: the usual notice, and collect by the old id.
+    session.release();
+    eventually("the adopted command never finished", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (collected, _) = seen(&provider);
+    assert!(
+        collected.contains(&format!("Task {bash} (`bash`) finished")),
+        "{collected}"
+    );
+    assert!(collected.contains("finished\\n"), "{collected}");
+    assert_eq!(session.counter(), "ran\n", "it ran a second time");
+
+    // Collected and reported, both are settled, the task's spool is gone, and
+    // the journal is no longer listed.
+    let fold = Durable::fold(&session.records());
+    assert!(fold.tasks.is_empty(), "{:?}", fold.tasks);
+    assert!(!spool.exists());
+    assert!(!session.listed.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_task_that_finished_while_bruh_was_down_is_delivered() {
+    let session = Session::new();
+    let (first, ids) = session.first_run(HELD, false).await;
+    let bash = ids[0].clone();
+    // It ends after the turn, with no notice delivered, and its bruh goes.
+    session.release();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+
+    let (mut next, provider) = session.agent(vec![
+        vec![collect_call("c3", &bash)],
+        vec![Item::assistant("collected")],
+    ]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    eventually("the recorded result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (collected, _) = seen(&provider);
+    assert!(
+        collected.contains(&format!("Task {bash} (`bash`) finished")),
+        "{collected}"
+    );
+    assert!(collected.contains("finished\\n"), "{collected}");
+    assert_eq!(session.counter(), "ran\n", "it ran a second time");
+    drop(next);
+
+    // A later restart does not take a collected task back, and says why.
+    let (mut third, _) = session.agent(vec![]);
+    third.recover(session.records()).unwrap();
+    let error = third.tasks().parse_public_id(&bash).unwrap_err();
+    assert!(error.contains("predates a restart"), "{error}");
+    assert!(third.tasks().listing().is_empty());
+    assert!(!spool.exists());
+}
+
+#[tokio::test]
+async fn a_handle_of_another_session_still_fails() {
+    let session = Session::new();
+    let (first, ids) = session.first_run(HELD, false).await;
+    session.release();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+
+    // A fork copies the history, facts included, into a journal of its own.
+    let fork = session.cwd.join("fork.jsonl");
+    let (mut forked, _) = session.agent_at(&fork, vec![]);
+    forked.resume(session.records()).unwrap();
+    let error = forked.tasks().parse_public_id(&ids[0]).unwrap_err();
+    assert!(error.contains("different or expired"), "{error}");
+    assert!(forked.tasks().listing().is_empty());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(session.counter(), "ran\n", "the fork ran its source's task");
+    assert!(!crate::spool::calls_dir(&fork).exists());
+    // Nor does the fork's copy count as work of the fork's journal.
+    assert!(!Durable::fold(&session.records()).needs_work_at(&fork));
+    assert!(Durable::fold(&session.records()).needs_work_at(&session.path));
+}
+
+/// An in-process frontend never suspends detached commands: its exit stops
+/// them, and `--resume` reports the task cut off instead of an owner error.
+#[tokio::test]
+async fn a_command_stopped_by_an_in_process_exit_is_reported_cut_off() {
+    let session = Session::new();
+    let (first, ids) = session
+        .first_run("echo ran >> counter; sleep 100", false)
+        .await;
+    let bash = ids[0].clone();
+    let spool = session.spool("c1");
+    eventually("the command never started", || session.counter() == "ran\n").await;
+    let tasks = first.tasks().clone();
+    drop(first);
+    tasks.shutdown(Duration::from_millis(500)).await;
+    drop(tasks);
+    eventually("the exit left the command running", || {
+        crate::spool::found(&spool) == crate::spool::Found::CutOff
+    })
+    .await;
+
+    let (mut next, provider) = session.agent(vec![vec![Item::assistant("noted")]]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    eventually("the task was not reported", || {
+        next.tasks().state(id) == Some(crate::task::State::Failed)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (_, notice) = seen(&provider);
+    assert!(
+        notice.contains(&format!("Task {bash} (`bash`) failed")),
+        "{notice}"
+    );
+    let done = next.tasks().take(id).unwrap();
+    assert!(done.text.contains("may have partly run"), "{}", done.text);
+    assert_eq!(session.counter(), "ran\n", "it ran a second time");
+}
+
+/// A foreground command moved to the background keeps its call's spool. It
+/// ends before the batch with its receipt is committed (a slower call of the
+/// same response holds the batch), and a restart must still read its result
+/// rather than run it again. Needs a short foreground wait: its own process.
+#[tokio::test]
+async fn a_command_moved_to_the_background_is_not_run_again_after_a_restart() {
+    if !in_own_process(
+        "agent::tests::task_reattach::a_command_moved_to_the_background_is_not_run_again_after_a_restart",
+        (crate::tools::bash::FOREGROUND_WAIT_ENV, "100"),
+    ) {
+        return;
+    }
+    let session = Session::new();
+    let spool = session.call_spool("moved");
+    // Held until the moved command has recorded its exit, so the batch with
+    // the receipt is committed after it ended, whatever the machine's load.
+    let slow = call(
+        "slow",
+        "bash",
+        &serde_json::json!({
+            "command": format!(
+                "while [ ! -e '{}/exit' ]; do sleep 0.02; done",
+                spool.display()
+            ),
+            "timeout_ms": 60000,
+        })
+        .to_string(),
+    );
+    let (first, ids) = session
+        .run_calls(vec![
+            bash_call(
+                "moved",
+                "echo ran >> counter; sleep 0.4; echo moved-out",
+                false,
+            ),
+            slow,
+        ])
+        .await;
+    assert_eq!(ids.len(), 1, "only the moved call became a task");
+    let moved = ids[0].clone();
+    assert!(
+        spool.join("exit").exists(),
+        "the receipt's commit collected the spool of an unsettled task"
+    );
+    drop(first);
+
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&moved).unwrap();
+    eventually("the recorded result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let done = next.tasks().take(id).unwrap();
+    assert!(done.text.contains("moved-out"), "{}", done.text);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(session.counter(), "ran\n", "it ran a second time");
+}
+
+/// Replaying its own history again on the live agent leaves its running
+/// tasks alone: no second run, no second entry.
+#[tokio::test]
+async fn reloading_the_live_history_does_not_take_a_running_task_twice() {
+    let session = Session::new();
+    let (mut agent, ids) = session.first_run(HELD, false).await;
+    eventually("the command never started", || session.counter() == "ran\n").await;
+    let records = agent.records().to_vec();
+    agent.resume(records).unwrap();
+    assert_eq!(agent.tasks().listing().len(), 1);
+    let id = agent.tasks().parse_public_id(&ids[0]).unwrap();
+    session.release();
+    let done = tokio::time::timeout(Duration::from_secs(20), agent.tasks().wait_result(id))
+        .await
+        .unwrap();
+    assert!(done.text.contains("finished"), "{}", done.text);
+    assert_eq!(agent.tasks().listing().len(), 1);
+    assert_eq!(session.counter(), "ran\n", "it ran a second time");
+}
+
+/// Background work a script started is recorded without a call of its own
+/// and is reported lost after a restart, not met with an owner error.
+#[tokio::test]
+async fn background_work_a_script_started_is_reported_lost() {
+    let session = Session::new();
+    // A parallel call ahead of the script commits its own batch first, while
+    // the script's TaskStarted is already queued: it must wait for the
+    // script's result, which holds the receipt (checked in `run_calls`).
+    let (first, _) = session
+        .run_calls(vec![
+            bash_call("f1", "true", false),
+            call("s1", "code", "{}"),
+        ])
+        .await;
+    let fast = session
+        .batches
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|batch| {
+            batch.iter().any(
+                |record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "f1"),
+            )
+        })
+        .cloned()
+        .expect("the fast call's batch");
+    assert!(
+        !fast
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskStarted(_)))),
+        "TaskStarted went with another call's result: {fast:?}"
+    );
+    let started = session.started();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].tool, "hang");
+    assert_eq!(started[0].call, None);
+    let handle = started[0].id.clone();
+    drop(first);
+
+    let (mut next, provider) = session.agent(vec![vec![Item::assistant("noted")]]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&handle).unwrap();
+    assert_eq!(next.tasks().state(id), Some(crate::task::State::Failed));
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (_, notice) = seen(&provider);
+    assert!(
+        notice.contains(&format!(
+            "Task {handle} (`hang`) {}",
+            crate::durable::TASK_LOST
+        )),
+        "{notice}"
+    );
+    assert!(!session.open(&handle), "a reported loss is settled");
+}
+
+/// A notice delivered before the restart is not delivered again; the result
+/// is still there to collect by the old id.
+#[tokio::test]
+async fn a_notice_delivered_before_the_restart_is_not_repeated() {
+    let session = Session::new();
+    let (mut first, ids) = session
+        .first_run_then(HELD, false, vec![vec![Item::assistant("noted")]])
+        .await;
+    let bash = ids[0].clone();
+    session.release();
+    let id = first.tasks().parse_public_id(&bash).unwrap();
+    eventually("the command never finished", || {
+        first.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    // The model hears of it, and does not collect it.
+    let (tx, _rx) = crate::event::channel();
+    assert!(first.run_pending(&tx).await.unwrap());
+    assert!(
+        Durable::fold(&session.records())
+            .tasks
+            .iter()
+            .any(|open| open.task.id == bash && open.notified)
+    );
+    drop(first);
+
+    let (mut next, provider) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    eventually("the result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    assert!(!next.run_pending(&tx).await.unwrap(), "a second notice");
+    assert_eq!(provider.requests(), 0);
+    let done = next.tasks().take(id).unwrap();
+    assert!(done.text.contains("finished"), "{}", done.text);
+    assert_eq!(session.counter(), "ran\n", "it ran a second time");
+}
+
+/// In-process work that finished and was reported before a restart is not
+/// announced again as stopped; collecting it says its result was not kept.
+#[tokio::test]
+async fn in_process_work_reported_before_a_restart_is_not_called_stopped() {
+    let session = Session::new();
+    let (mut first, ids) = session
+        .run_calls_then(
+            vec![call("q1", "quick", "{}")],
+            vec![vec![Item::assistant("noted")]],
+        )
+        .await;
+    let handle = ids[0].clone();
+    let id = first.tasks().parse_public_id(&handle).unwrap();
+    eventually("it never finished", || {
+        first.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    // Its notice, unless the first turn already delivered it.
+    let (tx, _rx) = crate::event::channel();
+    let _ = first.run_pending(&tx).await.unwrap();
+    assert!(
+        Durable::fold(&session.records())
+            .tasks
+            .iter()
+            .any(|open| open.task.id == handle && open.notified)
+    );
+    drop(first);
+
+    let (mut next, provider) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&handle).unwrap();
+    assert!(!next.run_pending(&tx).await.unwrap(), "announced again");
+    assert_eq!(provider.requests(), 0);
+    let done = next.tasks().take(id).unwrap();
+    assert_eq!(done.text, crate::durable::TASK_NOT_KEPT);
+}
+
+/// Cancelling a recorded task settles it in the journal with the next batch;
+/// its spool goes once that is journaled, with a later batch if its command
+/// was still being stopped.
+#[tokio::test]
+async fn cancelling_a_task_settles_it_and_removes_its_spool() {
+    let session = Session::new();
+    let (mut agent, ids) = session
+        .first_run_then(
+            HELD,
+            false,
+            vec![vec![Item::assistant("one")], vec![Item::assistant("two")]],
+        )
+        .await;
+    let bash = ids[0].clone();
+    let spool = session.spool("c1");
+    eventually("the command never started", || session.counter() == "ran\n").await;
+    let id = agent.tasks().parse_public_id(&bash).unwrap();
+    assert!(agent.tasks().cancel(id));
+    let (tx, _rx) = crate::event::channel();
+    agent.run("anything", &tx).await.unwrap();
+    assert!(!session.open(&bash), "cancel did not settle it");
+    eventually("the cancelled command kept running", || {
+        !matches!(crate::spool::found(&spool), crate::spool::Found::Alive(_))
+    })
+    .await;
+    agent.run("more", &tx).await.unwrap();
+    assert!(!spool.exists(), "the spool of a settled task stayed");
+    assert!(!session.listed.load(Ordering::SeqCst));
+}
+
+/// A live process whose command line names `dir`, which is how a spool's
+/// supervisor is recognised: the spool at `dir` then reads as still running.
+fn fake_supervisor(dir: &Path) -> std::process::Child {
+    std::fs::create_dir_all(dir).unwrap();
+    use std::os::unix::process::CommandExt;
+    // Its own group, so stopping it takes its `sleep` too.
+    let child = std::process::Command::new("sh")
+        .args(["-c", "sleep 100; :", "fake-supervisor"])
+        .arg(dir)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    std::fs::write(dir.join("pid"), format!("{}\n", child.id())).unwrap();
+    // Until it has exec'd, its command line is still its parent's.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !matches!(crate::spool::found(dir), crate::spool::Found::Alive(_)) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fake supervisor never ran"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child
+}
+
+/// Stop a [`fake_supervisor`] and everything in its group.
+fn stop(mut supervisor: std::process::Child) {
+    let pgid = i32::try_from(supervisor.id()).unwrap();
+    // SAFETY: a signal to a process group this test created.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    supervisor.wait().unwrap();
+}
+
+/// Settle task `q1` while its spool's supervisor still runs: the batch that
+/// journals `TaskSettled` must leave the spool. Returns the agent, the spool
+/// and its supervisor.
+async fn settle_while_alive(session: &Session) -> (Agent, PathBuf, std::process::Child) {
+    let (mut agent, ids) = session
+        .run_calls_then(
+            vec![call("q1", "quick", "{}")],
+            vec![vec![Item::assistant("one")], vec![Item::assistant("two")]],
+        )
+        .await;
+    let spool = session.spool("q1");
+    let supervisor = fake_supervisor(&spool);
+    let id = agent.tasks().parse_public_id(&ids[0]).unwrap();
+    eventually("it never finished", || {
+        agent.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    assert!(agent.tasks().take(id).is_some());
+    let (tx, _rx) = crate::event::channel();
+    agent.run("anything", &tx).await.unwrap();
+    assert!(!session.open(&ids[0]), "collect did not settle it");
+    assert!(spool.exists(), "a running supervisor's spool was removed");
+    (agent, spool, supervisor)
+}
+
+/// A settled task's spool its command still held goes with a later batch.
+#[tokio::test]
+async fn a_settled_spool_still_alive_is_removed_with_a_later_batch() {
+    let session = Session::new();
+    let (mut agent, spool, supervisor) = settle_while_alive(&session).await;
+    stop(supervisor);
+    let (tx, _rx) = crate::event::channel();
+    agent.run("more", &tx).await.unwrap();
+    assert!(!spool.exists(), "the retry did not remove it");
+}
+
+/// A settled task's spool its command still held when its bruh went is
+/// removed when the journal is next replayed.
+#[tokio::test]
+async fn a_settled_spool_still_alive_is_removed_on_the_next_replay() {
+    let session = Session::new();
+    let (agent, spool, supervisor) = settle_while_alive(&session).await;
+    drop(agent);
+    stop(supervisor);
+    assert!(spool.exists());
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    assert!(!spool.exists(), "the replay did not remove it");
+}
+
+/// A task with no spool in this journal's `.calls` (it ran on a computer the
+/// agent was attached to, or never started) cannot be proven unstarted: it is
+/// reported lost after a restart and its call is never run again, even though
+/// `bash` is local and detached now.
+#[tokio::test]
+async fn a_task_without_a_local_spool_is_reported_lost_not_run_again() {
+    let session = Session::new();
+    let (first, ids) = session.first_run(HELD, false).await;
+    let bash = ids[0].clone();
+    session.release();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+    // As if it had run elsewhere: nothing of it here.
+    std::fs::remove_dir_all(&spool).unwrap();
+    std::fs::remove_file(session.cwd.join("counter")).unwrap();
+
+    let (mut next, provider) = session.agent(vec![vec![Item::assistant("noted")]]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    assert_eq!(next.tasks().state(id), Some(crate::task::State::Failed));
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (_, notice) = seen(&provider);
+    assert!(
+        notice.contains(&format!(
+            "Task {bash} (`bash`) {}",
+            crate::durable::TASK_LOST
+        )),
+        "{notice}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(session.counter(), "", "the call was run again");
+    assert!(!spool.exists());
+}
+
+/// A task whose completion notice was delivered only waits for the model to
+/// collect it: its journal leaves the working index and needs no executor.
+#[tokio::test]
+async fn a_notified_task_does_not_keep_its_journal_listed() {
+    let session = Session::new();
+    let (mut first, ids) = session
+        .first_run_then(HELD, false, vec![vec![Item::assistant("noted")]])
+        .await;
+    let bash = ids[0].clone();
+    assert!(session.listed.load(Ordering::SeqCst));
+    assert!(Durable::fold(&session.records()).needs_work_at(&session.path));
+    session.release();
+    let id = first.tasks().parse_public_id(&bash).unwrap();
+    eventually("the command never finished", || {
+        first.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    assert!(first.run_pending(&tx).await.unwrap());
+    assert!(session.open(&bash), "the notice settled it");
+    assert!(
+        !session.listed.load(Ordering::SeqCst),
+        "a notified task kept the journal listed"
+    );
+    assert!(!Durable::fold(&session.records()).needs_work_at(&session.path));
+    drop(first);
+
+    // Opening the session still takes it back to collect.
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    assert!(!session.listed.load(Ordering::SeqCst));
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    eventually("the result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    assert!(next.tasks().take(id).unwrap().text.contains("finished"));
+}

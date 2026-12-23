@@ -181,7 +181,8 @@ impl Server {
         true
     }
 
-    /// No journal in `journals` has a turn to drive, a reply owed or input
+    /// No journal in `journals` has a turn to drive, a reply owed, a
+    /// background task open in it whose notice is still owed, or input
     /// waiting. A journal that cannot be read is not settled.
     async fn settled(&self, journals: &[PathBuf]) -> bool {
         let store = self.store.clone();
@@ -194,7 +195,7 @@ impl Server {
                 let queued = store
                     .durable_inbox(path)
                     .is_some_and(|inbox| inbox.list().map_or(true, |list| !list.is_empty()));
-                !Durable::fold(&loaded.records).needs_work() && !queued
+                !Durable::fold(&loaded.records).needs_work_at(path) && !queued
             })
         })
         .await

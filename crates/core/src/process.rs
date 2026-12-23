@@ -22,8 +22,10 @@
 //! exit the list is already empty. See `docs/specs/lifecycle.md`.
 //!
 //! A group can also be *detached* (RFC 0035): a `bash` command run under the
-//! supervisor in [`crate::spool`] keeps running when bruh goes away and is
-//! reattached by call id. A detached group is owned like any other — a stop, a
+//! supervisor in [`crate::spool`] with a durable spool (beside a session
+//! journal, named by a call of the agent) keeps running when bruh goes away and
+//! is reattached by call id. One with a temporary spool (no session, or a
+//! command a script started) is an ordinary group. A detached group is owned like any other — a stop, a
 //! cancelled task, a closed session, a one-shot exit and a crash (the reaper)
 //! all kill it — with one exception that makes it survive: once
 //! [`suspend_detached`] has been called (a host handing its work to the next
@@ -529,9 +531,11 @@ impl Group {
         Self::adopt_with(pid, scope, false)
     }
 
-    /// Own the group led by a supervisor (see [`crate::spool`]), in
-    /// [`Scope::current`]: owned like any other, but left running by a
-    /// suspending teardown ([`suspend_detached`]).
+    /// Own the group led by a supervisor with a durable spool (see
+    /// [`crate::spool`]), in [`Scope::current`]: owned like any other, but left
+    /// running by a suspending teardown ([`suspend_detached`]). A supervisor
+    /// with a temporary spool is adopted as an ordinary group ([`Group::adopt`]):
+    /// nothing could reattach it.
     pub fn adopt_detached(pid: Option<u32>) -> Group {
         Self::adopt_with(pid, &Scope::current(), true)
     }

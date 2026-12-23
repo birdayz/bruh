@@ -17,10 +17,17 @@
 //! rather than run again. A tool reads the output by tailing the files
 //! ([`Tail`]) instead of pipes, which is why a restart does not lose it.
 //!
+//! A background task (`background: true`) keeps its spool beside its call's,
+//! at `<journal>.calls/<call dir>.task/` ([`task_dir_name`]), because the
+//! call's result is only the task's receipt. A command moved to the
+//! background after its foreground wait stays in its call's spool.
+//!
 //! The directory is not removed when the result is returned: the result must
 //! survive until the journal has it. [`collect`] removes the spools of calls
-//! whose results are journaled, and the whole `.calls` directory goes with
-//! its session ([`remove_all`]). Without a session (or a call id) the spool
+//! whose results are journaled, except one an unsettled background task still
+//! runs in; [`collect_dirs`] removes the spools of background tasks once
+//! their `TaskSettled` fact is journaled. The whole `.calls` directory goes
+//! with its session ([`remove_all`]). Without a session (or a call id) the spool
 //! is a temporary directory that is removed with its [`Spool`].
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -103,6 +110,22 @@ pub fn dir_name(call_id: &str) -> String {
     name
 }
 
+/// The directory name of the spool of the background task call `call_id`
+/// started: `<call dir>.task`. Not the call's own spool, which is collected
+/// once the call's result (the task's receipt) is journaled while the task
+/// may still run. [`dir_name`] never produces a `.`, so it cannot be any
+/// call's own.
+pub fn task_dir_name(call_id: &str) -> String {
+    format!("{}.task", dir_name(call_id))
+}
+
+/// The spools a background task of call `call_id` may use: the call's own
+/// (a command moved to the background after its foreground wait) and the
+/// task's (`background: true`).
+pub fn task_spools(call_id: &str) -> [String; 2] {
+    [dir_name(call_id), task_dir_name(call_id)]
+}
+
 /// What an earlier run of a call left behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -130,6 +153,16 @@ impl Spool {
     /// temporary directory, so a command with no session behaves as it always
     /// did. `None` when not even that can be made.
     pub fn for_call(journal: &Journal) -> Option<Spool> {
+        Self::named(journal, dir_name)
+    }
+
+    /// The spool of the background task the call `journal` is running
+    /// started ([`task_dir_name`]), as [`Spool::for_call`] otherwise.
+    pub fn for_task(journal: &Journal) -> Option<Spool> {
+        Self::named(journal, task_dir_name)
+    }
+
+    fn named(journal: &Journal, name: fn(&str) -> String) -> Option<Spool> {
         if let (Some(path), Some(call)) = (journal.path(), journal.call()) {
             let mut dir = calls_dir(path);
             // Absolute: it is also a command-line argument other bruhs
@@ -140,7 +173,7 @@ impl Spool {
                 dir = parent.join(name);
             }
             return Some(Spool {
-                dir: dir.join(dir_name(call)),
+                dir: dir.join(name(call)),
                 durable: true,
                 _temp: None,
             });
@@ -369,13 +402,31 @@ impl AsyncRead for Tail {
 /// Remove the spools of these calls, whose results the journal now has. A
 /// spool whose supervisor is still running is left. Returns how many went.
 pub fn collect(journal: &Path, call_ids: &[String]) -> usize {
-    let calls = calls_dir(journal);
-    call_ids
+    let dirs: Vec<String> = call_ids.iter().map(|id| dir_name(id)).collect();
+    let before = dirs
         .iter()
-        .map(|id| calls.join(dir_name(id)))
-        .filter(|dir| !matches!(found(dir), Found::Alive(_) | Found::Fresh))
-        .filter(|dir| std::fs::remove_dir_all(dir).is_ok())
-        .count()
+        .filter(|dir| calls_dir(journal).join(dir).exists())
+        .count();
+    before - collect_dirs(journal, &dirs).len()
+}
+
+/// Remove the spools named `dirs` (directory names, as [`dir_name`] and
+/// [`task_dir_name`] make them) whose calls or tasks the journal has
+/// settled. Returns those left because their supervisor still runs: a
+/// command that is being stopped, to be collected later.
+pub fn collect_dirs(journal: &Path, dirs: &[String]) -> Vec<String> {
+    let calls = calls_dir(journal);
+    dirs.iter()
+        .filter(|name| {
+            let dir = calls.join(name);
+            match found(&dir) {
+                Found::Fresh => false,
+                Found::Alive(_) => true,
+                _ => std::fs::remove_dir_all(&dir).is_err(),
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 /// Remove every spool of the session at `journal`, as deleting it does. A

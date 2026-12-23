@@ -133,8 +133,10 @@ tool vocabulary this means a `future_id` and a queued/running state. No
 by a fresh task-table UUID scope (`<uuid>:<local-id>`). Receipts, model completion
 notices and task listings use the scoped handle. Collection and cancellation,
 through direct tools or scripts, verify ownership before resolving the local
-numeric ID. Fresh task owners for independent sessions, forks and restarts cannot
-act on copied handles even when both tables allocate local task 1. Legacy bare
+numeric ID. Fresh task owners for independent sessions and forks cannot act on
+copied handles even when both tables allocate local task 1. A restart of the
+same session keeps the handles its journal recorded: the tasks are re-registered
+under them ([lifecycle](lifecycle.md#background-tasks-across-a-restart)). Legacy bare
 numeric handles are explicitly rejected, not rebound to current work. Internal
 scheduling and display events retain table-local numeric IDs. A receipt is a
 successful kickoff (`is_error:false`), not successful work. The next

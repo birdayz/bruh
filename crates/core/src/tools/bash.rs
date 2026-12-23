@@ -21,6 +21,24 @@ const MAX_BYTES: usize = 60_000;
 const SPILL: super::spill::Spill<'static> = super::spill::Spill::BASH;
 /// How long a direct call waits before the command becomes a background task.
 const FOREGROUND_WAIT: Duration = crate::tool::FOREGROUND_WAIT;
+
+#[cfg(not(test))]
+fn foreground_wait() -> Duration {
+    FOREGROUND_WAIT
+}
+
+/// Tests that need a command moved to the background without waiting two
+/// minutes set this in a test process of their own.
+#[cfg(test)]
+pub(crate) const FOREGROUND_WAIT_ENV: &str = "BRUH_TEST_FOREGROUND_WAIT_MS";
+
+#[cfg(test)]
+fn foreground_wait() -> Duration {
+    std::env::var(FOREGROUND_WAIT_ENV)
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(FOREGROUND_WAIT, Duration::from_millis)
+}
 /// After the shell exits, how long what it started may keep its output open
 /// before the call returns without it. Whatever holds it is left running.
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
@@ -452,17 +470,16 @@ impl Tool for Bash {
             //
             // Not the call's spool for a background command: the call's result
             // is its receipt, and once that is journaled the call's spool is
-            // collected while the command still runs. Nothing reattaches a
-            // background task yet (RFC 0035, left for later), so its command
-            // gets a spool of its own that goes with it.
-            let spool_journal = if background {
-                journal.clone().without_call()
+            // collected while the command still runs. The task has a spool of
+            // its own, keyed by the call, which a restart reattaches by
+            // running the call again (docs/specs/lifecycle.md).
+            let spool = if background {
+                crate::spool::Spool::for_task(&journal)
             } else {
-                journal.clone()
+                crate::spool::Spool::for_call(&journal)
             };
             let mut spool = if cfg!(unix) {
-                crate::spool::Spool::for_call(&spool_journal)
-                    .filter(|spool| supervised || spool.durable())
+                spool.filter(|spool| supervised || spool.durable())
             } else {
                 None
             };
@@ -637,7 +654,14 @@ impl Tool for Bash {
                 // lives in this future: dropping it is what cancellation is.
                 if let Some(spool) = spooled {
                     let pgid = child.id().and_then(|pid| i32::try_from(pid).ok());
-                    let group = crate::process::Group::adopt_detached(child.id());
+                    // Detached only when a later bruh could reattach it: a
+                    // temporary spool goes with this process, so its command
+                    // must too rather than run on orphaned.
+                    let group = if spool.durable() {
+                        crate::process::Group::adopt_detached(child.id())
+                    } else {
+                        crate::process::Group::adopt(child.id())
+                    };
                     let (stdout, stderr) = match (
                         spool.tail("stdout", pgid, true),
                         spool.tail("stderr", pgid, true),
@@ -705,7 +729,7 @@ impl Tool for Bash {
             // Native authentication is deliberately non-detachable.
             ToolOut::Done(work.await)
         } else if !detach && args.timeout_ms.is_none() {
-            ToolOut::foreground_yielding(work, FOREGROUND_WAIT)
+            ToolOut::foreground_yielding(work, foreground_wait())
         } else {
             ToolOut::foreground(work)
         }
@@ -3193,6 +3217,62 @@ mod tests {
         let done = task.await.unwrap();
         assert!(done.is_error);
         eventually("the group survived", || !crate::process::group_exists(pgid)).await;
+    }
+
+    /// A supervised command with a temporary spool (no session, or started by
+    /// a script) could never be reattached, so a suspend stops it rather than
+    /// leaving it orphaned. Process-wide state: run alone.
+    #[tokio::test]
+    async fn suspending_stops_a_command_with_a_temporary_spool() {
+        const HELPER: &str = "BRUH_TEST_SUSPEND_TEMPORARY";
+        if std::env::var_os(HELPER).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tools::bash::tests::suspending_stops_a_command_with_a_temporary_spool",
+                    "--test-threads=1",
+                ])
+                .env(HELPER, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let (_dir, ctx) = fixture();
+        let ctx2 = ToolCtx {
+            cwd: ctx.cwd.clone(),
+        };
+        // No journal: the supervisor gets a temporary spool. `$$` is the
+        // group's leader, as the supervisor's script keeps it.
+        let task = tokio::spawn(async move {
+            run(
+                &Bash::default(),
+                &ctx2,
+                json!({ "command": "echo $$ > leader; sleep 100" }),
+            )
+            .await
+        });
+        eventually("the command never started", || {
+            std::fs::read_to_string(ctx.cwd.join("leader")).is_ok_and(|s| s.ends_with('\n'))
+        })
+        .await;
+        let pgid: i32 = read(&ctx, "leader").trim().parse().unwrap();
+        assert!(crate::process::group_exists(pgid));
+
+        crate::process::suspend_detached();
+        crate::process::shutdown(Duration::from_millis(500)).await;
+        crate::process::kill_all();
+        task.abort();
+        let _ = task.await;
+        eventually("the suspend left an orphan running", || {
+            !crate::process::group_exists(pgid)
+        })
+        .await;
     }
 
     /// Process-wide state: run alone, in a fresh copy of the test binary.

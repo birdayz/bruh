@@ -480,8 +480,17 @@ collection state and elapsed time without consuming its result. For nested
 callers (`script`), `list` and `cancel` also carry structured JSON values via
 `Done::with_value` while keeping compact text for direct model responses.
 `status` and pending `collect` return JSON in both modes.
-A handle copied into another task table, independently owned fork or restarted
-runtime fails explicitly, never collecting or cancelling a coincident local task.
+A handle copied into another task table or an independently owned fork fails
+explicitly, never collecting or cancelling a coincident local task. A restart
+keeps the handles of the same session: a new runtime has a new owner scope for
+new work, but the tasks its journal recorded are re-registered under the
+`future_id`s they were issued with
+([lifecycle](lifecycle.md#background-tasks-across-a-restart)), so status,
+collect and cancel with an old handle keep working, and an old handle the
+journal recorded but did not keep (collected or cancelled before the restart)
+fails saying it predates a restart. A handle no journal of this session issued
+fails saying it belongs to another session, a fork or an earlier runtime that
+did not record its tasks.
 Replacing history on the same live agent does not replace its operation owner. Legacy bare numbers,
 whether JSON numbers or numeric strings, fail explicitly because their owner
 cannot be established; they do not alias current operations. This applies to
@@ -942,10 +951,19 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   output is. A supervised call that is cut off is never run twice. Sudo and
   `detach: true` calls have no supervisor and only ever report "cut off". A
   call a script makes has no call id of its own, so it uses a temporary spool
-  and is not durable, as when there is no session. Only local execution is
-  detached: `bash` routed to a computer is effectful. Spools stay until
-  `spool::collect` removes those of answered calls or the session is deleted
-  (`spool::remove_all`). Whether a bruh exit leaves the group running is
+  and is not durable, as when there is no session; its group is then not
+  detached either. A background command (`background: true`) does not use its
+  call's spool, which is collected once the receipt is journaled: it uses
+  `<journal>.calls/<call dir>.task/` (`<call dir>` is the call id as its own
+  spool names it, with every byte but `[A-Za-z0-9_-]` escaped as `%xx`), so a
+  restart reattaches the *task* by running the call again. A command moved to
+  the background after its foreground wait keeps its call's spool, which is
+  not collected with the call's result while its task is open. Only local
+  execution is detached: `bash` routed to a computer is effectful. Spools stay
+  until `spool::collect` removes those of answered calls and
+  `spool::collect_dirs` those of settled tasks (again with a later batch, or
+  when the journal is next replayed, if the command was still being stopped),
+  or the session is deleted (`spool::remove_all`). Whether a bruh exit leaves the group running is
   [lifecycle](lifecycle.md#detached-commands).
 - A pipeline stage killed by a signal is reported, for local commands. Without
   `pipefail` a pipeline's status, and `$?`, are its last command's, so

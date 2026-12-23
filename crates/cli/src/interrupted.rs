@@ -1,7 +1,9 @@
-//! Sessions an earlier bruh left with a turn running (RFC 0035).
+//! Sessions an earlier bruh left with work to continue (RFC 0035): a turn
+//! running, a reply owed, or a background task open in the journal whose
+//! completion notice is still owed.
 //!
 //! A crash, `SIGKILL` or closed terminal leaves the journal saying a turn is
-//! running, and its entry in the store's working index. A running daemon
+//! running (or a task open), and its entry in the store's working index. A running daemon
 //! adopts those; without one, the human has to know they exist. This finds
 //! them so startup can say so. It never resumes anything itself.
 
@@ -13,9 +15,10 @@ use std::path::{Path, PathBuf};
 /// free, so nobody is running them now. `skip` is a journal about to be
 /// resumed anyway. Blocking: loads each candidate.
 ///
-/// Stale entries (finished turns, journals with nothing owed) are dropped
-/// from the index on the way. A journal held by another process, or one that
-/// cannot be read, is left alone and not reported.
+/// Stale entries (finished turns, journals with nothing owed and no open
+/// background task whose notice is still owed) are dropped from the index
+/// on the way. A journal held by another process, or one that cannot be
+/// read, is left alone and not reported.
 pub fn find(store: &dyn SessionStore, skip: Option<&Path>) -> Vec<PathBuf> {
     let Ok(candidates) = store.working() else {
         return Vec::new();
@@ -33,7 +36,7 @@ pub fn find(store: &dyn SessionStore, skip: Option<&Path>) -> Vec<PathBuf> {
         let Ok((writer, loaded)) = store.open_and_load(&path) else {
             continue;
         };
-        let needs_work = Durable::fold(&loaded.records).needs_work();
+        let needs_work = Durable::fold(&loaded.records).needs_work_at(&path);
         drop(writer);
         if needs_work {
             found.push(path);

@@ -54,6 +54,39 @@ pub enum Fact {
     RequestAccepted { from: String, id: String },
     /// The reply to request `id` is in the requester's durable inbox.
     Replied { id: String },
+    /// A background task was handed a receipt. Committed in the same batch as
+    /// the result that names it, so a journaled receipt always has its task.
+    TaskStarted(StartedTask),
+    /// The completion notices of these tasks were accepted into history.
+    TaskNotified { ids: Vec<String> },
+    /// Nothing more can be asked of these tasks: collected, cancelled, or
+    /// reported lost. Their spools may go once this is journaled.
+    TaskSettled { ids: Vec<String> },
+}
+
+/// A background task as its journal records it: enough for a later executor
+/// of the same session to take it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedTask {
+    /// Its `future_id`, as the model holds it.
+    pub id: String,
+    pub tool: String,
+    /// What the model asked for, verbatim.
+    pub args: String,
+    /// The agent's tool call that started it; none for work a script started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// The journal that wrote this fact. A fork copies its source's history,
+    /// and with it these facts: they are not the fork's tasks.
+    pub journal: String,
+}
+
+/// A recorded background task that was not settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenTask {
+    pub task: StartedTask,
+    /// Its completion notice was delivered before.
+    pub notified: bool,
 }
 
 /// What the journal says about execution.
@@ -71,6 +104,10 @@ pub struct Durable {
     pub last: Option<Outcome>,
     /// Requests accepted and not yet replied to: id → requesting agent.
     pub owed: std::collections::BTreeMap<String, String>,
+    /// Background tasks recorded and not settled, by `future_id`, oldest first.
+    pub tasks: Vec<OpenTask>,
+    /// Every recorded task, settled or not, by `future_id`.
+    pub issued: std::collections::BTreeMap<String, StartedTask>,
 }
 
 impl Durable {
@@ -112,6 +149,23 @@ impl Durable {
                 Fact::Replied { id } => {
                     self.owed.remove(id);
                 }
+                Fact::TaskStarted(task) => {
+                    self.issued.insert(task.id.clone(), task.clone());
+                    if !self.tasks.iter().any(|open| open.task.id == task.id) {
+                        self.tasks.push(OpenTask {
+                            task: task.clone(),
+                            notified: false,
+                        });
+                    }
+                }
+                Fact::TaskNotified { ids } => {
+                    for open in &mut self.tasks {
+                        if ids.contains(&open.task.id) {
+                            open.notified = true;
+                        }
+                    }
+                }
+                Fact::TaskSettled { ids } => self.tasks.retain(|open| !ids.contains(&open.task.id)),
             },
             // Progress is what the model or a tool produced. Input, including
             // the note recovery itself queues, is not: a turn that crashes the
@@ -122,8 +176,10 @@ impl Durable {
         }
     }
 
-    /// Whether some executor has to act on this journal: a turn to drive, or
-    /// a reply still owed to a requester.
+    /// Whether a turn or a reply needs an executor: a turn to drive, or a
+    /// reply still owed to a requester. Not the whole answer for a journal:
+    /// a background task open in it needs one too, so callers deciding
+    /// whether a journal needs an executor use [`Self::needs_work_at`].
     pub fn needs_work(&self) -> bool {
         self.working || !self.owed.is_empty()
     }
@@ -153,6 +209,53 @@ impl Recover {
         }
     }
 }
+
+impl Durable {
+    /// The open tasks the journal at `journal` recorded itself: never those a
+    /// fork copied from its source.
+    pub fn tasks_of(&self, journal: &std::path::Path) -> Vec<OpenTask> {
+        let journal = journal.to_string_lossy();
+        self.tasks
+            .iter()
+            .filter(|open| open.task.journal == journal)
+            .cloned()
+            .collect()
+    }
+
+    /// Every task the journal at `journal` recorded itself, settled or not.
+    pub fn issued_by(&self, journal: &std::path::Path) -> Vec<StartedTask> {
+        let journal = journal.to_string_lossy();
+        self.issued
+            .values()
+            .filter(|task| task.journal == journal)
+            .cloned()
+            .collect()
+    }
+
+    /// [`Self::needs_work`] for the journal at `journal`, counting the
+    /// background tasks it recorded, did not settle and has not delivered the
+    /// completion notice of: a later executor has to take them back and
+    /// deliver it. A notified task only waits for the model to collect it.
+    /// Tasks a fork copied from its source do not count.
+    pub fn needs_work_at(&self, journal: &std::path::Path) -> bool {
+        if self.needs_work() {
+            return true;
+        }
+        let canonical = journal.canonicalize();
+        [Some(journal), canonical.as_deref().ok()]
+            .into_iter()
+            .flatten()
+            .any(|path| self.tasks_of(path).iter().any(|open| !open.notified))
+    }
+}
+
+/// What a background task that could not survive a restart is said to be,
+/// in its completion notice and its result.
+pub const TASK_LOST: &str = "was lost in a restart of bruh: it ran inside bruh, so it was stopped and its result is gone. It may have partly run: check its effects before repeating it.";
+
+/// The result of an in-process background task whose completion was reported
+/// before a restart but whose result was not collected.
+pub const TASK_NOT_KEPT: &str = "(this task finished before bruh restarted, as its completion notice said, but it ran inside bruh and its result was not kept.)";
 
 /// The result recorded for a call recovery answered as lost.
 pub const LOST: &str = "(interrupted: bruh restarted while this call was running. It may have partly run: check its effects before repeating it.)";
