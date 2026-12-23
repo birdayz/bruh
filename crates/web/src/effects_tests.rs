@@ -474,3 +474,118 @@ fn a_malformed_message_is_skipped_and_the_rest_kept_in_order() {
     assert_eq!(bodies, ["first", "last"]);
     assert_eq!(execution.messages_omitted, 1);
 }
+
+fn script_with_activity() -> ToolPresentation {
+    use bruh_core::tool::{
+        ActivityCommand, ActivityGroup, ActivityKind, ExploreItem, ScriptActivity,
+    };
+    use bruh_shell::Action;
+    let execution: bruh_core::tool::CodeExecution = serde_json::from_value(serde_json::json!({
+        "language": "typescript", "source": "", "logs": [], "error": null, "calls": [],
+    }))
+    .unwrap();
+    let mut execution = Box::new(execution);
+    let mut explore = ActivityGroup::new(ActivityKind::Explore);
+    explore.calls = 4;
+    explore.itemized = vec![0, 1, 2];
+    explore.explore = vec![
+        ExploreItem {
+            action: Action::Read {
+                path: "a.rs".into(),
+                lines: Some("1-20".into()),
+            },
+            call: Some(0),
+        },
+        ExploreItem {
+            action: Action::List {
+                path: None,
+                pattern: Some("*.rs".into()),
+            },
+            call: None,
+        },
+        ExploreItem {
+            action: Action::Search {
+                pattern: "fn main".into(),
+                paths: vec!["src".into()],
+                glob: Some("*.rs".into()),
+            },
+            call: Some(2),
+        },
+        ExploreItem {
+            action: Action::Count {
+                path: "b.rs".into(),
+            },
+            call: None,
+        },
+    ];
+    explore.explore_omitted = 3;
+    let mut command = ActivityGroup::new(ActivityKind::Command);
+    command.calls = 2;
+    command.failed = 1;
+    command.commands = vec![ActivityCommand {
+        command: "cargo build".into(),
+        exit: Some(101),
+        call: Some(3),
+    }];
+    command.commands_omitted = 1;
+    let mut browser = ActivityGroup::new(ActivityKind::Browser);
+    browser.calls = 1;
+    browser.pages = vec!["https://example.com/".into()];
+    let mut tool = ActivityGroup::new(ActivityKind::Tool);
+    tool.calls = 3;
+    tool.name = Some("zigbee.list_devices".into());
+    execution.activity = Some(ScriptActivity {
+        groups: vec![explore, command, browser, tool],
+    });
+    ToolPresentation::CodeExecution(execution)
+}
+
+#[test]
+fn a_scripts_activity_travels_as_an_effect_and_comes_back_where_core_keeps_it() {
+    let presentation = script_with_activity();
+    let (json, effects) = presentation_to_proto(Some(&presentation));
+    let [effect] = effects.as_slice() else {
+        panic!("one effect: {effects:?}")
+    };
+    assert_eq!(effect.type_url, pb::ScriptActivity::TYPE_URL);
+    // Said once: the presentation JSON beside it no longer carries it.
+    let rest: Value = serde_json::from_str(json.as_deref().unwrap()).unwrap();
+    assert!(rest.get("activity").is_none(), "{rest}");
+    assert_eq!(
+        presentation_from_proto(json.as_deref(), &effects),
+        Some(presentation.clone())
+    );
+    // And through proto3 JSON, as a browser reads and writes it.
+    let result = pb::ToolResult {
+        id: "call".into(),
+        presentation_json: json,
+        effects,
+        ..Default::default()
+    };
+    let wire = serde_json::to_value(&result).unwrap();
+    assert_eq!(wire["effects"][0]["groups"][0]["kind"], "KIND_EXPLORE");
+    assert_eq!(back(wire), Some(presentation));
+}
+
+#[test]
+fn an_activity_kind_or_action_this_side_does_not_know_is_skipped_and_counted() {
+    let ToolPresentation::CodeExecution(execution) = script_with_activity() else {
+        unreachable!()
+    };
+    let mut sent = activity_to_proto(execution.activity.as_ref().unwrap());
+    sent.groups[1].kind = buffa::EnumValue::Unknown(99);
+    sent.groups[2].kind = pb::activity_group::Kind::KIND_UNSPECIFIED.into();
+    sent.groups[0].explore[1].action = None;
+    let read = activity_from_proto(&sent);
+    let kinds: Vec<_> = read.groups.iter().map(|g| g.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            bruh_core::tool::ActivityKind::Explore,
+            bruh_core::tool::ActivityKind::Tool
+        ]
+    );
+    assert_eq!(read.groups[0].explore.len(), 3);
+    assert_eq!(read.groups[0].explore_omitted, 4);
+    assert_eq!(read.groups[1].name.as_deref(), Some("zigbee.list_devices"));
+}

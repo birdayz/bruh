@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 bruh-core.workspace = true
+bruh-shell.workspace = true
 bruh-agents.workspace = true
 bruh-browser.workspace = true
 bruh-phone.workspace = true
