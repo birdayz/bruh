@@ -451,7 +451,10 @@ async fn bash_resolves_the_exit_status_and_both_streams() {
         "{value}"
     );
     assert!(
-        value["signal"].as_str().unwrap().contains("killed by signal"),
+        value["signal"]
+            .as_str()
+            .unwrap()
+            .contains("killed by SIGKILL"),
         "{value}"
     );
 }

@@ -1,0 +1,81 @@
+//! Linux: `/proc/self/oom_score_adj` and the cgroup's OOM kill count.
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+
+/// The `oom_score_adj` a child sets for itself, the most killable there is:
+/// one literal for both the shell and the pre-exec writer.
+macro_rules! child_score {
+    () => {
+        "1000"
+    };
+}
+
+pub(super) const SHELL_PREFIX: &str = concat!(
+    "echo ",
+    child_score!(),
+    " 2>/dev/null >/proc/self/oom_score_adj\n"
+);
+
+pub(super) fn prefer(cmd: &mut tokio::process::Command) {
+    // SAFETY: runs in the child between fork and exec, and calls only open,
+    // write and close, which are async-signal-safe, on a static path. A
+    // failure (a read-only /proc) leaves the default and starts the command.
+    unsafe {
+        cmd.as_std_mut().pre_exec(|| {
+            let fd = libc::open(
+                c"/proc/self/oom_score_adj".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
+            if fd >= 0 {
+                const VALUE: &[u8] = child_score!().as_bytes();
+                libc::write(fd, VALUE.as_ptr().cast(), VALUE.len());
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+}
+
+pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
+    const PATH: &str = "/proc/self/oom_score_adj";
+    // Below the inherited minimum the kernel refuses (EACCES); the first
+    // value it accepts is that minimum, rounded up to a step.
+    let _ = (0..=at_most)
+        .step_by(100)
+        .chain([at_most])
+        .find(|value| std::fs::write(PATH, value.to_string()).is_ok());
+    let score: i32 = std::fs::read_to_string(PATH).ok()?.trim().parse().ok()?;
+    (score <= at_most).then_some(score)
+}
+
+/// From `memory.events` (cgroup v2: `oom_kill` counts kills of processes in
+/// the cgroup and below it, by any OOM killer, its own limit's, an ancestor's
+/// or the whole machine's) or `memory.oom_control` (cgroup v1). The cgroup is
+/// the one `/proc/self/cgroup` names; where that path is not mounted (a
+/// container without its own cgroup namespace sees its cgroup at the root of
+/// the mount), the mount's root.
+pub(super) fn kills() -> Option<u64> {
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    cgroups.lines().find_map(|line| {
+        let mut fields = line.splitn(3, ':');
+        let (_, controllers, path) = (fields.next()?, fields.next()?, fields.next()?);
+        let (mount, file) = if controllers.is_empty() {
+            ("/sys/fs/cgroup", "memory.events")
+        } else if controllers.split(',').any(|c| c == "memory") {
+            ("/sys/fs/cgroup/memory", "memory.oom_control")
+        } else {
+            return None;
+        };
+        let mount = Path::new(mount);
+        let own = mount.join(path.trim_start_matches('/'));
+        read_count(&own.join(file)).or_else(|| read_count(&mount.join(file)))
+    })
+}
+
+fn read_count(file: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == "oom_kill").then(|| words.next()?.parse().ok())?
+    })
+}

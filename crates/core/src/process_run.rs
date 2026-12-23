@@ -424,13 +424,13 @@ pub fn spawn(
 }
 
 #[cfg(unix)]
-fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+pub(crate) fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
     status.signal()
 }
 
 #[cfg(not(unix))]
-fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
+pub(crate) fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
