@@ -37,7 +37,9 @@ def journal_stats(path: Path) -> dict:
     scripts = set()
     # A failed script whose error carries bash's exit footer failed because a
     # command exited nonzero (the runtime threw it), not for its own reasons.
-    exit_footer = re.compile(r'\(exit \d+(, no output)?\)')
+    # Also "(exit 137, killed by SIGKILL)", "(killed by SIGSEGV)" and either
+    # with "; likely out of memory: ..." (bench/harbor/journal.py _ENDING).
+    exit_footer = re.compile(r'\((exit -?\d+|killed by [\w ]+?)([,;][^()\n]*)?\)')
     def file_call(name, arguments, is_error):
         if name == 'edit':
             st['edits'] += 1; st['edit_errors'] += bool(is_error)

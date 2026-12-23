@@ -1,27 +1,6 @@
 use super::*;
 
 #[test]
-fn sigkill_is_named_as_a_signal_and_as_a_shell_status() {
-    assert_eq!(ending(None, Some(libc::SIGKILL), 0), "killed by SIGKILL");
-    assert_eq!(ending(Some(137), None, 0), "exit 137, killed by SIGKILL");
-    assert_eq!(ending(None, Some(libc::SIGSEGV), 0), "killed by SIGSEGV");
-    assert_eq!(ending(Some(3), None, 0), "exit 3");
-}
-
-#[test]
-fn oom_kills_while_it_ran_say_it_likely_ran_out_of_memory() {
-    assert_eq!(
-        ending(None, Some(libc::SIGKILL), 1),
-        "killed by SIGKILL; likely out of memory: the kernel's OOM killer killed 1 process \
-         while it ran"
-    );
-    assert_eq!(
-        ending(Some(2), None, 3),
-        "exit 2; likely out of memory: the kernel's OOM killer killed 3 processes while it ran"
-    );
-}
-
-#[test]
 fn no_count_means_no_kills() {
     assert_eq!(kills_since(None), 0);
 }
@@ -83,6 +62,81 @@ mod linux {
             let kills = super::super::kills();
             assert!(kills.is_some() || own_cgroup_is_root(), "{kills:?}");
         }
+    }
+
+    /// The three places the count is found: the own cgroup (v2), the memory
+    /// controller's own cgroup (v1), and the mount's root when the own path is
+    /// not mounted (a container without a cgroup namespace).
+    #[test]
+    fn the_count_is_found_in_v2_v1_and_at_the_mounts_root() {
+        use super::super::linux::kills_in;
+        let root = tempfile::tempdir().unwrap();
+        let file = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        file(
+            "a.slice/x.scope/memory.events",
+            "low 0\noom 4\noom_kill 3\n",
+        );
+        assert_eq!(kills_in(root.path(), "0::/a.slice/x.scope\n"), Some(3));
+
+        file(
+            "memory/user/y/memory.oom_control",
+            "oom_kill_disable 0\nunder_oom 0\noom_kill 7\n",
+        );
+        assert_eq!(
+            kills_in(
+                root.path(),
+                "12:pids:/user/y\n4:memory:/user/y\n0::/user/y\n"
+            ),
+            Some(7)
+        );
+
+        file("memory.events", "oom 1\noom_kill 5\n");
+        assert_eq!(kills_in(root.path(), "0::/not/mounted\n"), Some(5));
+        assert_eq!(kills_in(root.path(), "3:cpu:/z\n"), None);
+    }
+
+    const AT_CHILDREN: &str = "BRUH_TEST_OOM_AT_CHILDREN";
+
+    /// A bruh started by a bruh command inherits 1000, its children's score;
+    /// it lowers its own before its first child, rather than tie with them.
+    #[tokio::test]
+    async fn a_bruh_started_at_the_childrens_score_lowers_its_own() {
+        if std::env::var_os(AT_CHILDREN).is_some() {
+            assert_eq!(own_score(), 1000);
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c")
+                .arg("cat /proc/self/oom_score_adj")
+                .stdout(Stdio::piped());
+            isolate(&mut cmd);
+            let out = cmd.output().await.unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "1000\n");
+            let own = own_score();
+            assert!(own < 1000, "{own}");
+            return;
+        }
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("echo 1000 > /proc/self/oom_score_adj && exec \"$@\"")
+            .arg("sh")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process::oom::tests::linux::a_bruh_started_at_the_childrens_score_lowers_its_own",
+                "--test-threads=1",
+            ])
+            .env(AT_CHILDREN, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn own_cgroup_is_root() -> bool {

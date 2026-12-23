@@ -36,6 +36,14 @@ pub(super) fn prefer(cmd: &mut tokio::process::Command) {
     }
 }
 
+pub(super) fn below_children() {
+    let at_children = std::fs::read_to_string("/proc/self/oom_score_adj")
+        .is_ok_and(|score| score.trim() == child_score!());
+    if at_children {
+        let _ = lower_own_score(999);
+    }
+}
+
 pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
     const PATH: &str = "/proc/self/oom_score_adj";
     // Below the inherited minimum the kernel refuses (EACCES); the first
@@ -56,17 +64,22 @@ pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
 /// the mount), the mount's root.
 pub(super) fn kills() -> Option<u64> {
     let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    kills_in(Path::new("/sys/fs/cgroup"), &cgroups)
+}
+
+/// [`kills`] for the cgroup hierarchy mounted at `root` and the
+/// `/proc/self/cgroup` text `cgroups`.
+pub(super) fn kills_in(root: &Path, cgroups: &str) -> Option<u64> {
     cgroups.lines().find_map(|line| {
         let mut fields = line.splitn(3, ':');
         let (_, controllers, path) = (fields.next()?, fields.next()?, fields.next()?);
         let (mount, file) = if controllers.is_empty() {
-            ("/sys/fs/cgroup", "memory.events")
+            (root.to_path_buf(), "memory.events")
         } else if controllers.split(',').any(|c| c == "memory") {
-            ("/sys/fs/cgroup/memory", "memory.oom_control")
+            (root.join("memory"), "memory.oom_control")
         } else {
             return None;
         };
-        let mount = Path::new(mount);
         let own = mount.join(path.trim_start_matches('/'));
         read_count(&own.join(file)).or_else(|| read_count(&mount.join(file)))
     })

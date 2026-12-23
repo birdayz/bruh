@@ -215,10 +215,23 @@ a setuid exec), everything started through `process::isolate` (script child
 processes, git helpers, the login-shell `PATH` probe, local computer exec, the
 desktop and phone helpers), and MCP stdio servers, which are reconnectable and
 must not take bruh down either.
-Raising one's own score needs no privilege. bruh keeps the score it was given:
-lowering a score below the minimum it inherited needs `CAP_SYS_RESOURCE`, and
-is unnecessary: a process at 1000 scores at least the whole memory it may use,
-more than bruh can, so every such child is taken before bruh.
+Raising one's own score needs no privilege, and neither does lowering it again
+down to the minimum it inherited; only going below that minimum needs
+`CAP_SYS_RESOURCE`. A process at 1000 scores at least the whole memory it may
+use, more than bruh can, so every such child is taken before bruh. bruh keeps
+the score it was given, with one exception: a bruh started by a bruh command
+(a nested one-shot, a `bruh review`, a manual test) inherits 1000, would tie
+with its own children and lose by size. So before it starts its first child
+(`process::oom::below_children`, once), a bruh whose score is 1000 lowers it
+as far as it may, which is the score of the first bruh's parent rounded up to
+a step of 100.
+
+The score is the machine's, not only bruh's: in a machine-wide OOM these
+children go before every other process, not just before bruh, and a detached
+launch (`detach: true`) keeps 1000 for as long as it runs, after bruh has
+exited. A long-lived service belongs under a service manager, which sets its
+own score; resetting it from the service itself to below the inherited
+minimum needs privilege.
 
 Not covered: the crash reaper (tiny, and needed if bruh dies anyway); Firefox
 and other processes started neither through `process::isolate` nor by the
@@ -233,7 +246,9 @@ A tool reports the kill rather than a bare failure: see
 [`bash`](core-tools.md#bash). bruh reads its own cgroup's OOM kill count
 (`oom_kill` in cgroup v2 `memory.events`, which counts kills in the cgroup
 and below it by any OOM killer; `memory.oom_control` in v1;
-`process::oom::kills`) when a command starts and when it ends.
+`process::oom::kills`) when a command starts and when it ends. The cgroup is
+the one `/proc/self/cgroup` names, or the mount's root where that path is not
+mounted (a container without a cgroup namespace).
 
 macOS has no OOM killer to steer (memory pressure is met by compression, swap
 and jetsam, with no per-process score an unprivileged process can raise), so

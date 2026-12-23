@@ -905,6 +905,7 @@ fn supervised_script(body: &str, dir: &Path) -> String {
 /// first choice over bruh ([`crate::process::oom::SHELL_PREFIX`]).
 fn supervised_command(inner: &tokio::process::Command, dir: &Path) -> tokio::process::Command {
     let inner = inner.as_std();
+    crate::process::oom::below_children();
     let mut cmd = tokio::process::Command::new("/bin/sh");
     cmd.arg("-c")
         .arg(format!(
@@ -1326,7 +1327,7 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
                 timeout.unwrap_or_default().as_millis()
             );
         }
-        crate::process::oom::ending(
+        exit_label(
             status.code(),
             crate::process_run::exit_signal(status),
             crate::process::oom::kills_since(oom_before),
@@ -1569,6 +1570,40 @@ impl ToolRenderer for Bash {
             tests,
         }))
     }
+}
+
+/// Why a command that did not succeed ended, from its shell's exit `code` or
+/// the `signal` that killed it, and the OOM kills seen while it ran
+/// ([`crate::process::oom::kills_since`]).
+///
+/// SIGKILL is named, both as a signal and as the status 137 (128 + 9) a shell
+/// reports for a command killed by it: it is what the OOM killer sends, and a
+/// bare "killed" leaves the model guessing. With OOM kills, the label says the
+/// command likely ran out of memory, whatever its status: a build whose
+/// compiler was killed exits with its own code.
+fn exit_label(code: Option<i32>, signal: Option<i32>, oom_kills: u64) -> String {
+    let sigkill = crate::process::KILL;
+    let mut label = match (code, signal) {
+        (Some(code), _) if code == 128 + sigkill => format!("exit {code}, killed by SIGKILL"),
+        (Some(code), _) => format!("exit {code}"),
+        (None, Some(signal)) => match crate::process_run::signal_name(signal) {
+            Some(name) => format!("killed by {name}"),
+            None => format!("killed by signal {signal}"),
+        },
+        (None, None) => "killed by signal".to_owned(),
+    };
+    if oom_kills > 0 {
+        let processes = if oom_kills == 1 {
+            "process"
+        } else {
+            "processes"
+        };
+        label.push_str(&format!(
+            "; likely out of memory: the kernel's OOM killer killed {oom_kills} {processes} \
+             while it ran"
+        ));
+    }
+    label
 }
 
 /// How many lines the command printed, and the exit status it failed with,
@@ -2030,6 +2065,36 @@ mod tests {
             out.text
         );
         assert!(!ctx.cwd.join("ran").exists());
+    }
+
+    #[test]
+    fn sigkill_is_named_as_a_signal_and_as_a_shell_status() {
+        assert_eq!(
+            exit_label(None, Some(libc::SIGKILL), 0),
+            "killed by SIGKILL"
+        );
+        assert_eq!(
+            exit_label(Some(137), None, 0),
+            "exit 137, killed by SIGKILL"
+        );
+        assert_eq!(
+            exit_label(None, Some(libc::SIGSEGV), 0),
+            "killed by SIGSEGV"
+        );
+        assert_eq!(exit_label(Some(3), None, 0), "exit 3");
+    }
+
+    #[test]
+    fn oom_kills_while_it_ran_say_it_likely_ran_out_of_memory() {
+        assert_eq!(
+            exit_label(None, Some(libc::SIGKILL), 1),
+            "killed by SIGKILL; likely out of memory: the kernel's OOM killer killed 1 process \
+             while it ran"
+        );
+        assert_eq!(
+            exit_label(Some(2), None, 3),
+            "exit 2; likely out of memory: the kernel's OOM killer killed 3 processes while it ran"
+        );
     }
 
     /// SIGKILL, what the OOM killer sends, is named: the shell itself killed,

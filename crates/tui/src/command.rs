@@ -637,6 +637,7 @@ fn failure(text: &str, hooked: bool) -> Vec<Line<'static>> {
     let bare_exit = |line: &str| {
         line.strip_prefix("(exit ")
             .and_then(|rest| rest.strip_suffix(')'))
+            .map(|rest| rest.strip_suffix(", no output").unwrap_or(rest))
             .is_some_and(|code| code.trim_start_matches('-').parse::<u32>().is_ok())
     };
     if lines.last().is_some_and(|l| bare_exit(l)) {
@@ -753,6 +754,8 @@ mod tests {
         assert!(shown(&format!("building\n{oom}")).contains("likely out of memory"));
         assert!(shown("Killed\n(exit 137, killed by SIGKILL)").contains("killed by SIGKILL"));
         assert!(!shown("complaint\n(exit 2)").contains("(exit 2)"));
+        assert!(!shown("(exit 2, no output)").contains("(exit 2"));
+        assert!(shown("(exit 137, killed by SIGKILL, no output)").contains("killed by SIGKILL"));
     }
 
     #[test]

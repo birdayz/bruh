@@ -11,10 +11,14 @@
 //! supervisor, script child processes, MCP stdio servers, everything
 //! [`super::isolate`] prepares — sets its own `oom_score_adj` to the maximum,
 //! 1000, before it executes, and what it starts inherits that. Raising one's
-//! own score needs no privilege. bruh keeps the value it was given: lowering
-//! its own would need `CAP_SYS_RESOURCE`. With 1000 a child's badness is at
-//! least the whole memory it may use, more than bruh's can be, so the killer
-//! takes every tool process before bruh. On macOS there is no such killer to
+//! own score needs no privilege, and neither does lowering it again, down to
+//! the minimum it inherited (below that needs `CAP_SYS_RESOURCE`). bruh keeps
+//! the value it was given, except one of 1000: a bruh started by a bruh
+//! command inherits its children's score, and would tie with them and lose by
+//! size, so before it starts its first child it lowers its own as far as it
+//! may ([`below_children`]). With 1000 a child's badness is at least the
+//! whole memory it may use, more than bruh's can be, so the killer takes every
+//! tool process before bruh. On macOS there is no such killer to
 //! steer (memory pressure is handled by jetsam and swap), and this is a no-op.
 //!
 //! [`kills`] reads how many processes of bruh's cgroup the OOM killer has
@@ -30,8 +34,19 @@
 /// descriptor bruh has open until it does. A child that is a shell anyway can
 /// start its script with [`SHELL_PREFIX`] instead.
 pub fn prefer(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    below_children();
     sys::prefer(cmd);
     cmd
+}
+
+/// Rank this process below the children [`prefer`] and [`SHELL_PREFIX`]
+/// raise: when it runs at their score, which a bruh started by a bruh command
+/// inherits, lower its own as far as it may, once. Any other score is left as
+/// it was given. Called by [`prefer`]; a caller that uses [`SHELL_PREFIX`]
+/// calls it before spawning.
+pub fn below_children() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(sys::below_children);
 }
 
 /// POSIX shell that does what [`prefer`] does, from inside the shell, for the
@@ -63,39 +78,6 @@ pub fn kills_since(before: Option<u64>) -> u64 {
         (Some(before), Some(now)) => now.saturating_sub(before),
         _ => 0,
     }
-}
-
-/// Why a command that did not succeed ended, from its shell's exit `code` or
-/// the `signal` that killed it, and the OOM kills seen while it ran.
-///
-/// SIGKILL is named, both as a signal and as the status 137 (128 + 9) a shell
-/// reports for a command killed by it: it is what the OOM killer sends, and a
-/// bare "killed" leaves the model guessing. With OOM kills, the label says the
-/// command likely ran out of memory, whatever its status: a build whose
-/// compiler was killed exits with its own code.
-pub fn ending(code: Option<i32>, signal: Option<i32>, oom_kills: u64) -> String {
-    let sigkill = super::KILL;
-    let mut label = match (code, signal) {
-        (Some(code), _) if code == 128 + sigkill => format!("exit {code}, killed by SIGKILL"),
-        (Some(code), _) => format!("exit {code}"),
-        (None, Some(signal)) => match crate::process_run::signal_name(signal) {
-            Some(name) => format!("killed by {name}"),
-            None => format!("killed by signal {signal}"),
-        },
-        (None, None) => "killed by signal".to_owned(),
-    };
-    if oom_kills > 0 {
-        let processes = if oom_kills == 1 {
-            "process"
-        } else {
-            "processes"
-        };
-        label.push_str(&format!(
-            "; likely out of memory: the kernel's OOM killer killed {oom_kills} {processes} \
-             while it ran"
-        ));
-    }
-    label
 }
 
 #[cfg(target_os = "linux")]

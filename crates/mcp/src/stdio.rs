@@ -1264,7 +1264,6 @@ wait
         assert_eq!(done.images[0].data, "AA==");
     }
 
-    #[cfg(unix)]
     /// A stdio server is the OOM killer's first choice over bruh. The test
     /// process first lowers its own score: run from a bruh command it would
     /// otherwise pass on 1000 itself.
@@ -1315,6 +1314,7 @@ wait
         assert_eq!(done.text, "score=1000");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn ambient_bw_session_is_stripped_while_explicit_config_env_is_preserved() {
         struct RestoreEnv(Option<std::ffi::OsString>);
