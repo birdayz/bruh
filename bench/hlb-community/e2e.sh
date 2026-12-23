@@ -11,7 +11,7 @@
 # (git clone --depth 1 https://huggingface.co/spaces/harness-hub/harness-leaderboard).
 # Needs uv. The scripted model listens on 127.0.0.1:8787, the board's meter
 # address. It runs a script call six times, reports 90% of the window so the
-# next step compacts, spawns a subagent, then answers.
+# next step compacts, then (after the summary) spawns a subagent and answers.
 set -euo pipefail
 
 hlb=$(cd "$1" && pwd)
@@ -48,7 +48,12 @@ EOF
 
 printf 'Create /tmp/hlb-e2e with the word hello, then ask a helper agent for one word.\n' > "$(cat "$work/task_file")"
 (cd "$work" && exec python3 "$here/mock_model.py" 8787 requests.jsonl 100000) & mock=$!
-sleep 1
+for _ in $(seq 100); do  # until it listens, at most 10 s
+	python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8787), 1)' 2>/dev/null && break
+	kill -0 "$mock" 2>/dev/null || { echo "mock model exited" >&2; exit 1; }
+	sleep 0.1
+done
+python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8787), 1)' || { echo "mock model is not listening on 8787" >&2; exit 1; }
 sandbox=(env -i PATH=/usr/bin:/bin HOME="$work/home" OPENAI_API_KEY=dummy-sandbox-key)
 "${sandbox[@]}" bash "$work/files.sh"
 "${sandbox[@]}" timeout 120 bash "$work/run.sh"

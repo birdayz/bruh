@@ -2,11 +2,12 @@
 """A scripted Chat Completions server for a bruh end-to-end check of the
 community manifest: a script call running bash, a subagent, an automatic
 compaction, then a final answer. Logs every request body to requests.jsonl."""
-import json, sys, time
+import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = sys.argv[2] if len(sys.argv) > 2 else "requests.jsonl"
 WINDOW = int(sys.argv[3]) if len(sys.argv) > 3 else 100000
+SPAWN = ("c6", "script", {"source": "return await agents.spawn({name: 'helper', task: 'CHILD-TASK: reply with one word', wait: true});"})
 
 def text_of(m):
     c = m.get("content")
@@ -33,15 +34,13 @@ class H(BaseHTTPRequestHandler):
         elif any(m.get("role") == "user" and "CHILD-TASK" in text_of(m) for m in msgs):
             out = {"reasoning_content": "child thinking", "content": "pong"}
         elif "SUMMARY:" in alltext and "pong" not in alltext:
-            out = {"reasoning_content": "root spawns", "tool": ("c6", "script", {"source": "return await agents.spawn({name: 'helper', task: 'CHILD-TASK: reply with one word', wait: true});"})}
+            out = {"reasoning_content": "root spawns", "tool": SPAWN}
         elif "SUMMARY:" in alltext:
             out = {"reasoning_content": "root final", "content": "done: hello, pong"}
         elif tools_done < 6:
             out = {"reasoning_content": f"root thinking {tools_done}", "tool": (f"c{tools_done}", "script", {"source": f"const r = await bash('echo hello{tools_done} >> /tmp/hlb-e2e && cat /tmp/hlb-e2e && seq 1 6000'); return r.stdout;"})}
             if tools_done == 5:
                 prompt = int(WINDOW * 0.9)  # past the 80% trigger: the next step compacts first
-        elif tools_done == 6 or (tools_done < 7 and "SUMMARY" in alltext):
-            out = {"reasoning_content": "root spawns", "tool": ("c6", "script", {"source": "return await agents.spawn({name: 'helper', task: 'CHILD-TASK: reply with one word', wait: true});"})}
         else:
             out = {"reasoning_content": "root thinking 3", "content": "done: hello, pong"}
         self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()

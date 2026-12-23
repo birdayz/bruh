@@ -362,12 +362,7 @@ pub(crate) async fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> 
         return Ok(());
     }
     if let Command::Atif { journal, out } = &args.command {
-        let trajectory = crate::atif::export(journal)?;
-        match out {
-            Some(out) => crate::atif::write(out, &trajectory)?,
-            None => println!("{}", serde_json::to_string_pretty(&trajectory)?),
-        }
-        return Ok(());
+        return crate::atif::emit(journal, out.as_deref(), &mut std::io::stdout().lock());
     }
     let directory = Directory::new(crate::default_sessions_dir())?;
     let messenger = directory.external();
@@ -1003,11 +998,19 @@ mod tests {
     fn atif_takes_a_journal_and_an_optional_out_and_nothing_else() {
         assert_eq!(
             parse(&["atif", "j.jsonl"]).unwrap().command,
-            Command::Atif { journal: "j.jsonl".into(), out: None }
+            Command::Atif {
+                journal: "j.jsonl".into(),
+                out: None
+            }
         );
         assert_eq!(
-            parse(&["atif", "j.jsonl", "--out", "t.json"]).unwrap().command,
-            Command::Atif { journal: "j.jsonl".into(), out: Some("t.json".into()) }
+            parse(&["atif", "j.jsonl", "--out", "t.json"])
+                .unwrap()
+                .command,
+            Command::Atif {
+                journal: "j.jsonl".into(),
+                out: Some("t.json".into())
+            }
         );
         for bad in [
             vec!["atif"],

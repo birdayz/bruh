@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{export, write};
+use super::{emit, export, write};
 
 const HEADER: &str = r#"{"format":"bruh-session","version":3,"meta":{"provider":{"type":"openai-compat","name":"hlb"},"model":"org/Model-1","cwd":"/work"}}"#;
 
@@ -243,4 +243,187 @@ fn write_replaces_the_target_in_one_step() {
         json!({"a": 1})
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// The core writes a result, then its execution record. Ids may repeat across
+/// round trips; each result keeps its own nested calls.
+#[test]
+fn execution_records_pair_with_results_in_journal_order_even_when_ids_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec = |cmd: &str, omitted: usize| {
+        json!({"kind": "execution", "data": {"call_id": "call_0",
+            "calls": [{"name": "bash", "arguments": json!({"cmd": cmd}).to_string(), "result": cmd, "is_error": false}],
+            "omitted": {"calls": omitted, "failed": 0}}})
+    };
+    let path = journal(
+        dir.path(),
+        "s.jsonl",
+        &[
+            item(json!({"type": "message", "role": "user", "text": "task"})),
+            item(
+                json!({"type": "tool_call", "id": "call_0", "name": "script", "args": "{\"source\":\"a\"}"}),
+            ),
+            usage(10, 0, 1),
+            item(
+                json!({"type": "tool_result", "id": "call_0", "output": "first", "is_error": false,
+                        "elapsed": {"secs": 1, "nanos": 500000000}, "synthetic": "may_have_run"}),
+            ),
+            exec("curl one", 0),
+            item(
+                json!({"type": "tool_call", "id": "call_0", "name": "script", "args": "{\"source\":\"b\"}"}),
+            ),
+            json!({"kind": "usage", "data": {"input": 20, "cached_input": 5, "cache_write": 0, "output": 2, "reasoning": 0, "elapsed_ms": 30, "ttft_ms": 7}}),
+            json!({"kind": "auxiliary_usage", "data": {"input": 300, "cached_input": 0, "cache_write": 0, "output": 4, "reasoning": 0}}),
+            item(
+                json!({"type": "tool_result", "id": "call_0", "output": "second", "is_error": true}),
+            ),
+            exec("cat two", 3),
+        ],
+        "",
+    );
+    let t = export(&path).unwrap();
+    let s = steps(&t);
+    assert_eq!(s.len(), 3);
+    let first = &s[1]["observation"]["results"][0];
+    let second = &s[2]["observation"]["results"][0];
+    assert_eq!(first["content"], "first");
+    assert_eq!(
+        first["extra"]["nested_calls"][0]["arguments"],
+        json!({"cmd": "curl one"})
+    );
+    assert!(first["extra"].get("omitted_calls").is_none());
+    assert_eq!(first["extra"]["elapsed_ms"], 1500);
+    assert_eq!(first["extra"]["synthetic"], "may_have_run");
+    assert_eq!(second["content"], "second");
+    assert_eq!(second["extra"]["is_error"], true);
+    assert_eq!(
+        second["extra"]["nested_calls"][0]["arguments"],
+        json!({"cmd": "cat two"})
+    );
+    assert_eq!(second["extra"]["omitted_calls"], 3);
+    assert_eq!(s[2]["metrics"]["extra"]["ttft_ms"], 7);
+    let f = &t["final_metrics"];
+    assert_eq!(f["total_prompt_tokens"], 30);
+    assert_eq!(f["extra"]["auxiliary_calls"], 1);
+    assert_eq!(f["extra"]["auxiliary_prompt_tokens"], 300);
+    assert_eq!(f["extra"]["auxiliary_completion_tokens"], 4);
+}
+
+#[test]
+fn a_compaction_without_a_summary_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal(
+        dir.path(),
+        "s.jsonl",
+        &[
+            item(json!({"type": "message", "role": "user", "text": "task"})),
+            json!({"kind": "compacted", "data": [{"type": "message", "role": "user", "text": "task"}]}),
+        ],
+        "",
+    );
+    let t = export(&path).unwrap();
+    assert_eq!(steps(&t)[1]["message"], "context compacted");
+    assert_eq!(
+        steps(&t)[1]["extra"],
+        json!({"compaction": true, "items_kept": 1})
+    );
+}
+
+fn agent_journal(agents: &Path, file: &str, reply: &str) {
+    journal(
+        agents,
+        file,
+        &[
+            item(json!({"type": "message", "role": "user", "text": "[request #1 from root] go"})),
+            item(json!({"type": "message", "role": "assistant", "text": reply})),
+            usage(5, 0, 2),
+        ],
+        "",
+    );
+}
+
+#[test]
+fn subagents_come_in_creation_order_whatever_the_manifest_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = journal(
+        dir.path(),
+        "s.jsonl",
+        &[item(
+            json!({"type": "message", "role": "user", "text": "task"}),
+        )],
+        "",
+    );
+    let agents = dir.path().join("agents").join("s");
+    std::fs::create_dir_all(&agents).unwrap();
+    agent_journal(&agents, "late-9.jsonl", "late");
+    agent_journal(&agents, "early-4.jsonl", "early");
+    let spec = |name: &str, created: u64| {
+        json!({"name": name, "parent": "root", "provider": {"type": "openai-compat", "name": "hlb"},
+               "model": "org/Model-1", "cwd": "/work", "journal": format!("{name}-{created}.jsonl"), "created": created})
+    };
+    std::fs::write(
+        agents.join("agents.json"),
+        serde_json::to_vec(&json!([spec("late", 9), spec("early", 4)])).unwrap(),
+    )
+    .unwrap();
+    let t = export(&root).unwrap();
+    let ids: Vec<&str> = t["subagent_trajectories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["trajectory_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["early-4", "late-9"]);
+}
+
+#[test]
+fn an_unreadable_agents_manifest_leaves_the_agents_out_and_still_exports_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = journal(
+        dir.path(),
+        "s.jsonl",
+        &[item(
+            json!({"type": "message", "role": "user", "text": "task"}),
+        )],
+        "",
+    );
+    let agents = dir.path().join("agents").join("s");
+    std::fs::create_dir_all(&agents).unwrap();
+    agent_journal(&agents, "a-1.jsonl", "hi");
+    std::fs::write(agents.join("agents.json"), "{not json").unwrap();
+    let t = export(&root).unwrap();
+    assert!(t.get("subagent_trajectories").is_none());
+    assert_eq!(steps(&t).len(), 1);
+}
+
+#[test]
+fn emit_writes_stdout_without_out_and_only_the_file_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal(
+        dir.path(),
+        "s.jsonl",
+        &[item(
+            json!({"type": "message", "role": "user", "text": "task"}),
+        )],
+        "",
+    );
+    let mut stdout = Vec::new();
+    emit(&path, None, &mut stdout).unwrap();
+    let printed: Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(printed, export(&path).unwrap());
+    assert!(stdout.ends_with(b"\n"));
+
+    let out = dir.path().join("trajectory.json");
+    let mut stdout = Vec::new();
+    emit(&path, Some(&out), &mut stdout).unwrap();
+    assert!(stdout.is_empty());
+    let written: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(written, printed);
+
+    let mut stdout = Vec::new();
+    assert!(emit(&dir.path().join("absent.jsonl"), Some(&out), &mut stdout).is_err());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(&out).unwrap()).unwrap(),
+        printed
+    );
 }

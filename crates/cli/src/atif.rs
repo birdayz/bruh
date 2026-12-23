@@ -1,15 +1,15 @@
 //! The journal as an ATIF trajectory (docs/specs/session.md, "Trajectory
-//! export (ATIF)"): \`bruh session atif <journal> [--out <path>]\`.
+//! export (ATIF)"): `bruh session atif <journal> [--out <path>]`.
 //!
 //! Offline and read-only: it replays the journal file, and the agents' journals
 //! beside it, and touches nothing else.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use bruh_core::item::{MessageOrigin, Role};
-use bruh_core::session::{Loaded, SessionRecord};
+use bruh_core::session::{ExecutionTrace, Loaded, SessionRecord};
 use bruh_core::tool::ExecutionCall;
 use bruh_core::{Item, Usage};
 use serde_json::{Map, Value, json};
@@ -33,7 +33,25 @@ pub(crate) fn export(journal: &Path) -> Result<Value> {
     Ok(Value::Object(root))
 }
 
-/// Write \`value\` to \`out\` through a temporary file beside it.
+/// `bruh session atif`: the trajectory of `journal` to `out`, or to `stdout`
+/// without one.
+pub(crate) fn emit(
+    journal: &Path,
+    out: Option<&Path>,
+    stdout: &mut dyn std::io::Write,
+) -> Result<()> {
+    let trajectory = export(journal)?;
+    match out {
+        Some(out) => write(out, &trajectory),
+        None => {
+            serde_json::to_writer_pretty(&mut *stdout, &trajectory)?;
+            stdout.write_all(b"\n")?;
+            Ok(())
+        }
+    }
+}
+
+/// Write `value` to `out` through a temporary file beside it.
 pub(crate) fn write(out: &Path, value: &Value) -> Result<()> {
     let dir = out
         .parent()
@@ -50,29 +68,11 @@ pub(crate) fn write(out: &Path, value: &Value) -> Result<()> {
 }
 
 fn subagents(journal: &Path, session_id: &str) -> Vec<Value> {
-    let dir = journal
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("agents")
-        .join(session_id);
-    let manifest = dir.join("agents.json");
-    let specs: Vec<bruh_agents::Spec> = match std::fs::read(&manifest) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(specs) => specs,
-            Err(error) => {
-                eprintln!(
-                    "bruh session atif: {}: {error}; agents left out",
-                    manifest.display()
-                );
-                return Vec::new();
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+    let dir = bruh_agents::agents_dir(journal);
+    let specs = match bruh_agents::read_manifest(&dir) {
+        Ok(specs) => specs,
         Err(error) => {
-            eprintln!(
-                "bruh session atif: {}: {error}; agents left out",
-                manifest.display()
-            );
+            eprintln!("bruh session atif: {error:#}; agents left out");
             return Vec::new();
         }
     };
@@ -126,7 +126,7 @@ struct Totals {
 }
 
 /// One agent step still collecting a round trip. Its step is already in
-/// place (at \`index\`), so results of its calls can attach before it closes.
+/// place (at `index`), so results of its calls can attach before it closes.
 struct Pending {
     index: usize,
     text: Vec<String>,
@@ -181,18 +181,16 @@ fn close(steps: &mut [Map<String, Value>], pending: Pending, model: &str) -> usi
     pending.index
 }
 
-/// One journal's trajectory, without \`session_id\` or subagents.
+/// One journal's trajectory, without `session_id` or subagents.
 fn trajectory(loaded: &Loaded) -> Map<String, Value> {
     let model = loaded.meta.model.clone();
-    // Execution records may land before or after their call's result.
-    let mut nested: HashMap<&str, (&[ExecutionCall], usize)> = HashMap::new();
-    for record in &loaded.records {
-        if let SessionRecord::Execution(trace) = record
-            && (!trace.calls.is_empty() || !trace.omitted.is_empty())
-        {
-            nested.insert(&trace.call_id, (&trace.calls, trace.omitted.calls));
-        }
-    }
+    // Execution records pair with results in journal order, never by id
+    // alone: a provider may reuse a call id in a later round trip. The core
+    // writes a result, then its execution record; one that arrives first
+    // waits for the next result of its id.
+    // call id -> (step, result) of its latest result still without a record
+    let mut awaiting: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut early: HashMap<&str, VecDeque<&ExecutionTrace>> = HashMap::new();
 
     let mut steps: Vec<Map<String, Value>> = Vec::new();
     let mut pending: Option<Pending> = None;
@@ -265,23 +263,20 @@ fn trajectory(loaded: &Loaded) -> Map<String, Value> {
                             serde_json::to_value(synthetic).unwrap_or(Value::Null),
                         );
                     }
-                    if let Some((calls, omitted)) = nested.get(id.as_str()) {
-                        if !calls.is_empty() {
-                            extra.insert(
-                                "nested_calls".into(),
-                                Value::Array(calls.iter().map(nested_call).collect()),
-                            );
-                        }
-                        if *omitted > 0 {
-                            extra.insert("omitted_calls".into(), json!(omitted));
-                        }
+                    let mut result =
+                        json!({"source_call_id": id, "content": output, "extra": extra});
+                    let early_trace = early.get_mut(id.as_str()).and_then(VecDeque::pop_front);
+                    if let Some(trace) = early_trace {
+                        attach(&mut result, trace);
                     }
-                    let result = json!({"source_call_id": id, "content": output, "extra": extra});
                     let observation = steps[index]
                         .entry("observation")
                         .or_insert_with(|| json!({"results": []}));
                     if let Some(results) = observation["results"].as_array_mut() {
                         results.push(result);
+                        if early_trace.is_none() {
+                            awaiting.insert(id.clone(), (index, results.len() - 1));
+                        }
                     }
                 }
             },
@@ -343,10 +338,11 @@ fn trajectory(loaded: &Loaded) -> Map<String, Value> {
                 );
                 steps.push(step);
             }
-            SessionRecord::Plugin(_)
-            | SessionRecord::Auxiliary(_)
-            | SessionRecord::Execution(_)
-            | SessionRecord::Durable(_) => {}
+            SessionRecord::Execution(trace) => match awaiting.remove(&trace.call_id) {
+                Some((step, at)) => attach(&mut steps[step]["observation"]["results"][at], trace),
+                None => early.entry(&trace.call_id).or_default().push_back(trace),
+            },
+            SessionRecord::Plugin(_) | SessionRecord::Auxiliary(_) | SessionRecord::Durable(_) => {}
         }
     }
     if let Some(p) = pending.take() {
@@ -405,6 +401,23 @@ fn arguments(args: &str) -> Value {
         Ok(Value::Object(map)) => Value::Object(map),
         Ok(other) => json!({"value": other}),
         Err(_) => json!({"raw": args}),
+    }
+}
+
+/// A call's execution record onto its result: the nested calls and how many
+/// more were only counted.
+fn attach(result: &mut Value, trace: &ExecutionTrace) {
+    let Some(extra) = result.get_mut("extra").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if !trace.calls.is_empty() {
+        extra.insert(
+            "nested_calls".into(),
+            Value::Array(trace.calls.iter().map(nested_call).collect()),
+        );
+    }
+    if trace.omitted.calls > 0 {
+        extra.insert("omitted_calls".into(), json!(trace.omitted.calls));
     }
 }
 

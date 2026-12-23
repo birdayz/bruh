@@ -898,6 +898,44 @@ impl Tool for RemoteTool {
 
 #[cfg(test)]
 mod tests {
+    /// The shape that failed: a machine with no CA bundle, where the platform
+    /// verifier refuses to build a client. Linux's verifier reads its roots
+    /// from SSL_CERT_FILE/SSL_CERT_DIR when set, so a child test process with
+    /// both pointed nowhere has none; `HttpConnector::new` must still succeed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_connector_starts_on_a_machine_without_trust_roots() {
+        const CHILD: &str = "BRUH_MCP_TEST_NO_TRUST_ROOTS";
+        if std::env::var_os(CHILD).is_some() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            assert!(
+                reqwest::Client::builder().build().is_err(),
+                "precondition: without trust roots a default client must fail to build"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            HttpConnector::new(dir.path().to_path_buf()).expect("connector without trust roots");
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http::tests::the_connector_starts_on_a_machine_without_trust_roots",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("SSL_CERT_FILE", "/nonexistent/bruh-test-ca.pem")
+            .env("SSL_CERT_DIR", "/nonexistent/bruh-test-certs")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "child failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// When the system-roots client cannot be built (here: a setting reqwest
     /// allows only with explicit roots; on a machine without a CA bundle: the
     /// platform verifier), `build_client` falls back to a client with no
