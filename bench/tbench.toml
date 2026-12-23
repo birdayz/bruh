@@ -413,6 +413,21 @@ attempts = 1
 prune = true
 chunk = 15
 
+# Text blocks (PR #55): one binary, three config arms. st-off behaves like
+# main; st-text advertises script's text parameter (T.name), st-hint adds one
+# sentence naming the template-literal escapes instead.
+[arms.st-off]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-f218eb69-x" }
+
+[arms.st-text]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-f218eb69-x", config = { tools = { script = { text = "on" } } } }
+
+[arms.st-hint]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-f218eb69-x", config = { tools = { script = { text_hint = "on" } } } }
+
 [datasets.tb41]
 # Terminal-Bench 4.1 (harbor-framework/terminal-bench, tag v4.1.0): 66 tasks,
 # agent timeout 8 h on most, several need 4-8 CPUs / 8-16 GB. Agents reach only
