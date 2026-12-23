@@ -4331,36 +4331,44 @@ html {
   box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warning) 60%, transparent);
 }
 /* A row's calls are a list at the column, each opening to a tinted block. */
-.activity-detail .script-call-list {
+.activity-detail .script-call-list,
+.activity-more .script-call-list {
   overflow: visible;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
-.activity-detail .script-call-list > li + li {
+.activity-detail .script-call-list > li + li,
+.activity-more .script-call-list > li + li {
   border-top: 0;
 }
-.activity-detail .script-call > details {
+.activity-detail .script-call > details,
+.activity-more .script-call > details {
   margin-inline: -8px -5px;
   border-radius: 8px;
 }
-.activity-detail .script-call > details[open] {
+.activity-detail .script-call > details[open],
+.activity-more .script-call > details[open] {
   margin-block: 2px 4px;
   background: var(--soft);
 }
-.activity-detail .script-call > details > summary {
+.activity-detail .script-call > details > summary,
+.activity-more .script-call > details > summary {
   padding: 4px 5px 4px 8px;
   border-radius: 8px;
 }
-.activity-detail .script-call-detail {
+.activity-detail .script-call-detail,
+.activity-more .script-call-detail {
   padding: 2px 5px 6px 8px;
   border-top: 0;
   background: transparent;
 }
-.activity-detail .script-call-message {
+.activity-detail .script-call-message,
+.activity-more .script-call-message {
   padding: 0 0 5px 21px;
 }
-.activity-detail .script-call-more {
+.activity-detail .script-call-more,
+.activity-more .script-call-more {
   padding: 4px 0 4px 21px;
 }
 .activity-explore {
