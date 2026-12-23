@@ -425,6 +425,22 @@ kwargs = { tool_mode = "script", binary = "bench/dist/bruh-77935a05-x", config =
 agent = "bench.harbor.bruh_agent:Bruh"
 kwargs = { tool_mode = "script", binary = "bench/dist/bruh-77935a05-x", config = { tools = { script = { text = "on" } } } }
 
+# Round 7 (Sonnet 5.6): one binary (6919dce5) with both switches, config arms.
+# hc7-off: like main (integrity off, the provider's default five-minute cache);
+# hc7-integrity: prompt.integrity on; hc7-ttl1h: one-hour cache breakpoints
+# on the Claude subscription provider.
+[arms.hc7-off]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-6919dce5-x", config = { prompt = { integrity = "off" } } }
+
+[arms.hc7-integrity]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-6919dce5-x", config = { prompt = { integrity = "on" } } }
+
+[arms.hc7-ttl1h]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-6919dce5-x", config = { prompt = { integrity = "off" }, providers = { claude-subscription = { default = { cache_ttl = "1h" } } } } }
+
 
 [datasets.tb41]
 # Terminal-Bench 4.1 (harbor-framework/terminal-bench, tag v4.1.0): 66 tasks,
