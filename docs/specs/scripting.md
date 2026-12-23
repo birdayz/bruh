@@ -118,10 +118,11 @@ replay shows them as the call made them. The terminal shows one row per block
 under the source (`T.name · 12 lines`), the web each block as a section of its
 own after the source; files the script wrote from them still show as diffs.
 
-`tools.script.text_hint` (off by default) is the alternative without a new
-parameter: one sentence in the description naming the three escapes. Both
-switches are `BuiltinSettings` and reconfigure the tool at the next model
-step like `tools.edit.strategy` ([tools](tools.md#strategies)).
+The switch is a `BuiltinSettings` field and reconfigures the tool at the next
+model step like `tools.edit.strategy` ([tools](tools.md#strategies)). A
+description sentence naming the three escapes, without the parameter, was
+measured as the alternative and changed nothing (bench/hillclimb/script-mode.md,
+round 6).
 
 Runtime, transform, serialization and source-map details belong in the script
 crate. Engine heap, stack, source, wall time, output, logs,

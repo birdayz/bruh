@@ -48,10 +48,9 @@ async fn call(engine: &TypeScriptEngine, args: Value) -> (Result<Value, String>,
     (result, files)
 }
 
-fn settings(text: bool, hint: bool) -> BuiltinSettings {
+fn settings(text: bool) -> BuiltinSettings {
     BuiltinSettings {
         script_text: text,
-        script_text_hint: hint,
         ..BuiltinSettings::default()
     }
 }
@@ -62,73 +61,47 @@ fn text_is_off_by_default_and_configuration_adds_and_removes_only_its_part() {
     let off = tool.definition();
     assert!(off.parameters["properties"].get("text").is_none());
     assert!(!off.description.contains("T.name"));
-    assert!(!off.description.contains("String.raw"));
-    assert!(tool.configure(&settings(false, false), &off).is_none());
+    assert!(tool.configure(&settings(false), &off).is_none());
 
     // A wrapper's addition survives every reconfiguration.
     let mut wrapped = off.clone();
     wrapped
         .description
         .push_str("\nRuns on this agent's attached computer.");
-    for (text, hint) in [(true, false), (false, true), (true, true)] {
-        let (next, def) = tool.configure(&settings(text, hint), &wrapped).unwrap();
-        assert_eq!(def.parameters["properties"].get("text").is_some(), text);
-        assert_eq!(def.description.contains("T.name"), text, "{text} {hint}");
-        assert_eq!(
-            def.description.contains("String.raw"),
-            hint,
-            "{text} {hint}"
-        );
-        assert!(def.description.ends_with("attached computer."));
-        assert_eq!(def.parameters["required"], json!(["source"]));
-        // Back off: exactly the original definition.
-        let (_, back) = next.configure(&settings(false, false), &def).unwrap();
-        assert_eq!(back.description, wrapped.description);
-        assert_eq!(back.parameters, wrapped.parameters);
-        assert!(next.configure(&settings(text, hint), &def).is_none());
-    }
-    let (_, on) = tool.configure(&settings(true, false), &off).unwrap();
+    let (next, def) = tool.configure(&settings(true), &wrapped).unwrap();
+    assert!(def.parameters["properties"].get("text").is_some());
+    assert!(def.description.contains("T.name"));
+    assert!(def.description.ends_with("attached computer."));
+    assert_eq!(def.parameters["required"], json!(["source"]));
     assert_eq!(
-        on.parameters["properties"]["text"]["additionalProperties"],
+        def.parameters["properties"]["text"]["additionalProperties"],
         json!({"type": "string"})
     );
+    assert!(next.configure(&settings(true), &def).is_none());
+    // Back off: exactly the original definition.
+    let (_, back) = next.configure(&settings(false), &def).unwrap();
+    assert_eq!(back.description, wrapped.description);
+    assert_eq!(back.parameters, wrapped.parameters);
 }
 
-/// Every model reads the description on every request: the sentences stay short.
+/// Every model reads the description on every request: the sentence and the
+/// parameter stay short.
 #[test]
-fn the_text_sentences_stay_within_their_description_budget() {
+fn the_text_sentence_stays_within_its_description_budget() {
     let tool = TypeScriptTool::default();
     let off = tool.definition();
-    let grown = |text, hint| {
-        let (_, def) = tool.configure(&settings(text, hint), &off).unwrap();
-        def.description.len() + def.parameters.to_string().len()
-            - off.description.len()
-            - off.parameters.to_string().len()
-    };
-    assert!(
-        grown(true, false) <= 520,
-        "text adds {} bytes",
-        grown(true, false)
-    );
-    assert!(
-        grown(false, true) <= 220,
-        "hint adds {} bytes",
-        grown(false, true)
-    );
-    assert!(
-        grown(true, true) <= 740,
-        "both add {} bytes",
-        grown(true, true)
-    );
+    let (_, on) = tool.configure(&settings(true), &off).unwrap();
+    let grown = on.description.len() + on.parameters.to_string().len()
+        - off.description.len()
+        - off.parameters.to_string().len();
+    assert!(grown <= 520, "text adds {grown} bytes");
 }
 
 /// The example the description gives runs as written, backtick included.
 #[tokio::test]
 async fn the_descriptions_text_example_runs_as_written() {
     let tool = TypeScriptTool::default();
-    let (_, def) = tool
-        .configure(&settings(true, false), &tool.definition())
-        .unwrap();
+    let (_, def) = tool.configure(&settings(true), &tool.definition()).unwrap();
     let example = def
         .description
         .split("e.g. ")

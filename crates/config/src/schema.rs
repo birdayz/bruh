@@ -187,7 +187,7 @@ impl WriteSettings {
 }
 
 /// `tools.script`: what the `script` tool advertises about writing text
-/// (`docs/specs/scripting.md#text-blocks`). Each switch is `on`/`off` or a
+/// (`docs/specs/scripting.md#text-blocks`). A switch is `on`/`off` or a
 /// boolean.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -195,9 +195,6 @@ pub struct ScriptToolSettings {
     /// The `text` parameter: named raw strings, `T.name` in the script.
     #[serde(with = "on_off")]
     pub text: bool,
-    /// One description sentence on escaping file content in a template literal.
-    #[serde(with = "on_off")]
-    pub text_hint: bool,
 }
 
 impl ScriptToolSettings {
@@ -272,7 +269,6 @@ impl ToolsSettings {
                 edit: self.edit.strategy,
                 write: self.write.existing,
                 script_text: self.script.text,
-                script_text_hint: self.script.text_hint,
             },
         }
     }
@@ -2705,33 +2701,27 @@ mod tests {
                 "{invalid}"
             );
         }
-        // tools.script: both switches off by default, on/off or booleans.
-        let builtins = defaults.tools.tool_settings().builtins;
-        assert!(!builtins.script_text && !builtins.script_text_hint);
-        for (yaml, text, hint) in [
-            ("tools: {script: {text: on}}\n", true, false),
-            ("tools: {script: {text_hint: true}}\n", false, true),
-            ("tools: {script: {text: on, text_hint: on}}\n", true, true),
-            (
-                "tools: {script: {text: off, text_hint: false}}\n",
-                false,
-                false,
-            ),
+        // tools.script.text: off by default, on/off or a boolean.
+        assert!(!defaults.tools.tool_settings().builtins.script_text);
+        for (yaml, text) in [
+            ("tools: {script: {text: on}}\n", true),
+            ("tools: {script: {text: true}}\n", true),
+            ("tools: {script: {text: off}}\n", false),
         ] {
             let config: Config = serde_yaml::from_str(yaml).unwrap();
-            let builtins = config.tools.tool_settings().builtins;
             assert_eq!(
-                (builtins.script_text, builtins.script_text_hint),
-                (text, hint),
+                config.tools.tool_settings().builtins.script_text,
+                text,
                 "{yaml}"
             );
             let saved = serde_yaml::to_string(&config).unwrap();
-            assert_eq!(saved.contains("tools:"), text || hint, "{saved}");
+            assert_eq!(saved.contains("tools:"), text, "{saved}");
             assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
         }
         for invalid in [
             "tools: {script: {text: maybe}}",
             "tools: {script: {texts: on}}",
+            "tools: {script: {text_hint: on}}",
             "tools: {script: {text: 1}}",
         ] {
             assert!(

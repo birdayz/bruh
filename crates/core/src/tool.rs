@@ -1818,9 +1818,6 @@ pub struct BuiltinSettings {
     pub write: crate::tools::WriteExisting,
     /// `tools.script.text`: `script` takes named raw text blocks.
     pub script_text: bool,
-    /// `tools.script.text_hint`: `script`'s description names the escapes
-    /// file content needs in a template literal.
-    pub script_text_hint: bool,
 }
 
 impl ToolPolicy for ExposurePolicy {
