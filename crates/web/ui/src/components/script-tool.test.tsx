@@ -5,6 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ScriptTool, parseScriptResult } from "./script-tool";
 import { parseDiffPresentation, parsePresentation, toolImageUrl } from "@/lib/chat";
 import { TranscriptBlock } from "./transcript";
+import { create } from "@bufbuild/protobuf";
+import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { BruhService, type ListExecutionCallsRequest } from "@/gen/bruh/web/v1/web_pb";
+import { ActivityGroup_Kind as Kind, ScriptActivitySchema } from "@/gen/bruh/web/v1/effects_pb";
+import { ExecutionScopeContext } from "@/lib/execution-calls";
+import { client } from "@/lib/rpc";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -17,7 +23,8 @@ beforeEach(() => {
   root = createRoot(container);
   copy.mockClear();
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+const originalClient = { ...client };
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); Object.assign(client, originalClient); vi.unstubAllGlobals(); });
 async function click(text: string) {
   const button = [...container.querySelectorAll("button")].find(b => b.textContent?.includes(text) || b.getAttribute("aria-label") === text);
   expect(button).toBeDefined();
@@ -293,4 +300,50 @@ it("shows a script's text blocks as sections of their own after the source", asy
   expect(container.querySelector('[aria-label="Text block empty"]')).not.toBeNull();
   const sections = [...container.querySelectorAll(".script-section")].map(section => section.getAttribute("aria-label"));
   expect(sections.indexOf("TypeScript source")).toBeLessThan(sections.indexOf("Text block doc"));
+});
+
+it("shows the diffs of a script without activity in its script tab, and only under its edit row with activity", async () => {
+  const presentation = parsePresentation(JSON.stringify({
+    kind: "code_execution", language: "typescript", source: "await edit('src/a.ts', 'a', 'b');", logs: [], error: null,
+    calls: [{ name: "edit", arguments: '{"path":"src/a.ts"}', result: '"edited"', is_error: false }],
+    files: [{ path: "src/a.ts", added: 1, removed: 1, lines: [{ kind: "removed", text: "a", line: 1 }, { kind: "added", text: "b", line: 1 }] }],
+  }))!;
+  const block = { key: 1, kind: "tool" as const, text: "", name: "script", args: '{"source":"x"}', output: "{}", presentation };
+  const draw = (activity?: ReturnType<typeof create<typeof ScriptActivitySchema>>) => act(async () => root.render(
+    <TranscriptBlock block={{ ...block, activity }} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />
+  ));
+  const inTab = () => container.querySelector('[role="tabpanel"] [aria-label="Changes to src/a.ts"]');
+  await draw();
+  await click("Show script source");
+  expect(inTab()).not.toBeNull();
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await draw(create(ScriptActivitySchema, { groups: [{ kind: Kind.EDIT, calls: 1, itemized: [0] }] }));
+  await click("Show script source");
+  expect(container.querySelector('[role="tabpanel"]')).not.toBeNull();
+  expect(inTab()).toBeNull();
+  expect(container.querySelector('.activity-row[data-kind="edit"]')).not.toBeNull();
+});
+
+it("pages the script tab's remaining calls with the script's whole count, so a reused call id is refused", async () => {
+  const asked: ListExecutionCallsRequest[] = [];
+  Object.assign(client, createClient(BruhService, createRouterTransport(({ service }) => void service(BruhService, {
+    listExecutionCalls: (request) => {
+      asked.push(request);
+      return { total: 3, recorded: 3, calls: [{ name: "read", arguments: "{}", result: "x", isError: false, ordinal: 2 }] };
+    },
+  }))));
+  const presentation = parsePresentation(JSON.stringify({
+    kind: "code_execution", language: "typescript", source: "", logs: [], error: null,
+    calls: [{ name: "read", arguments: "{}", result: "a", is_error: false }, { name: "read", arguments: "{}", result: "b", is_error: false }],
+    omitted: { calls: 1, failed: 0 },
+  }))!;
+  await act(async () => root.render(
+    <ExecutionScopeContext.Provider value={{ conversationId: "c1", agent: "root" }}>
+      <ScriptTool source="" presentation={presentation} callId="s" />
+    </ExecutionScopeContext.Provider>
+  ));
+  await click("Show 1 more call");
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0]).toMatchObject({ conversationId: "c1", callId: "s", offset: 2, expectedTotal: 3 });
 });
