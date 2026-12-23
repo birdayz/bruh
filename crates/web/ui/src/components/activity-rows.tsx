@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   ActivityGroup_Kind as Kind,
@@ -196,13 +196,18 @@ function Parts({ parts }: { parts: Part[] }) {
 
 const EXPLORE_VERBS = { read: "Read", list: "List", search: "Search", count: "Count" } as const;
 
-/** The last line of a bounded list: how many more there were, not shown. */
-const Omitted = ({ count, what, verbs = true }: { count: number; what: string; verbs?: boolean }) => count > 0
-  ? <li className="activity-omitted">{verbs && <span className="activity-explore-verb" />}<span className="activity-explore-what">{plural(count, `more ${what}`)}</span></li>
+/**
+ * The last line of a bounded list: how many more there were. The summary does
+ * not carry them, the calls do: it opens the row's calls, paging in the rest.
+ */
+const Omitted = ({ count, what, verbs = true, onShow }: { count: number; what: string; verbs?: boolean; onShow: () => void }) => count > 0
+  ? <li className="activity-omitted">{verbs && <span className="activity-explore-verb" />}<span className="activity-explore-what">
+    <button type="button" className="text-button" title="In the calls below" onClick={onShow}>{plural(count, `more ${what}`)}</button>
+  </span></li>
   : null;
 
 /** One line per action, the verb said once for a run of the same verb. */
-function ExploreDetail({ actions, omitted }: { actions: ExploreAction[]; omitted: number }) {
+function ExploreDetail({ actions, omitted, onShow }: { actions: ExploreAction[]; omitted: number; onShow: () => void }) {
   return <ol className="activity-explore">
     {actions.map(({ action: a }, i) => a.case && (
       <li key={i}>
@@ -215,29 +220,29 @@ function ExploreDetail({ actions, omitted }: { actions: ExploreAction[]; omitted
         </span>
       </li>
     ))}
-    <Omitted count={omitted} what="action" />
+    <Omitted count={omitted} what="action" onShow={onShow} />
   </ol>;
 }
 
 /** The commands a group ran, each with how it ended when that was not success. */
-function CommandDetail({ commands, omitted }: { commands: ActivityCommand[]; omitted: number }) {
+function CommandDetail({ commands, omitted, onShow }: { commands: ActivityCommand[]; omitted: number; onShow: () => void }) {
   // No verb column: the row already says `Ran`, and a command wants the width.
   return <ol className="activity-explore activity-commands">
     {commands.map((c, i) => <li key={i}>
       <span className="activity-explore-what"><code>{c.command}</code>{c.exit ? <span className="activity-exit"> · exit {c.exit}</span> : null}</span>
     </li>)}
-    <Omitted count={omitted} what="command" verbs={false} />
+    <Omitted count={omitted} what="command" verbs={false} onShow={onShow} />
   </ol>;
 }
 
 /** The pages a browser group navigated to. */
-function PagesDetail({ pages, omitted }: { pages: string[]; omitted: number }) {
+function PagesDetail({ pages, omitted, onShow }: { pages: string[]; omitted: number; onShow: () => void }) {
   return <ol className="activity-explore">
     {pages.map((page, i) => <li key={i}>
       <span className="activity-explore-verb">{i === 0 ? "Opened" : ""}</span>
       <span className="activity-explore-what"><code>{page}</code></span>
     </li>)}
-    <Omitted count={omitted} what="page" />
+    <Omitted count={omitted} what="page" onShow={onShow} />
   </ol>;
 }
 
@@ -291,17 +296,25 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
   const failed = group.failed > 0;
   // One push is its row's own line; several are their push lines.
   const card = key === "push" && (effects.pushes?.length ?? 0) < 2 ? null : cards[key] || null;
+  const [callsOpen, setCallsOpen] = useState(false);
+  // Asked for what a bounded list left out: open the calls and page the rest in.
+  const [fetchRest, setFetchRest] = useState(false);
+  const callsRef = useRef<HTMLDetailsElement>(null);
+  const showCalls = () => {
+    setCallsOpen(true);
+    setFetchRest(true);
+    requestAnimationFrame(() => callsRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+  };
   const own =
-    key === "explore" ? <ExploreDetail actions={group.explore} omitted={group.exploreOmitted} />
+    key === "explore" ? <ExploreDetail actions={group.explore} omitted={group.exploreOmitted} onShow={showCalls} />
       : key === "edit" ? <div className="activity-diffs">{(presentation.files ?? []).map((diff, i) => <FileDiffView key={`${diff.path}-${i}`} diff={diff} defaultOpen={i < 6} />)}</div>
-        : key === "command" && group.commands.length + group.commandsOmitted > 1 ? <CommandDetail commands={group.commands} omitted={group.commandsOmitted} />
-          : key === "browser" && group.pages.length ? <PagesDetail pages={group.pages} omitted={group.pagesOmitted} />
+        : key === "command" && group.commands.length + group.commandsOmitted > 1 ? <CommandDetail commands={group.commands} omitted={group.commandsOmitted} onShow={showCalls} />
+          : key === "browser" && group.pages.length ? <PagesDetail pages={group.pages} omitted={group.pagesOmitted} onShow={showCalls} />
             : card;
   // An effect's cards are in view until the reader closes the row; what the
   // reader chose stands, whatever arrives later.
   const [chosen, setChosen] = useState<boolean>();
   const open = chosen ?? (!!card && shownOpen(key, effects));
-  const [callsOpen, setCallsOpen] = useState(false);
   // Every row opens to the calls behind it, whatever it shows of them first:
   // a summary never stands between the reader and what happened. Those past
   // the itemized prefix come from the call log on request.
@@ -313,6 +326,7 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
       offset={group.itemized.length}
       total={group.calls}
       renderCall={renderLogged}
+      autoLoad={fetchRest}
     />}
   </ol>;
   // What failed stays in view until the calls themselves say it.
@@ -334,7 +348,7 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
         {open && note}
         {own ? <>
           {own}
-          <details className="activity-calls" onToggle={(event) => { if (event.target === event.currentTarget) setCallsOpen(event.currentTarget.open); }}>
+          <details ref={callsRef} className="activity-calls" open={callsOpen} onToggle={(event) => { if (event.target === event.currentTarget) setCallsOpen(event.currentTarget.open); }}>
             <summary><ChevronRightIcon className="activity-calls-chevron" aria-hidden />{plural(group.calls, "call")}{failed ? ` · ${group.failed} failed` : ""}</summary>
             {callList}
           </details>
@@ -352,7 +366,7 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
  * open to the cards the transcript already draws for those effects. A group's
  * calls past the itemized ones page in from the call log.
  */
-export function ActivityRows({ activity, presentation, callId, effects = {}, cards = {}, renderCall, renderLogged, onShowAll }: {
+export function ActivityRows({ activity, presentation, callId, effects = {}, cards = {}, renderCall, renderLogged }: {
   activity: ScriptActivity;
   presentation: ActivityPresentation;
   /** The script's own call id, for paging its calls. */
@@ -364,19 +378,25 @@ export function ActivityRows({ activity, presentation, callId, effects = {}, car
   renderCall: (index: number) => ReactNode;
   /** A call paged from the call log, the same way. */
   renderLogged: (call: LoggedCall) => ReactNode;
-  /** Show every call of the script, in order. */
-  onShowAll?: () => void;
 }) {
   const omitted = presentation.omitted ?? { calls: 0, failed: 0 };
+  const itemized = presentation.calls.length;
+  const total = itemized + omitted.calls;
+  const [allOpen, setAllOpen] = useState(false);
   return <ol className="activity-list" aria-label="What the script did">
     {activity.groups.map((group, index) => <ActivityRow
       key={`${kindKey(group.kind)}-${group.name}-${index}`}
       group={group} presentation={presentation} callId={callId} effects={effects} cards={cards} renderCall={renderCall} renderLogged={renderLogged}
     />)}
+    {/* Every call, in the order it ran, right here: the rows group them by kind. */}
     {omitted.calls > 0 && <li className="activity-more">
-      <button type="button" className="text-button" title="Every call, in order" onClick={onShowAll}>
-        {plural(omitted.calls, "more call")}{omitted.failed ? ` · ${omitted.failed} failed` : ""}
-      </button>
+      <details className="activity-calls" open={allOpen} onToggle={(event) => { if (event.target === event.currentTarget) setAllOpen(event.currentTarget.open); }}>
+        <summary><ChevronRightIcon className="activity-calls-chevron" aria-hidden />All {plural(total, "call")}, in order{omitted.failed ? ` · ${omitted.failed} failed past the first ${itemized}` : ""}</summary>
+        {allOpen && <ol className="script-call-list">
+          {presentation.calls.map((_, i) => renderCall(i))}
+          <MoreCalls callId={callId} offset={itemized} total={total} renderCall={renderLogged} autoLoad />
+        </ol>}
+      </details>
     </li>}
   </ol>;
 }

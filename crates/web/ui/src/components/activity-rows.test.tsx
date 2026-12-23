@@ -95,7 +95,7 @@ it("summarizes a script by kind, in the order each kind first appeared", async (
     ["Committed", ""],
     ["Called", "zigbee.list_devices ×2"],
   ]);
-  expect(el.querySelector(".activity-more")!.textContent).toBe("3 more calls");
+  expect(el.querySelector(".activity-more summary")!.textContent).toBe("All 9 calls, in order");
   // Without per-call tabs: the rows stand for them.
   expect(el.querySelectorAll(".script-tab")).toHaveLength(1);
 });
@@ -256,14 +256,30 @@ it("says why the remaining calls did not load, and keeps the way to retry", asyn
   expect(el.querySelector<HTMLButtonElement>(".script-call-more button")!.disabled).toBe(false);
 });
 
-it("opens the script's full list from its more-calls row and pages the rest into it", async () => {
+it("opens every call in order in place, under the rows, and pages the rest into it", async () => {
   const log = [...calls, ...Array.from({ length: 3 }, (_, i) => act_("read", { path: `src/more${i}.ts` }, ""))];
   const asked = callLog(log);
   await render();
-  await act(async () => el.querySelector<HTMLButtonElement>(".activity-more button")!.click());
-  const list = el.querySelector(".script-calls")!;
+  const all = el.querySelector<HTMLDetailsElement>(".activity-more details")!;
+  await act(async () => { all.open = true; all.dispatchEvent(new Event("toggle")); });
+  const list = all.querySelector(".script-call-list")!;
   await vi.waitFor(() => expect(names(list)).toHaveLength(9));
   expect(asked[0]).toMatchObject({ callId: "s", offset: 6 });
   expect(asked[0].kind).toBeUndefined();
   expect(list.textContent).not.toMatch(/not (recorded|itemized)/);
+});
+
+it("opens a row's calls from a bounded list's count, paging in the rest", async () => {
+  const log = [...calls, act_("read", { path: "src/b.ts" }, "")];
+  const asked = callLog(log);
+  await render(presentation(), [commit, activity([{ kind: Kind.EXPLORE, calls: 3, failed: 0, itemized: [0, 1], exploreOmitted: 2,
+    explore: [{ action: { case: "read", value: { path: "src/a.ts" } }, call: 0 }] }])]);
+  const more = row("explore").querySelector<HTMLButtonElement>(".activity-omitted button")!;
+  expect(more.textContent).toBe("2 more actions");
+  await act(async () => more.click());
+  const callsList = row("explore").querySelector<HTMLDetailsElement>(".activity-calls")!;
+  expect(callsList.open).toBe(true);
+  // The two itemized calls, then what the log returned from where they end.
+  await vi.waitFor(() => expect(names(callsList).length).toBeGreaterThan(2));
+  expect(asked[0]).toMatchObject({ offset: 2, kind: Kind.EXPLORE });
 });

@@ -375,7 +375,6 @@ export function ScriptWorkbench({
   const defaultTab = files.length > 0 ? "edits" : null;
   const [selectedTab, setSelectedTab] = useState<string | null | undefined>(undefined);
   // The script tab pages in every call at once when opened to show them all.
-  const [loadRest, setLoadRest] = useState(false);
   const rawTab = selectedTab === undefined ? defaultTab : selectedTab;
   const activeTab =
     rawTab === "edits" && files.length === 0
@@ -415,7 +414,7 @@ export function ScriptWorkbench({
           <div className="script-tab-panel" role="tabpanel">
             {notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
             {computer && <div className="tool-result-heading">Computer: {computer}</div>}
-            <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} callId={callId} loadRest={loadRest} />
+            <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} callId={callId} />
             {media}
           </div>
         )}
@@ -430,7 +429,6 @@ export function ScriptWorkbench({
           presentation={{ calls, files, omitted }}
           callId={callId}
           renderLogged={loggedCallRow}
-          onShowAll={() => { setLoadRest(true); setSelectedTab("script"); }}
           effects={effects}
           cards={cards}
           renderCall={(index) => {
