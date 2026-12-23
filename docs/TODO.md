@@ -310,6 +310,15 @@ separate native protocol or exact-build handshake. Open:
       conversation (bash, stdio MCP, desktop, elevation).
 - [ ] `ssh://` attach through a `bruh daemon dial-stdio` relay, as the sandbox API does.
 
+## Script activity (RFC 0036) — remaining
+
+- [ ] **The terminal.** Draw a settled script's activity groups as rows in place of
+      its eight call rows, and page the call log from Ctrl-R
+      ([RFC 0036 § The terminal](rfcs/0036-script-activity.md#the-terminal)).
+- [ ] **Merges** in the activity: commands do not report merges yet.
+- [ ] **Direct calls**: classify a direct `bash` call the same way, so the web shows
+      `Explored` for an exploring command.
+
 ## Test flakes under extreme load
 
 - [ ] `crates/cli/tests/render.rs` pty tests fail only with the machine far over capacity

@@ -848,12 +848,8 @@ more tightly when file diffs are present without an uncaught error, and draws
 each file diff after the calls with `✎` and the same syntax-highlighted,
 row-tinted diff presentation as `edit` and `write`. The web renders both direct
 `Diff` presentations and `CodeExecution.files` with the same colored,
-syntax-highlighted diff cards inside a tabbed script workbench: tab 0 shows the
-full script level (source, call trace, logs, return value, errors), the next tab
-(`Edits`, selected by default whenever files changed) shows all changed-file
-diffs together, and subsequent tabs represent individual non-edit operations
-(such as `bash`, `read`, or MCP calls) switching the single panel below the tab
-bar in place. Directory and metadata changes
+syntax-highlighted diff cards: a script's under its `edit` activity row (§
+Presentation), or in its `script` tab when it has no activity. Directory and metadata changes
 are not shown as diffs; the trace lists them.
 
 ## Node child processes
@@ -1252,18 +1248,21 @@ resume, only paged by a frontend.
 
 Core buffers settled calls per agent and hands them to the session writer's
 `CallLog` (`SessionWriter::call_log`) at the agent boundaries the audit is
-flushed at, when an execution ends, and when 8 MiB are pending (64 MiB pending
-at most; past that, and when the session has no log, calls are dropped). A
-call of a session generation no longer attached goes nowhere. A crash loses at
+flushed at, when an execution ends, and when 8 MiB are pending. Past 64 MiB
+pending (flushes falling behind what settles) new calls are dropped, as are
+calls of a session with no log and of a session generation no longer attached.
+A failed append loses its batch. A crash loses at
 most the unflushed tail, which the activity's counts still cover.
 
 Storage belongs to the session store. Both local backends keep it beside the
 journal as `<journal stem>.calls/`, one file per execution, a JSON line per
 call in the order flushed (readers order by ordinal, the last record of an
 ordinal winning, and skip an unfinished last line); no catalog discovers it.
-A writer that first touches an execution starts its file again, so a script
-run again under the same call id leaves no stale calls. A session's log holds
-256 MiB in full; past that a call is recorded bare (name, outcome, duration,
+An execution starts its file afresh when it begins (`CallLog::begin`, after
+what is pending has been flushed), so a script under a call id used before
+(some providers repeat ids, and a script may run again after a restart)
+leaves no stale calls. A journal's log holds 256 MiB in full (each agent's
+journal has its own log and bound); past that a call is recorded bare (name, outcome, duration,
 sizes), past twice that only counted, and a page says how many were only
 counted (`unrecorded`). A fork copies the log of the executions in its
 copied prefix; compaction never touches it; `remove_calls` removes it with

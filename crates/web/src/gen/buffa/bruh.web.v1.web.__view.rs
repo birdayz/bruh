@@ -16088,8 +16088,8 @@ pub struct ListExecutionCallsResponseView<'a> {
     ///
     /// Field 2: `total`
     pub total: u32,
-    /// The script's calls the log only counted, past twice its session's bound:
-    /// in no selection and not in `total`.
+    /// The script's calls the log only counted, past twice its journal's bound
+    /// (each agent's journal has its own): in no selection and not in `total`.
     ///
     /// Field 3: `unrecorded`
     pub unrecorded: u32,
@@ -16393,8 +16393,8 @@ impl ListExecutionCallsResponseOwnedView {
     pub fn total(&self) -> u32 {
         self.0.reborrow().total
     }
-    /// The script's calls the log only counted, past twice its session's bound:
-    /// in no selection and not in `total`.
+    /// The script's calls the log only counted, past twice its journal's bound
+    /// (each agent's journal has its own): in no selection and not in `total`.
     ///
     /// Field 3: `unrecorded`
     #[must_use]
@@ -16464,7 +16464,7 @@ pub struct ExecutionCallView<'a> {
     pub arguments_bytes: ::core::option::Option<u64>,
     /// Field 9: `result_bytes`
     pub result_bytes: ::core::option::Option<u64>,
-    /// Recorded without its arguments and result: the session's call log had
+    /// Recorded without its arguments and result: the journal's call log had
     /// passed its bound.
     ///
     /// Field 10: `bare`
@@ -16895,7 +16895,7 @@ impl ExecutionCallOwnedView {
     pub fn result_bytes(&self) -> ::core::option::Option<u64> {
         self.0.reborrow().result_bytes
     }
-    /// Recorded without its arguments and result: the session's call log had
+    /// Recorded without its arguments and result: the journal's call log had
     /// passed its bound.
     ///
     /// Field 10: `bare`

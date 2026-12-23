@@ -1481,8 +1481,8 @@ export type ListExecutionCallsResponse = Message$1<"bruh.web.v1.ListExecutionCal
   total: number;
 
   /**
-   * The script's calls the log only counted, past twice its session's bound:
-   * in no selection and not in `total`.
+   * The script's calls the log only counted, past twice its journal's bound
+   * (each agent's journal has its own): in no selection and not in `total`.
    *
    * @generated from field: uint32 unrecorded = 3;
    */
@@ -1559,7 +1559,7 @@ export type ExecutionCall = Message$1<"bruh.web.v1.ExecutionCall"> & {
   resultBytes?: bigint | undefined;
 
   /**
-   * Recorded without its arguments and result: the session's call log had
+   * Recorded without its arguments and result: the journal's call log had
    * passed its bound.
    *
    * @generated from field: bool bare = 10;

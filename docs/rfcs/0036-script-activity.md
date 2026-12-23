@@ -1,7 +1,7 @@
 # RFC 0036 — What a script did, at a glance
 
-**Status:** built on branch `feat/script-activity`, except merges, direct
-calls and the terminal (after RFC 0037). Core computes, journals and restores
+**Status:** built, except merges, direct calls and the terminal
+(docs/TODO.md). Core computes, journals and restores
 the activity, the web boundary carries it as the `ScriptActivity` effect, and
 the web draws every script as its activity card (the per-call tabs are gone).
 Every call is recorded in the call log and the host serves
@@ -426,9 +426,12 @@ Where core differs from, or settles what, the text above leaves open:
   (`arguments_bytes`, `result_bytes`) and whether it was kept `bare`.
 - **Flushing** is at the audit's agent boundaries, when an execution ends,
   and when 8 MiB are pending. A streaming child is recorded when it exits; a
-  call still running when its execution ended, as not settled. A writer that
-  first touches an execution starts its file again, so a script run again
-  under the same call id leaves no stale calls.
+  call still running when its execution ended, as not settled. An execution
+  starts its file afresh when it begins, so a script under a call id used
+  before (Gemini's made-up ids repeat; a script may run again after a
+  restart) leaves no stale calls.
+- **The bound is per journal**, not per session: each agent's journal has its
+  own log and its own 256 MiB.
 - **Removal.** Nothing deletes sessions yet; `remove_calls` removes a log
   with its journal for whatever does. A fork copies the logs of the
   executions in its prefix (whole logs: forks cut by records, not by call);

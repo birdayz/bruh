@@ -521,8 +521,8 @@ message ListExecutionCallsResponse {
   repeated ExecutionCall calls = 1;
   // How many calls the selection has, past this page too.
   uint32 total = 2;
-  // The script's calls the log only counted, past twice its session's bound:
-  // in no selection and not in `total`.
+  // The script's calls the log only counted, past twice its journal's bound
+  // (each agent's journal has its own): in no selection and not in `total`.
   uint32 unrecorded = 3;
 }
 
@@ -543,7 +543,7 @@ message ExecutionCall {
   // above is clipped or (with `bare`) not recorded.
   optional uint64 arguments_bytes = 8;
   optional uint64 result_bytes = 9;
-  // Recorded without its arguments and result: the session's call log had
+  // Recorded without its arguments and result: the journal's call log had
   // passed its bound.
   bool bare = 10;
 }
