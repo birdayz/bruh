@@ -5,9 +5,9 @@
 //! no catalog discovers it, nothing replays it, and it never reaches a model.
 //!
 //! A call is appended when its batch is flushed, in no particular order; a
-//! reader orders by ordinal. A writer that first touches an execution starts
-//! its file again, so a script run again under the same call id leaves no
-//! stale calls. Past [`CALL_LOG_BYTES`] a session's calls are recorded bare,
+//! reader orders by ordinal. An execution that begins starts its file again
+//! ([`CallLog::begin`]), so a script under a call id used before leaves no
+//! stale calls. Past [`CALL_LOG_BYTES`] a journal's calls are recorded bare,
 //! past twice it only counted, as a `{"counted":N}` line.
 
 use std::collections::HashSet;
@@ -35,10 +35,8 @@ pub(crate) struct Calls {
 
 #[derive(Default)]
 struct State {
-    /// What the log holds, measured on the first append.
+    /// What the log holds, measured on first use.
     bytes: Option<u64>,
-    /// Executions this writer has written: their files are its own.
-    touched: HashSet<String>,
 }
 
 /// Where the call log of the journal at `journal` lives.
@@ -89,14 +87,9 @@ impl Calls {
     }
 }
 
-fn open(path: &Path, fresh: bool) -> std::io::Result<std::fs::File> {
+fn open(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options.create(true);
-    if fresh {
-        options.write(true).truncate(true);
-    } else {
-        options.append(true);
-    }
+    options.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -121,6 +114,22 @@ struct Head {
 }
 
 impl CallLog for Calls {
+    fn begin(&self, execution: &str) -> Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.dir.join(file_name(execution));
+        let size = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        std::fs::remove_file(&path)
+            .with_context(|| format!("start call log {} afresh", path.display()))?;
+        if let Some(bytes) = &mut state.bytes {
+            *bytes = bytes.saturating_sub(size);
+        }
+        Ok(())
+    }
+
     fn append(&self, calls: &[LoggedCall]) -> Result<()> {
         if calls.is_empty() {
             return Ok(());
@@ -141,10 +150,6 @@ impl CallLog for Calls {
         let result = (|| -> Result<()> {
             for (execution, calls) in executions {
                 let path = self.dir.join(file_name(execution));
-                let fresh = state.touched.insert(execution.to_owned());
-                if fresh && let Ok(metadata) = std::fs::symlink_metadata(&path) {
-                    bytes = bytes.saturating_sub(metadata.len());
-                }
                 let mut out = Vec::new();
                 let mut counted = 0u64;
                 for call in calls {
@@ -163,7 +168,7 @@ impl CallLog for Calls {
                 if counted > 0 {
                     writeln!(out, "{{\"counted\":{counted}}}")?;
                 }
-                open(&path, fresh)
+                open(&path)
                     .and_then(|mut file| file.write_all(&out))
                     .with_context(|| format!("append to call log {}", path.display()))?;
                 bytes += out.len() as u64;

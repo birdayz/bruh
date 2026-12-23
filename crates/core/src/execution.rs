@@ -270,85 +270,20 @@ const TRACE_CALLS: usize = 128;
 /// Argument/result excerpts across one execution's itemized calls.
 const TRACE_BYTES: usize = 64 * 1024;
 /// The result a call has that was still running when its execution ended.
-const UNSETTLED: &str = "[uncertain: operation did not settle before execution ended]";
+pub(crate) const UNSETTLED: &str = "[uncertain: operation did not settle before execution ended]";
 
 /// An execution's calls on their way to the call log (RFC 0036 § Every call,
-/// recorded): each recorded as it settles, itemized or not.
+/// recorded): each recorded as it settles, itemized or not. The records in
+/// flight are the activity's ([`activity::Activity::log`]).
 struct CallLogging {
     queue: crate::call_log::CallQueue,
     generation: u64,
     execution: String,
-    /// Admitted and not yet settled.
-    admitted: std::collections::HashMap<u64, (crate::call_log::LoggedCall, std::time::Instant)>,
-    /// Streaming children that started: recorded when they exit.
-    running: std::collections::HashMap<u64, (crate::call_log::LoggedCall, std::time::Instant)>,
-}
-
-fn millis(since: std::time::Instant) -> Option<u64> {
-    Some(u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX))
 }
 
 impl CallLogging {
-    fn new(queue: crate::call_log::CallQueue, generation: u64, execution: String) -> Self {
-        Self {
-            queue,
-            generation,
-            execution,
-            admitted: Default::default(),
-            running: Default::default(),
-        }
-    }
-
-    fn admit(&mut self, ordinal: u64, name: &str, arguments: &str) {
-        let call = crate::call_log::LoggedCall::admitted(&self.execution, ordinal, name, arguments);
-        self.admitted
-            .insert(ordinal, (call, std::time::Instant::now()));
-    }
-
-    fn settle(
-        &mut self,
-        ordinal: u64,
-        settled: activity::Settled,
-        result: &str,
-        is_error: bool,
-        computer: Option<String>,
-    ) {
-        let Some((call, started)) = self.admitted.remove(&ordinal) else {
-            return;
-        };
-        let call = call.settled(settled.groups, result, is_error, computer, millis(started));
-        if settled.awaits_exit {
-            self.running.insert(ordinal, (call, started));
-        } else {
-            self.queue.push(self.generation, call);
-        }
-    }
-
-    /// A streaming child that started exited with `result`.
-    fn exited(&mut self, ordinal: u64, result: &str, is_error: bool) {
-        let Some((call, started)) = self.running.remove(&ordinal) else {
-            return;
-        };
-        let (groups, computer) = (call.groups.clone(), call.computer.clone());
-        let call = call.settled(groups, result, is_error, computer, millis(started));
+    fn push(&self, call: crate::call_log::LoggedCall) {
         self.queue.push(self.generation, call);
-    }
-
-    /// The execution ended: calls still running are recorded as such, and
-    /// what is pending goes to the log.
-    fn finish(&mut self, unsettled: Vec<(u64, activity::Settled)>) {
-        for (ordinal, settled) in unsettled {
-            if let Some((call, _)) = self.admitted.remove(&ordinal) {
-                let call = call.settled(settled.groups, UNSETTLED, true, None, None);
-                self.queue.push(self.generation, call);
-            }
-        }
-        let mut running: Vec<_> = self.running.drain().collect();
-        running.sort_by_key(|(ordinal, _)| *ordinal);
-        for (_, (call, _)) in running {
-            self.queue.push(self.generation, call);
-        }
-        self.queue.flush_soon();
     }
 }
 
@@ -533,15 +468,11 @@ const COLLECT_RETURN_MARGIN: std::time::Duration = std::time::Duration::from_sec
 
 impl Collected {
     fn settle(&mut self, traced: Traced, result: &str, is_error: bool, computer: Option<String>) {
-        let settled = self.activity.settle(traced.ordinal(), result, is_error);
-        if let (Some(log), Some(settled)) = (&mut self.log, settled) {
-            log.settle(
-                traced.ordinal(),
-                settled,
-                result,
-                is_error,
-                computer.clone(),
-            );
+        let logged = self
+            .activity
+            .settle(traced.ordinal(), result, is_error, computer.clone());
+        if let (Some(log), Some(call)) = (&self.log, logged) {
+            log.push(call);
         }
         match traced {
             Traced::Counted(_) => {
@@ -651,18 +582,24 @@ impl InvocationHost {
         let mut collected = self.collected.lock().unwrap();
         // Calls the audit has recorded, itemized or counted: this one's place.
         let ordinal = (collected.trace.len() + collected.omitted.calls) as u64;
-        if let Some(log) = &mut collected.log {
-            log.admit(ordinal, name, arguments);
-        }
+        let logged = collected.log.as_ref().map(|log| {
+            crate::call_log::LoggedCall::admitted(&log.execution, ordinal, name, arguments)
+        });
         if collected.trace.len() >= TRACE_CALLS {
             collected.omitted.calls += 1;
             collected.omitted.failed += 1;
             collected.activity.begin(ordinal, None, classified);
+            if let Some(call) = logged {
+                collected.activity.log(ordinal, call);
+            }
             self.publish_omitted(collected.omitted);
             return (Traced::Counted(ordinal), ordinal);
         }
         let index = collected.trace.len();
         collected.activity.begin(ordinal, Some(index), classified);
+        if let Some(call) = logged {
+            collected.activity.log(ordinal, call);
+        }
         let arguments = excerpt(
             arguments,
             2048.min(TRACE_BYTES.saturating_sub(collected.trace_bytes)),
@@ -816,11 +753,11 @@ impl Invocation {
                         .then(|| self.progress.clone().map(|tx| (self.call_id.clone(), tx)))
                         .flatten(),
                     handoffs: Some(handoffs.clone()),
-                    log: Some(CallLogging::new(
-                        self.calls.clone(),
-                        self.generation,
-                        self.call_id.clone(),
-                    )),
+                    log: Some(CallLogging {
+                        queue: self.calls.clone(),
+                        generation: self.generation,
+                        execution: self.call_id.clone(),
+                    }),
                     ..Collected::default()
                 })),
                 files: crate::fs_op::Files::default(),
@@ -833,6 +770,14 @@ impl Invocation {
                 // coordinator execution is cancelled.
                 let ending = handoffs::Ending::new(handoffs);
                 let _ = host.scope.set(crate::process::Scope::current());
+                // Its call log starts afresh: a call id can repeat, and an
+                // earlier script's calls under it must not mix with these.
+                let (calls, generation, id) = (
+                    host.invocation.calls.clone(),
+                    host.invocation.generation,
+                    host.invocation.call_id.clone(),
+                );
+                let _ = tokio::task::spawn_blocking(move || calls.begin(generation, &id)).await;
                 let result = tool
                     .coordinator()
                     .expect("coordinator capability")
@@ -886,9 +831,14 @@ impl Invocation {
                 let (schedules, schedules_omitted) = collected.schedules.take();
                 let (skills, skills_omitted) = collected.skills.take();
                 let (messages, messages_omitted) = collected.take_messages();
+                // Calls still running are recorded as such, and what is
+                // pending goes to the log.
                 let unsettled = collected.activity.unsettled();
-                if let Some(log) = &mut collected.log {
-                    log.finish(unsettled);
+                if let Some(log) = &collected.log {
+                    for call in unsettled {
+                        log.push(call);
+                    }
+                    log.queue.flush_soon();
                 }
                 let activity = collected.activity.finish();
                 done = done
@@ -1853,11 +1803,11 @@ fn update_spawn_trace(
     is_error: bool,
 ) {
     let mut collected = collected.lock().unwrap();
-    collected
+    let logged = collected
         .activity
         .exited(traced.ordinal(), result, is_error);
-    if let Some(log) = &mut collected.log {
-        log.exited(traced.ordinal(), result, is_error);
+    if let (Some(log), Some(call)) = (&collected.log, logged) {
+        log.push(call);
     }
     match traced {
         Traced::Counted(_) => {

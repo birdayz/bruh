@@ -9,7 +9,7 @@ fn run(calls: &[(&str, String, &str, bool)]) -> ScriptActivity {
     for (ordinal, (name, arguments, result, is_error)) in calls.iter().enumerate() {
         let itemized = (ordinal < 128).then_some(ordinal);
         activity.begin(ordinal as u64, itemized, classify(name, arguments));
-        activity.settle(ordinal as u64, result, *is_error);
+        activity.settle(ordinal as u64, result, *is_error, None);
     }
     activity.finish().unwrap_or_default()
 }
@@ -64,25 +64,26 @@ fn edits_writes_and_file_changes_through_fs_are_edits() {
         ok("edit", json!({"path": "a.rs", "edits": []})),
         ok("write", json!({"path": "b.rs", "content": "x"})),
     ];
+    // As `fs_op::Request::syscall` names them.
     for syscall in [
         "write",
-        "writeFile",
-        "appendFile",
         "rm",
         "rmdir",
         "unlink",
         "mkdir",
+        "mkdtemp",
         "rename",
         "copyfile",
-        "cp",
         "chmod",
         "chown",
+        "lchown",
         "symlink",
         "link",
-        "truncate",
         "ftruncate",
-        "utimes",
-        "futimes",
+        "utime",
+        "lutime",
+        "futime",
+        "fsync",
     ] {
         calls.push((
             Box::leak(format!("fs.{syscall}").into_boxed_str()),
@@ -266,9 +267,9 @@ fn a_call_that_committed_and_pushed_is_in_both_groups_and_not_a_command() {
     );
     activity.effects(0, vec![ActivityKind::Commit, ActivityKind::Push]);
     activity.effects(1, vec![ActivityKind::Test]);
-    activity.settle(2, "", false);
-    activity.settle(1, "test result: FAILED\n(exit 101)", true);
-    activity.settle(0, "", false);
+    activity.settle(2, "", false, None);
+    activity.settle(1, "test result: FAILED\n(exit 101)", true, None);
+    activity.settle(0, "", false, None);
     let activity = activity.finish().unwrap();
     assert_eq!(
         kinds(&activity),
@@ -390,7 +391,7 @@ fn groups_and_lists_keep_call_order_whatever_order_calls_settle_in() {
     }
     activity.begin(3, Some(3), classify("edit", "{}"));
     for ordinal in [3, 2, 0, 1] {
-        activity.settle(ordinal, "ok", false);
+        activity.settle(ordinal, "ok", false, None);
     }
     let activity = activity.finish().unwrap();
     assert_eq!(
@@ -414,7 +415,7 @@ fn a_streaming_child_says_how_it_exited_after_it_started() {
         Some(0),
         classify("child_process.spawn", &arguments).awaiting_exit(),
     );
-    activity.settle(0, r#"{"pid":7}"#, false);
+    activity.settle(0, r#"{"pid":7}"#, false, None);
     activity.exited(0, r#"{"pid":7,"status":3}"#, true);
     let activity = activity.finish().unwrap();
     let group = &activity.groups[0];

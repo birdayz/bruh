@@ -324,6 +324,12 @@ impl DeferredCallLog {
 }
 
 impl crate::call_log::CallLog for DeferredCallLog {
+    fn begin(&self, execution: &str) -> Result<()> {
+        match self.inner() {
+            Some(log) => log.begin(execution),
+            None => Ok(()),
+        }
+    }
     fn append(&self, calls: &[crate::call_log::LoggedCall]) -> Result<()> {
         match self.inner() {
             Some(log) => log.append(calls),

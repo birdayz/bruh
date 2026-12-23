@@ -73,7 +73,8 @@ pub struct Meta {
 pub struct ExecutionTrace {
     pub call_id: String,
     pub calls: Vec<crate::tool::ExecutionCall>,
-    /// Calls after the itemized prefix, counted but not recorded.
+    /// Calls after the itemized prefix: counted in the audit, not itemized;
+    /// the call log records them.
     #[serde(default, skip_serializing_if = "crate::tool::OmittedCalls::is_empty")]
     pub omitted: crate::tool::OmittedCalls,
     /// Completed presentation, including source, retained when the outer result

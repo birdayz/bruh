@@ -20,8 +20,9 @@ use crate::tool::ActivityKind;
 /// ones are clipped on a character boundary; the record keeps the full size.
 pub const CALL_TEXT_BYTES: usize = 64 * 1024;
 
-/// What one session's call log holds in full. Past it, a call is recorded
-/// without its arguments and result; past twice it, only counted.
+/// What one journal's call log holds in full (each agent's journal has its
+/// own). Past it, a call is recorded without its arguments and result; past
+/// twice it, only counted.
 pub const CALL_LOG_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Most calls one page returns, whatever was asked for.
@@ -66,7 +67,7 @@ pub struct LoggedCall {
     pub computer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
-    /// Recorded without its arguments and result: the session's log had
+    /// Recorded without its arguments and result: the journal's log had
     /// passed [`CALL_LOG_BYTES`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bare: bool,
@@ -161,6 +162,9 @@ pub struct CallPage {
 
 /// A session's call log. Blocking I/O; backends own the layout.
 pub trait CallLog: Send + Sync {
+    /// `execution` starts: whatever the log holds of an earlier execution
+    /// with the same call id (ids repeat with some providers) is dropped.
+    fn begin(&self, execution: &str) -> Result<()>;
     /// Record settled calls, of any executions, in any order. Once the log
     /// holds [`CALL_LOG_BYTES`] a call is kept [`LoggedCall::bare`], and past
     /// twice that only counted.
@@ -180,8 +184,8 @@ pub trait CallLog: Send + Sync {
 /// Pending records past which a flush is started without waiting for the
 /// next agent boundary, so a long script does not hold its calls in memory.
 const FLUSH_BYTES: usize = 8 * 1024 * 1024;
-/// Pending records past which new ones are dropped while flushing fails or
-/// has no log to go to.
+/// Pending records past which new ones are dropped, when flushes fall behind
+/// what settles.
 const PENDING_BYTES: usize = 64 * 1024 * 1024;
 
 /// An agent's settled calls on their way to its session's call log.
@@ -255,6 +259,10 @@ impl CallQueue {
     /// log is a record for reading, and the activity still counts its calls.
     pub(crate) fn flush(&self) {
         let _flushing = self.0.flushing.lock().unwrap();
+        self.flush_locked();
+    }
+
+    fn flush_locked(&self) {
         let (log, calls) = {
             let mut state = self.0.state.lock().unwrap();
             if state.calls.is_empty() {
@@ -269,6 +277,19 @@ impl CallQueue {
         };
         let _ = log.append(&calls);
     }
+
+    /// `execution`, of `generation`, starts: the log drops what it holds of
+    /// an earlier execution with its call id, after what is pending (which
+    /// may be that execution's) has reached it.
+    pub(crate) fn begin(&self, generation: u64, execution: &str) {
+        let _flushing = self.0.flushing.lock().unwrap();
+        self.flush_locked();
+        let log = match &self.0.state.lock().unwrap().sink {
+            Some((owner, log)) if *owner == generation => log.clone(),
+            _ => return,
+        };
+        let _ = log.begin(execution);
+    }
 }
 
 #[cfg(test)]
@@ -278,6 +299,13 @@ mod tests {
     #[derive(Default)]
     struct Memory(Mutex<Vec<LoggedCall>>);
     impl CallLog for Memory {
+        fn begin(&self, execution: &str) -> Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .retain(|call| call.execution != execution);
+            Ok(())
+        }
         fn append(&self, calls: &[LoggedCall]) -> Result<()> {
             self.0.lock().unwrap().extend_from_slice(calls);
             Ok(())
@@ -314,6 +342,21 @@ mod tests {
         queue.flush();
         let ordinals: Vec<_> = log.0.lock().unwrap().iter().map(|c| c.ordinal).collect();
         assert_eq!(ordinals, [2]);
+    }
+
+    #[test]
+    fn an_execution_that_begins_drops_an_earlier_one_of_its_id_pending_or_not() {
+        let queue = CallQueue::default();
+        let log = Arc::new(Memory::default());
+        queue.attach(1, Some(log.clone()));
+        queue.push(1, call(0));
+        queue.flush();
+        queue.push(1, call(1));
+        queue.begin(1, "x");
+        queue.push(1, call(5));
+        queue.flush();
+        let ordinals: Vec<_> = log.0.lock().unwrap().iter().map(|c| c.ordinal).collect();
+        assert_eq!(ordinals, [5]);
     }
 
     #[test]

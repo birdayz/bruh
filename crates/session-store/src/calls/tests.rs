@@ -158,29 +158,36 @@ fn past_its_bound_a_log_keeps_calls_bare_then_only_counts_them() {
 }
 
 #[test]
-fn a_new_writer_records_an_execution_again_from_scratch() {
+fn an_execution_that_begins_drops_the_calls_of_an_earlier_one_with_its_id() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("s.jsonl");
+    let log = Calls::beside(&journal);
+    // A script of 3 calls, then another under the same call id with 1.
+    log.begin("x").unwrap();
+    log.append(&[
+        call("x", 0, ActivityKind::Explore, None),
+        call("x", 1, ActivityKind::Explore, None),
+        call("x", 2, ActivityKind::Explore, None),
+    ])
+    .unwrap();
+    log.append(&[call("other", 0, ActivityKind::Explore, None)])
+        .unwrap();
+    log.begin("x").unwrap();
+    log.append(&[call("x", 0, ActivityKind::Command, None)])
+        .unwrap();
+    let page = log.page("x", None, 0, 10).unwrap().unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.calls[0].groups[0].kind, ActivityKind::Command);
+    // A writer opened later (a restart) appends, the begin being the reset.
     Calls::beside(&journal)
-        .append(&[
-            call("x", 0, ActivityKind::Explore, None),
-            call("x", 1, ActivityKind::Explore, None),
-        ])
-        .unwrap();
-    let again = Calls::beside(&journal);
-    again
-        .append(&[call("x", 0, ActivityKind::Command, None)])
-        .unwrap();
-    again
         .append(&[call("x", 1, ActivityKind::Command, None)])
         .unwrap();
-    let page = again.page("x", None, 0, 10).unwrap().unwrap();
-    assert_eq!(page.total, 2);
-    assert!(
-        page.calls
-            .iter()
-            .all(|c| c.groups[0].kind == ActivityKind::Command)
-    );
+    assert_eq!(log.page("x", None, 0, 10).unwrap().unwrap().total, 2);
+    assert_eq!(log.page("other", None, 0, 10).unwrap().unwrap().total, 1);
+    // The bound counts what is left.
+    let measured = Calls::beside(&journal);
+    measured.begin("x").unwrap();
+    assert!(measured.page("x", None, 0, 10).unwrap().is_none());
 }
 
 #[test]

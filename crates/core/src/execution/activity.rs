@@ -6,7 +6,7 @@
 //! leaves nothing but its group's counts and bounded lists behind.
 
 use super::Kept;
-use crate::call_log::CallGroup;
+use crate::call_log::{CallGroup, LoggedCall};
 use crate::tool::{
     ACTIVITY_COMMANDS, ACTIVITY_EXPLORE_ITEMS, ACTIVITY_PAGES, ActivityCommand, ActivityGroup,
     ActivityKind, Done, ExecutionCall, ExploreItem, OmittedCalls, PRESENTATION_LINE_BYTES,
@@ -91,13 +91,15 @@ impl Classified {
     }
 }
 
-/// `fs` operations that change files, by the name the trace gives them.
+/// `fs` operations that change files, by the name the trace gives them
+/// (`fs_op::Request::syscall`). Only for classifying a call by its name, as a
+/// journal's itemized calls are: the live host decides from the request
+/// itself (`fs_writes`), since a file written through `fs` is traced as an
+/// `open` too.
 fn writes(syscall: &str) -> bool {
     matches!(
         syscall,
         "write"
-            | "writeFile"
-            | "appendFile"
             | "rm"
             | "rmdir"
             | "unlink"
@@ -105,19 +107,15 @@ fn writes(syscall: &str) -> bool {
             | "mkdtemp"
             | "rename"
             | "copyfile"
-            | "cp"
             | "chmod"
             | "chown"
             | "lchown"
             | "symlink"
             | "link"
-            | "truncate"
             | "ftruncate"
             | "utime"
-            | "utimes"
             | "lutime"
             | "futime"
-            | "futimes"
             | "fchmod"
             | "fchown"
             | "fsync"
@@ -345,12 +343,11 @@ fn exit_status(how: Exit, result: &str, is_error: bool) -> Option<i32> {
     }
 }
 
-/// What a settled call counted in, for the call log.
-pub(crate) struct Settled {
-    pub(crate) groups: Vec<CallGroup>,
-    /// A streaming child that started: its exit is still to come
-    /// ([`Activity::exited`]).
-    pub(crate) awaits_exit: bool,
+/// A call's call-log record, from its admission on ([`Activity::log`]).
+type Logged = (LoggedCall, std::time::Instant);
+
+fn millis(since: std::time::Instant) -> Option<u64> {
+    Some(u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX))
 }
 
 struct Call {
@@ -358,6 +355,15 @@ struct Call {
     itemized: Option<usize>,
     /// Set when its result carried effects: it goes into those groups.
     effects: Vec<ActivityKind>,
+    logged: Option<Logged>,
+}
+
+/// A streaming child that started and has not exited.
+struct Running {
+    kind: ActivityKind,
+    name: Option<String>,
+    /// Its record, finished when it exits.
+    logged: Option<Logged>,
 }
 
 struct Group {
@@ -378,8 +384,8 @@ struct Group {
 pub(crate) struct Activity {
     groups: Vec<Group>,
     pending: HashMap<u64, Call>,
-    /// Streaming children that started and have not exited: their group.
-    running: HashMap<u64, (ActivityKind, Option<String>)>,
+    /// Streaming children that started and have not exited.
+    running: HashMap<u64, Running>,
 }
 
 impl Activity {
@@ -391,8 +397,17 @@ impl Activity {
                 classified,
                 itemized,
                 effects: Vec::new(),
+                logged: None,
             },
         );
+    }
+
+    /// Keep `call`, the call at `ordinal` as admitted, for the call log: it
+    /// comes back finished when the call settles (or exits, or never does).
+    pub(crate) fn log(&mut self, ordinal: u64, call: LoggedCall) {
+        if let Some(pending) = self.pending.get_mut(&ordinal) {
+            pending.logged = Some((call, std::time::Instant::now()));
+        }
     }
 
     /// What the call at `ordinal` reported before it settles.
@@ -402,35 +417,60 @@ impl Activity {
         }
     }
 
-    /// The call at `ordinal` settled with `result`: the groups it counted
-    /// in. Settling twice, or one never begun, does nothing.
-    pub(crate) fn settle(&mut self, ordinal: u64, result: &str, is_error: bool) -> Option<Settled> {
+    /// The call at `ordinal` settled with `result` on `computer`: its
+    /// finished call-log record, if it has one and is not a streaming child
+    /// still to exit. Settling twice, or one never begun, does nothing.
+    pub(crate) fn settle(
+        &mut self,
+        ordinal: u64,
+        result: &str,
+        is_error: bool,
+        computer: Option<String>,
+    ) -> Option<LoggedCall> {
         let call = self.pending.remove(&ordinal)?;
-        Some(self.fold(ordinal, call, Some(result), is_error))
+        self.fold(ordinal, call, Some(result), is_error, computer)
     }
 
-    /// Count the calls still running as failed, in call order: what each
-    /// counted in.
-    pub(crate) fn unsettled(&mut self) -> Vec<(u64, Settled)> {
+    /// Count the calls still running as failed, in call order, and hand back
+    /// the call-log records still held: those calls', marked not settled,
+    /// and the streaming children's that have not exited, as they started.
+    pub(crate) fn unsettled(&mut self) -> Vec<LoggedCall> {
         let mut unsettled: Vec<_> = self.pending.drain().collect();
         unsettled.sort_by_key(|(ordinal, _)| *ordinal);
-        unsettled
+        let mut records: Vec<_> = unsettled
             .into_iter()
-            .map(|(ordinal, call)| (ordinal, self.fold(ordinal, call, None, true)))
-            .collect()
+            .filter_map(|(ordinal, call)| self.fold(ordinal, call, None, true, None))
+            .collect();
+        let mut running: Vec<_> = self
+            .running
+            .iter_mut()
+            .filter_map(|(_, running)| running.logged.take())
+            .map(|(call, _)| call)
+            .collect();
+        running.sort_by_key(|call| call.ordinal);
+        records.extend(running);
+        records
     }
 
-    /// A streaming child that settled when it started exited.
-    pub(crate) fn exited(&mut self, ordinal: u64, result: &str, is_error: bool) {
-        let Some((kind, name)) = self.running.remove(&ordinal) else {
-            return;
-        };
+    /// A streaming child that settled when it started exited: its finished
+    /// call-log record, if it has one.
+    pub(crate) fn exited(
+        &mut self,
+        ordinal: u64,
+        result: &str,
+        is_error: bool,
+    ) -> Option<LoggedCall> {
+        let Running { kind, name, logged } = self.running.remove(&ordinal)?;
+        let logged = logged.map(|(call, started)| {
+            let (groups, computer) = (call.groups.clone(), call.computer.clone());
+            call.settled(groups, result, is_error, computer, millis(started))
+        });
         let Some(group) = self
             .groups
             .iter_mut()
             .find(|g| g.kind == kind && g.name == name)
         else {
-            return;
+            return logged;
         };
         if is_error {
             group.failed += 1;
@@ -443,6 +483,7 @@ impl Activity {
         {
             command.exit = exit_status(Exit::ProcessStatus, result, is_error);
         }
+        logged
     }
 
     fn group(&mut self, kind: ActivityKind, name: Option<String>, ordinal: u64) -> &mut Group {
@@ -473,13 +514,28 @@ impl Activity {
     }
 
     /// Count a call into its groups. `result` is `None` for one that never
-    /// settled: it counts as failed, as the audit counts it.
-    fn fold(&mut self, ordinal: u64, call: Call, result: Option<&str>, is_error: bool) -> Settled {
+    /// settled: it counts as failed, as the audit counts it. Returns its
+    /// finished call-log record, unless it is a streaming child to exit.
+    fn fold(
+        &mut self,
+        ordinal: u64,
+        call: Call,
+        result: Option<&str>,
+        is_error: bool,
+        computer: Option<String>,
+    ) -> Option<LoggedCall> {
         let Call {
             classified,
             itemized,
             effects,
+            logged,
         } = call;
+        let finish = |logged: Option<Logged>, groups: Vec<CallGroup>, computer| {
+            logged.map(|(call, started)| match result {
+                Some(result) => call.settled(groups, result, is_error, computer, millis(started)),
+                None => call.settled(groups, super::UNSETTLED, true, None, None),
+            })
+        };
         let count = |group: &mut Group| {
             group.calls += 1;
             group.failed += usize::from(is_error);
@@ -493,10 +549,7 @@ impl Activity {
             for kind in effects {
                 count(self.group(kind, None, ordinal));
             }
-            return Settled {
-                groups,
-                awaits_exit: false,
-            };
+            return finish(logged, groups, computer);
         }
         let Classified {
             kind,
@@ -507,17 +560,30 @@ impl Activity {
             exit,
             awaits_exit,
         } = classified;
-        let awaits_exit = awaits_exit && result.is_some() && !is_error;
-        if awaits_exit {
-            self.running.insert(ordinal, (kind, name.clone()));
+        let groups = vec![CallGroup {
+            kind,
+            name: name.clone(),
+        }];
+        let mut record = None;
+        if awaits_exit && result.is_some() && !is_error {
+            // Recorded when it exits, its duration from its admission.
+            let logged = logged.map(|(call, started)| {
+                (
+                    call.settled(groups, result.unwrap_or_default(), false, computer, None),
+                    started,
+                )
+            });
+            self.running.insert(
+                ordinal,
+                Running {
+                    kind,
+                    name: name.clone(),
+                    logged,
+                },
+            );
+        } else {
+            record = finish(logged, groups, computer);
         }
-        let settled = Settled {
-            groups: vec![CallGroup {
-                kind,
-                name: name.clone(),
-            }],
-            awaits_exit,
-        };
         let group = self.group(kind, name, ordinal);
         count(group);
         // The same read (or listing, or search) again is not a new action:
@@ -553,7 +619,7 @@ impl Activity {
             clip_to(&mut page, PRESENTATION_LINE_BYTES);
             group.pages.keep(ordinal, vec![page], 0);
         }
-        settled
+        record
     }
 
     /// The groups, in the order each kind first appeared; calls still
@@ -602,7 +668,7 @@ pub(crate) fn derive(calls: &[ExecutionCall], omitted: OmittedCalls) -> Option<S
     for (index, call) in calls.iter().enumerate() {
         let ordinal = index as u64;
         activity.begin(ordinal, Some(index), classify(&call.name, &call.arguments));
-        activity.settle(ordinal, &call.result, call.is_error);
+        activity.settle(ordinal, &call.result, call.is_error, None);
     }
     let mut derived = activity.finish().unwrap_or_default();
     if !omitted.is_empty() {

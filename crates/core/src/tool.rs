@@ -669,8 +669,9 @@ pub struct ExecutionCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
     /// How many images the call attached to the execution's result. Those
-    /// follow the images of earlier itemized calls, so a frontend can show
-    /// each with the call that produced it.
+    /// follow the images of earlier itemized calls, so a frontend could show
+    /// each with the call that produced it; none does at present (the web
+    /// shows a script's images together in its `script` tab).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
 }
@@ -1473,7 +1474,8 @@ impl Done {
         &self.execution_trace
     }
 
-    /// Nested calls after the itemized trace, counted but not recorded.
+    /// Nested calls after the itemized trace: counted in the audit, not
+    /// itemized; the call log records them.
     pub fn execution_omitted(&self) -> OmittedCalls {
         self.execution_omitted
     }
@@ -1559,13 +1561,6 @@ impl Done {
         self.effects_mut().activity = activity;
         self.tidy_effects();
         self
-    }
-
-    /// Takes the activity out, leaving the result without it.
-    pub fn take_activity(&mut self) -> Option<ScriptActivity> {
-        let activity = self.effects.as_deref_mut().and_then(|e| e.activity.take());
-        self.tidy_effects();
-        activity
     }
 
     /// Takes the commits out, leaving the result without them.
