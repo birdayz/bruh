@@ -4349,6 +4349,46 @@ html {
   color: var(--muted-foreground);
   opacity: 0.8;
 }
+/* An edit row's files, while it is closed; opened, its diffs say it. */
+.activity-files {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: -2px 0 4px;
+  padding: 0 12px 0 calc(8px + 13px + 8px + 13px + 8px + 6.5 * 13px + 8px);
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-row > details[open] ~ .activity-files {
+  display: none;
+}
+.activity-files > li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: 1.6;
+}
+.activity-file-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.activity-file-dir {
+  color: var(--muted-foreground);
+}
+.activity-files .activity-stat {
+  flex: none;
+  margin-left: 0;
+}
+.activity-files-more {
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+}
 .activity-more {
   padding: 4px 12px 4px calc(8px + 13px + 8px + 13px + 8px);
   color: var(--muted-foreground);

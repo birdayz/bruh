@@ -143,6 +143,24 @@ function ExploreDetail({ actions }: { actions: ExploreAction[] }) {
   </ol>;
 }
 
+const EDITED_FILES = 4;
+
+/** Which files an edit row changed, visible while it is closed: the first few, the rest counted. */
+function EditedFiles({ files }: { files: NonNullable<CodeExecution["files"]> }) {
+  const shown = files.slice(0, EDITED_FILES);
+  return <ul className="activity-files" aria-label="Edited files">
+    {shown.map((file, i) => {
+      const path = file.path ?? "file";
+      const cut = path.lastIndexOf("/") + 1;
+      return <li key={`${path}-${i}`} title={path}>
+        <span className="activity-file-path"><span className="activity-file-dir">{path.slice(0, cut)}</span>{path.slice(cut)}</span>
+        <span className="activity-stat"><span className="diff-stat-add">+{file.added}</span> <span className="diff-stat-del">−{file.removed}</span></span>
+      </li>;
+    })}
+    {files.length > shown.length && <li className="activity-files-more">{plural(files.length - shown.length, "more file")}</li>}
+  </ul>;
+}
+
 const UNSETTLED = "[uncertain:";
 
 /**
@@ -185,6 +203,7 @@ export function ActivityRows({ presentation, effects = {}, cards = {}, renderCal
           <div className="activity-detail">{detail}</div>
         </details>
         {failed && message && <p className="activity-message">{clip(message, 200)}</p>}
+        {group.kind === "edit" && (presentation.files?.length ?? 0) > 1 && <EditedFiles files={presentation.files!} />}
       </li>;
     })}
     {omitted.calls > 0 && <li className="activity-more">{plural(omitted.calls, "more call")}{omitted.failed ? ` · ${omitted.failed} failed` : ""}</li>}
