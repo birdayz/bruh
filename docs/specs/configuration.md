@@ -204,6 +204,12 @@ file may have come or gone with its directory. Only where inotify itself is
 unavailable does it report a degradation and compare the file's signature every
 5 s instead.
 
+On macOS the observer uses kqueue: it watches the parent directory (entries
+coming and going) and the file itself (writes in place), reopening both after
+every wakeup, and compares the file's signature on each event. kqueue cannot
+watch a missing directory's ancestors for the next component, so while the
+directory is missing, and as a safety net otherwise, it also compares every 5 s.
+
 Application shutdown closes resource controllers, then managed runtimes, then the
 hub and loader. Invalid files preserve the last accepted snapshot. Deletion uses
 the loader's default config. Tests use memory/file fixtures and scripted factories;
