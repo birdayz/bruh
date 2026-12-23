@@ -268,11 +268,18 @@ fn http(status: &str, content_type: &str, body: &str) -> String {
 const WINDOW_REFUSAL: &str = r#"{"error":{"message":"This model configuration accepts at most 1048576 combined input and output tokens. However, your request has 700010 input tokens and asks for 393216 output tokens (1093226 tokens total). Please reduce the input length or requested output length.","type":"invalid_request_error"}}"#;
 
 async fn stream_against(responses: Vec<String>) -> (Result<Response>, Vec<serde_json::Value>) {
+    stream_with_limit(responses, Some(393_216)).await
+}
+
+async fn stream_with_limit(
+    responses: Vec<String>,
+    max_output_tokens: Option<u64>,
+) -> (Result<Response>, Vec<serde_json::Value>) {
     let (origin, seen) = scripted_host(responses);
     let mut provider = DeepSeek::from_settings(Settings {
         base_url: Some(format!("{origin}/v1/openai")),
         api_key: Some("synthetic-key".into()),
-        max_output_tokens: Some(393_216),
+        max_output_tokens,
         ..Settings::default()
     })
     .unwrap();
@@ -336,4 +343,41 @@ async fn a_second_refusal_and_other_400s_are_terminal() {
     .await;
     assert!(result.is_err());
     assert_eq!(bodies.len(), 1);
+}
+
+#[tokio::test]
+async fn a_window_refusal_without_a_limit_is_not_resent() {
+    let (result, bodies) = stream_with_limit(
+        vec![http("400 Bad Request", "application/json", WINDOW_REFUSAL)],
+        None,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].get("max_tokens").is_none());
+}
+
+#[tokio::test]
+async fn the_window_text_in_another_status_is_not_resent() {
+    let (result, bodies) = stream_against(vec![http(
+        "422 Unprocessable Entity",
+        "application/json",
+        WINDOW_REFUSAL,
+    )])
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 1);
+}
+
+#[tokio::test]
+async fn an_openai_style_window_refusal_is_resent_once() {
+    let refusal = r#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1093226 tokens (700010 in the messages, 393216 in the completion).","type":"invalid_request_error"}}"#;
+    let (result, bodies) = stream_against(vec![
+        http("400 Bad Request", "application/json", refusal),
+        http("400 Bad Request", "application/json", refusal),
+    ])
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[1].get("max_tokens").is_none());
 }

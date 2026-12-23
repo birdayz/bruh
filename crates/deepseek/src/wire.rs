@@ -380,6 +380,20 @@ mod tests {
 
     const TEXT: Shape = Shape { vision: false, max_output: None };
 
+    #[test]
+    fn window_refusals_are_told_apart() {
+        assert!(is_window_refusal(
+            "This model configuration accepts at most 1048576 combined input and output tokens."
+        ));
+        assert!(is_window_refusal(
+            "This model's Maximum Context Length is 131072 tokens."
+        ));
+        assert!(!is_window_refusal(
+            "Invalid tool schema: parameters must be an object"
+        ));
+        assert!(!is_window_refusal(""));
+    }
+
     fn result(id: &str, output: &str, images: Vec<bruh_core::item::Image>) -> Item {
         Item::ToolResult {
             output_kind: Default::default(),

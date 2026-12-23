@@ -75,10 +75,13 @@ default applies.
 
 A host may refuse a request whose input plus `max_tokens` passes the window
 (DeepInfra: `400`, "accepts at most N combined input and output tokens",
-observed 2026-12-22 with 700,010 input tokens and 393,216 asked). Such a refusal
-of a request that carried `max_tokens` is answered by sending the same request
-once more without it, so the host gives the reply the room left; a second
-refusal is terminal.
+observed 2026-12-22 with 700,010 input tokens and 393,216 asked; OpenAI-style
+hosts: `400`, "maximum context length"). Such a `400` of a request that carried
+`max_tokens` is answered by sending the same request once more without it, so
+the host gives the reply the room left; a second refusal is terminal, and so is
+the same text in another status or on a request without `max_tokens`. Where the
+input alone passes the window, the second request fails the same way: one
+request wasted on a request that could not succeed anyway.
 
 A reply that still ends with `finish_reason: "length"` is a resample failure
 ([provider spec](../../docs/specs/provider.md)): nothing of it is committed, and
