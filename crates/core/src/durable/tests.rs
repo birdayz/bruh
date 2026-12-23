@@ -67,6 +67,36 @@ fn a_reply_is_owed_until_it_is_delivered() {
 }
 
 #[test]
+fn a_held_request_stays_owed_and_held_until_it_is_replied() {
+    let held = |id: &str| {
+        fact(Fact::RequestHeld {
+            id: id.into(),
+            task: "t:1".into(),
+        })
+    };
+    let mut records = vec![
+        fact(Fact::TurnStarted),
+        fact(Fact::RequestAccepted {
+            from: "root".into(),
+            id: "r1".into(),
+        }),
+        fact(Fact::TurnEnded(Outcome::Done)),
+        held("r1"),
+        // Only an owed request can be held.
+        held("r2"),
+    ];
+    let state = Durable::fold(&records);
+    assert!(state.needs_work());
+    assert_eq!(
+        state.held,
+        std::collections::BTreeMap::from([("r1".into(), "t:1".into())])
+    );
+    records.push(fact(Fact::Replied { id: "r1".into() }));
+    let state = Durable::fold(&records);
+    assert!(state.held.is_empty() && !state.needs_work());
+}
+
+#[test]
 fn accepted_inputs_accumulate_across_turns() {
     let records = vec![
         fact(Fact::TurnStarted),
