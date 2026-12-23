@@ -662,9 +662,10 @@ whether a pair is accepted. An id the service returns is kept rather than
 replaced by a minted one. An id a provider mints is unique within the
 conversation, not just within its response: core keys a call's execution
 audit and call log by its id, so a repeated id would hand one call's record
-to another. Minting deterministically from the request (for instance by
-counting the tool calls already in its history) keeps it unique and
-reproducible.
+to another. Nothing in the request can make it so (compaction shortens the
+history), so a minted id carries something unique to its response, a nonce.
+A minted id is journaled once with its call; the determinism above is about
+mapping existing ids at encode, not minting.
 
 ---
 

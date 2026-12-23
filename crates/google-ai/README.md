@@ -146,10 +146,12 @@ a thinking level goes as `thinkingConfig { thinkingLevel, includeThoughts }`,
 and a thinking model without one as `thinkingConfig { includeThoughts }`.
 
 A `functionCall` without an id (or with one already used in the response)
-gets a minted one, `call_<model hash>_<n>`, on both APIs. `n` continues from
-the number of tool calls already in the request's history, so a minted id is
-unique within the conversation and the same request mints the same ids
-(provider § Tool call ids).
+gets a minted one, `call_<nonce>_<n>`, on both APIs: `n` counts within the
+response, and the nonce is taken once per response from the model, the clock
+and a process-wide counter. So a minted id is unique within the conversation
+however compaction shortened its history (provider § Tool call ids). It is
+not reproducible, and need not be: a minted id is journaled once with its
+call, and encode only maps ids that already exist.
 
 A `thoughtSignature` sits on whichever part Gemini chose (thought, text or
 function call); it stays on the item that part became and replays on the same

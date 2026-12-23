@@ -691,6 +691,8 @@ pub struct Fold {
     steps: Vec<Step>,
     open: HashMap<i64, usize>,
     started: Instant,
+    /// The nonce and count of the call ids this response minted.
+    call_nonce: String,
     next_call: usize,
     /// The final `interaction.status`, once `interaction.completed` arrived.
     pub completed: Option<String>,
@@ -707,7 +709,8 @@ impl Fold {
             steps: Vec::new(),
             open: HashMap::new(),
             started,
-            next_call: crate::generate::calls_before(req),
+            call_nonce: crate::generate::call_nonce(req.model),
+            next_call: 0,
             completed: None,
             usage: Usage::default(),
             ttft: None,
@@ -776,7 +779,7 @@ impl Fold {
                     Some(id) if !duplicate => id.to_string(),
                     _ => {
                         self.next_call += 1;
-                        format!("call_{}_{}", short_hash(&self.model), self.next_call)
+                        format!("call_{}_{}", self.call_nonce, self.next_call)
                     }
                 };
                 let args = step["arguments"]

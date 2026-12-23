@@ -202,14 +202,21 @@ impl Part {
     }
 }
 
-/// Tool calls already in the request's history: a minted call id continues
-/// from there, so it is unique within the conversation however many
-/// responses minted ids before (docs/specs/provider.md § Tool call ids).
-pub(crate) fn calls_before(req: &Request<'_>) -> usize {
-    req.items
-        .iter()
-        .filter(|item| matches!(item, Item::ToolCall { .. }))
-        .count()
+/// The nonce of the call ids one response mints, `call_<nonce>_<n>`: taken
+/// once per response from the model, the clock and a process-wide counter, so
+/// a minted id is unique within the conversation however its history was
+/// compacted (docs/specs/provider.md § Tool call ids). A minted id is
+/// journaled once, so it need not be reproducible.
+pub(crate) fn call_nonce(model: &str) -> String {
+    static RESPONSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    let response = RESPONSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    short_hash(&format!(
+        "{model}:{nanos}:{}:{response}",
+        std::process::id()
+    ))
 }
 
 /// Folds `GenerateContentResponse` chunks into items. Text of one kind
@@ -220,6 +227,8 @@ pub struct Fold {
     names: BTreeMap<String, String>,
     parts: Vec<Part>,
     started: Instant,
+    /// The nonce and count of the call ids this response minted.
+    call_nonce: String,
     next_call: usize,
     /// The candidate's `finishReason`, once a chunk carried one.
     pub finish_reason: Option<String>,
@@ -237,7 +246,8 @@ impl Fold {
             names: tool_names(req),
             parts: Vec::new(),
             started,
-            next_call: calls_before(req),
+            call_nonce: call_nonce(req.model),
+            next_call: 0,
             finish_reason: None,
             blocked: None,
             usage: Usage::default(),
@@ -295,7 +305,7 @@ impl Fold {
                 Some(id) if !duplicate => id.to_string(),
                 _ => {
                     self.next_call += 1;
-                    format!("call_{}_{}", short_hash(&self.model), self.next_call)
+                    format!("call_{}_{}", self.call_nonce, self.next_call)
                 }
             };
             let args = call["args"]

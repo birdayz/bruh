@@ -1200,53 +1200,28 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
     assert_eq!(provider.catalog_error(), None);
 }
 
-#[tokio::test]
-async fn minted_interaction_call_ids_continue_from_the_calls_in_history() {
-    // A call step without an id, as the generateContent path can get.
-    let turn = tool_call_turn().replace(r#""id":"call_14541487277061560791","#, "");
-    assert!(!turn.contains("call_14541487277061560791"));
-    let fixture = plan(move |_, _| Reply::sse(turn.clone())).await;
+#[test]
+fn two_interactions_for_the_same_request_mint_distinct_call_ids() {
+    let items = [user("Read it")];
     let tools = read_file();
-    let call = |items: &[Item]| -> String {
-        items
-            .iter()
+    let req = request(HYDROGEN, &items, &tools, None);
+    let (tx, _rx) = bruh_core::event::channel();
+    let mint = || -> String {
+        let mut fold = wire::Fold::new(PLAN_PROVIDER, &req, std::time::Instant::now());
+        // A call step without an id.
+        for event in [
+            json!({ "event_type": "step.start", "index": 0, "step": { "type": "function_call", "name": "read_file", "arguments": {} } }),
+            json!({ "event_type": "step.stop", "index": 0 }),
+        ] {
+            fold.event(&event, &tx).unwrap();
+        }
+        fold.finish()
+            .into_iter()
             .find_map(|item| match item {
-                Item::ToolCall { id, .. } => Some(id.clone()),
+                Item::ToolCall { id, .. } => Some(id),
                 _ => None,
             })
             .unwrap()
     };
-    let mut history = vec![user("Read it")];
-    let first = call(
-        &run(&fixture, request(HYDROGEN, &history, &tools, None))
-            .await
-            .0
-            .unwrap()
-            .items,
-    );
-    history.push(Item::ToolCall {
-        id: first.clone(),
-        name: "read_file".into(),
-        args: "{}".into(),
-        opaque: None,
-    });
-    history.push(Item::ToolResult {
-        id: first.clone(),
-        output: "x".into(),
-        output_kind: Default::default(),
-        metadata: Default::default(),
-        elapsed: None,
-        is_error: false,
-        presentation: None,
-        synthetic: None,
-        images: Vec::new(),
-    });
-    let second = call(
-        &run(&fixture, request(HYDROGEN, &history, &tools, None))
-            .await
-            .0
-            .unwrap()
-            .items,
-    );
-    assert_ne!(first, second);
+    assert_ne!(mint(), mint());
 }
