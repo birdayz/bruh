@@ -33,8 +33,10 @@ own OpenCode cells.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -88,11 +90,22 @@ def board_pricing(model: str) -> tuple[str, dict]:
 
 
 def board_checkout() -> Path:
-    """The board's code at BOARD_COMMIT, checked out once into the cache."""
+    """The board's code at BOARD_COMMIT, checked out once into the cache. One process or thread at a
+    time checks it out, into a fresh directory renamed into place when complete, so concurrent first
+    runs wait for each other and an interrupted one leaves no partial checkout behind."""
     if not (BOARD_CODE / "hlb" / "scoring.py").is_file():
-        BOARD_CODE.mkdir(parents=True, exist_ok=True)
-        for cmd in (["init", "-q"], ["fetch", "-q", "--depth", "1", BOARD_REPO, BOARD_COMMIT], ["checkout", "-q", "FETCH_HEAD"]):
-            subprocess.run(["git", "-C", str(BOARD_CODE), *cmd], check=True)
+        BOARD_CODE.parent.mkdir(parents=True, exist_ok=True)
+        with open(BOARD_CODE.parent / ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not (BOARD_CODE / "hlb" / "scoring.py").is_file():
+                work = Path(tempfile.mkdtemp(dir=BOARD_CODE.parent, prefix=".checkout-"))
+                try:
+                    for cmd in (["init", "-q"], ["fetch", "-q", "--depth", "1", BOARD_REPO, BOARD_COMMIT], ["checkout", "-q", "FETCH_HEAD"]):
+                        subprocess.run(["git", "-C", str(work), *cmd], check=True)
+                    shutil.rmtree(BOARD_CODE, ignore_errors=True)  # a partial checkout of an earlier version of this function
+                    work.rename(BOARD_CODE)
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
     head = subprocess.run(["git", "-C", str(BOARD_CODE), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     if head != BOARD_COMMIT:
         sys.exit(f"hlb_score: {BOARD_CODE} is at {head}, not {BOARD_COMMIT}")
@@ -109,12 +122,12 @@ def board_verdicts(inputs: list[dict], *, answer_source: str = "record", scan: b
     chunks: list[list[dict]] = [[] for _ in range(max(1, min(jobs, len(groups))))]
     for i, key in enumerate(sorted(groups)):
         chunks[i % len(chunks)] += groups[key]
+    code = board_checkout()  # once, before the processes start
     with ThreadPoolExecutor(len(chunks)) as pool:
-        return [row for rows in pool.map(lambda c: _board_verdicts(c, answer_source, scan), chunks) for row in rows]
+        return [row for rows in pool.map(lambda c: _board_verdicts(code, c, answer_source, scan), chunks) for row in rows]
 
 
-def _board_verdicts(inputs: list[dict], answer_source: str, scan: bool) -> list[dict]:
-    code = board_checkout()
+def _board_verdicts(code: Path, inputs: list[dict], answer_source: str, scan: bool) -> list[dict]:
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
         json.dump(inputs, f)
     try:
@@ -128,11 +141,11 @@ def _board_verdicts(inputs: list[dict], answer_source: str, scan: bool) -> list[
     return [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
 
 
-def run_verdicts(run: Path, arm: str, bench: str, *, scan: bool = True) -> dict[str, dict]:
-    """Board verdicts of one arm's trials of a run, by trial id; cached in the run directory per
-    board commit (a new commit, or trials added by a resume, recompute)."""
-    trials = [p.parent for p in sorted(run.glob("*/*/result.json"))
-              if (json.loads(p.read_text()).get("config", {}).get("agent", {}).get("env") or {}).get("BENCH_ARM") == arm]
+def run_verdicts(run: Path, arm: str, bench: str, ids: set[str], *, scan: bool = True) -> dict[str, dict]:
+    """Board verdicts of the trials of a run with these ids (one arm's, as load_trials assigns
+    arms), by trial id; cached in the run directory per board commit and arm (a new commit, or
+    trials added by a resume, recompute)."""
+    trials = [p.parent for p in sorted(run.glob("*/*/result.json")) if json.loads(p.read_text()).get("id") in ids]
     cache = run / f"hlb-verdicts-{arm}-{BOARD_COMMIT[:12]}{'' if scan else '-noscan'}.jsonl"
     if cache.is_file():
         rows = [json.loads(line) for line in cache.read_text().splitlines()]
@@ -187,7 +200,7 @@ def ours(runs: list[Path], wanted: str | None = None, *, scan: bool = True) -> t
         model, effort = manifest["model"].split("/", 1)[1], manifest["effort"]
         trials = load_trials(run)
         arm = pick_arm(trials, wanted, run)
-        verdicts = run_verdicts(run, arm, bench, scan=scan)
+        verdicts = run_verdicts(run, arm, bench, {t.trial_id for t in trials if t.arm == arm}, scan=scan)
         tokens = {t.trial_id: t.tokens for t in trials if t.arm == arm}
         by_bench[bench] += [{**v, "tokens": tokens.get(v["id"]) or {}} for v in verdicts.values()]
     price = board_pricing(MODELS[model])[1]

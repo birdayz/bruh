@@ -644,6 +644,19 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------------ run
 
 
+def binary_staleness(built: dict[str, Any], now: dict[str, Any], same_source: bool) -> str:
+    """Whether the bruh binary measures the checkout: "ok", "note" or "stale". built and now are
+    {commit, dirty, diff_sha256} of the binary's source and of the checkout's compiled paths;
+    same_source: nothing compiled differs between the two commits (only bench/ changed)."""
+    clean_head = same_source and not built["dirty"]
+    if clean_head and now["dirty"]:
+        # BRUH_BUILD_REV=HEAD: the binary is the commit, and the manifest
+        # says so; uncommitted changes in the checkout are not in it.
+        return "note"
+    # A clean build of an earlier commit is this commit's binary when only bench/ changed since.
+    return "stale" if built != now and not clean_head else "ok"
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_suites()
     plan = resolve(cfg, args)
@@ -666,13 +679,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             bool(built["commit"]) and subprocess.run(
                 ["git", "-C", str(ROOT), "diff", "--quiet", built["commit"], "HEAD", "--", *BINARY_PATHS]
             ).returncode == 0)
-        clean_head = same_source and not built["dirty"]
-        if clean_head and now["dirty"]:
-            # BRUH_BUILD_REV=HEAD: the binary is the commit, and the manifest
-            # says so; uncommitted changes in the checkout are not in it.
+        staleness = binary_staleness(built, now, same_source)
+        if staleness == "note":
             print("tbench: note: the binary is a clean build of HEAD; uncommitted changes "
                   "in the checkout are not in it", file=sys.stderr)
-        elif built != now and not clean_head and not args.allow_stale:
+        elif staleness == "stale" and not args.allow_stale:
             sys.exit(f"tbench: {BINARY} was built from {built}, the checkout is {now}. Rebuild "
                      "(bench/build.sh), or pass --allow-stale to measure the old binary on purpose.")
 

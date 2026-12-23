@@ -569,6 +569,21 @@ class Staleness(unittest.TestCase):
     def test_binary_paths_leave_bench_out(self):
         self.assertEqual(tbench.BINARY_PATHS, (".", ":!bench"))
 
+    @staticmethod
+    def state(commit: str, dirty: bool = False) -> dict:
+        return {"commit": commit, "dirty": dirty, "diff_sha256": "d" if dirty else None}
+
+    def test_a_clean_build_of_an_earlier_commit_with_only_bench_changes_is_current(self):
+        self.assertEqual(tbench.binary_staleness(self.state("a"), self.state("b"), same_source=True), "ok")
+
+    def test_a_build_of_other_compiled_source_is_stale(self):
+        self.assertEqual(tbench.binary_staleness(self.state("a"), self.state("b"), same_source=False), "stale")
+        self.assertEqual(tbench.binary_staleness(self.state("a", dirty=True), self.state("b"), same_source=True), "stale")
+
+    def test_a_clean_build_of_head_under_uncommitted_changes_is_noted(self):
+        self.assertEqual(tbench.binary_staleness(self.state("a"), self.state("a", dirty=True), same_source=True), "note")
+        self.assertEqual(tbench.binary_staleness(self.state("a"), self.state("a"), same_source=True), "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

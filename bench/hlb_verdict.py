@@ -3,10 +3,12 @@
 Runs inside the board's code, pinned to a commit (bench/hlb_score.py BOARD_COMMIT checks it out and
 puts it on PYTHONPATH):
 
-    uv run --no-project --python 3.12 --with huggingface-hub==1.33.0 python bench/hlb_verdict.py TRIAL_DIR... > verdicts.jsonl
+    PYTHONPATH=<checkout> uv run --no-project --python 3.12 --with huggingface-hub==1.33.0 \
+        python bench/hlb_verdict.py INPUTS.json > verdicts.jsonl
 
-Each input is a Harbor trial directory, plus its run's arm and benchmark (see main). Per trial, the
-board's pipeline, called unchanged:
+INPUTS.json is a list of {"dir": a Harbor trial directory, "harness": its arm, "run_id",
+"benchmark": the board's name, "invalid": the run's invalid.json or null}; bench/hlb_score.py
+board_verdicts writes it. Per trial, the board's pipeline, called unchanged:
 
 1. The facts: hlb.scoring.trial_facts(result.json, meter log, answer_key evidence).
 2. The answer-key evidence: hlb.answer_keys.trial_evidence on the meter's record (a board trial), or,
@@ -39,7 +41,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from hlb import answer_keys, atif_scan, results, scoring
+# The board's modules are imported where they are used, so the parts that read our own files
+# (atif_messages, provider_end, synth_meter) load and are tested without the board's code.
 
 PUBLIC_VERDICT = {"pass": "pass", "fail": "fail", "infra": "infra-excluded", "cancelled": "cancelled"}
 
@@ -124,6 +127,8 @@ def _read(path: Path) -> str | None:
 
 def trial_fact(trial: Path, harness: str, run_id: str, bench: str, answer_source: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """The board's fact of a trial, and how its evidence was read."""
+    from hlb import answer_keys, scoring
+
     result = json.loads((trial / "result.json").read_text())
     traj_path = trial / "agent" / "trajectory.json"
     trajectory = json.loads(traj_path.read_text(errors="replace")) if traj_path.is_file() else None
@@ -149,6 +154,8 @@ def trial_fact(trial: Path, harness: str, run_id: str, bench: str, answer_source
 
 def verdicts(inputs: list[dict[str, Any]], *, answer_source: str, scan: bool) -> list[dict[str, Any]]:
     """inputs: {"dir", "harness", "run_id", "benchmark", "invalid" (the run's invalid.json or None)}."""
+    from hlb import atif_scan, results, scoring
+
     facts, hows, invalid = [], {}, {}
     for item in inputs:
         fact, how = trial_fact(Path(item["dir"]), item["harness"], item["run_id"], item["benchmark"], answer_source)

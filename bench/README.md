@@ -295,8 +295,11 @@ output in `agent/bruh.txt`; the adapter's numbers are in `result.json` under
 The adapter's offline tests run against the real Harbor from uv's cache:
 
 ```
-just bench-test   # uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
+just bench-test   # uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers ...
 ```
+
+`bench/test_hlb_verdict.py`'s tests of the board's own code skip there; they run inside the
+board's pinned checkout (its docstring has the command).
 
 ## Using a custom provider
 
@@ -324,7 +327,10 @@ must provide an implicit default or the explicit config must declare it.
 list if no variables are needed. Do not put credential values in the arm's
 `env` or `config`, which can be persisted with results. Run and resume still
 require `--allow-key-in-guest`; Anthropic credentials are not required for a
-custom-only arm unless explicitly selected.
+custom-only arm unless explicitly selected. An arm of another harness (not bruh)
+names the variables it needs with a top-level `credential_env` list, for example
+`credential_env = ["DEEPSEEK_API_KEY"]` on `opencode-deepinfra`; without one it needs
+`ANTHROPIC_API_KEY`.
 
 An existing guest config is never read, merged or replaced: if one is there and
 the arm needs to write its own, the trial fails rather than run on settings the
