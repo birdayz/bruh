@@ -6,7 +6,8 @@ import {
   type ScriptActivity, type SkillLoad, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 import type { AgentSpawn, CodeExecution } from "@/lib/chat";
-import type { LoggedCall } from "@/lib/execution-calls";
+import { UNSETTLED, type LoggedCall } from "@/lib/execution-calls";
+import { pushRange } from "./commit-card";
 import { FileDiffView } from "./diff-view";
 import { MoreCalls } from "./more-calls";
 import { RUNNERS } from "./test-results-card";
@@ -141,9 +142,6 @@ function summary(group: ActivityGroup, presentation: ActivityPresentation, fx: A
   }
 }
 
-/** A push's range as its push line writes it. */
-const pushRange = (push: Push) => (push.from ? `${push.from.slice(0, 7)}..${push.to.slice(0, 7)}` : `new branch at ${push.to.slice(0, 7)}`);
-
 /** How many cards of one-line effects (messages, skills, schedules) a row shows without a click. */
 const CARDS_SHOWN = 4;
 
@@ -267,7 +265,6 @@ function EditedFiles({ files }: { files: NonNullable<CodeExecution["files"]> }) 
   </ul>;
 }
 
-const UNSETTLED = "[uncertain:";
 
 /** The line of a failed call's output that says what failed: the first that names an error, else the first. */
 function failureLine(result: string): string | undefined {

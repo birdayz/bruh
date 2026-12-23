@@ -4064,11 +4064,6 @@ html {
 .script-calls > .text-button {
   margin-top: 6px;
 }
-.script-calls-omitted {
-  margin: 6px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
 .script-workbench {
   overflow: hidden;
   background: var(--card);

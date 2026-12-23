@@ -19,6 +19,9 @@ function logged(text: string, bytes: bigint | undefined, bare: boolean): string 
   return text;
 }
 
+/** How the audit marks a call still running when its script ended. */
+export const UNSETTLED = "[uncertain:";
+
 /** Calls asked for at a time. */
 export const CALL_PAGE = 100;
 

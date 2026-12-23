@@ -12,7 +12,7 @@ import { FileDiffView } from "./diff-view";
 import { RunningToolTime, ToolStatus } from "./tool-heading";
 import { copyText } from "@/lib/clipboard";
 import type { CodeExecution, ScriptActivity } from "@/lib/chat";
-import type { LoggedCall } from "@/lib/execution-calls";
+import { UNSETTLED, type LoggedCall } from "@/lib/execution-calls";
 import { MoreCalls } from "./more-calls";
 import { ActivityRows, type ActivityEffects } from "./activity-rows";
 import { formatDuration, sampleCalls, toolSummary } from "@/lib/tool-summary";
@@ -93,8 +93,6 @@ export function ScriptSection({ title, label = title, text, language = "text", e
 /** Rows shown before "Show all", at most this many of them failures. */
 const CALL_ROWS = 12;
 const FAILED_ROWS = 3;
-/** The audit's marker for a call still running when its script ended. */
-const UNSETTLED = "[uncertain:";
 
 function isStructuredCallOutput(raw: string): boolean {
   try {
