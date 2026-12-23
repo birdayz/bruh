@@ -753,10 +753,15 @@ fn fake_supervisor(dir: &Path) -> std::process::Child {
         .spawn()
         .unwrap();
     std::fs::write(dir.join("pid"), format!("{}\n", child.id())).unwrap();
-    assert!(matches!(
-        crate::spool::found(dir),
-        crate::spool::Found::Alive(_)
-    ));
+    // Until it has exec'd, its command line is still its parent's.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !matches!(crate::spool::found(dir), crate::spool::Found::Alive(_)) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fake supervisor never ran"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     child
 }
 
