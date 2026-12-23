@@ -330,16 +330,21 @@ function AgentTree({
             const spend = formatSpend(s.cost);
             const ctx = s.contextTokens !== undefined && s.contextWindow ? Number(s.contextTokens) / Number(s.contextWindow) : null;
             const run = s.state === AgentState.RUNNING;
+            const held = s.heldTask
+              ? `waiting on task ${s.heldTask} for ${s.heldRequests.length === 1 ? "request" : "requests"} ${s.heldRequests.map((id) => `#${id}`).join(", ")}`
+              : "";
             const elapsed = run && s.turnElapsedMs !== undefined ? clock(Number(s.turnElapsedMs) + now - arrival(s)) : null;
             const line = activity
               ? { text: activity, cls: streaming(s) ? "live streaming" : run ? "live" : "" }
               : s.state === AgentState.PAUSED
                 ? { text: s.pausedReason || "waiting for you", cls: "warn" }
-                : s.lastError
-                  ? { text: s.lastError, cls: "bad" }
-                  : s.lastReply
-                    ? { text: s.lastReply, cls: "quiet" }
-                    : { text: "idle", cls: "quiet" };
+                : held
+                  ? { text: held, cls: "quiet" }
+                  : s.lastError
+                    ? { text: s.lastError, cls: "bad" }
+                    : s.lastReply
+                      ? { text: s.lastReply, cls: "quiet" }
+                      : { text: "idle", cls: "quiet" };
             const hiddenRunning = hidden.filter((h) => h.status.state === AgentState.RUNNING).length;
             const hiddenAttention = hidden.some((h) => h.status.state === AgentState.PAUSED || !!h.status.lastError);
             const { through, last } = lines[i];
@@ -349,6 +354,7 @@ function AgentTree({
               spend.long,
               s.turnCalls ? `${s.turnCalls} calls this turn` : "",
               s.answering.length ? `${s.answering.join(", ")} waiting for its answer` : "",
+              held,
             ].filter(Boolean).join("\n");
             const ctxBar = ctx !== null && (
               <span className="sp-ctx">

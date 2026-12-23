@@ -19574,6 +19574,26 @@ pub struct AgentStatus {
         ExecutionTarget,
         ::buffa::Inline<ExecutionTarget>,
     >,
+    /// The background task (its future_id) its held requests wait for: the turn
+    /// that would have answered them ended waiting on it (docs/specs/agents.md).
+    ///
+    /// Field 34: `held_task`
+    #[serde(
+        rename = "heldTask",
+        alias = "held_task",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub held_task: ::core::option::Option<::buffa::alloc::string::String>,
+    /// The requests held for held_task, by number.
+    ///
+    /// Field 35: `held_requests`
+    #[serde(
+        rename = "heldRequests",
+        alias = "held_requests",
+        with = "::buffa::json_helpers::proto_seq",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec"
+    )]
+    pub held_requests: ::buffa::alloc::vec::Vec<u64>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -19614,6 +19634,8 @@ impl ::core::fmt::Debug for AgentStatus {
             .field("live_step", &self.live_step)
             .field("bg_tasks", &self.bg_tasks)
             .field("execution", &self.execution)
+            .field("held_task", &self.held_task)
+            .field("held_requests", &self.held_requests)
             .finish()
     }
 }
@@ -19716,6 +19738,16 @@ impl AgentStatus {
     ///Sets [`Self::bg_tasks`] to `Some(value)`, consuming and returning `self`.
     pub fn with_bg_tasks(mut self, value: u32) -> Self {
         self.bg_tasks = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::held_task`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_held_task(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.held_task = Some(value.into());
         self
     }
 }
@@ -19887,6 +19919,17 @@ impl ::buffa::Message for AgentStatus {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.held_task {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if !self.held_requests.is_empty() {
+            let payload: u64 = self
+                .held_requests
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            size += 2u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -20041,6 +20084,20 @@ impl ::buffa::Message for AgentStatus {
                 buf,
             );
             self.execution.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.held_task {
+            ::buffa::types::put_string_field(34u32, v, buf);
+        }
+        if !self.held_requests.is_empty() {
+            let payload: u64 = self
+                .held_requests
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(35u32, payload, buf);
+            for &v in &self.held_requests {
+                ::buffa::types::encode_uint64(v, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -20361,6 +20418,58 @@ impl ::buffa::Message for AgentStatus {
                     ctx,
                 )?;
             }
+            34u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .held_task
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            35u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let len = ::buffa::encoding::decode_varint(buf)?;
+                    let len = usize::try_from(len)
+                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
+                    if buf.remaining() < len {
+                        return ::core::result::Result::Err(
+                            ::buffa::DecodeError::UnexpectedEof,
+                        );
+                    }
+                    if buf.chunk().len() >= len {
+                        ::buffa::types::extend_packed_uint64(
+                            &buf.chunk()[..len],
+                            &mut self.held_requests,
+                            len,
+                        )?;
+                        buf.advance(len);
+                    } else {
+                        self.held_requests.reserve(len);
+                        let mut limited = buf.take(len);
+                        while limited.has_remaining() {
+                            self.held_requests
+                                .push(::buffa::types::decode_uint64_packed(&mut limited)?);
+                        }
+                        let leftover = limited.remaining();
+                        if leftover > 0 {
+                            limited.advance(leftover);
+                        }
+                    }
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    self.held_requests.push(::buffa::types::decode_uint64(buf)?);
+                } else {
+                    return ::core::result::Result::Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -20402,6 +20511,8 @@ impl ::buffa::Message for AgentStatus {
         self.live_step = ::buffa::MessageField::none();
         self.bg_tasks = ::core::option::Option::None;
         self.execution = ::buffa::MessageField::none();
+        self.held_task = ::core::option::Option::None;
+        self.held_requests.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

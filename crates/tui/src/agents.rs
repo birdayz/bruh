@@ -409,6 +409,7 @@ impl Panel {
                     Span::styled(entry.name.clone(), places.agents.style(&entry.name)),
                 ]);
                 let state = match &entry.state {
+                    State::Idle if entry.held.is_some() => "waiting",
                     State::Idle if !entry.waiting.is_empty() => "queued",
                     State::Idle => "idle",
                     State::Running => "running",
@@ -501,6 +502,9 @@ impl Panel {
                     "Answering: {}",
                     entry.waiting.join(", ")
                 )));
+            }
+            if let Some(held) = &entry.held {
+                lines.push(Line::raw(format!("Held: {held}")));
             }
             if let Some(reply) = &entry.last_reply {
                 let reply: Vec<&str> = reply.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -735,6 +739,7 @@ mod tests {
             turns: 0,
             cost: Cost::default(),
             waiting: Vec::new(),
+            held: None,
             colour: 0,
             journal: None,
         }

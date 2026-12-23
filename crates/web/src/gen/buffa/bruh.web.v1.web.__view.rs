@@ -23513,6 +23513,15 @@ pub struct AgentStatusView<'a> {
     pub execution: ::buffa::MessageFieldView<
         super::super::__buffa::view::ExecutionTargetView<'a>,
     >,
+    /// The background task (its future_id) its held requests wait for: the turn
+    /// that would have answered them ended waiting on it (docs/specs/agents.md).
+    ///
+    /// Field 34: `held_task`
+    pub held_task: ::core::option::Option<&'a str>,
+    /// The requests held for held_task, by number.
+    ///
+    /// Field 35: `held_requests`
+    pub held_requests: ::buffa::RepeatedView<'a, u64>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for AgentStatusView<'a> {
@@ -23878,6 +23887,13 @@ impl<'a> ::buffa::MessageView<'a> for AgentStatusView<'a> {
                     }
                 }
             }
+            34u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                view.held_task = Some(::buffa::types::borrow_str(&mut cur)?);
+            }
             14u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -23899,6 +23915,25 @@ impl<'a> ::buffa::MessageView<'a> for AgentStatusView<'a> {
                     ::buffa::__private::element_footprint(&__elem),
                 )?;
                 view.tools.push(__elem);
+            }
+            35u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let payload = ::buffa::types::borrow_bytes(&mut cur)?;
+                    ::buffa::types::extend_packed_uint64(
+                        payload,
+                        view.held_requests.as_mut_vec(),
+                        ::buffa::encoding::count_varints(payload),
+                    )?;
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    view.held_requests.push(::buffa::types::decode_uint64(&mut cur)?);
+                } else {
+                    return Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
             }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
@@ -24019,6 +24054,8 @@ impl<'a> ::buffa::MessageView<'a> for AgentStatusView<'a> {
                 }
                 None => ::buffa::MessageField::none(),
             },
+            held_task: self.held_task.map(|s| s.to_string()),
+            held_requests: self.held_requests.to_vec(),
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -24178,6 +24215,17 @@ impl<'a> ::buffa::ViewEncode<'a> for AgentStatusView<'a> {
                 += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.held_task {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if !self.held_requests.is_empty() {
+            let payload: u64 = self
+                .held_requests
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            size += 2u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -24333,6 +24381,20 @@ impl<'a> ::buffa::ViewEncode<'a> for AgentStatusView<'a> {
                 buf,
             );
             self.execution.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.held_task {
+            ::buffa::types::put_string_field(34u32, v, buf);
+        }
+        if !self.held_requests.is_empty() {
+            let payload: u64 = self
+                .held_requests
+                .iter()
+                .map(|&v| ::buffa::types::uint64_encoded_len(v) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(35u32, payload, buf);
+            for &v in &self.held_requests {
+                ::buffa::types::encode_uint64(v, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -24497,6 +24559,16 @@ impl<'__a> ::serde::Serialize for AgentStatusView<'__a> {
             if let ::core::option::Option::Some(__v) = self.execution.as_option() {
                 __map.serialize_entry("execution", __v)?;
             }
+        }
+        if let ::core::option::Option::Some(__v) = self.held_task {
+            __map.serialize_entry("heldTask", __v)?;
+        }
+        if !self.held_requests.is_empty() {
+            __map
+                .serialize_entry(
+                    "heldRequests",
+                    &::buffa::json_helpers::RepeatedJson(&self.held_requests),
+                )?;
         }
         __map.end()
     }
@@ -24813,6 +24885,21 @@ impl AgentStatusOwnedView {
         super::super::__buffa::view::ExecutionTargetView<'_>,
     > {
         &self.0.reborrow().execution
+    }
+    /// The background task (its future_id) its held requests wait for: the turn
+    /// that would have answered them ended waiting on it (docs/specs/agents.md).
+    ///
+    /// Field 34: `held_task`
+    #[must_use]
+    pub fn held_task(&self) -> ::core::option::Option<&'_ str> {
+        self.0.reborrow().held_task
+    }
+    /// The requests held for held_task, by number.
+    ///
+    /// Field 35: `held_requests`
+    #[must_use]
+    pub fn held_requests(&self) -> &::buffa::RepeatedView<'_, u64> {
+        &self.0.reborrow().held_requests
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<AgentStatusView<'static>>>

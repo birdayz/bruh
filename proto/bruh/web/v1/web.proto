@@ -815,6 +815,11 @@ message AgentStatus {
   // The computer its machine tools run on now; absent while that is the
   // host itself (`local`). Follows attach, detach, pins and revocation.
   ExecutionTarget execution = 33;
+  // The background task (its future_id) its held requests wait for: the turn
+  // that would have answered them ended waiting on it (docs/specs/agents.md).
+  optional string held_task = 34;
+  // The requests held for held_task, by number.
+  repeated uint64 held_requests = 35;
 }
 
 // A remote computer an agent is attached to (docs/specs/computers.md).
