@@ -555,3 +555,44 @@ fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
         assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
     }
 }
+
+#[tokio::test]
+async fn minted_call_ids_continue_from_the_calls_in_history_so_responses_never_repeat_one() {
+    let (provider, _) = generating(|| Reply::sse(call_turn())).await;
+    let tools = read_file();
+    let mut history = vec![user("Read both")];
+    let first = run(&provider, request(HYDROGEN, &history, &tools, None))
+        .await
+        .0
+        .unwrap()
+        .items;
+    let ids = |items: &[Item]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                Item::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    for id in ids(&first) {
+        history.push(Item::ToolCall {
+            id: id.clone(),
+            name: "read_file".into(),
+            args: "{}".into(),
+            opaque: None,
+        });
+        history.push(result(&id, "x", false, Vec::new()));
+    }
+    let second = run(&provider, request(HYDROGEN, &history, &tools, None))
+        .await
+        .0
+        .unwrap()
+        .items;
+    let (first, second) = (ids(&first), ids(&second));
+    assert_eq!((first.len(), second.len()), (2, 2));
+    assert!(
+        first.iter().all(|id| !second.contains(id)),
+        "{first:?} {second:?}"
+    );
+}

@@ -145,6 +145,12 @@ schema projection; `ToolChoice::None` sends `functionCallingConfig.mode: NONE`;
 a thinking level goes as `thinkingConfig { thinkingLevel, includeThoughts }`,
 and a thinking model without one as `thinkingConfig { includeThoughts }`.
 
+A `functionCall` without an id (or with one already used in the response)
+gets a minted one, `call_<model hash>_<n>`, on both APIs. `n` continues from
+the number of tool calls already in the request's history, so a minted id is
+unique within the conversation and the same request mints the same ids
+(provider § Tool call ids).
+
 A `thoughtSignature` sits on whichever part Gemini chose (thought, text or
 function call); it stays on the item that part became and replays on the same
 part. A signature-only part signs the part before it. This model's unsigned

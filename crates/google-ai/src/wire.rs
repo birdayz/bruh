@@ -707,7 +707,7 @@ impl Fold {
             steps: Vec::new(),
             open: HashMap::new(),
             started,
-            next_call: 0,
+            next_call: crate::generate::calls_before(req),
             completed: None,
             usage: Usage::default(),
             ttft: None,

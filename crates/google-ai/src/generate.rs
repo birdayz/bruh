@@ -202,6 +202,16 @@ impl Part {
     }
 }
 
+/// Tool calls already in the request's history: a minted call id continues
+/// from there, so it is unique within the conversation however many
+/// responses minted ids before (docs/specs/provider.md § Tool call ids).
+pub(crate) fn calls_before(req: &Request<'_>) -> usize {
+    req.items
+        .iter()
+        .filter(|item| matches!(item, Item::ToolCall { .. }))
+        .count()
+}
+
 /// Folds `GenerateContentResponse` chunks into items. Text of one kind
 /// accumulates until a signature closes it; a call arrives whole.
 pub struct Fold {
@@ -227,7 +237,7 @@ impl Fold {
             names: tool_names(req),
             parts: Vec::new(),
             started,
-            next_call: 0,
+            next_call: calls_before(req),
             finish_reason: None,
             blocked: None,
             usage: Usage::default(),

@@ -1199,3 +1199,54 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
     );
     assert_eq!(provider.catalog_error(), None);
 }
+
+#[tokio::test]
+async fn minted_interaction_call_ids_continue_from_the_calls_in_history() {
+    // A call step without an id, as the generateContent path can get.
+    let turn = tool_call_turn().replace(r#""id":"call_14541487277061560791","#, "");
+    assert!(!turn.contains("call_14541487277061560791"));
+    let fixture = plan(move |_, _| Reply::sse(turn.clone())).await;
+    let tools = read_file();
+    let call = |items: &[Item]| -> String {
+        items
+            .iter()
+            .find_map(|item| match item {
+                Item::ToolCall { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut history = vec![user("Read it")];
+    let first = call(
+        &run(&fixture, request(HYDROGEN, &history, &tools, None))
+            .await
+            .0
+            .unwrap()
+            .items,
+    );
+    history.push(Item::ToolCall {
+        id: first.clone(),
+        name: "read_file".into(),
+        args: "{}".into(),
+        opaque: None,
+    });
+    history.push(Item::ToolResult {
+        id: first.clone(),
+        output: "x".into(),
+        output_kind: Default::default(),
+        metadata: Default::default(),
+        elapsed: None,
+        is_error: false,
+        presentation: None,
+        synthetic: None,
+        images: Vec::new(),
+    });
+    let second = call(
+        &run(&fixture, request(HYDROGEN, &history, &tools, None))
+            .await
+            .0
+            .unwrap()
+            .items,
+    );
+    assert_ne!(first, second);
+}

@@ -659,7 +659,12 @@ by parsing it.
 A wire that does not need ids still sends them when it can carry them: one
 endpoint can route to models from different vendors, and the strictest decides
 whether a pair is accepted. An id the service returns is kept rather than
-replaced by a minted one.
+replaced by a minted one. An id a provider mints is unique within the
+conversation, not just within its response: core keys a call's execution
+audit and call log by its id, so a repeated id would hand one call's record
+to another. Minting deterministically from the request (for instance by
+counting the tool calls already in its history) keeps it unique and
+reproducible.
 
 ---
 
