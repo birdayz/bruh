@@ -4,7 +4,7 @@
 //! Offline and read-only: it replays the journal file, and the agents' journals
 //! beside it, and touches nothing else.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -186,11 +186,14 @@ fn trajectory(loaded: &Loaded) -> Map<String, Value> {
     let model = loaded.meta.model.clone();
     // Execution records pair with results in journal order, never by id
     // alone: a provider may reuse a call id in a later round trip. The core
-    // writes a result, then its execution record; one that arrives first
-    // waits for the next result of its id.
-    // call id -> (step, result) of its latest result still without a record
-    let mut awaiting: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut early: HashMap<&str, VecDeque<&ExecutionTrace>> = HashMap::new();
+    // writes a result, then its execution record, and a script that runs
+    // across agent boundaries (background, or yielded) writes one cumulative
+    // snapshot per boundary after its receipt: each supersedes the one before
+    // on the latest result of its id. A record before any result of its id
+    // waits for that result; the latest such record wins.
+    // call id -> (step, result) of its latest result
+    let mut latest: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut early: HashMap<&str, &ExecutionTrace> = HashMap::new();
 
     let mut steps: Vec<Map<String, Value>> = Vec::new();
     let mut pending: Option<Pending> = None;
@@ -265,8 +268,7 @@ fn trajectory(loaded: &Loaded) -> Map<String, Value> {
                     }
                     let mut result =
                         json!({"source_call_id": id, "content": output, "extra": extra});
-                    let early_trace = early.get_mut(id.as_str()).and_then(VecDeque::pop_front);
-                    if let Some(trace) = early_trace {
+                    if let Some(trace) = early.remove(id.as_str()) {
                         attach(&mut result, trace);
                     }
                     let observation = steps[index]
@@ -274,9 +276,7 @@ fn trajectory(loaded: &Loaded) -> Map<String, Value> {
                         .or_insert_with(|| json!({"results": []}));
                     if let Some(results) = observation["results"].as_array_mut() {
                         results.push(result);
-                        if early_trace.is_none() {
-                            awaiting.insert(id.clone(), (index, results.len() - 1));
-                        }
+                        latest.insert(id.clone(), (index, results.len() - 1));
                     }
                 }
             },
@@ -338,9 +338,11 @@ fn trajectory(loaded: &Loaded) -> Map<String, Value> {
                 );
                 steps.push(step);
             }
-            SessionRecord::Execution(trace) => match awaiting.remove(&trace.call_id) {
-                Some((step, at)) => attach(&mut steps[step]["observation"]["results"][at], trace),
-                None => early.entry(&trace.call_id).or_default().push_back(trace),
+            SessionRecord::Execution(trace) => match latest.get(&trace.call_id) {
+                Some(&(step, at)) => attach(&mut steps[step]["observation"]["results"][at], trace),
+                None => {
+                    early.insert(&trace.call_id, trace);
+                }
             },
             SessionRecord::Plugin(_) | SessionRecord::Auxiliary(_) | SessionRecord::Durable(_) => {}
         }
@@ -405,11 +407,13 @@ fn arguments(args: &str) -> Value {
 }
 
 /// A call's execution record onto its result: the nested calls and how many
-/// more were only counted.
+/// more were only counted. Replaces what an earlier snapshot attached.
 fn attach(result: &mut Value, trace: &ExecutionTrace) {
     let Some(extra) = result.get_mut("extra").and_then(Value::as_object_mut) else {
         return;
     };
+    extra.remove("nested_calls");
+    extra.remove("omitted_calls");
     if !trace.calls.is_empty() {
         extra.insert(
             "nested_calls".into(),

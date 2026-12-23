@@ -427,3 +427,52 @@ fn emit_writes_stdout_without_out_and_only_the_file_with_it() {
         printed
     );
 }
+
+/// A script running across agent boundaries writes its receipt, then one
+/// cumulative snapshot per boundary: the last one is what it did. A later
+/// round trip reusing the id gets only its own record.
+#[test]
+fn later_snapshots_of_a_call_supersede_earlier_ones_and_never_leak_to_a_reused_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec = |cmds: &[&str], omitted: usize| {
+        let calls: Vec<Value> = cmds
+            .iter()
+            .map(|c| json!({"name": "bash", "arguments": json!({"cmd": c}).to_string(), "result": "", "is_error": false}))
+            .collect();
+        json!({"kind": "execution", "data": {"call_id": "call_0", "calls": calls,
+            "omitted": {"calls": omitted, "failed": 0}}})
+    };
+    let path = journal(
+        dir.path(),
+        "s.jsonl",
+        &[
+            item(json!({"type": "message", "role": "user", "text": "task"})),
+            item(json!({"type": "tool_call", "id": "call_0", "name": "script", "args": "{}"})),
+            usage(10, 0, 1),
+            item(
+                json!({"type": "tool_result", "id": "call_0", "output": "receipt", "is_error": false}),
+            ),
+            exec(&["make"], 2),
+            exec(&["make", "git clone upstream"], 0),
+            item(json!({"type": "tool_call", "id": "call_0", "name": "script", "args": "{}"})),
+            usage(10, 0, 1),
+            item(
+                json!({"type": "tool_result", "id": "call_0", "output": "later", "is_error": false}),
+            ),
+        ],
+        "",
+    );
+    let t = export(&path).unwrap();
+    let s = steps(&t);
+    let receipt = &s[1]["observation"]["results"][0]["extra"];
+    let cmds: Vec<&str> = receipt["nested_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["arguments"]["cmd"].as_str().unwrap())
+        .collect();
+    assert_eq!(cmds, ["make", "git clone upstream"]);
+    assert!(receipt.get("omitted_calls").is_none());
+    let later = &s[2]["observation"]["results"][0]["extra"];
+    assert!(later.get("nested_calls").is_none(), "{later}");
+}
