@@ -3363,6 +3363,16 @@ impl Coordinator for SpawnsAndLeaves {
             .await?
             .map_err(|errno| errno.to_string())?;
         events_of(&mut spawned).await;
+        // A child still running when the script returns; it dies with its
+        // handle, after the script ended.
+        let _running = host
+            .spawn(
+                "child_process.spawn",
+                process_request("exec sleep 30"),
+                ALL_PIPES,
+            )
+            .await?
+            .map_err(|errno| errno.to_string())?;
         // A call left running when the script returns.
         let leaf = host.clone();
         tokio::spawn(async move { leaf.call("hang", json!({"value":1})).await });
@@ -3381,7 +3391,8 @@ impl Tool for SpawnsAndLeaves {
 }
 
 #[tokio::test]
-async fn the_call_log_records_a_streaming_child_as_it_exited_and_a_call_cut_off_as_unsettled() {
+async fn the_call_log_records_streaming_children_as_they_exited_or_started_and_a_call_cut_off_as_unsettled()
+ {
     let dir = tempfile::tempdir().unwrap();
     let registry = bash_registry();
     let started = Arc::new(tokio::sync::Notify::new());
@@ -3407,14 +3418,16 @@ async fn the_call_log_records_a_streaming_child_as_it_exited_and_a_call_cut_off_
         .attach(invocation.generation, Some(log.clone()));
     finish(invocation.admit("leaves", "{}", false).await).await;
     for _ in 0..200 {
-        if log.0.lock().unwrap().len() == 2 {
+        if log.0.lock().unwrap().len() == 3 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
+    // Its exit, after the script ended, records nothing more.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let mut calls = log.0.lock().unwrap().clone();
     calls.sort_by_key(|call| call.ordinal);
-    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls.len(), 3, "{calls:?}");
     let child = &calls[0];
     assert_eq!(child.name, "child_process.spawn");
     assert!(
@@ -3422,7 +3435,13 @@ async fn the_call_log_records_a_streaming_child_as_it_exited_and_a_call_cut_off_
         "{child:?}"
     );
     assert_eq!(child.groups[0].kind, crate::tool::ActivityKind::Command);
-    let cut = &calls[1];
+    let running = &calls[1];
+    assert!(
+        !running.is_error && running.result.contains("pid"),
+        "{running:?}"
+    );
+    assert!(!running.result.contains("status"), "{running:?}");
+    let cut = &calls[2];
     assert_eq!(cut.name, "hang");
     assert!(
         cut.is_error && cut.result == UNSETTLED && cut.elapsed_ms.is_none(),

@@ -36,7 +36,11 @@ async fn a_long_script_pages_every_call_in_order_by_group_in_forks_until_its_log
     let (dir, server, _) = fixture_with(
         json!([
             {"calls":[{"id":"s1","name":"script","args":long_script().to_string()}]},
-            {"text":"done"}
+            {"text":"done"},
+            // A later script under the same call id, as a provider that
+            // repeats ids would give it.
+            {"calls":[{"id":"s1","name":"script","args":json!({"calls":[["sleep",{"ms":0}],["sleep",{"ms":0}]]}).to_string()}]},
+            {"text":"again"}
         ]),
         true,
     );
@@ -52,7 +56,7 @@ async fn a_long_script_pages_every_call_in_order_by_group_in_forks_until_its_log
     loop {
         let reply = page(
             &server,
-            json!({"conversationId": id, "callId": "s1", "offset": seen.len(), "limit": 1000}),
+            json!({"conversationId": id, "callId": "s1", "offset": seen.len(), "limit": 1000, "expectedTotal": 160}),
         )
         .await
         .unwrap();
@@ -154,6 +158,28 @@ async fn a_long_script_pages_every_call_in_order_by_group_in_forks_until_its_log
     .unwrap();
     assert_eq!(forked["total"], 160);
     assert_eq!(ordinals(&forked), [159]);
+
+    // The same call id again (some providers repeat ids): the log now holds
+    // the later script, so the earlier one's card, which knows it made 160
+    // calls, is refused rather than shown the later one's.
+    send(&server, &id, "again").await;
+    until(&mut tab, turn_ended("root")).await;
+    assert_eq!(
+        page(
+            &server,
+            json!({"conversationId": id, "callId": "s1", "offset": 128, "expectedTotal": 160})
+        )
+        .await
+        .unwrap_err(),
+        "failed_precondition"
+    );
+    let later = page(
+        &server,
+        json!({"conversationId": id, "callId": "s1", "expectedTotal": 2}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(later["total"], 2);
 
     // A journal whose log is gone keeps the journal and loses the calls.
     let fork_journal = server.path(&fork).unwrap();

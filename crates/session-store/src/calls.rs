@@ -196,6 +196,7 @@ impl CallLog for Calls {
         let mut reader = BufReader::new(file);
         // The selection's lines: ordinal, where the line starts, its length.
         let mut selected: Vec<(u64, u64, usize)> = Vec::new();
+        let mut ordinals: Vec<u64> = Vec::new();
         let mut unrecorded = 0;
         let mut line = Vec::new();
         let mut at = 0u64;
@@ -218,6 +219,7 @@ impl CallLog for Calls {
             let Ok(head) = serde_json::from_slice::<Head>(&line) else {
                 continue;
             };
+            ordinals.push(head.ordinal);
             if filter.is_none_or(|filter| filter.selects(&head.groups)) {
                 selected.push((head.ordinal, start, read));
             }
@@ -239,10 +241,13 @@ impl CallLog for Calls {
             file.read_exact(&mut bytes)?;
             calls.push(serde_json::from_slice::<LoggedCall>(&bytes)?);
         }
+        ordinals.sort_unstable();
+        ordinals.dedup();
         Ok(Some(CallPage {
             calls,
             total: unique.len() as u64,
             unrecorded,
+            recorded: ordinals.len() as u64,
         }))
     }
 }

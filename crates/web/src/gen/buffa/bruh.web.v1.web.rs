@@ -13712,6 +13712,18 @@ pub struct ListExecutionCallsRequest {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
     )]
     pub limit: u32,
+    /// How many calls the script made, as the client knows it (its result's
+    /// itemized calls and the count of the rest). When given, a log whose count
+    /// for this call id differs is not this script's: FAILED_PRECONDITION.
+    ///
+    /// Field 8: `expected_total`
+    #[serde(
+        rename = "expectedTotal",
+        alias = "expected_total",
+        with = "::buffa::json_helpers::opt_uint32",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub expected_total: ::core::option::Option<u32>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -13726,6 +13738,7 @@ impl ::core::fmt::Debug for ListExecutionCallsRequest {
             .field("name", &self.name)
             .field("offset", &self.offset)
             .field("limit", &self.limit)
+            .field("expected_total", &self.expected_total)
             .finish()
     }
 }
@@ -13755,6 +13768,13 @@ impl ListExecutionCallsRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.name = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::expected_total`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_expected_total(mut self, value: u32) -> Self {
+        self.expected_total = Some(value);
         self
     }
 }
@@ -13801,6 +13821,9 @@ impl ::buffa::Message for ListExecutionCallsRequest {
         if self.limit != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.limit) as u64;
         }
+        if let Some(v) = self.expected_total {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -13831,6 +13854,9 @@ impl ::buffa::Message for ListExecutionCallsRequest {
         }
         if self.limit != 0u32 {
             ::buffa::types::put_uint32_field(7u32, self.limit, buf);
+        }
+        if let Some(v) = self.expected_total {
+            ::buffa::types::put_uint32_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -13899,6 +13925,15 @@ impl ::buffa::Message for ListExecutionCallsRequest {
                 )?;
                 self.limit = ::buffa::types::decode_uint32(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.expected_total = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -13914,6 +13949,7 @@ impl ::buffa::Message for ListExecutionCallsRequest {
         self.name = ::core::option::Option::None;
         self.offset = 0u32;
         self.limit = 0u32;
+        self.expected_total = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }

@@ -514,6 +514,10 @@ message ListExecutionCallsRequest {
   uint32 offset = 6;
   // At most this many; the host may return fewer.
   uint32 limit = 7;
+  // How many calls the script made, as the client knows it (its result's
+  // itemized calls and the count of the rest). When given, a log whose count
+  // for this call id differs is not this script's: FAILED_PRECONDITION.
+  optional uint32 expected_total = 8;
 }
 
 message ListExecutionCallsResponse {

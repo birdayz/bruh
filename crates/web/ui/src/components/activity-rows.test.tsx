@@ -240,7 +240,8 @@ it("pages a group's calls past the itemized ones from the call log", async () =>
   await act(async () => more.click());
   await vi.waitFor(() => expect(names(row)).toHaveLength(4));
   expect(asked).toHaveLength(1);
-  expect(asked[0]).toMatchObject({ conversationId: "c1", agent: "root", callId: "s", kind: Kind.TOOL, name: "zigbee.list_devices", offset: 2 });
+  // With the script's whole count, so a log of another script under its id is refused.
+  expect(asked[0]).toMatchObject({ conversationId: "c1", agent: "root", callId: "s", kind: Kind.TOOL, name: "zigbee.list_devices", offset: 2, expectedTotal: 9 });
   // Paged calls are ordinary rows: they open to their arguments and result.
   expect(row.querySelector('[aria-label="zigbee.list_devices arguments"]')).not.toBeNull();
   expect(row.querySelectorAll(".script-call-failed")).toHaveLength(1);
@@ -269,11 +270,11 @@ it("says what the call log clipped, kept bare, or only counted", async () => {
   const row = el.querySelector<HTMLElement>('.activity-row[data-kind="tool"]')!;
   await act(async () => row.querySelector<HTMLButtonElement>(".script-call-more button")!.click());
   await vi.waitFor(() => expect(row.querySelector(".script-call-more-note")).not.toBeNull());
-  expect(row.querySelector(".script-call-more-note")!.textContent).toBe("1 more call was only counted: this session's call log is full.");
+  expect(row.querySelector(".script-call-more-note")!.textContent).toBe("1 more call was only counted: the call log is full.");
   await act(async () => { row.querySelectorAll("details").forEach((d) => { d.open = true; }); });
   const args = [...row.querySelectorAll('[aria-label="zigbee.list_devices arguments content"]')].map((n) => n.textContent);
   expect(args.at(-2)).toContain("[clipped: 70,000 bytes in all]");
-  expect(args.at(-1)).toContain("[not recorded: this session's call log is full · 12 bytes]");
+  expect(args.at(-1)).toContain("[not recorded: the call log is full · 12 bytes]");
 });
 
 it("opens every call in order in place, under the rows, and pages the rest into it", async () => {
@@ -284,7 +285,7 @@ it("opens every call in order in place, under the rows, and pages the rest into 
   await act(async () => { all.open = true; all.dispatchEvent(new Event("toggle")); });
   const list = all.querySelector(".script-call-list")!;
   await vi.waitFor(() => expect(names(list)).toHaveLength(9));
-  expect(asked[0]).toMatchObject({ callId: "s", offset: 6 });
+  expect(asked[0]).toMatchObject({ callId: "s", offset: 6, expectedTotal: 9 });
   expect(asked[0].kind).toBeUndefined();
   expect(list.textContent).not.toMatch(/not (recorded|itemized)/);
 });

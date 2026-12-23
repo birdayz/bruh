@@ -1016,6 +1016,7 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         let agent = request.agent.to_owned();
         let call_id = request.call_id.to_owned();
         let offset = request.offset as usize;
+        let expected_total = request.expected_total;
         let limit = match request.limit {
             0 => 100,
             limit => (limit as usize).min(bruh_core::call_log::CALL_PAGE_LIMIT),
@@ -1038,13 +1039,24 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             let log = store.call_log(&journal).ok_or_else(|| {
                 ConnectError::not_found("This conversation's store keeps no call log")
             })?;
-            log.page(&call_id, filter.as_ref(), offset, limit)
+            let page = log
+                .page(&call_id, filter.as_ref(), offset, limit)
                 .map_err(failed)?
                 .ok_or_else(|| {
                     ConnectError::not_found(
                         "The call log has no calls of this script: it ran before calls were logged, or its log is gone",
                     )
-                })
+                })?;
+            // A call id can repeat: a log that knows of a different number of
+            // calls under it is another script's, or not all of this one's.
+            if let Some(expected) = expected_total
+                && page.recorded + page.unrecorded != u64::from(expected)
+            {
+                return Err(ConnectError::failed_precondition(
+                    "The call log holds another execution with this call id, or not all of this script's calls",
+                ));
+            }
+            Ok(page)
         })
         .await
         .map_err(internal)??;

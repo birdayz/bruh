@@ -158,6 +158,9 @@ pub struct CallPage {
     /// The execution's calls the log only counted, past twice its bound: in
     /// no selection and not in `total`.
     pub unrecorded: u64,
+    /// The execution's calls the log holds, in any selection: with
+    /// `unrecorded`, every call it knows of under this call id.
+    pub recorded: u64,
 }
 
 /// A session's call log. Blocking I/O; backends own the layout.

@@ -15665,6 +15665,12 @@ pub struct ListExecutionCallsRequestView<'a> {
     ///
     /// Field 7: `limit`
     pub limit: u32,
+    /// How many calls the script made, as the client knows it (its result's
+    /// itemized calls and the count of the rest). When given, a log whose count
+    /// for this call id differs is not this script's: FAILED_PRECONDITION.
+    ///
+    /// Field 8: `expected_total`
+    pub expected_total: ::core::option::Option<u32>,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ListExecutionCallsRequestView<'a> {
@@ -15748,6 +15754,13 @@ impl<'a> ::buffa::MessageView<'a> for ListExecutionCallsRequestView<'a> {
                 )?;
                 view.limit = ::buffa::types::decode_uint32(&mut cur)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.expected_total = Some(::buffa::types::decode_uint32(&mut cur)?);
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -15783,6 +15796,7 @@ impl<'a> ::buffa::MessageView<'a> for ListExecutionCallsRequestView<'a> {
             name: self.name.map(|s| s.to_string()),
             offset: self.offset,
             limit: self.limit,
+            expected_total: self.expected_total,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -15817,6 +15831,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ListExecutionCallsRequestView<'a> {
         if self.limit != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.limit) as u64;
         }
+        if let Some(v) = self.expected_total {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -15848,6 +15865,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ListExecutionCallsRequestView<'a> {
         }
         if self.limit != 0u32 {
             ::buffa::types::put_uint32_field(7u32, self.limit, buf);
+        }
+        if let Some(v) = self.expected_total {
+            ::buffa::types::put_uint32_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -15897,6 +15917,13 @@ impl<'__a> ::serde::Serialize for ListExecutionCallsRequestView<'__a> {
                 .serialize_entry(
                     "limit",
                     &::buffa::json_helpers::ProtoJson(&self.limit),
+                )?;
+        }
+        if let ::core::option::Option::Some(__v) = self.expected_total {
+            __map
+                .serialize_entry(
+                    "expectedTotal",
+                    &::buffa::json_helpers::ProtoJson(&__v),
                 )?;
         }
         __map.end()
@@ -16043,6 +16070,15 @@ impl ListExecutionCallsRequestOwnedView {
     #[must_use]
     pub fn limit(&self) -> u32 {
         self.0.reborrow().limit
+    }
+    /// How many calls the script made, as the client knows it (its result's
+    /// itemized calls and the count of the rest). When given, a log whose count
+    /// for this call id differs is not this script's: FAILED_PRECONDITION.
+    ///
+    /// Field 8: `expected_total`
+    #[must_use]
+    pub fn expected_total(&self) -> ::core::option::Option<u32> {
+        self.0.reborrow().expected_total
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ListExecutionCallsRequestView<'static>>>

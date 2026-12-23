@@ -321,6 +321,7 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
       callId={callId}
       selection={{ kind: group.kind, name: group.kind === Kind.TOOL ? group.name : undefined }}
       offset={group.itemized.length}
+      expectedTotal={presentation.calls.length + (presentation.omitted?.calls ?? 0)}
       total={group.calls}
       renderCall={renderLogged}
       autoLoad={fetchRest}
@@ -391,7 +392,7 @@ export function ActivityRows({ activity, presentation, callId, effects = {}, car
         <summary><ChevronRightIcon className="activity-calls-chevron" aria-hidden />All {plural(total, "call")}, in order{omitted.failed ? ` · ${omitted.failed} failed past the first ${itemized}` : ""}</summary>
         {allOpen && <ol className="script-call-list">
           {presentation.calls.map((_, i) => renderCall(i))}
-          <MoreCalls callId={callId} offset={itemized} total={total} renderCall={renderLogged} autoLoad />
+          <MoreCalls callId={callId} offset={itemized} total={total} expectedTotal={total} renderCall={renderLogged} autoLoad />
         </ol>}
       </details>
     </li>}

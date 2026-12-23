@@ -244,7 +244,12 @@ pages everything in order; a group's itemized calls are its first, so a row
 pages from `offset = itemized.length`. A call's `arguments_bytes` and
 `result_bytes` give the full size when its text is clipped, `bare` that the
 log was past its bound and kept neither, and the page's `unrecorded` how many
-of the execution's calls the log only counted. It reads the store, not the
+of the execution's calls the log only counted. The web sends
+`expected_total`, the script's call count from its result (itemized calls
+and the count of the rest); a log that knows of a different number of calls
+under that call id holds another execution with the same id (or lost some of
+this one's) and the answer is `FAILED_PRECONDITION`, shown like any other
+failure to load. It reads the store, not the
 live conversation, so a closed conversation answers too. A conversation,
 agent, journal without a call log (one written before it existed, or whose log
 is gone) or execution the log does not have is `NOT_FOUND` with a message the

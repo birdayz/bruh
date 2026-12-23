@@ -93,6 +93,8 @@ fn every_call_pages_back_in_order_and_by_group_from_either_backend() {
             .unwrap()
             .unwrap();
         assert_eq!(page.total, 100);
+        // Every call the log holds of it, whatever the selection.
+        assert_eq!(page.recorded, 300);
         assert_eq!(
             page.calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
             [30, 33, 36, 39, 42]
@@ -184,10 +186,28 @@ fn an_execution_that_begins_drops_the_calls_of_an_earlier_one_with_its_id() {
         .unwrap();
     assert_eq!(log.page("x", None, 0, 10).unwrap().unwrap().total, 2);
     assert_eq!(log.page("other", None, 0, 10).unwrap().unwrap().total, 1);
-    // The bound counts what is left.
-    let measured = Calls::beside(&journal);
-    measured.begin("x").unwrap();
-    assert!(measured.page("x", None, 0, 10).unwrap().is_none());
+}
+
+#[test]
+fn a_begin_gives_back_the_bound_its_dropped_calls_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("s.jsonl");
+    let one = serde_json::to_vec(&call("x", 0, ActivityKind::Explore, None))
+        .unwrap()
+        .len() as u64;
+    // Room for three calls, all used by one execution on this writer.
+    let log = Calls::bounded(&journal, one * 3 + 2);
+    let calls: Vec<_> = (0..3)
+        .map(|n| call("x", n, ActivityKind::Explore, None))
+        .collect();
+    log.append(&calls).unwrap();
+    // It runs again: its calls are dropped, and so is what they counted.
+    log.begin("x").unwrap();
+    log.append(&[call("x", 0, ActivityKind::Explore, None)])
+        .unwrap();
+    let page = log.page("x", None, 0, 10).unwrap().unwrap();
+    assert_eq!((page.total, page.unrecorded, page.recorded), (1, 0, 1));
+    assert!(!page.calls[0].bare && page.calls[0].result == "result 0");
 }
 
 #[test]

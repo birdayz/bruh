@@ -284,7 +284,7 @@ So every call is recorded, in two tiers:
     uint32 ordinal = 7;                   // among all the script's calls
   }
   ```
-- **Bounds.** A session's call log is capped (256 MiB); past the cap a call
+- **Bounds.** A journal's call log is capped (256 MiB); past the cap a call
   is recorded without its arguments and result (name, outcome, duration), and
   past twice the cap only counted, which the reader is told. It is removed with
   its session, copied with a fork's journal, and survives compaction, which
@@ -430,6 +430,11 @@ Where core differs from, or settles what, the text above leaves open:
   starts its file afresh when it begins, so a script under a call id used
   before (Gemini's made-up ids repeat; a script may run again after a
   restart) leaves no stale calls.
+- **A reused call id** cannot page another script's calls: the request
+  carries the script's call count (`expected_total`) and a log holding a
+  different number under that id is refused (`FAILED_PRECONDITION`).
+  Providers mint ids unique within the conversation (provider § Tool call
+  ids), so this is the defence, not the rule.
 - **The bound is per journal**, not per session: each agent's journal has its
   own log and its own 256 MiB.
 - **Removal.** Nothing deletes sessions yet; `remove_calls` removes a log

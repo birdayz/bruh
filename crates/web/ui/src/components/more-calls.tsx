@@ -9,7 +9,7 @@ const calls = (n: number) => `${n.toLocaleString()} more call${n === 1 ? "" : "s
  * result itemized, paged from the call log on request and appended as ordinary
  * rows. List items for a `script-call-list`, after the itemized ones.
  */
-export function MoreCalls({ callId, selection, offset, total, renderCall, autoLoad = false }: {
+export function MoreCalls({ callId, selection, offset, total, renderCall, expectedTotal, autoLoad = false }: {
   /** The script's own call id. */
   callId?: string;
   selection?: CallSelection;
@@ -18,6 +18,8 @@ export function MoreCalls({ callId, selection, offset, total, renderCall, autoLo
   /** How many the selection has, as the result counted them. */
   total: number;
   renderCall: (call: LoggedCall) => ReactNode;
+  /** How many calls the script made, itemized and counted: the host refuses a log that knows of another number (a reused call id). */
+  expectedTotal?: number;
   /** Load the first page without waiting for a click. */
   autoLoad?: boolean;
 }) {
@@ -35,7 +37,7 @@ export function MoreCalls({ callId, selection, offset, total, renderCall, autoLo
     setError(undefined);
     const from = offset + loaded.length;
     try {
-      const page = await listExecutionCalls(scope, callId ?? "", selection ?? {}, from);
+      const page = await listExecutionCalls(scope, callId ?? "", selection ?? {}, from, expectedTotal);
       setLoaded((shown) => [...shown, ...page.calls]);
       setUnrecorded(page.unrecorded);
       // An empty page ends paging, whatever the count said.
@@ -56,7 +58,7 @@ export function MoreCalls({ callId, selection, offset, total, renderCall, autoLo
   return <>
     {loaded.map(renderCall)}
     {remaining === 0 && unrecorded > 0 && <li className="script-call-more">
-      <p className="script-call-more-note">{unrecorded.toLocaleString()} more call{unrecorded === 1 ? " was" : "s were"} only counted: this session's call log is full.</p>
+      <p className="script-call-more-note">{unrecorded.toLocaleString()} more call{unrecorded === 1 ? " was" : "s were"} only counted: the call log is full.</p>
     </li>}
     {(remaining > 0 || error) && <li className="script-call-more">
       {error && <p className="script-call-more-error" role="alert">Could not load the remaining calls: {error}</p>}

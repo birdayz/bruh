@@ -1260,8 +1260,12 @@ call in the order flushed (readers order by ordinal, the last record of an
 ordinal winning, and skip an unfinished last line); no catalog discovers it.
 An execution starts its file afresh when it begins (`CallLog::begin`, after
 what is pending has been flushed), so a script under a call id used before
-(some providers repeat ids, and a script may run again after a restart)
-leaves no stale calls. A journal's log holds 256 MiB in full (each agent's
+(a provider that repeats ids despite provider § Tool call ids, or a script
+run again after a restart) leaves no stale calls. The earlier script's calls
+are gone then: a page says how many calls the log holds of the call id in any
+selection (`recorded`, beside `unrecorded`), and a reader that knows how
+many its script made compares, so it never shows another script's calls as
+its own (web § Protocol, `expected_total`). A journal's log holds 256 MiB in full (each agent's
 journal has its own log and bound); past that a call is recorded bare (name, outcome, duration,
 sizes), past twice that only counted, and a page says how many were only
 counted (`unrecorded`). A fork copies the log of the executions in its
