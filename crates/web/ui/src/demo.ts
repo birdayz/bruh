@@ -771,6 +771,53 @@ const houseEffects = [
   sentFx({ to: { case: "agent", value: "docs" }, kind: SentKind.NOTE, body: "The settings panel no longer closes on the theme picker." }),
 ];
 
+// One script with the effects the others lack: several commits and pushes, a
+// skill, agents and a schedule.
+const releaseSource = `await skills.load("code-review");
+await bash("git commit -am 'Bump the version to 0.14.0'");
+await bash("git commit -am 'Changelog for 0.14'");
+await bash("git push origin main");
+await bash("git push origin main:release-0.14");
+await Promise.all(crew.map((agent) => agents.spawn(agent)));
+await schedule.create({ name: "Hourly build check", cron: "0 * * * *" });`;
+const releaseCrew = [
+  { name: "accessibility", task: "Check focus order and screen reader labels in the settings panel.\nReport each control that has no accessible name." },
+  { name: "regressions", model: "aurora-2-lite", task: "Find missing regression tests for the focus fix." },
+];
+const [bumpHash, notesHash] = [hex("bump 0.14"), hex("changelog 0.14")];
+const releaseCalls = [
+  act("skills.load", { skill: "code-review" }, "Skill code-review is loaded for this chat.", false, 12),
+  act("bash", { command: "git commit -am 'Bump the version to 0.14.0'" }, `[main ${bumpHash.slice(0, 7)}] Bump the version to 0.14.0\n 2 files changed, 2 insertions(+), 2 deletions(-)`, false, 190),
+  act("bash", { command: "git commit -am 'Changelog for 0.14'" }, `[main ${notesHash.slice(0, 7)}] Changelog for 0.14\n 1 file changed, 14 insertions(+)`, false, 170),
+  act("bash", { command: "git push origin main" }, `To github.com:demo/app.git\n   ${shipHash.slice(0, 7)}..${notesHash.slice(0, 7)}  main -> main`, false, 1_390),
+  act("bash", { command: "git push origin main:release-0.14" }, "To github.com:demo/app.git\n * [new branch]      main -> release-0.14", false, 1_260),
+  ...releaseCrew.map((agent) => act("agents.spawn", agent, `Created ${agent.name}; its task is queued.`, false, 80)),
+  act("schedule.create", { name: "Hourly build check", cron: "0 * * * *" }, "Created schedule b2.", false, 9),
+];
+const releaseActivity: Group[] = [
+  { kind: Kind.SKILL, calls: 1, itemized: [0] },
+  { kind: Kind.COMMIT, calls: 2, itemized: [1, 2] },
+  { kind: Kind.PUSH, calls: 2, itemized: [3, 4] },
+  { kind: Kind.SPAWN, calls: 2, itemized: [5, 6] },
+  { kind: Kind.SCHEDULE, calls: 1, itemized: [7] },
+];
+const releaseEffects = [
+  skillFx(skillLoad("code-review", "Review a code change with reviewers that apply core and repository rules.", reviewSkill, 9_412, "review")),
+  commitFx({
+    hash: bumpHash, branch: "main", subject: "Bump the version to 0.14.0", author: "Demo Person", email: "demo@example.com", date: new Date(at(-1)).toISOString(),
+    files: [{ path: "package.json", status: FileStatus.MODIFIED, added: 1, removed: 1 }, { path: "package-lock.json", status: FileStatus.MODIFIED, added: 1, removed: 1 }], added: 2, removed: 2,
+  }),
+  commitFx({
+    hash: notesHash, branch: "main", subject: "Changelog for 0.14", author: "Demo Person", email: "demo@example.com", date: new Date(at(-1)).toISOString(),
+    files: [{ path: "CHANGELOG.md", status: FileStatus.MODIFIED, added: 14, removed: 0 }], added: 14, removed: 0,
+  }),
+  pushFx({ remote: "origin", branch: "main", from: shipHash, to: notesHash, commits: [bumpHash, notesHash] }),
+  pushFx({ remote: "origin", branch: "release-0.14", to: notesHash, commits: [bumpHash, notesHash] }),
+  scheduleFx({ action: ScheduleAction.CREATED, id: "b2", name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
+    target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures.", state: ScheduleState.ACTIVE,
+    nextAt: hourly(4)[0], upcoming: hourly(4).slice(1) }),
+];
+
 // The sweep makes 67 calls; its result itemizes the first 25 (a real audit,
 // 128) and counts the rest, which the call log pages (listExecutionCalls).
 const sweepNames = [
@@ -837,6 +884,9 @@ const activityTurn: Entry[] = [
   user("Let the reviewer and docs know, check the lights, and look at CI."),
   ...activityScript("a4", houseSource, { calls: houseCalls, groups: houseActivity, effects: houseEffects, value: "All checks have passed", elapsedMs: 3_820n }),
   bot("Reviewer and docs have it. The kitchen zone isn't paired; office and hall are fine. CI is green on #412."),
+  user("Cut 0.14: bump, changelog, push, and get the release checks going."),
+  ...activityScript("a6", releaseSource, { calls: releaseCalls, groups: releaseActivity, effects: releaseEffects, elapsedMs: 3_410n }),
+  bot("0.14.0 is on `main` and `release-0.14`. Two agents are checking it, and the build is checked every hour."),
   user("Use closeOutside in every component that closes on blur."),
   ...activityScript("a5", sweepSource, { calls: sweepCalls, groups: sweepActivity, files: sweepDiffs, omitted: sweepOmitted, elapsedMs: 9_120n }),
   bot("Twenty components switched; six had no `onBlur={onClose}`. `select.tsx` fails lint: it needs the import."),
