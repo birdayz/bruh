@@ -56,17 +56,22 @@ pub struct Settings {
     /// Headers sent on every completion request. A value may use
     /// `{conversation_id}`; see [`HeaderTemplates`].
     pub extra_headers: std::collections::BTreeMap<String, String>,
+    /// The reply limit sent as `max_tokens` for a model whose catalog entry
+    /// has no `max_output_tokens` (DeepInfra's catalog never has one).
+    pub max_output_tokens: Option<u64>,
 }
 
 /// One `GET /models` entry. DeepSeek's catalog carries the window, input
-/// modalities and effort levels per model.
+/// modalities and effort levels per model; DeepInfra's only the window and
+/// tags.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ModelEntry {
     id: String,
     name: Option<String>,
     window: Option<u64>,
     max_output: Option<u64>,
-    vision: bool,
+    /// `None` when the entry says nothing about input modalities.
+    vision: Option<bool>,
     efforts: Vec<String>,
     default_effort: Option<String>,
 }
@@ -77,6 +82,8 @@ pub struct DeepSeek {
     api_key: Option<String>,
     default_model: String,
     extra_headers: HeaderTemplates,
+    /// Sent when the catalog has no reply limit for the model.
+    max_output: Option<u64>,
     models: tokio::sync::Mutex<Option<Vec<ModelEntry>>>,
 }
 
@@ -101,6 +108,7 @@ impl DeepSeek {
                 .filter(|key| !key.is_empty()),
             default_model: std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into()),
             extra_headers: HeaderTemplates::default(),
+            max_output: None,
             models: tokio::sync::Mutex::new(None),
         }
     }
@@ -126,10 +134,15 @@ impl DeepSeek {
             }
         }
 
+        if settings.max_output_tokens == Some(0) {
+            bail!("deepseek: `max_output_tokens` must be positive");
+        }
+
         let extra_headers =
             HeaderTemplates::parse(&settings.extra_headers, &["user-agent"]).context("deepseek")?;
         let mut provider = Self::new();
         provider.extra_headers = extra_headers;
+        provider.max_output = settings.max_output_tokens;
         if let Some(base_url) = settings.base_url {
             provider = provider.with_base_url(base_url);
         }
@@ -206,17 +219,57 @@ impl DeepSeek {
             .find(|model| model.id == id)
     }
 
-    /// Whether `model` takes images: from the catalog's `input_modalities`;
-    /// without a catalog entry, only Flash is known to.
+    /// Whether `model` takes images: from the catalog's `input_modalities`
+    /// (or tags); where it says nothing, only Flash is known to. The reply
+    /// limit is the catalog's, else this instance's setting.
     async fn shape(&self, model: &str) -> wire::Shape {
         let entry = self.model(model).await;
         wire::Shape {
-            vision: match &entry {
-                Some(entry) => entry.vision,
-                None => model.contains("flash"),
-            },
-            max_output: entry.and_then(|entry| entry.max_output),
+            vision: entry
+                .as_ref()
+                .and_then(|entry| entry.vision)
+                .unwrap_or_else(|| model.to_ascii_lowercase().contains("flash")),
+            max_output: entry.and_then(|entry| entry.max_output).or(self.max_output),
         }
+    }
+
+    async fn send(&self, req: &Request<'_>, body: &serde_json::Value) -> Result<reqwest::Response> {
+        self.authorized(
+            self.http
+                .post(format!("{}/chat/completions", self.base_url)),
+        )
+        .header("accept", "text/event-stream")
+        .headers(
+            self.extra_headers
+                .render(req.conversation_id)
+                .into_iter()
+                .collect(),
+        )
+        .json(body)
+        .send()
+        .await
+        .map_err(|error| {
+            let retryable = error.is_connect() || error.is_timeout() || error.is_request();
+            anyhow::Error::new(Interrupted::new(
+                "deepseek: request interrupted",
+                anyhow::Error::new(error),
+                retryable,
+            ))
+        })
+    }
+
+    /// A non-2xx response's failure, the key redacted from its body.
+    async fn failure(
+        &self,
+        response: reqwest::Response,
+    ) -> (reqwest::StatusCode, String, Option<Duration>) {
+        let status = response.status();
+        let advice = retry_after(response.headers());
+        let mut detail = error_detail(response).await;
+        if let Some(key) = self.api_key.as_deref().filter(|key| !key.is_empty()) {
+            detail = detail.replace(key, "[redacted]");
+        }
+        (status, detail, advice)
     }
 }
 
@@ -291,37 +344,25 @@ impl Provider for DeepSeek {
     async fn stream(&self, req: Request<'_>, tx: &EventTx) -> Result<Response> {
         self.validate_output(&req.output)?;
         let started = Instant::now();
-        let body = wire::request_body(&req, self.shape(req.model).await);
-        let response = self
-            .authorized(
-                self.http
-                    .post(format!("{}/chat/completions", self.base_url)),
-            )
-            .header("accept", "text/event-stream")
-            .headers(
-                self.extra_headers
-                    .render(req.conversation_id)
-                    .into_iter()
-                    .collect(),
-            )
-            .json(&body)
-            .send()
-            .await
-            .map_err(|error| {
-                let retryable = error.is_connect() || error.is_timeout() || error.is_request();
-                anyhow::Error::new(Interrupted::new(
-                    "deepseek: request interrupted",
-                    anyhow::Error::new(error),
-                    retryable,
-                ))
-            })?;
-        let status = response.status();
-        if !status.is_success() {
-            let advice = retry_after(response.headers());
-            let mut detail = error_detail(response).await;
-            if let Some(key) = self.api_key.as_deref().filter(|key| !key.is_empty()) {
-                detail = detail.replace(key, "[redacted]");
+        let mut body = wire::request_body(&req, self.shape(req.model).await);
+        let mut response = self.send(&req, &body).await?;
+        if !response.status().is_success() {
+            let (status, detail, advice) = self.failure(response).await;
+            // A strict host refuses input plus max_tokens past the window:
+            // the same request goes once more without the limit (README).
+            let refused_limit = status == reqwest::StatusCode::BAD_REQUEST
+                && wire::is_window_refusal(&detail)
+                && body
+                    .as_object_mut()
+                    .and_then(|b| b.remove("max_tokens"))
+                    .is_some();
+            if !refused_limit {
+                return Err(http_failure(status, &detail, advice));
             }
+            response = self.send(&req, &body).await?;
+        }
+        if !response.status().is_success() {
+            let (status, detail, advice) = self.failure(response).await;
             return Err(http_failure(status, &detail, advice));
         }
 
@@ -498,17 +539,31 @@ fn parse_catalog(body: &serde_json::Value) -> Result<Vec<ModelEntry>> {
         .iter()
         .filter_map(|entry| {
             let id = entry["id"].as_str().filter(|id| !id.is_empty())?;
+            // DeepInfra: window and tags under `metadata` (README, Models).
+            let metadata = &entry["metadata"];
+            let vision = if entry["input_modalities"].is_array() {
+                Some(
+                    strings(&entry["input_modalities"])
+                        .iter()
+                        .any(|m| m == "image"),
+                )
+            } else if metadata["tags"].is_array() {
+                Some(strings(&metadata["tags"]).iter().any(|t| t == "vision"))
+            } else {
+                None
+            };
             Some(ModelEntry {
                 id: id.into(),
                 name: entry["name"]
                     .as_str()
                     .filter(|n| !n.is_empty())
                     .map(Into::into),
-                window: entry["context_window"].as_u64().filter(|w| *w > 0),
+                window: entry["context_window"]
+                    .as_u64()
+                    .or_else(|| metadata["context_length"].as_u64())
+                    .filter(|w| *w > 0),
                 max_output: entry["max_output_tokens"].as_u64().filter(|n| *n > 0),
-                vision: strings(&entry["input_modalities"])
-                    .iter()
-                    .any(|m| m == "image"),
+                vision,
                 efforts: strings(&entry["effort"]["supported_levels"]),
                 default_effort: entry["effort"]["default_level"].as_str().map(Into::into),
             })
@@ -540,15 +595,66 @@ mod tests {
         assert_eq!(models[0].window, Some(1_048_576));
         assert_eq!(models[0].max_output, Some(393_216));
         assert_eq!(models[1].max_output, None);
-        assert!(models[0].vision);
+        assert_eq!(models[0].vision, Some(true));
         assert_eq!(models[0].efforts, ["low", "high", "max"]);
         assert_eq!(models[0].default_effort.as_deref(), Some("high"));
         assert_eq!(models[1].name.as_deref(), Some("DeepSeek-V4-Pro"));
-        assert!(!models[1].vision);
+        assert_eq!(models[1].vision, Some(false));
         assert!(models[1].efforts.is_empty());
         assert_eq!(models[2].window, None);
+        assert_eq!(models[2].vision, None);
         assert!(parse_catalog(&json!({"data":[]})).is_err());
         assert!(parse_catalog(&json!({})).is_err());
+    }
+
+    /// DeepInfra's `GET /v1/openai/models` entry, recorded 2026-12-22.
+    #[test]
+    fn deepinfra_catalog_carries_window_and_vision_under_metadata() {
+        let models = parse_catalog(&json!({"object":"list","data":[
+            {"id":"deepseek-ai/DeepSeek-V4.1-Flash","object":"model","created":0,"owned_by":"deepinfra",
+             "root":"deepseek-ai/DeepSeek-V4.1-Flash","parent":null,"metadata":{"description":"...",
+             "context_length":1048576,"max_tokens":1048576,
+             "pricing":{"input_tokens":0.2,"output_tokens":0.6,"cache_read_tokens":0.006},"discount":0.3,
+             "tags":["chat","vlm","vision","prompt_cache","reasoning"]}},
+            {"id":"some/text-model","metadata":{"context_length":131072,"max_tokens":131072,"tags":["chat"]}},
+        ]}))
+        .unwrap();
+        assert_eq!(models[0].window, Some(1_048_576));
+        // metadata.max_tokens is the window again, not a reply limit.
+        assert_eq!(models[0].max_output, None);
+        assert_eq!(models[0].vision, Some(true));
+        assert!(models[0].efforts.is_empty());
+        assert_eq!(models[1].window, Some(131_072));
+        assert_eq!(models[1].vision, Some(false));
+    }
+
+    #[tokio::test]
+    async fn the_setting_fills_a_reply_limit_the_catalog_lacks() {
+        let mut provider = DeepSeek::new();
+        provider.max_output = Some(393_216);
+        let entry = |id: &str, max_output| ModelEntry {
+            id: id.into(),
+            name: None,
+            window: Some(1_048_576),
+            max_output,
+            vision: None,
+            efforts: Vec::new(),
+            default_effort: None,
+        };
+        *provider.models.lock().await = Some(vec![
+            entry("deepseek-ai/DeepSeek-V4.1-Flash", None),
+            entry("deepseek-flash", Some(1000)),
+        ]);
+        let shape = provider.shape("deepseek-ai/DeepSeek-V4.1-Flash").await;
+        assert_eq!(shape.max_output, Some(393_216));
+        // Silent catalog entry: the id decides, in any case.
+        assert!(shape.vision);
+        assert_eq!(
+            provider.shape("deepseek-flash").await.max_output,
+            Some(1000)
+        );
+        assert_eq!(provider.shape("unlisted").await.max_output, Some(393_216));
+        assert_eq!(DeepSeek::new().shape("unlisted").await.max_output, None);
     }
 
     #[test]
@@ -565,7 +671,7 @@ mod tests {
             name: None,
             window: Some(1000),
             max_output: Some(4096),
-            vision: false,
+            vision: Some(false),
             efforts: vec!["low".into(), "max".into()],
             default_effort: Some("max".into()),
         }]);

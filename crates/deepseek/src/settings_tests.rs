@@ -195,3 +195,189 @@ fn extra_headers_reject_unknown_variables_and_reserved_names() {
         assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
     }
 }
+
+#[test]
+fn max_output_tokens_is_a_positive_integer() {
+    let provider = DeepSeek::from_settings(
+        serde_json::from_value(json!({ "max_output_tokens": 393216 })).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(provider.max_output, Some(393_216));
+    assert!(
+        DeepSeek::from_settings(Settings::default())
+            .unwrap()
+            .max_output
+            .is_none()
+    );
+    let error =
+        DeepSeek::from_settings(serde_json::from_value(json!({ "max_output_tokens": 0 })).unwrap())
+            .err()
+            .expect("zero must fail");
+    assert!(error.to_string().contains("max_output_tokens"));
+    for value in [json!(-1), json!("393216"), json!(1.5)] {
+        assert!(serde_json::from_value::<Settings>(json!({ "max_output_tokens": value })).is_err());
+    }
+}
+
+/// A loopback host that answers `GET` with 404 (no catalog) and each `POST`
+/// with the next scripted response, reporting every `POST` body.
+fn scripted_host(responses: Vec<String>) -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut responses = responses.into_iter();
+        while let Ok((stream, _)) = listener.accept() {
+            let mut reader = std::io::BufReader::new(stream);
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let reply = if first.starts_with("POST") {
+                let _ = sent.send(serde_json::from_slice(&body).unwrap_or_default());
+                responses.next().unwrap_or_default()
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+            };
+            let _ = reader.into_inner().write_all(reply.as_bytes());
+        }
+    });
+    (origin, seen)
+}
+
+fn http(status: &str, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+const WINDOW_REFUSAL: &str = r#"{"error":{"message":"This model configuration accepts at most 1048576 combined input and output tokens. However, your request has 700010 input tokens and asks for 393216 output tokens (1093226 tokens total). Please reduce the input length or requested output length.","type":"invalid_request_error"}}"#;
+
+async fn stream_against(responses: Vec<String>) -> (Result<Response>, Vec<serde_json::Value>) {
+    stream_with_limit(responses, Some(393_216)).await
+}
+
+async fn stream_with_limit(
+    responses: Vec<String>,
+    max_output_tokens: Option<u64>,
+) -> (Result<Response>, Vec<serde_json::Value>) {
+    let (origin, seen) = scripted_host(responses);
+    let mut provider = DeepSeek::from_settings(Settings {
+        base_url: Some(format!("{origin}/v1/openai")),
+        api_key: Some("synthetic-key".into()),
+        max_output_tokens,
+        ..Settings::default()
+    })
+    .unwrap();
+    provider.http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let (tx, _rx) = bruh_core::event::channel();
+    let result = provider
+        .stream(
+            Request {
+                conversation_id: None,
+                model: "deepseek-ai/DeepSeek-V4.1-Flash",
+                effort: Some("high"),
+                system: "s",
+                items: &[bruh_core::Item::user("hi")],
+                tools: &[],
+                output: Default::default(),
+            },
+            &tx,
+        )
+        .await;
+    (result, seen.try_iter().collect())
+}
+
+#[tokio::test]
+async fn a_window_refusal_is_sent_again_once_without_the_limit() {
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}],",
+        "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (result, bodies) = stream_against(vec![
+        http("400 Bad Request", "application/json", WINDOW_REFUSAL),
+        http("200 OK", "text/event-stream", sse),
+    ])
+    .await;
+    assert_eq!(result.unwrap().usage.output, 3);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["max_tokens"], 393_216);
+    assert_eq!(bodies[0]["reasoning_effort"], "high");
+    assert!(bodies[1].get("max_tokens").is_none());
+    let mut first = bodies[0].clone();
+    first.as_object_mut().unwrap().remove("max_tokens");
+    assert_eq!(first, bodies[1], "nothing else changes");
+}
+
+#[tokio::test]
+async fn a_second_refusal_and_other_400s_are_terminal() {
+    let (result, bodies) = stream_against(vec![
+        http("400 Bad Request", "application/json", WINDOW_REFUSAL),
+        http("400 Bad Request", "application/json", WINDOW_REFUSAL),
+    ])
+    .await;
+    assert!(format!("{:#}", result.err().unwrap()).contains("combined input and output"));
+    assert_eq!(bodies.len(), 2);
+
+    let (result, bodies) = stream_against(vec![http(
+        "400 Bad Request",
+        "application/json",
+        r#"{"error":{"message":"bad tool schema"}}"#,
+    )])
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 1);
+}
+
+#[tokio::test]
+async fn a_window_refusal_without_a_limit_is_not_resent() {
+    let (result, bodies) = stream_with_limit(
+        vec![http("400 Bad Request", "application/json", WINDOW_REFUSAL)],
+        None,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].get("max_tokens").is_none());
+}
+
+#[tokio::test]
+async fn the_window_text_in_another_status_is_not_resent() {
+    let (result, bodies) = stream_against(vec![http(
+        "422 Unprocessable Entity",
+        "application/json",
+        WINDOW_REFUSAL,
+    )])
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 1);
+}
+
+#[tokio::test]
+async fn an_openai_style_window_refusal_is_resent_once() {
+    let refusal = r#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1093226 tokens (700010 in the messages, 393216 in the completion).","type":"invalid_request_error"}}"#;
+    let (result, bodies) = stream_against(vec![
+        http("400 Bad Request", "application/json", refusal),
+        http("400 Bad Request", "application/json", refusal),
+    ])
+    .await;
+    assert!(result.is_err());
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[1].get("max_tokens").is_none());
+}

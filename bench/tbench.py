@@ -279,7 +279,8 @@ def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -
                     raise ValueError(f"{', '.join(keys)} in the arm env would bypass the subscription sign-in")
                 selected = {}
             else:
-                selected = credential_env(get, ("ANTHROPIC_API_KEY",))
+                # Another harness: the variables its arm names (`credential_env`), else Anthropic's key.
+                selected = credential_env(get, tuple(spec.get("credential_env", ("ANTHROPIC_API_KEY",))))
             overlap = selected.keys() & arm_env.keys()
             if overlap:
                 raise ValueError(f"set {', '.join(sorted(overlap))} in the invoking shell; arm env is saved to disk")
@@ -651,6 +652,19 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------------ run
 
 
+def binary_staleness(built: dict[str, Any], now: dict[str, Any], same_source: bool) -> str:
+    """Whether the bruh binary measures the checkout: "ok", "note" or "stale". built and now are
+    {commit, dirty, diff_sha256} of the binary's source and of the checkout's compiled paths;
+    same_source: nothing compiled differs between the two commits (only bench/ changed)."""
+    clean_head = same_source and not built["dirty"]
+    if clean_head and now["dirty"]:
+        # BRUH_BUILD_REV=HEAD: the binary is the commit, and the manifest
+        # says so; uncommitted changes in the checkout are not in it.
+        return "note"
+    # A clean build of an earlier commit is this commit's binary when only bench/ changed since.
+    return "stale" if built != now and not clean_head else "ok"
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_suites()
     plan = resolve(cfg, args)
@@ -673,13 +687,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             bool(built["commit"]) and subprocess.run(
                 ["git", "-C", str(ROOT), "diff", "--quiet", built["commit"], "HEAD", "--", *BINARY_PATHS]
             ).returncode == 0)
-        clean_head = same_source and not built["dirty"]
-        if clean_head and now["dirty"]:
-            # BRUH_BUILD_REV=HEAD: the binary is the commit, and the manifest
-            # says so; uncommitted changes in the checkout are not in it.
+        staleness = binary_staleness(built, now, same_source)
+        if staleness == "note":
             print("tbench: note: the binary is a clean build of HEAD; uncommitted changes "
                   "in the checkout are not in it", file=sys.stderr)
-        elif built != now and not args.allow_stale:
+        elif staleness == "stale" and not args.allow_stale:
             sys.exit(f"tbench: {BINARY} was built from {built}, the checkout is {now}. Rebuild "
                      "(bench/build.sh), or pass --allow-stale to measure the old binary on purpose.")
 
@@ -922,6 +934,7 @@ class Trial:
     model_sec: float | None = None  # waiting on the model, per each harness's own measure
     tool_sec: float | None = None  # in tool calls, summed per call
     failures: dict[str, int] = field(default_factory=dict)  # error_kind -> count
+    trial_id: str | None = None  # Harbor's id of the trial (result.json `id`)
 
     @property
     def solved(self) -> bool:
@@ -1128,7 +1141,7 @@ def load_trials(run_dir: Path) -> list[Trial]:
             agent_sec=seconds(agent_exec), total_sec=seconds({"started_at": r.get("started_at"),
                                                                "finished_at": r.get("finished_at")}),
             setup_sec=seconds(r.get("agent_setup")),
-            version=(r.get("agent_info") or {}).get("version"),
+            version=(r.get("agent_info") or {}).get("version"), trial_id=r.get("id"),
         )
         if result.get("n_input_tokens") is not None:
             t.tokens = {"input": result.get("n_input_tokens") or 0, "cache_read": result.get("n_cache_tokens") or 0,

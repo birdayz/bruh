@@ -300,8 +300,11 @@ output in `agent/bruh.txt`; the adapter's numbers are in `result.json` under
 The adapter's offline tests run against the real Harbor from uv's cache:
 
 ```
-just bench-test   # uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers
+just bench-test   # uv run --offline --no-project --with harbor==0.27.0 python -m unittest bench.test_providers ...
 ```
+
+`bench/test_hlb_verdict.py`'s tests of the board's own code skip there; they run inside the
+board's pinned checkout (its docstring has the command).
 
 ## Using a custom provider
 
@@ -329,7 +332,10 @@ must provide an implicit default or the explicit config must declare it.
 list if no variables are needed. Do not put credential values in the arm's
 `env` or `config`, which can be persisted with results. Run and resume still
 require `--allow-key-in-guest`; Anthropic credentials are not required for a
-custom-only arm unless explicitly selected.
+custom-only arm unless explicitly selected. An arm of another harness (not bruh)
+names the variables it needs with a top-level `credential_env` list, for example
+`credential_env = ["DEEPSEEK_API_KEY"]` on `opencode-deepinfra`; without one it needs
+`ANTHROPIC_API_KEY`.
 
 An existing guest config is never read, merged or replaced: if one is there and
 the arm needs to write its own, the trial fails rather than run on settings the
@@ -360,10 +366,33 @@ The `hlb-*` suites run bruh the same way:
 - **Same pricing.** `hlb_score.py` prices metered tokens at the board's price for the
   model, places bruh among the board's published harnesses for that model and effort,
   and labels a run on a subset as an estimate.
+- **Same verdicts.** Every trial is judged by the board's own pipeline, its code pinned
+  to a release (`hlb_score.py` `BOARD_COMMIT`, run by `bench/hlb_verdict.py`): an answer
+  key the model received fails the trial, the run's `invalid.json` rules apply, provider
+  failures and dead starts are infra, and atif-scan at the board's version flags passes
+  for review. A flagged pass is listed apart, not silently counted: the board keeps it a
+  pass until a maintainer fails or clears it. `bench/hlb_verdict_check.py` re-derives
+  published verdicts from the board's public trial files.
 
 ```
 uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest   # then hlb-swe-pilot; hlb-tb/hlb-swe for full
 uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run>
+```
+
+**On the board's own route.** The `hlb-di-*` suites (`hlb-di-tb`, `hlb-di-swe`, and
+their `-smoke` versions) run the board's setup exactly: DeepSeek-V4.1-Flash as
+DeepInfra serves it (`deepseek-ai/DeepSeek-V4.1-Flash`, the checkpoint the board ran),
+`reasoning_effort` high on every call, and the model's longest reply (393,216) as the
+reply limit, through bruh's DeepSeek provider with a `deepinfra` instance
+(`bruh-deepinfra`). Beside it, in the same jobs, runs a calibration arm: OpenCode 2.2.6
+with the settings the board gives it (`opencode-deepinfra`, `bench/harbor/opencode.py`).
+OpenCode here against OpenCode on the board shows how much of a gap is the setup's.
+Both arms take a DeepInfra key from `DEEPSEEK_API_KEY`:
+
+```
+DEEPSEEK_API_KEY=$(cat <deepinfra key file>) uv run bench/tbench.py run hlb-di-tb --allow-key-in-guest
+uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm bruh-deepinfra
+uv run bench/hlb_score.py bench/runs/<tb-run> bench/runs/<swe-run> --arm opencode-deepinfra
 ```
 
 To A/B a change on these tasks, run both arms in one job against a pinned baseline

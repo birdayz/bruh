@@ -57,8 +57,9 @@ repo = "https://github.com/datacurve-ai/deep-swe.git"
 commit = "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
 subdir = "tasks"
 # chatgpt.com: the Codex subscription provider's model endpoint; api.anthropic.com:
-# the Claude subscription provider's.
-agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com", "api.anthropic.com"]
+# the Claude subscription provider's; api.deepinfra.com: the board's own route
+# for DeepSeek-V4.1-Flash (the hlb-di-* suites).
+agent_allowed_hosts = ["api.deepseek.com", "chatgpt.com", "api.anthropic.com", "api.deepinfra.com"]
 
 # ------------------------------------------------------------------ suites --
 
@@ -145,6 +146,50 @@ attempts = 1
 prune = true
 chunk = 8
 
+# The board's cells exactly: DeepSeek-V4.1-Flash through DeepInfra, its reference
+# provider (the checkpoint the board ran, revision 314113f, is DeepInfra's
+# unsuffixed id), priced as the board prices it (bench/hlb_score.py). Two arms in the same jobs:
+# bruh, and OpenCode 2.2.6 with the board's settings as the calibration arm, so
+# a gap between OpenCode here and OpenCode on the board shows the setup's own
+# share. Both read the key from DEEPSEEK_API_KEY (a DeepInfra key).
+[suites.hlb-di-tb-smoke]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:smoke"
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra", "opencode-deepinfra"]
+attempts = 1
+concurrency = 2
+
+[suites.hlb-di-swe-smoke]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:smoke"
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra", "opencode-deepinfra"]
+attempts = 1
+concurrency = 2
+
+[suites.hlb-di-tb]
+dataset = "hlb-tb21"
+tasks = "@hlb:terminal-bench-2.1:full"
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra", "opencode-deepinfra"]
+attempts = 3
+prune = true
+chunk = 10
+
+[suites.hlb-di-swe]
+dataset = "hlb-deepswe"
+tasks = "@hlb:deep-swe:full"
+model = "deepseek/deepseek-ai/DeepSeek-V4.1-Flash"
+effort = "high"
+arms = ["bruh-deepinfra", "opencode-deepinfra"]
+attempts = 3
+prune = true
+chunk = 8
+
 [suites.hlb-tb]
 dataset = "hlb-tb21"
 tasks = "@hlb:terminal-bench-2.1:full"
@@ -171,6 +216,21 @@ chunk = 8
 
 [arms.bruh]
 agent = "bench.harbor.bruh_agent:Bruh"
+
+[arms.bruh-deepinfra]
+# bruh on DeepInfra's OpenAI-compatible endpoint through its DeepSeek provider.
+# DeepInfra's catalog lists no reply limit, so the instance gives the model's
+# longest reply (the board's limits for this route, hlb/data/models.json).
+agent = "bench.harbor.bruh_agent:Bruh"
+env = { BRUH_PROVIDER = "deepseek/deepinfra" }
+kwargs = { config = { providers = { deepseek = { deepinfra = { base_url = "https://api.deepinfra.com/v1/openai", max_output_tokens = 393216 } } } } }
+
+[arms.opencode-deepinfra]
+# The calibration arm: OpenCode at the version and settings the board pinned
+# (bench/harbor/opencode.py), on the same route as bruh-deepinfra.
+agent = "bench.harbor.opencode:BoardOpenCode"
+credential_env = ["DEEPSEEK_API_KEY"]
+kwargs = { version = "2.2.6", route_url = "https://api.deepinfra.com/v1/openai", key_env = "DEEPSEEK_API_KEY", context_window = 1048576, max_output_tokens = 393216, input_modalities = ["text", "image"] }
 
 [arms.bruh-script]
 # Script-first: the model gets `script` and reaches the other tools through it.
