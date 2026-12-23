@@ -175,3 +175,48 @@ async fn a_long_script_pages_every_call_in_order_by_group_in_forks_until_its_log
     );
     drop(dir);
 }
+
+#[tokio::test]
+async fn a_sub_agents_script_pages_from_its_own_journal_even_once_it_is_deleted() {
+    let spawn = json!({"op": "agents.spawn", "args": {"name": "helper", "task": "work"}});
+    let (_dir, server, _) = fixture_with(
+        json!([
+            {"calls":[{"id":"c1","name":"script","args":spawn.to_string()}]},
+            {"agent":"helper","calls":[{"id":"h1","name":"script","args":long_script().to_string()}]},
+            {"agent":"helper","text":"done"},
+            {"text":"spawned"}
+        ]),
+        true,
+    );
+    let id = create(&server).await;
+    send(&server, &id, "get a helper").await;
+    let request = json!({"conversationId": id, "agent": "helper", "callId": "h1", "offset": 150});
+    let mut reply = Err(String::new());
+    for _ in 0..500 {
+        reply = page(&server, request.clone()).await;
+        if reply.as_ref().is_ok_and(|reply| reply["total"] == 160) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let reply = reply.unwrap();
+    assert_eq!(reply["total"], 160, "{reply}");
+    assert_eq!(ordinals(&reply), (150..160).collect::<Vec<_>>());
+    // Its calls are the helper's, not the root's.
+    assert_eq!(
+        page(&server, json!({"conversationId": id, "callId": "h1"}))
+            .await
+            .unwrap_err(),
+        "not_found"
+    );
+    // Deleted, its journal stays, and so do its calls.
+    ok(
+        &server,
+        "DeleteAgent",
+        json!({"conversationId": id, "agent": "helper"}),
+    )
+    .await;
+    let reply = page(&server, request).await.unwrap();
+    assert_eq!(reply["total"], 160);
+    server.close().await;
+}

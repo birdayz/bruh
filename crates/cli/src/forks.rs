@@ -195,6 +195,7 @@ impl Factory {
         let publication = PublicationGate::default();
         let gate = publication.0.clone();
         let source = snapshot.session_path.clone();
+        let copy_notice = notice.clone();
         let forked = tokio::task::spawn_blocking(move || {
             let forked = bruh_session_store::fork_with_prepublication(
                 &*fork_store,
@@ -206,12 +207,14 @@ impl Factory {
             )?;
             // The calls of the copied executions come along. The fork is
             // published either way: without them it only cannot page those.
-            if let Some(source) = source {
-                let _ = bruh_session_store::copy_calls(
-                    &source,
-                    forked.writer.path(),
-                    &snapshot.records,
-                );
+            if let Some(source) = source
+                && let Err(error) =
+                    bruh_session_store::copy_calls(&source, forked.writer.path(), &snapshot.records)
+            {
+                copy_notice(format!(
+                    "fork {}: {error:#}",
+                    forked.writer.path().display()
+                ));
             }
             anyhow::Ok(forked)
         })
