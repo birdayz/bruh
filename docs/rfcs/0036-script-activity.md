@@ -428,8 +428,8 @@ Where core differs from, or settles what, the text above leaves open:
   and when 8 MiB are pending. A streaming child is recorded when it exits; a
   call still running when its execution ended, as not settled. An execution
   starts its file afresh when it begins, so a script under a call id used
-  before (Gemini's made-up ids repeat; a script may run again after a
-  restart) leaves no stale calls.
+  before (a provider that repeats ids; a script run again after a restart)
+  leaves no stale calls.
 - **A reused call id** cannot page another script's calls: the request
   carries the script's call count (`expected_total`) and a log holding a
   different number under that id is refused (`FAILED_PRECONDITION`).
