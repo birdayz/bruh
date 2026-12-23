@@ -234,7 +234,7 @@ command's effect only ever arrives on the stream, a command and the view cannot
 disagree, and a second tab is simply a second watcher.
 
 A script's calls past the itemized prefix its result carries come from the
-session's call log ([scripting § The call log](scripting.md#the-call-log)):
+journal's call log ([scripting § The call log](scripting.md#the-call-log)):
 `ListExecutionCalls` returns a range of one execution's calls (the agent's, the
 root's when unnamed; the outer `call_id`), every call or one activity group's
 (`kind`, and with `KIND_TOOL` a tool `name`), `offset` counted within the

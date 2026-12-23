@@ -3245,7 +3245,7 @@ impl Tool for Pictures {
     }
 }
 
-/// Every call an execution records, as a session's log would get them.
+/// Every call an execution records, as a journal's log would get them.
 #[derive(Default)]
 struct MemoryLog(Mutex<Vec<crate::call_log::LoggedCall>>);
 impl crate::call_log::CallLog for MemoryLog {

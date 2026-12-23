@@ -163,7 +163,8 @@ pub struct CallPage {
     pub recorded: u64,
 }
 
-/// A session's call log. Blocking I/O; backends own the layout.
+/// A journal's call log (each agent's journal has its own). Blocking I/O;
+/// backends own the layout.
 pub trait CallLog: Send + Sync {
     /// `execution` starts: whatever the log holds of an earlier execution
     /// with the same call id (ids repeat with some providers) is dropped.
@@ -191,7 +192,7 @@ const FLUSH_BYTES: usize = 8 * 1024 * 1024;
 /// what settles.
 const PENDING_BYTES: usize = 64 * 1024 * 1024;
 
-/// An agent's settled calls on their way to its session's call log.
+/// An agent's settled calls on their way to its journal's call log.
 #[derive(Clone, Default)]
 pub(crate) struct CallQueue(Arc<CallQueueInner>);
 
@@ -204,7 +205,7 @@ struct CallQueueInner {
 
 #[derive(Default)]
 struct Pending {
-    /// The session's log and the generation it belongs to.
+    /// The journal's log and the generation it belongs to.
     sink: Option<(u64, Arc<dyn CallLog>)>,
     calls: Vec<LoggedCall>,
     bytes: usize,

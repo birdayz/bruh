@@ -260,7 +260,7 @@ pub(crate) struct Invocation {
     /// True when this coordinator execution is detached into the background.
     pub background: bool,
     /// Where its nested calls go as they settle, on their way to the
-    /// session's call log.
+    /// journal's call log.
     pub calls: crate::call_log::CallQueue,
 }
 

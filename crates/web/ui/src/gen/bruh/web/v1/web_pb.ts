@@ -8507,11 +8507,12 @@ export const BruhService: GenService<{
     output: typeof GetTranscriptResponseSchema;
   },
   /**
-   * A range of the calls one script made, from the session's call log
+   * A range of the calls one script made, from its journal's call log
    * (docs/rfcs/0036-script-activity.md § Every call, recorded): every call,
    * including those past the itemized prefix its result carries. Fails with
    * NOT_FOUND when the journal keeps no call log or the log has no such
-   * execution.
+   * execution, and with FAILED_PRECONDITION when the log holds another
+   * execution under that call id (`expected_total`).
    *
    * @generated from rpc bruh.web.v1.BruhService.ListExecutionCalls
    */

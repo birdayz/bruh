@@ -869,7 +869,7 @@ const sweepDiffs = sweepPaths.flatMap((path, i) => sweepMatches(i) ? [{ path, ad
   { kind: "added", line: 10 + i, text: "    onBlur={closeOutside(onClose)}" },
 ] }] : []);
 const sweepOmitted = { calls: sweepLog.length - SWEEP_ITEMIZED, failed: sweepLog.slice(SWEEP_ITEMIZED).filter((s) => s.call.is_error).length };
-/** What the session's call log holds, by script call id: the activity scene's sweep. */
+/** What the call log holds, by script call id: the activity scene's sweep. */
 const callLogs: Record<string, Logged[]> = { a5: sweepLog };
 
 const activityTurn: Entry[] = [
