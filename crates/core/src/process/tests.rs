@@ -330,20 +330,31 @@ async fn lines_at_least(path: &Path, n: usize) -> usize {
     }
 }
 
-/// A group that logs every SIGTERM and keeps running, so each signal it gets
-/// can be counted.
-fn counting_terms(dir: &Path, scope: &Scope) -> (tokio::process::Child, Group, std::path::PathBuf) {
+/// A group that logs every SIGTERM, so each signal it gets can be counted.
+/// It keeps running after the first and exits once it has logged a second, so
+/// a stop that signals it again ends without waiting for its `SIGKILL`.
+/// Returns the log and the file that says the trap is set.
+fn counting_terms(
+    dir: &Path,
+    scope: &Scope,
+) -> (
+    tokio::process::Child,
+    Group,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
     let log = dir.join("terms");
     let ready = dir.join("ready");
     let (child, group) = spawn_in(
         &format!(
-            "trap 'echo T >> \"{}\"' TERM; touch '{}'; while :; do sleep 0.05; done",
-            log.display(),
-            ready.display()
+            "trap 'echo T >> \"{log}\"; [ $(wc -l < \"{log}\") -ge 2 ] && exit 0' TERM; \
+             touch '{}'; while :; do sleep 0.05; done",
+            ready.display(),
+            log = log.display()
         ),
         scope,
     );
-    (child, group, ready)
+    (child, group, log, ready)
 }
 
 /// bruh may itself be started with signals ignored (a shell's background job
@@ -383,8 +394,7 @@ async fn an_isolated_child_does_not_inherit_ignored_signals() {
 async fn overlapping_stops_signal_a_group_once() {
     let dir = tempfile::tempdir().unwrap();
     let scope = Scope::new();
-    let (mut child, _group, ready) = counting_terms(dir.path(), &scope);
-    let log = dir.path().join("terms");
+    let (mut child, _group, log, ready) = counting_terms(dir.path(), &scope);
     let pgid = scope.groups()[0];
     wait_for(&ready).await;
     let reaped = tokio::spawn(async move { child.wait().await });
@@ -394,11 +404,13 @@ async fn overlapping_stops_signal_a_group_once() {
         async move { scope.terminate(Duration::from_secs(30)).await }
     });
     assert_eq!(lines_at_least(&log, 1).await, 1);
-    // The second stop only waits, then kills after its own grace.
+    // The second stop only waits, then kills after its own grace: long enough
+    // that a second SIGTERM, if one were sent, is logged (and ends the group)
+    // before the SIGKILL could hide it.
     let (_kill, kill_now) = tokio::sync::watch::channel(false);
     terminate_scopes_observed(
         std::slice::from_ref(&scope),
-        Duration::from_millis(300),
+        Duration::from_secs(1),
         kill_now,
         |_, _| {},
     )
@@ -422,8 +434,7 @@ async fn overlapping_stops_signal_a_group_once() {
 async fn a_dropped_stop_leaves_its_group_to_the_next_one() {
     let dir = tempfile::tempdir().unwrap();
     let scope = Scope::new();
-    let (mut child, _group, ready) = counting_terms(dir.path(), &scope);
-    let log = dir.path().join("terms");
+    let (mut child, _group, log, ready) = counting_terms(dir.path(), &scope);
     let pgid = scope.groups()[0];
     wait_for(&ready).await;
     let reaped = tokio::spawn(async move { child.wait().await });
@@ -436,7 +447,14 @@ async fn a_dropped_stop_leaves_its_group_to_the_next_one() {
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
 
-    scope.terminate(Duration::from_millis(300)).await;
+    // A grace far longer than the trap needs: the group exits on its second
+    // TERM, so this returns as soon as the trap has run, loaded machine or not.
+    let started = Instant::now();
+    scope.terminate(Duration::from_secs(10)).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "the group never got a second TERM"
+    );
     assert_eq!(
         lines_at_least(&log, 2).await,
         2,

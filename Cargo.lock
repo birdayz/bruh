@@ -994,6 +994,7 @@ dependencies = [
  "anyhow",
  "axum",
  "bruh-sandbox-api",
+ "bruh-testkit",
  "connectrpc",
  "futures-util",
  "http",

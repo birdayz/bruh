@@ -380,20 +380,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let generic = dir.path().join("iptables");
         let write_program = |path: &Path, output: &str| {
-            // Write via a child process so a sibling test forking meanwhile
-            // cannot inherit a write fd to this script and cause ETXTBSY.
-            let body = format!("printf '%s\\n' '{output}'");
-            let status = Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
-                    "sh",
-                ])
-                .arg(path)
-                .arg(&body)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            // Never held open for writing here (ETXTBSY under concurrent forks).
+            bruh_testkit::write_executable(
+                path,
+                format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n"),
+                0o755,
+            );
         };
         assert!(legacy_program_on("iptables", dir.path().as_os_str()).is_err());
         write_program(&generic, "iptables v1.8.11 (nf_tables)");
