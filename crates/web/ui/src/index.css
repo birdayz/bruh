@@ -4389,6 +4389,17 @@ html {
   color: var(--muted-foreground);
   font-family: var(--font-sans);
 }
+.activity-files-more > .text-button {
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.activity-files-more > .text-button:hover {
+  color: var(--foreground);
+}
 .activity-more {
   padding: 4px 12px 4px calc(8px + 13px + 8px + 13px + 8px);
   color: var(--muted-foreground);

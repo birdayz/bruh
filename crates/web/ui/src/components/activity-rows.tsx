@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { CheckIcon, ChevronRightIcon, SquareIcon, XIcon } from "lucide-react";
 import type { Commit, MessageSent, Push, Merge, Schedule, SkillLoad, TestReport } from "@/gen/bruh/web/v1/effects_pb";
 import type { ActivityGroup, AgentSpawn, CodeExecution, ExploreAction } from "@/lib/chat";
@@ -147,7 +147,8 @@ const EDITED_FILES = 4;
 
 /** Which files an edit row changed, visible while it is closed: the first few, the rest counted. */
 function EditedFiles({ files }: { files: NonNullable<CodeExecution["files"]> }) {
-  const shown = files.slice(0, EDITED_FILES);
+  const [all, setAll] = useState(false);
+  const shown = all ? files : files.slice(0, EDITED_FILES);
   return <ul className="activity-files" aria-label="Edited files">
     {shown.map((file, i) => {
       const path = file.path ?? "file";
@@ -157,7 +158,9 @@ function EditedFiles({ files }: { files: NonNullable<CodeExecution["files"]> }) 
         <span className="activity-stat"><span className="diff-stat-add">+{file.added}</span> <span className="diff-stat-del">−{file.removed}</span></span>
       </li>;
     })}
-    {files.length > shown.length && <li className="activity-files-more">{plural(files.length - shown.length, "more file")}</li>}
+    {files.length > shown.length && <li className="activity-files-more">
+      <button type="button" className="text-button" onClick={() => setAll(true)}>{plural(files.length - shown.length, "more file")}</button>
+    </li>}
   </ul>;
 }
 

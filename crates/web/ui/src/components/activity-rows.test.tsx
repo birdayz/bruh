@@ -92,6 +92,16 @@ it("keeps the cards below a script without activity", async () => {
   expect(el.querySelectorAll(".tool-commits")).toHaveLength(1);
 });
 
+it("lists an edit's files while closed, and the rest on request", async () => {
+  const files = Array.from({ length: 6 }, (_, i) => ({ path: `src/f${i}.ts`, added: 1, removed: 0, lines: [] }));
+  await render(presentation({ files, activity: [{ kind: "edit", calls: [0], failed: 0 }] }));
+  const names = () => [...el.querySelectorAll(".activity-file-path")].map((p) => p.textContent);
+  expect(names()).toEqual(["src/f0.ts", "src/f1.ts", "src/f2.ts", "src/f3.ts"]);
+  await act(async () => el.querySelector<HTMLButtonElement>(".activity-files-more button")!.click());
+  expect(names()).toHaveLength(6);
+  expect(el.querySelector(".activity-files-more")).toBeNull();
+});
+
 it("rejects a malformed activity rather than half-drawing it", () => {
   expect(parsePresentation(presentation({ activity: [{ kind: "explore", calls: "0" }] }))).toBeUndefined();
   expect(parsePresentation(presentation())?.activity).toHaveLength(4);
