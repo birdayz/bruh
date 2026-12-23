@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
 import { BruhService, EntrySchema, type ListExecutionCallsRequest } from "@/gen/bruh/web/v1/web_pb";
-import { ActivityGroup_Kind as Kind, CommitSchema, ScriptActivitySchema, type ActivityGroupSchema } from "@/gen/bruh/web/v1/effects_pb";
+import { ActivityGroup_Kind as Kind, CommitSchema, MessageSentSchema, MessageSent_Kind as SentKind, PushSchema, ScriptActivitySchema, TestReportSchema, TestReport_Runner as Runner, type ActivityGroupSchema } from "@/gen/bruh/web/v1/effects_pb";
 import { blocksOf, packEffect } from "@/lib/chat";
 import { ExecutionScopeContext } from "@/lib/execution-calls";
 import { client } from "@/lib/rpc";
@@ -75,6 +75,15 @@ const callLog = (log: typeof calls, impl: Partial<ServiceImpl<typeof BruhService
   }))));
   return asked;
 };
+const row = (kind: string) => el.querySelector<HTMLElement>(`.activity-row[data-kind="${kind}"]`)!;
+const summaryOf = (kind: string) => row(kind).querySelector(".activity-summary")!.textContent;
+/** Opens or closes a disclosure as a click on its summary would. */
+const toggle = (details: HTMLDetailsElement, open: boolean) => act(async () => {
+  details.open = open;
+  details.dispatchEvent(new Event("toggle"));
+});
+const push = (branch: string, from?: string) => packEffect(create(PushSchema, { remote: "origin", branch, from, to: "9b2e41f07c", commits: ["9b2e41f07c"] }));
+const sent = (to: string) => packEffect(create(MessageSentSchema, { to: { case: "agent", value: to }, kind: SentKind.NOTE, body: `Hello ${to}.` }));
 const names = (scope: Element) => [...scope.querySelectorAll(".script-call-name")].map((n) => n.textContent);
 
 it("summarizes a script by kind, in the order each kind first appeared", async () => {
@@ -82,7 +91,8 @@ it("summarizes a script by kind, in the order each kind first appeared", async (
   expect(rows()).toEqual([
     ["Explored", "1 file, 1 search"],
     ["Ran", "npm run typecheck · exit 2"],
-    ["Committed", "abc1234 Fix it"],
+    // Its card is in view and says the rest.
+    ["Committed", ""],
     ["Called", "zigbee.list_devices ×2"],
   ]);
   expect(el.querySelector(".activity-more")!.textContent).toBe("3 more calls");
@@ -103,11 +113,84 @@ it("says which of several calls failed", async () => {
   expect(el.querySelector(".activity-failed")!.textContent).toBe("1 failed");
 });
 
-it("opens an effect's card inside its row instead of below the card", async () => {
+it("shows an effect's card in its row without a click, and says the commit again only when closed", async () => {
   await render();
-  const commitRow = el.querySelector('.activity-row[data-kind="commit"]')!;
-  expect(commitRow.querySelector(".tool-commits")).not.toBeNull();
+  const details = row("commit").querySelector<HTMLDetailsElement>(":scope > details")!;
+  expect(details.open).toBe(true);
+  // In the row, not below the script's card.
+  expect(row("commit").querySelector(".tool-commits")).not.toBeNull();
   expect(el.querySelectorAll(".tool-commits")).toHaveLength(1);
+  expect(summaryOf("commit")).toBe("");
+  // Its calls stay one click further.
+  expect(row("commit").querySelector<HTMLDetailsElement>(".activity-calls")!.open).toBe(false);
+  expect(row("commit").querySelector(".activity-calls > summary")!.textContent).toBe("1 call");
+  await toggle(details, false);
+  expect(summaryOf("commit")).toBe("abc1234 Fix it");
+  // Other rows wait for their click.
+  for (const kind of ["explore", "command", "tool"]) expect(row(kind).querySelector<HTMLDetailsElement>(":scope > details")!.open, kind).toBe(false);
+});
+
+it("totals several cards on the row instead of repeating one", async () => {
+  const second = packEffect(create(CommitSchema, { hash: "def5678abc", branch: "main", subject: "And again", author: "A", email: "a@x", date: new Date().toISOString(), files: [], added: 1, removed: 0 }));
+  const report = (passed: number, failed: number) => packEffect(create(TestReportSchema, { runner: Runner.VITEST, passed, failed, skipped: 0, durationMs: 5, suites: [] }));
+  await render(presentation(), [commit, second, report(7, 0), report(3, 1), activity([{ kind: Kind.COMMIT, calls: 2, itemized: [3] }, { kind: Kind.TEST, calls: 2, itemized: [2] }])]);
+  expect(summaryOf("commit")).toBe("2 commits on main");
+  expect(summaryOf("test")).toBe("2 runs · 10 passed, 1 failed");
+  expect(row("test").querySelectorAll(".test-results-card")).toHaveLength(2);
+  // One report is its own card's to say.
+  await render(presentation(), [report(7, 0), activity([{ kind: Kind.TEST, calls: 1, itemized: [2] }])]);
+  expect(row("test").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(true);
+  expect(summaryOf("test")).toBe("");
+});
+
+it("says one push whole on its row, and shows several as their push lines", async () => {
+  const group = { kind: Kind.PUSH, calls: 1, itemized: [3] };
+  await render(presentation(), [push("main", "4f1c2ab9d0"), activity([group])]);
+  expect(summaryOf("push")).toBe("1 commit to origin/main 4f1c2ab..9b2e41f");
+  expect(row("push").querySelector(".activity-range")!.textContent).toBe("4f1c2ab..9b2e41f");
+  // Nothing left for a push line to add: the row opens to its calls.
+  expect(row("push").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(false);
+  expect(row("push").querySelector(".push-line")).toBeNull();
+  expect(names(row("push"))).toEqual(["bash"]);
+
+  await render(presentation(), [push("main", "4f1c2ab9d0"), push("release"), activity([group])]);
+  expect(row("push").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(true);
+  expect([...row("push").querySelectorAll(".push-line")].map((line) => line.getAttribute("aria-label"))).toEqual(["Pushed 1 commit to origin/main", "Pushed 1 commit to origin/release"]);
+  expect(summaryOf("push")).toBe("");
+  // Closed, the one commit pushed twice counts once.
+  await toggle(row("push").querySelector<HTMLDetailsElement>(":scope > details")!, false);
+  expect(summaryOf("push")).toBe("1 commit to origin/main, origin/release");
+});
+
+it("shows a few messages without a click, and keeps many behind the row", async () => {
+  const group = { kind: Kind.MESSAGE, calls: 1, itemized: [4] };
+  await render(presentation(), [sent("docs"), sent("tests"), activity([group])]);
+  expect(row("message").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(true);
+  expect(row("message").querySelectorAll(".message-card")).toHaveLength(2);
+  expect(summaryOf("message")).toBe("");
+  await render(presentation(), [...["a", "b", "c", "d", "e"].map(sent), activity([group])]);
+  expect(row("message").querySelector<HTMLDetailsElement>(":scope > details")!.open).toBe(false);
+  expect(summaryOf("message")).toBe("a, b, c, d, e");
+  expect(row("message").querySelectorAll(".message-card")).toHaveLength(5);
+});
+
+it("keeps what failed in view until the row's calls say it", async () => {
+  const commands = [{ command: "rg -n foo src", exit: 0, call: 1 }, { command: "npm run typecheck", exit: 2, call: 2 }];
+  await render(presentation(), [activity([
+    { kind: Kind.COMMAND, calls: 2, failed: 1, itemized: [1, 2], commands },
+    { kind: Kind.TOOL, name: "bash", calls: 1, failed: 1, itemized: [2] },
+  ])]);
+  const message = (kind: string) => row(kind).querySelector(".activity-message")?.textContent;
+  expect(message("command")).toContain("error TS2304");
+  // Opened to its command list, the row still says what failed; its calls take over.
+  await toggle(row("command").querySelector<HTMLDetailsElement>(":scope > details")!, true);
+  expect(row("command").querySelector(".activity-detail > .activity-message")!.textContent).toContain("error TS2304");
+  await toggle(row("command").querySelector<HTMLDetailsElement>(".activity-calls")!, true);
+  expect(message("command")).toBeUndefined();
+  // A row that opens straight to its calls hands over at once.
+  expect(message("tool")).toContain("error TS2304");
+  await toggle(row("tool").querySelector<HTMLDetailsElement>(":scope > details")!, true);
+  expect(message("tool")).toBeUndefined();
 });
 
 it("lists an exploration's actions, the verb once for a run, and how many more", async () => {

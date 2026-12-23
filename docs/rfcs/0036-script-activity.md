@@ -301,7 +301,10 @@ script's row use the same verb.
 
 A script with `activity` is one card: a heading (status, `script`, elapsed,
 and a chevron that opens the source and full trace), then one row per group,
-visible while the card is collapsed. A row opens in place:
+visible while the card is collapsed. A row is laid out like the heading: its
+status under the heading's, the verb, the summary, and a chevron at the right
+under the heading's. Everything under a row (its notes, what it opens to, the
+list's footer) starts at the verb column. A row opens in place:
 
 - `explore`: one line per action, verb shown once for a run (`Read`,
   `Search`, `List`), paths and ranges in code type;
@@ -310,8 +313,15 @@ visible while the card is collapsed. A row opens in place:
   is its row's summary instead), and the first lines of a failure under the
   row, after the failing call's summary when the group has several calls;
 - effect rows: the cards they have today (commit, merge, push line, test
-  results, message, skill, schedule, agent), moved inside the row instead of
-  below the card;
+  results, message, skill, schedule, agent), inside the row instead of below
+  the card, and in view without a click: these rows start open, and the row
+  closes them. Open, the summary says only what no single card does (`2
+  commits on main`, `2 runs · 10 passed, 1 failed`), so a row does not repeat
+  the card under it; closed, it is the one-line summary again (`9b2e41f Keep
+  the panel open`). Two exceptions wait for their click: a spawn row, whose
+  agent cards carry whole tasks, and more than four messages, skills or
+  schedule changes. One push is its row's line, range included (`1 commit to
+  origin/main 4f1c2ab..9b2e41f`); several are their push lines, in view;
 - `browser`: the pages it navigated to;
 - `tool`: the calls as today's call rows.
 
@@ -322,6 +332,14 @@ group has calls past the itemized prefix, with `Show N more calls`, which
 pages them from `ListExecutionCalls` (a loading state while it waits, the
 host's error if it fails). The script's `N more calls` line under the rows
 opens the `script` tab and pages every remaining call into its list.
+
+A failure's line stays under its row while the row is open, until the calls
+themselves are in view and say it.
+
+The card is the one framed surface. What a row opens to is not framed again:
+lists (actions, commands, pages, calls) are lines at the verb column, an
+effect's card and an opened call are a tint without a border, and a call's
+arguments and result are a label over the text.
 
 The per-call tabs go: the rows replace them. The `script` tab stays.
 
