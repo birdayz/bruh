@@ -56,30 +56,33 @@ fn settings(text: bool) -> BuiltinSettings {
 }
 
 #[test]
-fn text_is_off_by_default_and_configuration_adds_and_removes_only_its_part() {
+fn text_is_on_by_default_and_opting_out_removes_only_its_part() {
     let tool = TypeScriptTool::default();
-    let off = tool.definition();
-    assert!(off.parameters["properties"].get("text").is_none());
-    assert!(!off.description.contains("T.name"));
-    assert!(tool.configure(&settings(false), &off).is_none());
+    let on = tool.definition();
+    assert!(on.parameters["properties"].get("text").is_some());
+    assert_eq!(
+        on.parameters["properties"]["text"]["additionalProperties"],
+        json!({"type": "string"})
+    );
+    assert!(on.description.contains("T.name"));
+    assert_eq!(on.parameters["required"], json!(["source"]));
+    assert!(
+        tool.configure(&BuiltinSettings::default(), &on).is_none(),
+        "the default settings are the tool's own"
+    );
 
     // A wrapper's addition survives every reconfiguration.
-    let mut wrapped = off.clone();
+    let mut wrapped = on.clone();
     wrapped
         .description
         .push_str("\nRuns on this agent's attached computer.");
-    let (next, def) = tool.configure(&settings(true), &wrapped).unwrap();
-    assert!(def.parameters["properties"].get("text").is_some());
-    assert!(def.description.contains("T.name"));
-    assert!(def.description.ends_with("attached computer."));
-    assert_eq!(def.parameters["required"], json!(["source"]));
-    assert_eq!(
-        def.parameters["properties"]["text"]["additionalProperties"],
-        json!({"type": "string"})
-    );
-    assert!(next.configure(&settings(true), &def).is_none());
-    // Back off: exactly the original definition.
-    let (_, back) = next.configure(&settings(false), &def).unwrap();
+    let (off_tool, off) = tool.configure(&settings(false), &wrapped).unwrap();
+    assert!(off.parameters["properties"].get("text").is_none());
+    assert!(!off.description.contains("T.name"));
+    assert!(off.description.ends_with("attached computer."));
+    assert!(off_tool.configure(&settings(false), &off).is_none());
+    // Back on: exactly the original definition.
+    let (_, back) = off_tool.configure(&settings(true), &off).unwrap();
     assert_eq!(back.description, wrapped.description);
     assert_eq!(back.parameters, wrapped.parameters);
 }
@@ -89,8 +92,8 @@ fn text_is_off_by_default_and_configuration_adds_and_removes_only_its_part() {
 #[test]
 fn the_text_sentence_stays_within_its_description_budget() {
     let tool = TypeScriptTool::default();
-    let off = tool.definition();
-    let (_, on) = tool.configure(&settings(true), &off).unwrap();
+    let on = tool.definition();
+    let (_, off) = tool.configure(&settings(false), &on).unwrap();
     let grown = on.description.len() + on.parameters.to_string().len()
         - off.description.len()
         - off.parameters.to_string().len();
@@ -101,7 +104,7 @@ fn the_text_sentence_stays_within_its_description_budget() {
 #[tokio::test]
 async fn the_descriptions_text_example_runs_as_written() {
     let tool = TypeScriptTool::default();
-    let (_, def) = tool.configure(&settings(true), &tool.definition()).unwrap();
+    let def = tool.definition();
     let example = def
         .description
         .split("e.g. ")

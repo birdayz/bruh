@@ -86,7 +86,7 @@ from an unterminated quoted string; incomplete source is not repaired or run.
 
 ### Text blocks
 
-**implemented, off by default while measured** (`tools.script.text`). File
+**implemented, on by default** (`tools.script.text`; `off` opts out). File
 content written from a script has to survive JavaScript's string syntax, and
 every in-language string form has a trap: in a template literal a backtick ends
 the string, `${` interpolates and a backslash starts an escape (`String.raw`
@@ -95,7 +95,7 @@ every quote, newline and backslash escaped. Markdown, shell, Go raw strings and
 JavaScript itself are full of these characters, and models get them wrong. Only
 text that never passes through the JavaScript parser avoids the trap.
 
-With `tools.script.text` on, `script` advertises an optional `text`
+With `tools.script.text` on (the default), `script` advertises an optional `text`
 parameter beside `source`: an object of named strings. The provider delivers
 them as JSON strings, so they need JSON's escaping, which models produce
 reliably, and never JavaScript's. In the script the blocks are the frozen
@@ -104,8 +104,9 @@ object. Reading a name the call did not pass throws a `ReferenceError` that
 names it and lists the blocks the call did pass (or says it passed none);
 `then`, `toJSON` and `Object.prototype`'s members read as usual, so the
 object can be awaited, logged and serialized. A script's own `T` binding
-shadows the global. Off, the parameter is not advertised and `T` is not
-defined; a call that passes `text` anyway still gets its blocks.
+shadows the global. With `tools.script.text: off` the parameter is not
+advertised and `T` is not defined; a call that passes `text` anyway still
+gets its blocks.
 
 Blocks are data, not source: the complexity limits do not apply. Each block
 counts against `script.source.bytes`; the source, every block and every name
@@ -122,7 +123,9 @@ The switch is a `BuiltinSettings` field and reconfigures the tool at the next
 model step like `tools.edit.strategy` ([tools](tools.md#strategies)). A
 description sentence naming the three escapes, without the parameter, was
 measured as the alternative and changed nothing (bench/hillclimb/script-mode.md,
-round 6).
+round 6). The parameter is on by default: it costs one sentence and one
+schema property, models use it unprompted for file content, and the measured
+runs showed no pass-rate cost (round 6).
 
 Runtime, transform, serialization and source-map details belong in the script
 crate. Engine heap, stack, source, wall time, output, logs,

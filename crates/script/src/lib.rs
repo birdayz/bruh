@@ -192,8 +192,8 @@ pub type SecretHandleCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct TypeScriptEngine {
     pub limits: bruh_core::managed::Managed<Limits>,
     pub secret_guard: Option<SecretHandleCheck>,
-    /// `tools.script.text`: `T` is defined even when a call passes no
-    /// `text`, so a missing block says how to pass one.
+    /// `tools.script.text` (default on): `T` is defined even when a call
+    /// passes no `text`, so a missing block says how to pass one.
     pub text: bool,
 }
 impl Default for TypeScriptEngine {
@@ -201,7 +201,7 @@ impl Default for TypeScriptEngine {
         Self {
             limits: bruh_core::managed::Managed::fixed(Limits::default()),
             secret_guard: None,
-            text: false,
+            text: true,
         }
     }
 }

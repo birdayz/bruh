@@ -1,11 +1,17 @@
 use crate::{Limits, SecretHandleCheck, TypeScriptEngine};
 use bruh_core::tool::{Async, Concurrency, Tool, ToolCtx, ToolDef, ToolOut};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TypeScriptTool {
     engine: TypeScriptEngine,
-    /// `tools.script.text`: the `text` parameter is advertised.
+    /// `tools.script.text`: the `text` parameter is advertised (default on).
     text: bool,
+}
+
+impl Default for TypeScriptTool {
+    fn default() -> Self {
+        Self::new(Limits::default())
+    }
 }
 
 /// Where the text sentence goes in the description: after what it says about
@@ -14,7 +20,6 @@ const TEXT_ANCHOR: &str = "local edits/writes render file diffs.";
 
 /// The `text` parameter's sentence, short: when to use it and one example.
 const TEXT_SENTENCE: &str = r#" The text parameter passes named raw strings, T.name in the script (or import { text } from 'bruh'): put file content or code containing backticks, ${ or backslashes there instead of in a JS string, e.g. {source: "write('a.md', T.doc)", text: {doc: "Run `make`"}}."#;
-
 
 /// What `text` adds after [`TEXT_ANCHOR`].
 fn text_sentence(text: bool) -> &'static str {
@@ -34,9 +39,9 @@ impl TypeScriptTool {
             engine: TypeScriptEngine {
                 limits,
                 secret_guard: None,
-                text: false,
+                text: true,
             },
-            text: false,
+            text: true,
         }
     }
     pub fn with_secret_guard(mut self, guard: SecretHandleCheck) -> Self {

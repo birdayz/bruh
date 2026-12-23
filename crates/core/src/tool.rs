@@ -1812,12 +1812,22 @@ pub trait ToolPolicy: Send + Sync + 'static {
 /// (`tools.edit`, `tools.write`, `tools.script`). Part of the catalog
 /// snapshot: the registry reconfigures its tools through [`Tool::configure`]
 /// when it changes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinSettings {
     pub edit: crate::tools::EditStrategy,
     pub write: crate::tools::WriteExisting,
-    /// `tools.script.text`: `script` takes named raw text blocks.
+    /// `tools.script.text`: `script` takes named raw text blocks (default on).
     pub script_text: bool,
+}
+
+impl Default for BuiltinSettings {
+    fn default() -> Self {
+        Self {
+            edit: crate::tools::EditStrategy::default(),
+            write: crate::tools::WriteExisting::default(),
+            script_text: true,
+        }
+    }
 }
 
 impl ToolPolicy for ExposurePolicy {

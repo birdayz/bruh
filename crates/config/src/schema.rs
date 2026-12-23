@@ -189,12 +189,19 @@ impl WriteSettings {
 /// `tools.script`: what the `script` tool advertises about writing text
 /// (`docs/specs/scripting.md#text-blocks`). A switch is `on`/`off` or a
 /// boolean.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScriptToolSettings {
-    /// The `text` parameter: named raw strings, `T.name` in the script.
+    /// The `text` parameter: named raw strings, `T.name` in the script. On
+    /// by default; `off` opts out.
     #[serde(with = "on_off")]
     pub text: bool,
+}
+
+impl Default for ScriptToolSettings {
+    fn default() -> Self {
+        Self { text: true }
+    }
 }
 
 impl ScriptToolSettings {
@@ -2701,8 +2708,13 @@ mod tests {
                 "{invalid}"
             );
         }
-        // tools.script.text: off by default, on/off or a boolean.
-        assert!(!defaults.tools.tool_settings().builtins.script_text);
+        // tools.script.text: on by default, on/off or a boolean; only an
+        // opt-out is saved.
+        assert!(defaults.tools.tool_settings().builtins.script_text);
+        assert_eq!(
+            defaults.tools.tool_settings().builtins,
+            bruh_core::tool::BuiltinSettings::default()
+        );
         for (yaml, text) in [
             ("tools: {script: {text: on}}\n", true),
             ("tools: {script: {text: true}}\n", true),
@@ -2715,7 +2727,8 @@ mod tests {
                 "{yaml}"
             );
             let saved = serde_yaml::to_string(&config).unwrap();
-            assert_eq!(saved.contains("tools:"), text, "{saved}");
+            assert_eq!(saved.contains("text: off"), !text, "{saved}");
+            assert_eq!(saved.contains("tools:"), !text, "{saved}");
             assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
         }
         for invalid in [
