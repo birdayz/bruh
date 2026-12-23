@@ -653,7 +653,7 @@ fn kind_to_proto(kind: ActivityKind) -> pb::activity_group::Kind {
 }
 
 /// None for a kind this side does not know.
-fn kind_from_proto(kind: pb::activity_group::Kind) -> Option<ActivityKind> {
+pub(crate) fn kind_from_proto(kind: pb::activity_group::Kind) -> Option<ActivityKind> {
     use pb::activity_group::Kind;
     Some(match kind {
         Kind::KIND_EXPLORE => ActivityKind::Explore,

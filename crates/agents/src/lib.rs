@@ -2711,6 +2711,19 @@ fn preamble(name: &str, parent: &str) -> String {
     )
 }
 
+/// The journal of the agent named `name` in the session whose root journal
+/// is `root`, from the agents manifest: the live one, else the last one by
+/// that name that was deleted (its journal stays). `None` when the session
+/// never had one.
+pub fn journal_of(root: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let specs = read_manifest(&agents_dir(root))?;
+    let named = || specs.iter().filter(|spec| spec.name == name);
+    Ok(named()
+        .find(|spec| !spec.deleted)
+        .or_else(|| named().max_by_key(|spec| spec.created))
+        .and_then(|spec| spec.journal.clone()))
+}
+
 /// `~/.bruh/sessions/agents/<root journal stem>/`.
 fn agents_dir(journal: &Path) -> PathBuf {
     let stem = journal

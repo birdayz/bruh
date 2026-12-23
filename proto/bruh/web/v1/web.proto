@@ -64,7 +64,8 @@ service BruhService {
   // A range of the calls one script made, from the session's call log
   // (docs/rfcs/0036-script-activity.md § Every call, recorded): every call,
   // including those past the itemized prefix its result carries. Fails with
-  // NOT_FOUND when the call log has no such execution.
+  // NOT_FOUND when the journal keeps no call log or the log has no such
+  // execution.
   rpc ListExecutionCalls(ListExecutionCallsRequest) returns (ListExecutionCallsResponse);
 
   // Input for one agent of the conversation, the root unless named. Queued:
@@ -520,6 +521,9 @@ message ListExecutionCallsResponse {
   repeated ExecutionCall calls = 1;
   // How many calls the selection has, past this page too.
   uint32 total = 2;
+  // The script's calls the log only counted, past twice its session's bound:
+  // in no selection and not in `total`.
+  uint32 unrecorded = 3;
 }
 
 // One call a script made, as the call log recorded it.
@@ -535,6 +539,13 @@ message ExecutionCall {
   optional string computer = 6;
   // Its place among all the script's calls, from 0.
   uint32 ordinal = 7;
+  // The full size of the arguments and of the result in bytes, when the text
+  // above is clipped or (with `bare`) not recorded.
+  optional uint64 arguments_bytes = 8;
+  optional uint64 result_bytes = 9;
+  // Recorded without its arguments and result: the session's call log had
+  // passed its bound.
+  bool bare = 10;
 }
 
 message WatchResponse {

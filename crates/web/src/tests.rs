@@ -18,6 +18,7 @@ mod cache;
 mod cache_lifecycle;
 mod compress;
 mod delivery;
+mod execution_calls;
 mod forks;
 mod lifecycle;
 mod live_fake;
@@ -117,6 +118,15 @@ impl bruh_core::execution::Coordinator for TestCoordinator {
         args: serde_json::Value,
         host: Arc<dyn bruh_core::execution::Host>,
     ) -> Result<serde_json::Value, String> {
+        // A script of many calls: each `[op, args]` in turn, whatever they return.
+        if let Some(calls) = args["calls"].as_array() {
+            for call in calls {
+                let _ = host
+                    .call(call[0].as_str().unwrap_or_default(), call[1].clone())
+                    .await;
+            }
+            return Ok(serde_json::Value::Null);
+        }
         let op = args["op"].as_str().unwrap_or("agents.spawn");
         let op_args = args.get("args").cloned().unwrap_or(serde_json::json!({}));
         host.call(op, op_args).await

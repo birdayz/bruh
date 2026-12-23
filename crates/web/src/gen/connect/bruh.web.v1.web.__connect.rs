@@ -2617,7 +2617,8 @@ pub trait BruhService: Send + Sync + 'static {
     /// A range of the calls one script made, from the session's call log
     /// (docs/rfcs/0036-script-activity.md § Every call, recorded): every call,
     /// including those past the itemized prefix its result carries. Fails with
-    /// NOT_FOUND when the call log has no such execution.
+    /// NOT_FOUND when the journal keeps no call log or the log has no such
+    /// execution.
     ///
     /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
     ///

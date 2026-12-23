@@ -13968,6 +13968,16 @@ pub struct ListExecutionCallsResponse {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
     )]
     pub total: u32,
+    /// The script's calls the log only counted, past twice its session's bound:
+    /// in no selection and not in `total`.
+    ///
+    /// Field 3: `unrecorded`
+    #[serde(
+        rename = "unrecorded",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub unrecorded: u32,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -13977,6 +13987,7 @@ impl ::core::fmt::Debug for ListExecutionCallsResponse {
         f.debug_struct("ListExecutionCallsResponse")
             .field("calls", &self.calls)
             .field("total", &self.total)
+            .field("unrecorded", &self.unrecorded)
             .finish()
     }
 }
@@ -14018,6 +14029,9 @@ impl ::buffa::Message for ListExecutionCallsResponse {
         if self.total != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.total) as u64;
         }
+        if self.unrecorded != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.unrecorded) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14038,6 +14052,9 @@ impl ::buffa::Message for ListExecutionCallsResponse {
         }
         if self.total != 0u32 {
             ::buffa::types::put_uint32_field(2u32, self.total, buf);
+        }
+        if self.unrecorded != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.unrecorded, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14071,6 +14088,13 @@ impl ::buffa::Message for ListExecutionCallsResponse {
                 )?;
                 self.total = ::buffa::types::decode_uint32(buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.unrecorded = ::buffa::types::decode_uint32(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14081,6 +14105,7 @@ impl ::buffa::Message for ListExecutionCallsResponse {
     fn clear(&mut self) {
         self.calls.clear();
         self.total = 0u32;
+        self.unrecorded = 0u32;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -14176,6 +14201,35 @@ pub struct ExecutionCall {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
     )]
     pub ordinal: u32,
+    /// The full size of the arguments and of the result in bytes, when the text
+    /// above is clipped or (with `bare`) not recorded.
+    ///
+    /// Field 8: `arguments_bytes`
+    #[serde(
+        rename = "argumentsBytes",
+        alias = "arguments_bytes",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub arguments_bytes: ::core::option::Option<u64>,
+    /// Field 9: `result_bytes`
+    #[serde(
+        rename = "resultBytes",
+        alias = "result_bytes",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub result_bytes: ::core::option::Option<u64>,
+    /// Recorded without its arguments and result: the session's call log had
+    /// passed its bound.
+    ///
+    /// Field 10: `bare`
+    #[serde(
+        rename = "bare",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub bare: bool,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -14190,6 +14244,9 @@ impl ::core::fmt::Debug for ExecutionCall {
             .field("elapsed_ms", &self.elapsed_ms)
             .field("computer", &self.computer)
             .field("ordinal", &self.ordinal)
+            .field("arguments_bytes", &self.arguments_bytes)
+            .field("result_bytes", &self.result_bytes)
+            .field("bare", &self.bare)
             .finish()
     }
 }
@@ -14216,6 +14273,20 @@ impl ExecutionCall {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.computer = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::arguments_bytes`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_arguments_bytes(mut self, value: u64) -> Self {
+        self.arguments_bytes = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::result_bytes`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_result_bytes(mut self, value: u64) -> Self {
+        self.result_bytes = Some(value);
         self
     }
 }
@@ -14260,6 +14331,15 @@ impl ::buffa::Message for ExecutionCall {
         if self.ordinal != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.ordinal) as u64;
         }
+        if let Some(v) = self.arguments_bytes {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.result_bytes {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        if self.bare {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14290,6 +14370,15 @@ impl ::buffa::Message for ExecutionCall {
         }
         if self.ordinal != 0u32 {
             ::buffa::types::put_uint32_field(7u32, self.ordinal, buf);
+        }
+        if let Some(v) = self.arguments_bytes {
+            ::buffa::types::put_uint64_field(8u32, v, buf);
+        }
+        if let Some(v) = self.result_bytes {
+            ::buffa::types::put_uint64_field(9u32, v, buf);
+        }
+        if self.bare {
+            ::buffa::types::put_bool_field(10u32, self.bare, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14360,6 +14449,31 @@ impl ::buffa::Message for ExecutionCall {
                 )?;
                 self.ordinal = ::buffa::types::decode_uint32(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.arguments_bytes = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.result_bytes = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.bare = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14375,6 +14489,9 @@ impl ::buffa::Message for ExecutionCall {
         self.elapsed_ms = ::core::option::Option::None;
         self.computer = ::core::option::Option::None;
         self.ordinal = 0u32;
+        self.arguments_bytes = ::core::option::Option::None;
+        self.result_bytes = ::core::option::Option::None;
+        self.bare = false;
         self.__buffa_unknown_fields.clear();
     }
 }

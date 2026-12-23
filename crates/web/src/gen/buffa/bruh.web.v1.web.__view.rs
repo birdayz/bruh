@@ -16088,6 +16088,11 @@ pub struct ListExecutionCallsResponseView<'a> {
     ///
     /// Field 2: `total`
     pub total: u32,
+    /// The script's calls the log only counted, past twice its session's bound:
+    /// in no selection and not in `total`.
+    ///
+    /// Field 3: `unrecorded`
+    pub unrecorded: u32,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ListExecutionCallsResponseView<'a> {
@@ -16126,6 +16131,13 @@ impl<'a> ::buffa::MessageView<'a> for ListExecutionCallsResponseView<'a> {
                     ::buffa::encoding::WireType::Varint,
                 )?;
                 view.total = ::buffa::types::decode_uint32(&mut cur)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.unrecorded = ::buffa::types::decode_uint32(&mut cur)?;
             }
             1u32 => {
                 ::buffa::encoding::check_wire_type(
@@ -16181,6 +16193,7 @@ impl<'a> ::buffa::MessageView<'a> for ListExecutionCallsResponseView<'a> {
                 .map(|v| v.to_owned_from_source(__buffa_src))
                 .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
             total: self.total,
+            unrecorded: self.unrecorded,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -16203,6 +16216,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ListExecutionCallsResponseView<'a> {
         if self.total != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.total) as u64;
         }
+        if self.unrecorded != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.unrecorded) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -16224,6 +16240,9 @@ impl<'a> ::buffa::ViewEncode<'a> for ListExecutionCallsResponseView<'a> {
         }
         if self.total != 0u32 {
             ::buffa::types::put_uint32_field(2u32, self.total, buf);
+        }
+        if self.unrecorded != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.unrecorded, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16254,6 +16273,13 @@ impl<'__a> ::serde::Serialize for ListExecutionCallsResponseView<'__a> {
                 .serialize_entry(
                     "total",
                     &::buffa::json_helpers::ProtoJson(&self.total),
+                )?;
+        }
+        if !::buffa::json_helpers::skip_if::is_zero_u32(&self.unrecorded) {
+            __map
+                .serialize_entry(
+                    "unrecorded",
+                    &::buffa::json_helpers::ProtoJson(&self.unrecorded),
                 )?;
         }
         __map.end()
@@ -16367,6 +16393,14 @@ impl ListExecutionCallsResponseOwnedView {
     pub fn total(&self) -> u32 {
         self.0.reborrow().total
     }
+    /// The script's calls the log only counted, past twice its session's bound:
+    /// in no selection and not in `total`.
+    ///
+    /// Field 3: `unrecorded`
+    #[must_use]
+    pub fn unrecorded(&self) -> u32 {
+        self.0.reborrow().unrecorded
+    }
 }
 impl ::core::convert::From<::buffa::OwnedView<ListExecutionCallsResponseView<'static>>>
 for ListExecutionCallsResponseOwnedView {
@@ -16423,6 +16457,18 @@ pub struct ExecutionCallView<'a> {
     ///
     /// Field 7: `ordinal`
     pub ordinal: u32,
+    /// The full size of the arguments and of the result in bytes, when the text
+    /// above is clipped or (with `bare`) not recorded.
+    ///
+    /// Field 8: `arguments_bytes`
+    pub arguments_bytes: ::core::option::Option<u64>,
+    /// Field 9: `result_bytes`
+    pub result_bytes: ::core::option::Option<u64>,
+    /// Recorded without its arguments and result: the session's call log had
+    /// passed its bound.
+    ///
+    /// Field 10: `bare`
+    pub bare: bool,
     pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
 }
 impl<'a> ::buffa::MessageView<'a> for ExecutionCallView<'a> {
@@ -16504,6 +16550,27 @@ impl<'a> ::buffa::MessageView<'a> for ExecutionCallView<'a> {
                 )?;
                 view.ordinal = ::buffa::types::decode_uint32(&mut cur)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.arguments_bytes = Some(::buffa::types::decode_uint64(&mut cur)?);
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.result_bytes = Some(::buffa::types::decode_uint64(&mut cur)?);
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                view.bare = ::buffa::types::decode_bool(&mut cur)?;
+            }
             _ => {
                 ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                 let span_len = before_tag.len() - cur.len();
@@ -16533,6 +16600,9 @@ impl<'a> ::buffa::MessageView<'a> for ExecutionCallView<'a> {
             elapsed_ms: self.elapsed_ms,
             computer: self.computer.map(|s| s.to_string()),
             ordinal: self.ordinal,
+            arguments_bytes: self.arguments_bytes,
+            result_bytes: self.result_bytes,
+            bare: self.bare,
             __buffa_unknown_fields: self.__buffa_unknown_fields.to_owned()?.into(),
             ..::core::default::Default::default()
         })
@@ -16565,6 +16635,15 @@ impl<'a> ::buffa::ViewEncode<'a> for ExecutionCallView<'a> {
         if self.ordinal != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.ordinal) as u64;
         }
+        if let Some(v) = self.arguments_bytes {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.result_bytes {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        if self.bare {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -16596,6 +16675,15 @@ impl<'a> ::buffa::ViewEncode<'a> for ExecutionCallView<'a> {
         }
         if self.ordinal != 0u32 {
             ::buffa::types::put_uint32_field(7u32, self.ordinal, buf);
+        }
+        if let Some(v) = self.arguments_bytes {
+            ::buffa::types::put_uint64_field(8u32, v, buf);
+        }
+        if let Some(v) = self.result_bytes {
+            ::buffa::types::put_uint64_field(9u32, v, buf);
+        }
+        if self.bare {
+            ::buffa::types::put_bool_field(10u32, self.bare, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -16642,6 +16730,23 @@ impl<'__a> ::serde::Serialize for ExecutionCallView<'__a> {
                     "ordinal",
                     &::buffa::json_helpers::ProtoJson(&self.ordinal),
                 )?;
+        }
+        if let ::core::option::Option::Some(__v) = self.arguments_bytes {
+            __map
+                .serialize_entry(
+                    "argumentsBytes",
+                    &::buffa::json_helpers::ProtoJson(&__v),
+                )?;
+        }
+        if let ::core::option::Option::Some(__v) = self.result_bytes {
+            __map
+                .serialize_entry(
+                    "resultBytes",
+                    &::buffa::json_helpers::ProtoJson(&__v),
+                )?;
+        }
+        if self.bare {
+            __map.serialize_entry("bare", &self.bare)?;
         }
         __map.end()
     }
@@ -16776,6 +16881,27 @@ impl ExecutionCallOwnedView {
     #[must_use]
     pub fn ordinal(&self) -> u32 {
         self.0.reborrow().ordinal
+    }
+    /// The full size of the arguments and of the result in bytes, when the text
+    /// above is clipped or (with `bare`) not recorded.
+    ///
+    /// Field 8: `arguments_bytes`
+    #[must_use]
+    pub fn arguments_bytes(&self) -> ::core::option::Option<u64> {
+        self.0.reborrow().arguments_bytes
+    }
+    /// Field 9: `result_bytes`
+    #[must_use]
+    pub fn result_bytes(&self) -> ::core::option::Option<u64> {
+        self.0.reborrow().result_bytes
+    }
+    /// Recorded without its arguments and result: the session's call log had
+    /// passed its bound.
+    ///
+    /// Field 10: `bare`
+    #[must_use]
+    pub fn bare(&self) -> bool {
+        self.0.reborrow().bare
     }
 }
 impl ::core::convert::From<::buffa::OwnedView<ExecutionCallView<'static>>>

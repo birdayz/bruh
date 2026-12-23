@@ -351,15 +351,25 @@ async fn run(
     // of this task must win or lose one explicit prepublication boundary.
     let publication = PublicationGate::default();
     let gate = publication.0.clone();
+    let source = snapshot.session_path.clone();
     let forked = tokio::task::spawn_blocking(move || {
-        bruh_session_store::fork_with_prepublication(
+        let forked = bruh_session_store::fork_with_prepublication(
             store.as_ref(),
             &destination,
             &meta,
             &snapshot.records,
             &provenance,
             || begin_publication(&gate),
-        )
+        )?;
+        // The calls of the copied executions come along. The fork is
+        // published either way: without them it only cannot page those calls.
+        if let Some(source) = source
+            && let Err(error) =
+                bruh_session_store::copy_calls(&source, forked.writer.path(), &snapshot.records)
+        {
+            eprintln!("fork {}: {error:#}", forked.writer.path().display());
+        }
+        anyhow::Ok(forked)
     })
     .await??;
     drop(publication);
