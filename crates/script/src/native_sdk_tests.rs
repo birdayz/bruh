@@ -465,7 +465,10 @@ async fn a_returned_bash_result_reads_as_its_three_fields() {
     let (output, is_error) =
         script_result("return await bash('echo out; echo err >&2; exit 2');").await;
     assert!(!is_error, "{output}");
-    assert_eq!(output, "exitCode: 2\nstdout: |\n  out\nstderr: |\n  err");
+    assert_eq!(
+        output,
+        "exitCode: 2\nstdout: <<<\nout\n>>>\nstderr: <<<\nerr\n>>>"
+    );
     let (output, _) = script_result("console.log(await bash('printf a; printf b >&2'));").await;
     assert_eq!(output.matches('a').count(), 1, "{output}");
     assert!(output.contains("exitCode"), "{output}");

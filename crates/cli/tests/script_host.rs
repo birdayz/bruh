@@ -130,6 +130,60 @@ async fn native_chaining_exports_only_selected_value_and_audits_intermediates() 
     assert!(traces[0].calls.iter().all(|call| !call.is_error));
 }
 
+/// A model copies text out of a returned object into `edit`: the old text it
+/// copies from the rendered result must be the file's bytes, indentation
+/// included, however deeply the text was nested.
+#[tokio::test]
+async fn text_copied_from_a_nested_result_matches_in_edit() {
+    let source = "impl Shape {\n    fn area(&self) -> f64 {\n        match self {\n\t\t\tShape::Circle(r) => 3.14 * r * r,\n        }\n    }\n}\n";
+    let reading = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(reading.path().join("src/deep")).unwrap();
+    std::fs::write(reading.path().join("src/deep/shape.rs"), source).unwrap();
+    let (_, loaded) = run(
+        reading.path(),
+        r#"
+        const text = await read.text('src/deep/shape.rs');
+        return {files: {'src/deep/shape.rs': {text}}};
+    "#,
+        &[],
+    )
+    .await;
+    let (shown, is_error) = result(&loaded);
+    assert!(!is_error, "{shown}");
+    // The lines a model would copy: the body of the match, as shown.
+    let lines: Vec<&str> = shown.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.contains("match self"))
+        .expect(&shown);
+    let old = format!("{}\n{}\n", lines[first], lines[first + 1]);
+    assert!(
+        source.contains(&old),
+        "{old:?} is not in the file:\n{shown}"
+    );
+
+    let editing = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(editing.path().join("src/deep")).unwrap();
+    std::fs::write(editing.path().join("src/deep/shape.rs"), source).unwrap();
+    let new = old.replace("3.14", "std::f64::consts::PI");
+    let (_, loaded) = run(
+        editing.path(),
+        &format!(
+            "await edit('src/deep/shape.rs', {}, {}); return 'edited';",
+            json!(old),
+            json!(new)
+        ),
+        &[],
+    )
+    .await;
+    let (text, is_error) = result(&loaded);
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        std::fs::read_to_string(editing.path().join("src/deep/shape.rs")).unwrap(),
+        source.replace(&old, &new)
+    );
+}
+
 #[tokio::test]
 async fn only_script_cannot_recover_filtered_native_capabilities() {
     let home = tempfile::tempdir().unwrap();
