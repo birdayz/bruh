@@ -344,6 +344,14 @@ class ProviderPreflight(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "arm env is saved to disk"):
                 tbench.credential_source({"custom": bruh}, "custom/model")
 
+    def test_claude_code_on_the_subscription_needs_no_key_and_gets_the_mount(self):
+        claude = {"agent": "bench.harbor.claude_code:ClaudeCode", "kwargs": {"subscription": True}}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(tbench.credential_source({"cc": claude}, "anthropic/claude-sonnet-5-6"),
+                             "no forwarded credential variables")
+        self.assertTrue(tbench.claude_subscription({"cc": claude}, "anthropic/claude-sonnet-5-6"))
+        self.assertFalse(tbench.claude_subscription({"cc": {"agent": claude["agent"]}}, "anthropic/claude-sonnet-5-6"))
+
 
 class Execute(unittest.TestCase):
     def test_a_ready_run_records_its_images_per_job(self):
@@ -509,6 +517,24 @@ class Parts(unittest.TestCase):
         mounts = tbench.job_config(plan, Path("/runs/r"), "job-00", ["a"])["environment"]["mounts"]
         self.assertEqual(mounts, [{"type": "bind", "source": str(tbench.claude_auth.CACHE_DIR),
                                    "target": "/run/bruh-claude-auth", "read_only": True}])
+
+    def test_a_suite_can_turn_ready_images_off(self):
+        plan = tbench.resolve(self.CFG, self.args("tb-only"))
+        args = argparse.Namespace(no_ready=False)
+        self.assertTrue(tbench.ready_wanted(plan, args))
+        self.assertFalse(tbench.ready_wanted({**plan, "ready": False}, args))
+
+    def test_the_tb41_sonnet_suite_matches_the_board(self):
+        cfg = tbench.load_suites()
+        plan = tbench.resolve(cfg, self.args("tb41-sonnet"))
+        self.assertEqual(len(plan["tasks"]), 63)
+        self.assertEqual((plan["model"], plan["effort"], plan["attempts"]), ("anthropic/claude-sonnet-5-6", "max", 5))
+        job = tbench.job_config(plan, Path("/runs/r"), "job-00", plan["tasks"][:1])
+        cc, bruh = job["agents"]
+        self.assertEqual(cc["kwargs"], {"reasoning_effort": "max", "version": "2.1.354", "subscription": True})
+        self.assertEqual(cc["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "128000")
+        self.assertEqual(bruh["env"]["BRUH_PROVIDER"], "claude-subscription/default")
+        self.assertEqual(job["environment"]["mounts"][0]["target"], "/run/bruh-claude-auth")
 
     def test_tasks_option_filters_parts(self):
         plan = tbench.resolve(self.CFG, self.args("mixed", "e,b"))

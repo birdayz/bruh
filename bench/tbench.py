@@ -173,16 +173,21 @@ def agent_config(arm: str, spec: dict[str, Any], plan: dict[str, Any]) -> dict[s
     return agent
 
 
+def claude_code_subscription(spec: dict[str, Any]) -> bool:
+    """A Claude Code arm signed in with the Claude subscription (`kwargs.subscription`)."""
+    return "claude_code" in spec["agent"] and bool((spec.get("kwargs") or {}).get("subscription"))
+
+
 def claude_subscription(arms: dict[str, Any], model: str) -> bool:
-    """Whether any bruh arm runs on the Claude subscription (bench/harbor/claude_auth.py)."""
+    """Whether any arm runs on the Claude subscription (bench/harbor/claude_auth.py)."""
     def provider(spec: dict[str, Any]) -> str | None:
         try:
             return selected_provider(model, spec.get("env", {}).get("BRUH_PROVIDER",
                                                                    os.environ.get("BRUH_PROVIDER")))["type"]
         except ValueError:  # reported by credential_source
             return None
-    return any("bruh_agent:" in spec["agent"] and provider(spec) == "claude-subscription"
-               for spec in arms.values())
+    return any(("bruh_agent:" in spec["agent"] and provider(spec) == "claude-subscription")
+               or claude_code_subscription(spec) for spec in arms.values())
 
 
 def job_config(plan: dict[str, Any], run_dir: Path, name: str, tasks: list[str] | None,
@@ -263,6 +268,8 @@ def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -
                 provider = selected_provider(model, arm_env.get("BRUH_PROVIDER", os.environ.get("BRUH_PROVIDER")))
                 selected = credentials(provider, get, kwargs.get("provider_env"),
                                        has_config=kwargs.get("config") is not None)
+            elif claude_code_subscription(spec):
+                selected = {}  # the mounted sign-in, no key
             else:
                 selected = credential_env(get, ("ANTHROPIC_API_KEY",))
             overlap = selected.keys() & arm_env.keys()
@@ -610,7 +617,7 @@ def prepare_images(plan: dict[str, Any], tasks: list[str] | None, env: dict[str,
 
 
 def ready_wanted(plan: dict[str, Any], args: argparse.Namespace) -> bool:
-    if getattr(args, "no_ready", False):
+    if getattr(args, "no_ready", False) or plan.get("ready") is False:
         return False
     lean = [a for a, s in plan["arm_specs"].items()
             if "bruh_agent" in s["agent"] and (s.get("kwargs") or {}).get("toolchain", "claude-code") != "claude-code"]

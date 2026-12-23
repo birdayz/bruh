@@ -827,5 +827,30 @@ class OSWorldProviders(unittest.TestCase):
         self.assertEqual(command[:3], [osworld.GUEST_CLAUDE, "-p", "a prompt / not an identity"])
 
 
+class ClaudeCodeSubscription(unittest.TestCase):
+    def agent(self, **kwargs):
+        from bench.harbor.claude_code import ClaudeCode
+        logs = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, logs, True)
+        env = {"ANTHROPIC_API_KEY": "fixture-key", "CLAUDE_CODE_OAUTH_TOKEN": "fixture-token"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            return ClaudeCode(logs_dir=logs, model_name="anthropic/claude-sonnet-5-6", extra_env=env,
+                              version="2.1.354", reasoning_effort="max", **kwargs)
+
+    def test_the_subscription_arm_forwards_no_key_and_keeps_the_boards_flags(self):
+        agent = self.agent(subscription=True)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            env = agent._resolve_auth_env()
+        self.assertFalse({"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} & env.keys())
+        flags = agent.build_cli_flags()
+        self.assertIn("--effort max", flags)
+        self.assertNotIn("subscription", flags)
+
+    def test_without_it_the_key_still_goes_through(self):
+        agent = self.agent()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(agent._resolve_auth_env().get("ANTHROPIC_API_KEY"), "fixture-key")
+
+
 if __name__ == "__main__":
     unittest.main()
