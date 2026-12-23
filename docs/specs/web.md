@@ -190,7 +190,9 @@ tasks and plugin catalogs alongside the transcript. The browser need not draw
 every field the terminal uses. Existing JSON tool argument, presentation and
 result-metadata payloads do not turn this into a core serde transport. What a
 call did beyond its text (its commits, pushes, merges, test runs, schedule
-changes, skill loads and messages sent) is typed:
+changes, skill loads and messages sent, and what a script's calls amounted
+to, `ScriptActivity`: [scripting § Presentation](scripting.md#presentation))
+is typed:
 each is a message of `proto/bruh/web/v1/effects.proto` in
 `ToolResult.effects`, a `google.protobuf.Any`, and the presentation JSON beside
 them does not repeat them (nor does a `TaskUpdate`'s). The set of kinds is open:

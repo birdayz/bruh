@@ -1007,6 +1007,7 @@ mod execution_tests {
             skills_omitted: 0,
             messages: Vec::new(),
             messages_omitted: 0,
+            activity: None,
         }));
         let mut view = AgentView::new("root");
         view.fold(&Event::ToolEnd {

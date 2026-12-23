@@ -224,7 +224,8 @@ fn schedules_of(result: &pb::ToolResult) -> Vec<pb::Schedule> {
     result
         .effects
         .iter()
-        .map(|any| any.unpack_if(pb::Schedule::TYPE_URL).unwrap().unwrap())
+        // A script's activity travels beside them.
+        .filter_map(|any| any.unpack_if(pb::Schedule::TYPE_URL).unwrap())
         .collect()
 }
 

@@ -6493,6 +6493,79 @@ mod tests {
         assert_eq!((diff.added, diff.removed), (1, 1));
     }
 
+    /// A script's activity is journaled with its presentation and comes back
+    /// as it was; one journaled before activity existed gets one derived
+    /// from its itemized calls.
+    #[test]
+    fn resume_keeps_a_scripts_activity_and_derives_one_for_an_older_journal() {
+        use crate::tool::{ActivityGroup, ActivityKind, CodeExecution, ScriptActivity};
+        let execution = |activity| {
+            let mut execution: CodeExecution = serde_json::from_value(serde_json::json!({
+                "language": "typescript", "source": "await bash('make')", "logs": [],
+                "error": null,
+                "calls": [{"name": "bash", "arguments": "{\"command\":\"make\"}",
+                            "result": "(exit 2, no output)", "is_error": true}],
+            }))
+            .unwrap();
+            execution.activity = activity;
+            crate::tool::ToolPresentation::CodeExecution(Box::new(execution))
+        };
+        let mut group = ActivityGroup::new(ActivityKind::Command);
+        group.calls = 7;
+        group.failed = 1;
+        group.itemized = vec![0];
+        let kept = ScriptActivity {
+            groups: vec![group],
+        };
+        let result = |id: &str| Item::ToolResult {
+            id: id.into(),
+            output: "{}".into(),
+            output_kind: Default::default(),
+            metadata: Default::default(),
+            is_error: false,
+            presentation: None,
+            synthetic: None,
+            elapsed: None,
+            images: Vec::new(),
+        };
+        let trace = |id: &str, presentation| {
+            SessionRecord::Execution(crate::session::ExecutionTrace {
+                call_id: id.into(),
+                calls: Vec::new(),
+                omitted: Default::default(),
+                presentation: Some(presentation),
+            })
+        };
+        let mut a = agent(Script::new(Vec::new()));
+        a.resume(vec![
+            SessionRecord::Item(call("new", "script", r#"{"source":""}"#)),
+            SessionRecord::Item(result("new")),
+            trace("new", execution(Some(kept.clone()))),
+            SessionRecord::Item(call("old", "script", r#"{"source":""}"#)),
+            SessionRecord::Item(result("old")),
+            trace("old", execution(None)),
+        ])
+        .unwrap();
+        let activity = |at: usize| match &a.items()[at] {
+            Item::ToolResult {
+                presentation: Some(crate::tool::ToolPresentation::CodeExecution(execution)),
+                ..
+            } => execution.activity.clone(),
+            other => panic!("no script presentation: {other:?}"),
+        };
+        assert_eq!(activity(1), Some(kept));
+        let derived = activity(3).expect("derived from its calls");
+        let [group] = derived.groups.as_slice() else {
+            panic!("{derived:?}")
+        };
+        assert_eq!(
+            (group.kind, group.calls, group.failed),
+            (ActivityKind::Command, 1, 1)
+        );
+        assert_eq!(group.commands[0].command, "make");
+        assert_eq!(group.commands[0].exit, Some(2));
+    }
+
     #[test]
     fn resume_bounds_a_presentation_saved_before_presentations_were_bounded() {
         let mut a = agent(Script::new(Vec::new()));

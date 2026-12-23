@@ -3,6 +3,7 @@
 //! A coordinator receives a host owned by the invocation, never a mutable agent
 //! or a registry. Implementations may interpret a language, but core does not.
 
+pub(crate) mod activity;
 mod facts;
 mod handoffs;
 pub mod validation;
@@ -287,6 +288,8 @@ struct Collected {
     /// messages kept are watched there, so the execution can say what came
     /// back, and no others.
     handoffs: Option<Handoffs>,
+    /// What the calls amount to, folded in as each settles.
+    activity: activity::Activity,
 }
 
 /// What calls reported, kept by the order the audit gave the calls: at most
@@ -361,6 +364,7 @@ impl Default for Collected {
             skills: Kept::new(crate::tool::MAX_SKILL_LOADS),
             messages: Kept::new(crate::tool::MAX_MESSAGES),
             handoffs: None,
+            activity: activity::Activity::default(),
         }
     }
 }
@@ -406,7 +410,19 @@ impl Collected {
 #[derive(Clone, Copy)]
 enum Traced {
     Itemized(usize, std::time::Instant),
-    Counted,
+    /// Past the itemized prefix, with its place in the audit's order.
+    Counted(u64),
+}
+
+impl Traced {
+    /// The call's place among all the execution's calls; an itemized call's
+    /// index is its place, since the itemized calls are the first ones.
+    fn ordinal(self) -> u64 {
+        match self {
+            Traced::Itemized(index, _) => index as u64,
+            Traced::Counted(ordinal) => ordinal,
+        }
+    }
 }
 
 struct InvocationHost {
@@ -429,8 +445,9 @@ const COLLECT_RETURN_MARGIN: std::time::Duration = std::time::Duration::from_sec
 
 impl Collected {
     fn settle(&mut self, traced: Traced, result: &str, is_error: bool, computer: Option<String>) {
+        self.activity.settle(traced.ordinal(), result, is_error);
         match traced {
-            Traced::Counted => {
+            Traced::Counted(_) => {
                 if !is_error {
                     self.omitted.failed -= 1;
                 }
@@ -523,16 +540,29 @@ impl InvocationHost {
     /// [`Self::begin`], and the call's place among all this execution's calls
     /// as the audit orders them, itemized or counted.
     fn begin_ordered(&self, name: &str, arguments: &str) -> (Traced, u64) {
+        self.begin_classified(name, arguments, activity::classify(name, arguments))
+    }
+
+    /// [`Self::begin_ordered`] for a call already classified, from its full
+    /// arguments (the audit keeps excerpts only).
+    fn begin_classified(
+        &self,
+        name: &str,
+        arguments: &str,
+        classified: activity::Classified,
+    ) -> (Traced, u64) {
         let mut collected = self.collected.lock().unwrap();
         // Calls the audit has recorded, itemized or counted: this one's place.
         let ordinal = (collected.trace.len() + collected.omitted.calls) as u64;
         if collected.trace.len() >= TRACE_CALLS {
             collected.omitted.calls += 1;
             collected.omitted.failed += 1;
+            collected.activity.begin(ordinal, None, classified);
             self.publish_omitted(collected.omitted);
-            return (Traced::Counted, ordinal);
+            return (Traced::Counted(ordinal), ordinal);
         }
         let index = collected.trace.len();
+        collected.activity.begin(ordinal, Some(index), classified);
         let arguments = excerpt(
             arguments,
             2048.min(TRACE_BYTES.saturating_sub(collected.trace_bytes)),
@@ -556,7 +586,7 @@ impl InvocationHost {
         let mut collected = self.collected.lock().unwrap();
         collected.settle(traced, result, is_error, computer);
         match traced {
-            Traced::Counted => self.publish_omitted(collected.omitted),
+            Traced::Counted(_) => self.publish_omitted(collected.omitted),
             Traced::Itemized(..) => self.publish_audit(&collected.trace, collected.omitted, None),
         }
     }
@@ -751,13 +781,15 @@ impl Invocation {
                 let (schedules, schedules_omitted) = collected.schedules.take();
                 let (skills, skills_omitted) = collected.skills.take();
                 let (messages, messages_omitted) = collected.take_messages();
+                let activity = collected.activity.finish();
                 done = done
                     .with_commits(commits)
                     .with_pushes(pushes)
                     .with_tests(tests)
                     .with_schedules(schedules, schedules_omitted)
                     .with_skills(skills, skills_omitted)
-                    .with_messages(messages, messages_omitted);
+                    .with_messages(messages, messages_omitted)
+                    .with_activity(activity);
                 collected.done.clear();
                 let mut done = validate_done(done, &catalog, &name);
                 let mut diffs = host.changes.lock().unwrap().diffs(&host.invocation.cwd);
@@ -832,6 +864,11 @@ impl Invocation {
                                 done.presentation = renderer
                                     .render(&parsed, &done)
                                     .map(crate::tool::ToolPresentation::bounded);
+                            }
+                            // Accepting facts settles the call: what it did
+                            // goes to its activity first.
+                            if let Some(trace) = &native_trace {
+                                trace.effects(&done);
                             }
                             if nested && !done.records.is_empty() {
                                 done = match &native_trace {
@@ -1169,6 +1206,30 @@ impl Invocation {
     }
 }
 
+/// Whether `request` changes a file: it names a path to write, mutates a
+/// handle, or works on a handle opened for writing (a write's `close` belongs
+/// to the write).
+fn fs_writes(request: &crate::fs_op::Request, files: &crate::fs_op::Files) -> bool {
+    use crate::fs_op::Request::*;
+    if mutating_fd(request).is_some()
+        || request
+            .admissions()
+            .iter()
+            .any(|(access, _)| *access == crate::fs_op::Access::Write)
+    {
+        return true;
+    }
+    match request {
+        Dup { fd }
+        | Close { fd }
+        | Read { fd, .. }
+        | Write { fd, .. }
+        | Fstat { fd, .. }
+        | Fsync { fd, .. } => files.meta(*fd).is_some_and(|(_, write)| write),
+        _ => false,
+    }
+}
+
 fn mutating_fd(request: &crate::fs_op::Request) -> Option<u64> {
     use crate::fs_op::Request::*;
     match request {
@@ -1450,8 +1511,10 @@ impl Host for InvocationHost {
         };
         let index = match traced {
             Traced::Itemized(index, _) => Some(index),
-            Traced::Counted => None,
+            Traced::Counted(_) => None,
         };
+        // A call that committed, pushed or ran tests is in those groups.
+        trace.effects(&done);
         if let Some(index) = index
             && !done.images.is_empty()
             && let Some(call) = self.collected.lock().unwrap().trace.get_mut(index)
@@ -1541,7 +1604,8 @@ impl Host for InvocationHost {
         pipes: crate::process_run::Pipes,
     ) -> Result<Result<crate::process_run::Spawned, i32>, String> {
         let arguments = process_arguments(&request).to_string();
-        let traced = self.begin(api, &arguments);
+        let classified = activity::classify(api, &arguments).awaiting_exit();
+        let traced = self.begin_classified(api, &arguments, classified).0;
         let scope = self
             .scope
             .get()
@@ -1626,7 +1690,18 @@ impl Host for InvocationHost {
                 None => serde_json::json!({"fs": request.syscall()}),
             },
         };
-        let traced = self.begin(&format!("fs.{}", request.syscall()), &arguments.to_string());
+        let name = format!("fs.{}", request.syscall());
+        let classified = activity::classify_fs(
+            request.syscall(),
+            request
+                .admissions()
+                .first()
+                .map(|(_, path)| path.to_string_lossy().into_owned()),
+            fs_writes(&request, &self.files),
+        );
+        let traced = self
+            .begin_classified(&name, &arguments.to_string(), classified)
+            .0;
         let result = self
             .invocation
             .admit_fs(request, &self.files, &self.changes)
@@ -1667,8 +1742,11 @@ fn update_spawn_trace(
     is_error: bool,
 ) {
     let mut collected = collected.lock().unwrap();
+    collected
+        .activity
+        .exited(traced.ordinal(), result, is_error);
     match traced {
-        Traced::Counted => {
+        Traced::Counted(_) => {
             if is_error {
                 collected.omitted.failed += 1;
                 if let Some(trace) = audit.0.lock().unwrap().get_mut(&key) {

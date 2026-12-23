@@ -1100,6 +1100,98 @@ async fn a_scripts_test_runs_reach_its_presentation_in_call_order() {
     assert_eq!(passed, [1, 2, 3]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_scripts_activity_reaches_its_presentation() {
+    use bruh_core::tool::ActivityKind;
+    use bruh_shell::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let registry = tools::builtin();
+    let script = Arc::new(TypeScriptTool::default());
+    registry
+        .register(script.clone(), script.definition())
+        .unwrap();
+    let source = r#"
+        import { readFileSync, writeFileSync } from 'node:fs';
+        writeFileSync('a.txt', 'hello\n');
+        readFileSync('a.txt', 'utf8');
+        readFileSync('a.txt', 'utf8');
+        await bash('cat a.txt');
+        await bash('ls');
+        await bash('exit 3');
+        const git = 'GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=Ada -c user.email=ada@example.com';
+        await bash('git init -q -b main && git add a.txt && ' + git + " commit -q -m 'First'");
+        return 'ok';
+    "#;
+    let spec: Script = serde_json::from_value(json!({"steps": [
+        {"calls": [{"id": "s", "name": "script", "args": json!({ "source": source }).to_string()}]},
+        {"text": "done"}
+    ]}))
+    .unwrap();
+    let mut agent = Agent::new(Arc::new(Mock::new(spec)), registry, ToolCtx { cwd });
+    let (tx, mut rx) = bruh_core::event::channel();
+    agent.run("activity", &tx).await.unwrap();
+    drop(tx);
+    let mut shown = None;
+    while let Ok(event) = rx.try_recv() {
+        if let bruh_core::Event::ToolEnd {
+            presentation: Some(ToolPresentation::CodeExecution(exec)),
+            ..
+        } = event
+        {
+            shown = Some(exec);
+        }
+    }
+    let exec = shown.expect("the script is presented");
+    let activity = exec.activity.as_ref().expect("its activity");
+    let kinds: Vec<_> = activity.groups.iter().map(|g| g.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ActivityKind::Edit,
+            ActivityKind::Explore,
+            ActivityKind::Command,
+            ActivityKind::Commit
+        ],
+        "{activity:#?}"
+    );
+    // Every call is in a group, each itemized one once.
+    let calls: usize = activity.groups.iter().map(|g| g.calls).sum();
+    assert_eq!(calls, exec.calls.len() + exec.omitted.calls);
+    let mut itemized: Vec<_> = activity
+        .groups
+        .iter()
+        .flat_map(|g| g.itemized.clone())
+        .collect();
+    itemized.sort_unstable();
+    assert_eq!(itemized, (0..exec.calls.len()).collect::<Vec<_>>());
+    // Two reads of one file through fs, then the shell's: the file's
+    // internals fold into the read they make, and the same read again adds
+    // nothing.
+    let explore = &activity.groups[1];
+    let reads: Vec<_> = explore
+        .explore
+        .iter()
+        .map(|item| match &item.action {
+            Action::Read { path, .. } => path.as_str(),
+            Action::List { .. } => "(listing)",
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(reads, ["a.txt", "(listing)"]);
+    let first = explore.explore[0].call.expect("itemized");
+    assert_eq!(exec.calls[first].name, "fs.open");
+    let command = &activity.groups[2];
+    assert_eq!((command.calls, command.failed), (1, 1));
+    assert_eq!(command.commands[0].command, "exit 3");
+    assert_eq!(command.commands[0].exit, Some(3));
+    let commit = &activity.groups[3];
+    assert_eq!(commit.calls, 1);
+    assert_eq!(exec.calls[commit.itemized[0]].name, "bash");
+    assert_eq!(exec.commits.len(), 1);
+}
+
 /// Run one script as the only step of a mock agent over `registry`.
 async fn run_script(registry: &bruh_core::Registry, cwd: &std::path::Path, source: &str) {
     let script_spec: Script = serde_json::from_value(json!({

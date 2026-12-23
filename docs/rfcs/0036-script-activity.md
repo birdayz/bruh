@@ -2,9 +2,13 @@
 
 **Status:** proposed on branch `feat/script-activity`. The web side is
 prototyped against demo data (`npm run demo`, `/c/activity`), with activity
-as a typed effect and `ListExecutionCalls` served by the demo host; core, the
-call log (the real host answers `UNIMPLEMENTED`) and the terminal are not
-built yet.
+as a typed effect and `ListExecutionCalls` served by the demo host. Core
+computes, journals and restores the activity and the web boundary carries it
+as the `ScriptActivity` effect (branch `feat/script-activity-core`; [scripting
+§ Presentation](../specs/scripting.md#presentation) describes it as built,
+and § As built below where it differs from this text). The call log (the
+real host answers `UNIMPLEMENTED`), merges, direct calls and the terminal are
+not built yet.
 
 ## Problem
 
@@ -364,6 +368,51 @@ Diffs follow the rows as they do now. An `explore` row lists up to four of
 its actions under it (the `Explored` style of direct commands), then `+N
 more`. The running block keeps its live call rows; only the settled exchange
 changes. Ctrl-R keeps the source and every call.
+
+## As built
+
+Where core differs from, or settles what, the text above leaves open:
+
+- **Classified at admission, folded at settle.** A call is classified when
+  the host admits it (it has the full arguments there; the audit keeps
+  excerpts) and counted into its group when it settles. Groups are ordered by
+  their earliest call's place in the audit's order, not by when calls settled,
+  and each list keeps the earliest calls by that order, so concurrent calls
+  that settle out of order still read in call order.
+- **`fs` from the request.** Writing a file through `fs` is traced as
+  `fs.open` too (`writeFileSync`, an `open` for writing), so the host
+  classifies `fs` calls from the request: a write admission, a handle
+  mutation, or any operation on a handle opened for writing (its `close`
+  included) is an `edit`; an `open` for reading is a `Read` of its path.
+  `fs.access`, `fs.stat` and the like add no action of their own (so a
+  script that only checked a file exists shows an `explore` group with a call
+  and no actions, not `Explored 1 file`).
+- **Each action once per group.** Not only consecutive `fs` reads of one
+  path: any identical action (the same read, listing or search) in a group is
+  listed once, so a loop reading one file reads as one file. Its calls are
+  all still in `itemized`.
+- **Paths under the command's `cd`.** An exploring command's relative paths
+  are joined to its leading `cd` (as written); a listing or search without a
+  path names that directory.
+- **Commands as written**, including the `cd … &&` prefix core renders for a
+  `child_process` call, clipped to 1 KiB. A `bash` that succeeded has exit 0;
+  a streaming `child_process.spawn` settles when it starts and gets its exit
+  status (and failure) when it exits.
+- **Names.** `agents` with `action` `create`/`spawn` is a spawn, with
+  `send`/`ask` a message; `skills.load` and `skills` with `action: load` are
+  skill loads; `schedule.get`/`schedule.list` stay tools.
+- **Merges** are not marked: commands do not report merges yet.
+- **Not live.** The activity is computed for the finished presentation; while
+  a script runs, frontends have only the live nested-call reports. A script
+  interrupted before it finished is restored with an activity derived from
+  its itemized calls.
+- **Older journals.** A presentation without activity gets one derived from
+  its itemized calls where presentations are bounded (made or restored).
+  Which call made a commit, push or test run was not recorded then, so
+  derived activity has no effect groups (those calls are commands), and the
+  counted calls are one `tool` group without a name.
+- **On the wire**, a group of a kind the reader does not know is skipped,
+  and an explore action it does not know is counted in `explore_omitted`.
 
 ## Alternatives
 
