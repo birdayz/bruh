@@ -3,9 +3,10 @@
 A guest never sees the refresh token: a refresh in a container would rotate it
 and sign the host out. The host keeps a sanitized copy, `claudeAiOauth`
 without the refresh token, at `CACHE_DIR/.credentials.json` (mode 0600), and
-trials get `CACHE_DIR` bind-mounted read-only at `GUEST_DIR`; the adapter
-links the guest's `~/.claude/.credentials.json` to it. The host's real
-credentials file is never mounted.
+trials get `CACHE_DIR` bind-mounted read-only at `GUEST_DIR`; the bruh adapter
+links the guest's `~/.claude/.credentials.json`, and the Claude Code adapter
+(`subscription = true`) links `$CLAUDE_CONFIG_DIR/.credentials.json`, to it.
+The host's real credentials file is never mounted.
 
 `sync` brings the copy up to date. Access tokens live only hours and bruh's
 provider refreshes minutes before expiry, too late for a trial that runs for

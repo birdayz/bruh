@@ -351,6 +351,9 @@ class ProviderPreflight(unittest.TestCase):
                              "no forwarded credential variables")
         self.assertTrue(tbench.claude_subscription({"cc": claude}, "anthropic/claude-sonnet-5-6"))
         self.assertFalse(tbench.claude_subscription({"cc": {"agent": claude["agent"]}}, "anthropic/claude-sonnet-5-6"))
+        for name in tbench.CLAUDE_CODE_KEY_ENV:
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "bypass the subscription sign-in"):
+                tbench.credential_source({"cc": {**claude, "env": {name: "fixture"}}}, "anthropic/claude-sonnet-5-6")
 
 
 class Execute(unittest.TestCase):

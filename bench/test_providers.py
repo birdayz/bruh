@@ -833,8 +833,9 @@ class ClaudeCodeSubscription(unittest.TestCase):
         logs = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, logs, True)
         env = {"ANTHROPIC_API_KEY": "fixture-key", "CLAUDE_CODE_OAUTH_TOKEN": "fixture-token"}
+        kwargs.setdefault("extra_env", env)
         with mock.patch.dict(os.environ, env, clear=True):
-            return ClaudeCode(logs_dir=logs, model_name="anthropic/claude-sonnet-5-6", extra_env=env,
+            return ClaudeCode(logs_dir=logs, model_name="anthropic/claude-sonnet-5-6",
                               version="2.1.354", reasoning_effort="max", **kwargs)
 
     def test_the_subscription_arm_forwards_no_key_and_keeps_the_boards_flags(self):
@@ -845,6 +846,46 @@ class ClaudeCodeSubscription(unittest.TestCase):
         flags = agent.build_cli_flags()
         self.assertIn("--effort max", flags)
         self.assertNotIn("subscription", flags)
+
+    def linked_run(self, mounted: bool, **kwargs):
+        """Run the adapter with Harbor's own run stubbed; the link commands run in sh."""
+        from bench.harbor import claude_code
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        mount = tmp / "mount"
+        mount.mkdir()
+        if mounted:
+            (mount / claude_code.claude_auth.FILE).write_text("{}")
+        agent = self.agent(environment_logs_dir=PurePosixPath(tmp / "logs"), **kwargs)
+
+        async def run_sh(environment, command, **_):
+            done = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+            return types.SimpleNamespace(stdout=done.stdout, stderr=done.stderr, return_code=done.returncode)
+
+        agent.exec_as_agent = mock.AsyncMock(side_effect=run_sh)
+        with mock.patch.object(claude_code.claude_auth, "GUEST_DIR", str(mount)), \
+                mock.patch.object(claude_code.HarborClaudeCode, "run", mock.AsyncMock()) as harbor_run:
+            asyncio.run(agent.run("task", object(), types.SimpleNamespace()))
+        return tmp / "logs" / "sessions" / claude_code.claude_auth.FILE, mount, harbor_run
+
+    def test_the_sign_in_is_linked_where_harbor_points_claude_config_dir(self):
+        link, mount, harbor_run = self.linked_run(True, subscription=True, extra_env={})
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(mount / link.name))
+        harbor_run.assert_awaited_once()
+
+    def test_a_missing_mount_stops_the_trial(self):
+        with self.assertRaisesRegex(RuntimeError, "no mounted Claude sign-in"):
+            self.linked_run(False, subscription=True, extra_env={})
+
+    def test_a_key_in_the_arms_env_stops_the_trial(self):
+        with self.assertRaisesRegex(RuntimeError, "ANTHROPIC_API_KEY set for a subscription arm"):
+            self.linked_run(True, subscription=True, extra_env={"ANTHROPIC_API_KEY": "fixture-key"})
+
+    def test_nothing_is_linked_without_the_subscription(self):
+        link, _, harbor_run = self.linked_run(True)
+        self.assertFalse(link.exists() or link.is_symlink())
+        harbor_run.assert_awaited_once()
 
     def test_without_it_the_key_still_goes_through(self):
         agent = self.agent()

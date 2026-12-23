@@ -11,8 +11,9 @@ installer runs.
 instead of an API key: the same sanitized, read-only, kept-current credentials
 mount the bruh arms use (bench/harbor/claude_auth.py), linked to where Claude
 Code looks for its sign-in (`$CLAUDE_CONFIG_DIR/.credentials.json`, which Harbor
-points at the trial's logs). No token is put in the trial's environment, and any
-API key in it is dropped, so the CLI cannot fall back to API billing.
+points at the trial's logs). No token is put in the trial's environment: a key
+Harbor would forward from the host is dropped, and one set in the arm's own env
+stops the trial, so the CLI cannot fall back to API billing.
 """
 
 from __future__ import annotations
@@ -73,6 +74,10 @@ class ClaudeCode(HarborClaudeCode):
     @override
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
         if self.options.subscription:
+            # Harbor applies the arm's env to every exec as is, past
+            # _resolve_auth_env: a key there would win over the sign-in.
+            if keys := sorted(k for k in _KEY_ENV if self._extra_env.get(k)):
+                raise RuntimeError(f"{', '.join(keys)} set for a subscription arm; remove it from the arm's env")
             await self._link_subscription(environment)
         await super().run(instruction, environment, context)
 

@@ -22,6 +22,9 @@ concurrency = 4
 max_retries = 2
 # Delete the task images this run pulled once its chunk is done.
 prune = false
+# Run trials from ready images (bench/images/Dockerfile); false installs the
+# agents at the start of every trial, as --no-ready does.
+ready = true
 # Tasks per Harbor job; images are pruned between chunks. 0 = one job.
 chunk = 0
 
