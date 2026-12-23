@@ -96,6 +96,17 @@ parked; when it exists it gets its own kind.
 `fs.exists*` are exploration and count as nothing on their own: a script that
 only checked a file exists shows `Explored 1 file`.
 
+### Nothing is summarized away
+
+A summary is a way in, never a wall. Every count opens to what it counts
+(`4 more files` lists them), and every row opens to the calls behind it, with
+their arguments and results, even when it first shows something of its own (an
+exploration's actions, an edit's diffs, a commit's card). Folded noise is
+folded only in the summary: the `fs.open`/`fs.close` calls behind a read are
+in its row's calls. Calls the audit counted but did not record (past its
+itemized prefix) are said to be unrecorded, not shown as if hidden one click
+away. The `script` tab keeps the source and every recorded call in order.
+
 ### Failures stay visible
 
 A group counts its failed calls and its row says so (`Ran 3 commands · 1

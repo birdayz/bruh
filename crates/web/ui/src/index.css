@@ -4400,6 +4400,18 @@ html {
 .activity-files-more > .text-button:hover {
   color: var(--foreground);
 }
+.activity-calls > summary {
+  width: fit-content;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+.activity-calls > summary:hover {
+  color: var(--foreground);
+}
+.activity-calls[open] > summary {
+  margin-bottom: 6px;
+}
 .activity-more {
   padding: 4px 12px 4px calc(8px + 13px + 8px + 13px + 8px);
   color: var(--muted-foreground);

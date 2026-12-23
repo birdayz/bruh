@@ -190,10 +190,20 @@ export function ActivityRows({ presentation, effects = {}, cards = {}, renderCal
       const message = lines.find((line) => /\berror\b|\bfail/i.test(line)) ?? lines[0];
       const failed = group.failed > 0;
       const verb = VERBS[group.kind] ?? group.kind;
-      const detail =
+      // Every row opens to the calls behind it, whatever it shows of them first:
+      // a summary never stands between the reader and what happened.
+      const callList = <ol className="script-call-list">{group.calls.map(renderCall)}</ol>;
+      const own =
         group.kind === "explore" ? <ExploreDetail actions={group.explore ?? []} />
           : group.kind === "edit" ? <div className="activity-diffs">{(presentation.files ?? []).map((diff, i) => <FileDiffView key={`${diff.path}-${i}`} diff={diff} defaultOpen={i < 6} />)}</div>
-            : cards[group.kind] || <ol className="script-call-list">{group.calls.map(renderCall)}</ol>;
+            : cards[group.kind] || null;
+      const detail = own ? <>
+        {own}
+        <details className="activity-calls">
+          <summary>{plural(group.calls.length, "call")}{failed ? ` · ${group.failed} failed` : ""}</summary>
+          {callList}
+        </details>
+      </> : callList;
       return <li key={`${group.kind}-${group.name ?? ""}-${index}`} className={`activity-row${failed ? " is-failed" : ""}`} data-kind={group.kind}>
         <details>
           <summary>
@@ -209,6 +219,6 @@ export function ActivityRows({ presentation, effects = {}, cards = {}, renderCal
         {group.kind === "edit" && (presentation.files?.length ?? 0) > 1 && <EditedFiles files={presentation.files!} />}
       </li>;
     })}
-    {omitted.calls > 0 && <li className="activity-more">{plural(omitted.calls, "more call")}{omitted.failed ? ` · ${omitted.failed} failed` : ""}</li>}
+    {omitted.calls > 0 && <li className="activity-more">{plural(omitted.calls, "more call")}{omitted.failed ? ` · ${omitted.failed} failed` : ""} · counted, not recorded</li>}
   </ol>;
 }

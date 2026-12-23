@@ -61,7 +61,7 @@ it("summarizes a script by kind, in the order each kind first appeared", async (
     ["Committed", "abc1234 Fix it"],
     ["Called", "zigbee.list_devices ×2"],
   ]);
-  expect(el.querySelector(".activity-more")!.textContent).toBe("3 more calls");
+  expect(el.querySelector(".activity-more")!.textContent).toBe("3 more calls · counted, not recorded");
   // Without per-call tabs: the rows stand for them.
   expect(el.querySelectorAll(".script-tab")).toHaveLength(1);
 });
@@ -100,6 +100,17 @@ it("lists an edit's files while closed, and the rest on request", async () => {
   await act(async () => el.querySelector<HTMLButtonElement>(".activity-files-more button")!.click());
   expect(names()).toHaveLength(6);
   expect(el.querySelector(".activity-files-more")).toBeNull();
+});
+
+it("opens every row to the calls behind it, whatever it summarizes first", async () => {
+  await render();
+  for (const row of el.querySelectorAll(".activity-row")) {
+    const names = [...row.querySelectorAll(".script-call-name")].map((n) => n.textContent);
+    expect(names.length, row.getAttribute("data-kind")!).toBeGreaterThan(0);
+  }
+  const explore = el.querySelector('.activity-row[data-kind="explore"]')!;
+  expect([...explore.querySelectorAll(".script-call-name")].map((n) => n.textContent)).toEqual(["read", "bash"]);
+  expect(explore.querySelector(".activity-calls > summary")!.textContent).toBe("2 calls");
 });
 
 it("rejects a malformed activity rather than half-drawing it", () => {
