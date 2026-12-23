@@ -178,6 +178,28 @@ class Detail(unittest.TestCase):
         for output, source, failed, kind in cases:
             self.assertEqual(script_error_kind(output, source, failed), kind, output)
 
+    def test_string_syntax_and_text_blocks(self):
+        template = ("\n  x Unterminated string\n     ,-[script.ts:238:20]\n 237 |     assert x\n"
+                    " 238 | `.replaceAll('a', 'b'));\n     :                    ^^^^")
+        semicolon = ("\n  x Expected a semicolon or an implicit semicolon after a statement, but found\n  | none\n"
+                     "     ,-[script.ts:304:12]\n 303 |     The tokeniser only produces tokens\n"
+                     " 304 |     :meth:`analyse` once the whole document is known.\n")
+        plain = "\n  x Expected `,` or `]` but found `string`\n   ,-[script.ts:8:63]\n 8 | f(a b)\n"
+        self.assertTrue(journal.string_syntax(template))
+        self.assertTrue(journal.string_syntax(semicolon))
+        self.assertTrue(journal.string_syntax("\n  x Invalid Unicode escape sequence\n"))
+        self.assertFalse(journal.string_syntax(plain))
+        missing = "ReferenceError: T.doc: no text block named 'doc'; this call's text blocks: body\n    at script.ts:1:1"
+        m = self.count([
+            call("a", source="write('a.md', `x`)"), usage(1), *ran("a", [], output=template, is_error=True),
+            call("b", source="f(a b)"), usage(2), *ran("b", [], output=plain, is_error=True),
+            {"kind": "item", "data": {"type": "tool_call", "id": "c", "name": "script",
+                                      "args": json.dumps({"source": "return T.doc", "text": {"body": "x", "b2": "y"}})}},
+            usage(3), *ran("c", [], output=missing, is_error=True),
+        ])
+        self.assertEqual((m["script_err_syntax"], m["string_syntax"]), (2, 1))
+        self.assertEqual((m["text_calls"], m["text_blocks"], m["text_missing"]), (1, 2, 1))
+
     def test_classes_are_counted_once(self):
         shape = "TypeError: edit: edits[0] must be { old, new } or [old, new]\n    at script.ts:2:1"
         m = self.count([

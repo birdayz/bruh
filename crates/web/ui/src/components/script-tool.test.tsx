@@ -341,3 +341,15 @@ it("renders direct edit diff presentations open with the same colored diff card"
   expect(container.querySelector(".diff-row-removed")?.textContent).toBe("8-if total > 100:");
   expect(container.querySelector(".diff-row-added")?.textContent).toBe("8+if total >= 100:");
 });
+
+it("shows a script's text blocks as sections of their own after the source", async () => {
+  const args = JSON.stringify({ source: "await write('a.md', T.doc);", text: { doc: "# Title\n\nRun `make`.\n", empty: "" } });
+  await act(async () => root.render(<TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "script", args, output: output(null) }} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
+  await click("script");
+  const doc = container.querySelector('[aria-label="Text block doc"]')!;
+  expect(doc.textContent).toContain("T.doc");
+  expect(doc.textContent).toContain("Run `make`.");
+  expect(container.querySelector('[aria-label="Text block empty"]')).not.toBeNull();
+  const sections = [...container.querySelectorAll(".script-section")].map(section => section.getAttribute("aria-label"));
+  expect(sections.indexOf("TypeScript source")).toBeLessThan(sections.indexOf("Text block doc"));
+});

@@ -134,6 +134,8 @@ pub struct ToolsSettings {
     pub edit: EditSettings,
     #[serde(skip_serializing_if = "WriteSettings::is_default")]
     pub write: WriteSettings,
+    #[serde(skip_serializing_if = "ScriptToolSettings::is_default")]
+    pub script: ScriptToolSettings,
     /// How long a one-shot run (`-p`, `--prompt-stdin`) keeps waiting, once
     /// the model is idle, for its own background tasks to finish and report
     /// back, in seconds. `0` stops them at the final answer.
@@ -148,6 +150,7 @@ impl Default for ToolsSettings {
             read_max_bytes: bruh_core::tools::DEFAULT_READ_MAX_BYTES as u64,
             edit: EditSettings::default(),
             write: WriteSettings::default(),
+            script: ScriptToolSettings::default(),
             one_shot_background_wait_secs: DEFAULT_ONE_SHOT_BACKGROUND_WAIT_SECS,
         }
     }
@@ -180,6 +183,57 @@ pub struct WriteSettings {
 impl WriteSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// `tools.script`: what the `script` tool advertises about writing text
+/// (`docs/specs/scripting.md#text-blocks`). A switch is `on`/`off` or a
+/// boolean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScriptToolSettings {
+    /// The `text` parameter: named raw strings, `T.name` in the script. On
+    /// by default; `off` opts out.
+    #[serde(with = "on_off")]
+    pub text: bool,
+}
+
+impl Default for ScriptToolSettings {
+    fn default() -> Self {
+        Self { text: true }
+    }
+}
+
+impl ScriptToolSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A switch written `on`/`off` (YAML 1.2 reads both as strings) or as a
+/// boolean; saved as `on`/`off`.
+mod on_off {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(on: &bool, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(if *on { "on" } else { "off" })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Word(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bool(on) => Ok(on),
+            Raw::Word(word) if word == "on" => Ok(true),
+            Raw::Word(word) if word == "off" => Ok(false),
+            Raw::Word(word) => Err(serde::de::Error::custom(format!(
+                "expected on or off, not {word:?}"
+            ))),
+        }
     }
 }
 
@@ -221,6 +275,7 @@ impl ToolsSettings {
             builtins: bruh_core::tool::BuiltinSettings {
                 edit: self.edit.strategy,
                 write: self.write.existing,
+                script_text: self.script.text,
             },
         }
     }
@@ -2647,6 +2702,40 @@ mod tests {
             "tools: {edit: {strategy: fuzzy}}",
             "tools: {edit: {mode: exact}}",
             "tools: {write: {existing: deny}}",
+        ] {
+            assert!(
+                serde_yaml::from_str::<Config>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        // tools.script.text: on by default, on/off or a boolean; only an
+        // opt-out is saved.
+        assert!(defaults.tools.tool_settings().builtins.script_text);
+        assert_eq!(
+            defaults.tools.tool_settings().builtins,
+            bruh_core::tool::BuiltinSettings::default()
+        );
+        for (yaml, text) in [
+            ("tools: {script: {text: on}}\n", true),
+            ("tools: {script: {text: true}}\n", true),
+            ("tools: {script: {text: off}}\n", false),
+        ] {
+            let config: Config = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!(
+                config.tools.tool_settings().builtins.script_text,
+                text,
+                "{yaml}"
+            );
+            let saved = serde_yaml::to_string(&config).unwrap();
+            assert_eq!(saved.contains("text: off"), !text, "{saved}");
+            assert_eq!(saved.contains("tools:"), !text, "{saved}");
+            assert_eq!(serde_yaml::from_str::<Config>(&saved).unwrap(), config);
+        }
+        for invalid in [
+            "tools: {script: {text: maybe}}",
+            "tools: {script: {texts: on}}",
+            "tools: {script: {text_hint: on}}",
+            "tools: {script: {text: 1}}",
         ] {
             assert!(
                 serde_yaml::from_str::<Config>(invalid).is_err(),

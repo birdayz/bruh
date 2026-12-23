@@ -281,3 +281,62 @@ not. PR #43 makes `-p` wait a bounded time and deliver completion notices; it
 is measured next.
 
 Decision: no round-5 variant merges; no held-out run.
+
+### Round 6 (Claude Sonnet 5.6, DeepSeek V4.1 Flash): text blocks (#55)
+
+Target: file content broken by JavaScript string syntax (a backtick ending a
+template literal, `${`, escapes). One binary (77935a05, main + #54 + #55),
+config arms: `st-off` (like main + #54), `st-text` (`tools.script.text: on`,
+the `text` parameter and `T.name`), `st-hint` (`tools.script.text_hint: on`,
+one sentence naming the escapes). `script-tune-x2` (45 Terminal-Bench + 30
+DeepSWE), 1 attempt per arm, Sonnet 5.6 at medium on the Claude subscription,
+all arms in the same jobs; one stream error (stop for tool_use without calls)
+in st-hint. No 429s.
+
+| Arm | Pass (75 tasks) | Diff (95% CI) | Tasks +/− | Steps | Input | Uncached | Output | string_syntax | text calls (blocks) | script errors |
+|---|---|---|---|---|---|---|---|---|---|---|
+| st-off | 63 (84.0%) | | | 14.7 | 1089k | 86.5k | 24.4k | 3 | 0 | 37 |
+| st-text | 66 (88.0%) | +4.0 [−4.0, +12.0] | +6/−3 | 0.92× [0.84, 1.01] | 0.85× [0.73, 1.02] | **0.81×** [0.63, 0.98] | 0.97× [0.91, 1.03] | 1 | 131 (261) | 37 |
+| st-hint | 64 (85.3%) | +1.3 [−6.7, +9.3] | +5/−4 | 0.93× [0.85, 1.01] | 1.02× [0.84, 1.20] | 1.12× [0.91, 1.50] | 1.01× [0.95, 1.07] | 3 | 0 | 54 |
+
+DeepSeek V4.1 Flash on DeepInfra (effort high), the board's Terminal-Bench
+pilot list (50 tasks), `di-st-off` vs `di-st-text` on a build with the
+DeepInfra provider commit: 37 tasks scored in both arms after the account ran
+out of balance (13 trials per arm failed on HTTP 402 and are excluded); the
+DeepSWE part could not run at all. Spend $3.2.
+
+| Arm | Pass (37 tasks) | Diff (95% CI) | Steps | Input | Output | syntax errors (string) | text calls (blocks) |
+|---|---|---|---|---|---|---|---|
+| di-st-off | 28 (75.7%) | | 20.4 | 1106k | 36.8k | 1 (0) | 0 |
+| di-st-text | 29 (78.4%) | +2.7 [−10.8, +16.2] | 1.12× | 1.10× | 1.21× [0.95, 1.65] | 5 (2) | 38 (46) |
+
+Readings:
+
+- The models use the parameter without prompting beyond the description:
+  Sonnet passed blocks in 12% of its scripts (131 of 1050), DeepSeek in 5%,
+  almost always `write(path, T.name)` for a helper script or source file, and
+  never read a block it had not passed (`text_missing` 0).
+- The target is rare after #54: 3 string-syntax failures in 75 Sonnet trials
+  on st-off. st-text has 1, st-hint 3; too few events to call a mechanism
+  effect. DeepSeek with text on still wrote three Python docstrings with
+  `:func:` backticks into template literals instead of blocks (2 counted
+  string-syntax errors where its off arm, by luck, had none).
+- Sonnet st-text is cheaper (uncached 0.81×, CI below 1; input 0.85×) with
+  pass not worse, and output did not grow from JSON escaping (0.97×). One
+  attempt, so this needs a confirmation round before it counts.
+- The hint moves nothing: same string-syntax count, more script errors
+  (54 vs 37, mostly reference/type), uncached 1.12×. Rejected.
+- Edit-failure differences are single trials (one st-off trial with 92
+  failed edits in a loop; unsettled edits clustered in a few st-hint trials).
+
+Decision: keep both off by default. `tools.script.text` is a candidate:
+confirmation round (Sonnet, 2 more attempts, pooled) and a DeepSeek run once
+the DeepInfra balance is back, then held-out. `text_hint` rejected; V3
+(both) not run, since the hint added nothing alone.
+
+Later decision (the user's, after this round): `tools.script.text` is on by
+default in #55, with `tools.script.text: off` as the opt-out, ahead of the
+confirmation evidence; `text_hint` was removed from #55. The Sonnet
+confirmation (`script-tune-x2`, k=2, pooled with this round) and the held-out
+run (`script-holdout-x2`, k=2) still run, `st-text` as the default and
+`st-off` as the opt-out; DeepSeek waits for a DeepInfra top-up.

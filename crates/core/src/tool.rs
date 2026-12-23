@@ -1809,12 +1809,25 @@ pub trait ToolPolicy: Send + Sync + 'static {
 }
 
 /// What configuration chooses about the built-in tools themselves
-/// (`tools.edit`, `tools.write`). Part of the catalog snapshot: the
-/// registry reconfigures its tools through [`Tool::configure`] when it changes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// (`tools.edit`, `tools.write`, `tools.script`). Part of the catalog
+/// snapshot: the registry reconfigures its tools through [`Tool::configure`]
+/// when it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinSettings {
     pub edit: crate::tools::EditStrategy,
     pub write: crate::tools::WriteExisting,
+    /// `tools.script.text`: `script` takes named raw text blocks (default on).
+    pub script_text: bool,
+}
+
+impl Default for BuiltinSettings {
+    fn default() -> Self {
+        Self {
+            edit: crate::tools::EditStrategy::default(),
+            write: crate::tools::WriteExisting::default(),
+            script_text: true,
+        }
+    }
 }
 
 impl ToolPolicy for ExposurePolicy {
@@ -3505,7 +3518,11 @@ mod tests {
         let settings = |edit, write| ToolSettings {
             exposure: ExposurePolicy::Source,
             read_max_bytes: crate::tools::DEFAULT_READ_MAX_BYTES,
-            builtins: BuiltinSettings { edit, write },
+            builtins: BuiltinSettings {
+                edit,
+                write,
+                ..BuiltinSettings::default()
+            },
         };
         let (policy, publisher) =
             crate::managed::channel(settings(EditStrategy::ExactFeedback, WriteExisting::Warn));

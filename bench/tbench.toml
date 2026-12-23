@@ -413,6 +413,19 @@ attempts = 1
 prune = true
 chunk = 15
 
+# Text blocks (PR #55, on top of #54): one binary, config arms. tools.script.text
+# is on by default since #55; st-off is the explicit opt-out, st-text the
+# default (also written out, since the pinned round-6 build defaulted to off).
+# The build also had the rejected text_hint switch (round 6), left off here.
+[arms.st-off]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-77935a05-x", config = { tools = { script = { text = "off" } } } }
+
+[arms.st-text]
+agent = "bench.harbor.bruh_agent:Bruh"
+kwargs = { tool_mode = "script", binary = "bench/dist/bruh-77935a05-x", config = { tools = { script = { text = "on" } } } }
+
+
 [datasets.tb41]
 # Terminal-Bench 4.1 (harbor-framework/terminal-bench, tag v4.1.0): 66 tasks,
 # agent timeout 8 h on most, several need 4-8 CPUs / 8-16 GB. Agents reach only
