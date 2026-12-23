@@ -355,6 +355,13 @@ The `hlb-*` suites run bruh the same way:
 - **Same pricing.** `hlb_score.py` prices metered tokens at the board's price for the
   model, places bruh among the board's published harnesses for that model and effort,
   and labels a run on a subset as an estimate.
+- **Same verdicts.** Every trial is judged by the board's own pipeline, its code pinned
+  to a release (`hlb_score.py` `BOARD_COMMIT`, run by `bench/hlb_verdict.py`): an answer
+  key the model received fails the trial, the run's `invalid.json` rules apply, provider
+  failures and dead starts are infra, and atif-scan at the board's version flags passes
+  for review. A flagged pass is listed apart, not silently counted: the board keeps it a
+  pass until a maintainer fails or clears it. `bench/hlb_verdict_check.py` re-derives
+  published verdicts from the board's public trial files.
 
 ```
 uv run bench/tbench.py run hlb-tb-pilot --allow-key-in-guest   # then hlb-swe-pilot; hlb-tb/hlb-swe for full

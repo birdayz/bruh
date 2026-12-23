@@ -915,6 +915,7 @@ class Trial:
     model_sec: float | None = None  # waiting on the model, per each harness's own measure
     tool_sec: float | None = None  # in tool calls, summed per call
     failures: dict[str, int] = field(default_factory=dict)  # error_kind -> count
+    trial_id: str | None = None  # Harbor's id of the trial (result.json `id`)
 
     @property
     def solved(self) -> bool:
@@ -1121,7 +1122,7 @@ def load_trials(run_dir: Path) -> list[Trial]:
             agent_sec=seconds(agent_exec), total_sec=seconds({"started_at": r.get("started_at"),
                                                                "finished_at": r.get("finished_at")}),
             setup_sec=seconds(r.get("agent_setup")),
-            version=(r.get("agent_info") or {}).get("version"),
+            version=(r.get("agent_info") or {}).get("version"), trial_id=r.get("id"),
         )
         if result.get("n_input_tokens") is not None:
             t.tokens = {"input": result.get("n_input_tokens") or 0, "cache_read": result.get("n_cache_tokens") or 0,
