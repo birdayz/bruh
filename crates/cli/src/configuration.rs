@@ -109,11 +109,9 @@ impl Components {
             |c| c.computer_providers.clone(),
             bruh_config::runtime::Retirement::Revoke,
         )?;
-        runtime.restart_required(
-            "providers",
-            |c| c.providers.clone(),
-            "provider instances and settings are applied at startup; restart to change them",
-        )?;
+        // The process's `LiveProviders` reconciles `providers` once for every
+        // session; a session's components only acknowledge the owner.
+        runtime.project("providers", |_| (), |()| ())?;
         let secrets = runtime.try_reconciled(
             "secrets",
             |c| {

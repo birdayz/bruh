@@ -43,9 +43,10 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         daemon_socket,
     } = start;
     // Fail before the terminal starts, as in process.
-    let providers = crate::providers(process, &config)?;
-    let provider_login = process.providers.interactive_logins(&config, &providers)?;
-    let Some(provider) = providers.get(&opts.provider).cloned() else {
+    let live_providers = crate::live_providers(process, &config)?;
+    let providers = live_providers.registry();
+    let provider_login = live_providers.login();
+    let Some(provider) = providers.get(&opts.provider) else {
         bail!(
             "unknown provider `{}` (have: {})",
             opts.provider,
@@ -79,7 +80,7 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         _ => None,
     };
     let (ready_id, ready) =
-        match resumed.and_then(|id| providers.get(&id).cloned().map(|p| (id, p))) {
+        match resumed.and_then(|id| providers.get(&id).map(|p| (id, p))) {
             Some((id, provider)) => (id, provider),
             None => (opts.provider.clone(), provider.clone()),
         };
@@ -114,10 +115,15 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
     };
     let vault_settings = config.secrets.clone();
     let vault_hub = crate::secrets::build_vault_hub(&vault_settings, opts.no_secrets);
-    let provider_config = Arc::new(config);
+    // Every conversation, picker and child agent of this host shares this
+    // registry; the task follows `providers` until the terminal ends.
+    let provider_notice = notice.clone();
+    let _following_providers = live_providers
+        .clone()
+        .follow(hub.handle(), move |message| provider_notice(message));
     let session_plugins = SessionPlugins::new(
         process.clone(),
-        provider_config.clone(),
+        live_providers.applied(),
         opts.only.as_deref(),
     );
     let vault_settings = Arc::new(std::sync::Mutex::new(vault_settings));
@@ -125,7 +131,6 @@ pub(crate) async fn run(opts: Opts, process: &Arc<ProcessPlugins>, start: Start)
         provider,
         providers,
         provider_login,
-        provider_config,
         session_plugins,
         config: hub.handle(),
         vault_hub,

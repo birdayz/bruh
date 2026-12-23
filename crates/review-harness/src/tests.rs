@@ -291,7 +291,6 @@ impl Factory for Fixture {
         let provider = self
             .providers
             .get(&build.spec.provider)
-            .cloned()
             .ok_or_else(|| anyhow::anyhow!("unknown provider instance {}", build.spec.provider))?;
         let mut agent = Agent::new(
             provider,

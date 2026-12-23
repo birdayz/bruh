@@ -206,7 +206,7 @@ pub async fn run(
         Arc::new(config.clone()),
         None,
     );
-    let Some(provider) = registry.get(&opts.provider).cloned() else {
+    let Some(provider) = registry.get(&opts.provider) else {
         bail!(
             "unknown provider `{}` (have: {})",
             opts.provider,

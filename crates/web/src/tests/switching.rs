@@ -58,7 +58,6 @@ impl Factory for SwitchFactory {
         let default = ProviderId::default_instance("mock");
         self.providers
             .get(id.unwrap_or(&default))
-            .cloned()
             .ok_or_else(|| anyhow::anyhow!("missing provider"))
     }
     fn providers(&self) -> Vec<ProviderChoice> {

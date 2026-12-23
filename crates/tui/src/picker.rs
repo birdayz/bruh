@@ -102,6 +102,41 @@ impl Picker {
         }
     }
 
+    /// The registry changed under the open picker (a configuration edit):
+    /// keep what is known about providers that remain, add new ones as
+    /// loading, drop removed ones. The cursor stays on its provider.
+    pub fn sync(&mut self, names: Vec<ProviderId>) {
+        let index = match self.inside {
+            None => self.cursor,
+            Some(Inside::Models(provider) | Inside::Efforts { provider, .. }) => provider,
+        };
+        let focused = self.providers.get(index).map(|(name, _)| name.clone());
+        let mut known: Vec<_> = std::mem::take(&mut self.providers);
+        self.providers = names
+            .into_iter()
+            .map(|name| match known.iter().position(|(n, _)| *n == name) {
+                Some(at) => known.swap_remove(at),
+                None => (name, Catalog::Loading),
+            })
+            .collect();
+        let moved = focused.and_then(|name| self.providers.iter().position(|(n, _)| *n == name));
+        match (self.inside, moved) {
+            (None, at) => self.cursor = at.unwrap_or(0),
+            (Some(Inside::Models(_)), Some(at)) => self.inside = Some(Inside::Models(at)),
+            (Some(Inside::Efforts { model, .. }), Some(at)) => {
+                self.inside = Some(Inside::Efforts {
+                    provider: at,
+                    model,
+                })
+            }
+            // The provider being browsed was removed: back to the list.
+            (Some(_), None) => {
+                self.inside = None;
+                self.cursor = 0;
+            }
+        }
+    }
+
     /// A catalog arrived. Ignored if the provider disappeared. Unavailable
     /// models follow the selectable ones.
     pub fn set_catalog(
@@ -449,6 +484,23 @@ mod tests {
 
     fn names() -> Vec<ProviderId> {
         vec![id("anthropic"), id("openai-compat")]
+    }
+
+    #[test]
+    fn sync_adds_configured_providers_and_keeps_known_catalogs_and_focus() {
+        let mut p = Picker::new(names(), &id("openai-compat"));
+        p.set_models(&id("openai-compat"), vec!["gpt-a".into()]);
+        let before = p.rows();
+        let mut next = names();
+        next.push(id("zz-added"));
+        p.sync(next);
+        assert_eq!(p.providers.len(), names().len() + 1);
+        assert!(matches!(p.providers.last().unwrap().1, Catalog::Loading));
+        assert_eq!(p.providers[p.cursor].0, id("openai-compat"));
+        assert!(p.rows().len() > before.len());
+        p.sync(vec![id("zz-added")]);
+        assert_eq!(p.providers.len(), 1);
+        assert_eq!(p.cursor, 0);
     }
 
     /// A picker whose catalogs have already arrived.

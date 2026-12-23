@@ -119,7 +119,6 @@ async fn switched_session_factory_has_fresh_authority_and_runs_while_source_prov
     let factory = CliFactory::for_switches(
         provider.clone(),
         providers,
-        hub.handle().current().value.clone(),
         hub.handle(),
         opts,
     );
@@ -258,7 +257,6 @@ async fn switched_session_factory_installs_goal_namespace_and_pauses_inherited_g
     let factory = CliFactory::for_switches(
         provider,
         providers,
-        hub.handle().current().value.clone(),
         hub.handle(),
         opts,
     );

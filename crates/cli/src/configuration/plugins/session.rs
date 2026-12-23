@@ -10,13 +10,13 @@ use bruh_core::{Agent, PluginHost};
 use serde::de::DeserializeOwned;
 
 use super::{Extensions, NativePlugin, ProcessPlugins};
-use crate::configuration::providers::decode_settings;
+use crate::configuration::providers::{AppliedConfig, decode_settings};
 
 #[cfg(test)]
 mod tests;
 
 /// Trusted, construction-time inputs for a native plugin. Provider settings
-/// are from the same restart-only configuration as the provider instances.
+/// are from the same configuration revision as the active provider instances.
 pub struct SessionPluginContext<'a> {
     startup: &'a SessionPlugins,
     providers: &'a Providers,
@@ -28,8 +28,8 @@ pub struct SessionPluginContext<'a> {
 }
 
 impl SessionPluginContext<'_> {
-    /// All active startup instances, indexed by exact identity, not just the
-    /// agent's current selection.
+    /// All active instances, indexed by exact identity, not just the agent's
+    /// current selection. Live: it follows the `providers` section.
     pub fn providers(&self) -> &Providers {
         self.providers
     }
@@ -62,18 +62,18 @@ impl SessionPluginContext<'_> {
             .startup
             .process
             .providers
-            .settings(&self.startup.config, id)?;
+            .settings(&self.startup.config.current(), id)?;
         decode_settings(settings)
             .with_context(|| format!("invalid providers.{}.{} settings", id.kind, id.name))
     }
 }
 
-/// Startup plugin code and the generation of provider settings it must use.
+/// Startup plugin code and the provider settings of the active instances.
 /// Clones retain factories, not installations or session state.
 #[derive(Clone)]
 pub(crate) struct SessionPlugins {
     process: Arc<ProcessPlugins>,
-    config: Arc<bruh_config::Config>,
+    config: AppliedConfig,
     only: Option<Arc<[String]>>,
 }
 
@@ -86,7 +86,7 @@ impl Default for SessionPlugins {
                     .initialize()
                     .expect("stock plugins initialize"),
             ),
-            Arc::default(),
+            Arc::<bruh_config::Config>::default(),
             None,
         )
     }
@@ -95,12 +95,12 @@ impl Default for SessionPlugins {
 impl SessionPlugins {
     pub(crate) fn new(
         process: Arc<ProcessPlugins>,
-        config: Arc<bruh_config::Config>,
+        config: impl Into<AppliedConfig>,
         only: Option<&str>,
     ) -> Self {
         Self {
             process,
-            config,
+            config: config.into(),
             only: only.map(|list| {
                 list.split(',')
                     .map(str::trim)

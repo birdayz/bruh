@@ -75,7 +75,7 @@ impl bruh_agents::Factory for Factory {
             // Absolute cwd stays on its selected target, never the controller.
             self.resolve_location(Some(computer), Some(&spec.cwd), &creator)?;
         }
-        let Some(provider) = self.providers.get(&spec.provider).cloned() else {
+        let Some(provider) = self.providers.get(&spec.provider) else {
             bail!(
                 "unknown provider `{}` (have: {})",
                 spec.provider,

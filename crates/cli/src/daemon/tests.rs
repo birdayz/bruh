@@ -183,7 +183,6 @@ async fn frontend_factories_advertise_current_browser_catalog_after_resume() {
         let factory = CliFactory {
             provider: provider.clone(),
             providers,
-            provider_config: hub.handle().current().value.clone(),
             session_plugins: Default::default(),
             provider_login: None,
             config: hub.handle(),

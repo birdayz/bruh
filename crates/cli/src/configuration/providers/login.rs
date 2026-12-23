@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, ensure};
 use bruh_core::provider::{ProviderId, ProviderLogin};
@@ -60,19 +60,28 @@ impl LoginFlow {
     }
 }
 
-#[derive(Default)]
+pub(super) type Bindings = BTreeMap<ProviderId, (Arc<dyn Registration>, Value)>;
+
+/// Sign-in bindings for the configured interactive instances. Clones share
+/// them, so the provider reconciler's [`Self::replace`] reaches every frontend.
+#[derive(Default, Clone)]
 pub(super) struct ConfiguredLogins {
-    entries: BTreeMap<ProviderId, (Arc<dyn Registration>, Value)>,
+    entries: Arc<RwLock<Bindings>>,
     active: Arc<Mutex<BTreeSet<ProviderId>>>,
 }
 
 impl ConfiguredLogins {
-    pub(super) fn insert(&mut self, id: ProviderId, kind: Arc<dyn Registration>, settings: Value) {
-        self.entries.insert(id, (kind, settings));
+    /// A login already running keeps the binding it started with.
+    pub(super) fn replace(&self, bindings: Bindings) {
+        *self.entries.write().unwrap_or_else(|e| e.into_inner()) = bindings;
     }
 
-    pub(super) fn shared(self) -> Option<Arc<dyn ProviderLogin>> {
-        (!self.entries.is_empty()).then(|| Arc::new(self) as Arc<dyn ProviderLogin>)
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries().is_empty()
+    }
+
+    fn entries(&self) -> std::sync::RwLockReadGuard<'_, Bindings> {
+        self.entries.read().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -89,11 +98,11 @@ impl Drop for ActiveLogin {
 
 impl ProviderLogin for ConfiguredLogins {
     fn supports(&self, id: &ProviderId) -> bool {
-        self.entries.contains_key(id)
+        self.entries().contains_key(id)
     }
 
     fn notice(&self, id: &ProviderId) -> Option<String> {
-        self.entries.get(id)?.0.login_notice().map(str::to_owned)
+        self.entries().get(id)?.0.login_notice().map(str::to_owned)
     }
 
     fn login(
@@ -102,7 +111,7 @@ impl ProviderLogin for ConfiguredLogins {
         url: oneshot::Sender<String>,
         manual: oneshot::Receiver<String>,
     ) -> AuthFuture {
-        let binding = self.entries.get(id).cloned();
+        let binding = self.entries().get(id).cloned();
         let active = self.active.clone();
         let id = id.clone();
         Box::pin(async move {

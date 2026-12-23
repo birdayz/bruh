@@ -158,7 +158,6 @@ impl Factory for InstanceQuotaFactory {
         let default = ProviderId::new("quota-test", "personal");
         self.0
             .get(id.unwrap_or(&default))
-            .cloned()
             .ok_or_else(|| anyhow::anyhow!("Unknown provider"))
     }
     fn providers(&self) -> Vec<ProviderChoice> {

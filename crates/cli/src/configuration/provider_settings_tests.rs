@@ -34,8 +34,8 @@ fn omitted_types_have_explicit_default_instance_identities() {
     assert_eq!(registry.names().len(), 6);
     for id in registry.names() {
         assert_eq!(id.name, "default");
-        let provider = registry.get(id).unwrap();
-        assert_eq!(provider.id(), *id);
+        let provider = registry.get(&id).unwrap();
+        assert_eq!(provider.id(), id);
         assert_eq!(provider.kind(), id.kind);
     }
     let settings: bruh_anthropic::Settings = settings(
@@ -216,53 +216,90 @@ fn separate_anthropic_keys_do_not_fall_back_to_another_account() {
 }
 
 #[tokio::test]
-async fn live_instance_edit_reports_restart_and_retains_the_startup_registry() {
+async fn live_edits_add_rebuild_and_remove_instances_for_every_holder() {
     use bruh_config::{ConfigHub, MemoryLoader, runtime::Retirement};
     use std::sync::Arc;
     use std::time::Duration;
 
-    let startup = config(
-        serde_json::json!({"openai-compat": {"work": {"base_url": "https://example.invalid/v1"}}}),
-    );
-    let registry = registry(&startup).unwrap();
-    let id = ProviderId::new("openai-compat", "work");
-    let startup_provider = registry.get(&id).unwrap().clone();
+    let base = |url: &str| serde_json::json!({"base_url": url});
+    let startup = config(serde_json::json!({"openai-compat": {
+        "work": base("https://work.invalid/v1"),
+        "keep": base("https://keep.invalid/v1"),
+    }}));
+    let process = Arc::new(Extensions::default().initialize().unwrap());
+    let live = super::providers::LiveProviders::start(process, &startup, Vec::new()).unwrap();
+    // A frontend's copy, taken before any edit.
+    let registry = live.registry();
+    let work = ProviderId::new("openai-compat", "work");
+    let keep = ProviderId::new("openai-compat", "keep");
+    let personal = ProviderId::new("openai-compat", "personal");
+    let startup_work = registry.get(&work).unwrap();
+    let startup_keep = registry.get(&keep).unwrap();
+
     let loader = MemoryLoader::new(startup.clone());
     let hub = ConfigHub::start(loader.clone()).await.unwrap();
-    let mut components = super::Components::new(startup).await.unwrap();
+    let (notices, mut notice) = tokio::sync::mpsc::unbounded_channel();
+    let _following = live.clone().follow(hub.handle(), move |message| {
+        let _ = notices.send(message);
+    });
+    // A session's components acknowledge the section without restart notices.
+    let mut components = super::Components::new(startup.clone()).await.unwrap();
     components
         .runtime
         .reconciled("mcp", |c| c.mcp.clone(), Retirement::Revoke)
         .unwrap();
     let mut diagnostics = components.runtime.diagnostics();
     components.runtime.attach(hub.handle()).unwrap();
-    loader.publish(config(
-        serde_json::json!({"openai-compat": {"personal": {}}}),
-    ));
-    tokio::time::timeout(Duration::from_secs(5), async {
-        hub.handle().settle().await.unwrap();
-        components.runtime.settle(&hub.handle()).await.unwrap();
-    })
-    .await
-    .unwrap();
-    let diagnostic = tokio::time::timeout(Duration::from_secs(5), diagnostics.recv())
+
+    async fn until(what: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !what() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("provider registry did not converge");
+    }
+
+    loader.publish(config(serde_json::json!({"openai-compat": {
+        "work": base("https://changed.invalid/v1"),
+        "keep": base("https://keep.invalid/v1"),
+        "personal": {},
+    }})));
+    until(|| registry.get(&personal).is_some()).await;
+    components.runtime.settle(&hub.handle()).await.unwrap();
+    assert!(
+        diagnostics.try_recv().is_err(),
+        "no restart-required diagnostic"
+    );
+    // Unchanged settings keep their instance; changed ones are rebuilt.
+    assert!(Arc::ptr_eq(&startup_keep, &registry.get(&keep).unwrap()));
+    assert!(!Arc::ptr_eq(&startup_work, &registry.get(&work).unwrap()));
+    assert_eq!(startup_work.id(), work);
+    assert_eq!(
+        live.applied().current().providers["openai-compat"].len(),
+        3,
+        "plugins decode the applied settings"
+    );
+
+    // Invalid settings keep the active instances and say why, once.
+    loader.publish(config(serde_json::json!({"openai-compat": {
+        "personal": {"no_such_setting": true},
+    }})));
+    let message = tokio::time::timeout(Duration::from_secs(5), notice.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(diagnostic.section, "providers");
-    assert!(diagnostic.message.contains("restart required"));
-    assert!(Arc::ptr_eq(&startup_provider, registry.get(&id).unwrap()));
-    assert!(
-        registry
-            .get(&ProviderId::new("openai-compat", "personal"))
-            .is_none()
-    );
-    assert!(
-        self::registry(&hub.handle().current().value)
-            .unwrap()
-            .get(&ProviderId::new("openai-compat", "personal"))
-            .is_some()
-    );
+    assert!(message.starts_with("configuration providers:"), "{message}");
+    assert!(registry.get(&personal).is_some());
+    assert!(registry.get(&work).is_some());
+
+    loader.publish(config(serde_json::json!({"openai-compat": {
+        "keep": base("https://keep.invalid/v1"),
+    }})));
+    until(|| registry.get(&personal).is_none()).await;
+    assert!(registry.get(&work).is_none());
+    assert!(Arc::ptr_eq(&startup_keep, &registry.get(&keep).unwrap()));
     components.runtime.close().await;
     hub.close().await;
 }

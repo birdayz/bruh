@@ -2630,7 +2630,6 @@ impl Agent {
                 let provider = self
                     .providers
                     .get(provider)
-                    .cloned()
                     .ok_or_else(|| anyhow::anyhow!("provider `{provider}` is unavailable"))?;
                 provider.ready()?;
                 anyhow::ensure!(
@@ -2725,7 +2724,7 @@ impl Agent {
                 });
                 let (meta, records, writer, name, effort, context_measurement_start) =
                     self.during_controls(load, tx).await???;
-                let provider = self.providers.get(&meta.provider).cloned().ok_or_else(|| {
+                let provider = self.providers.get(&meta.provider).ok_or_else(|| {
                     anyhow::anyhow!("session needs unavailable provider `{}`", meta.provider)
                 })?;
                 provider.ready()?;

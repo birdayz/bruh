@@ -352,9 +352,9 @@ async fn registry_keeps_named_instances_default_leaves_and_types_separate() {
         ProviderId::new("wire-family", "account-2"),
         ProviderId::default_instance("wire-family"),
     ];
-    assert_eq!(registry.names(), expected.iter().collect::<Vec<_>>());
-    assert!(Arc::ptr_eq(registry.get(&first.id()).unwrap(), &first));
-    assert!(Arc::ptr_eq(registry.get(&second.id()).unwrap(), &second));
+    assert_eq!(registry.names(), expected);
+    assert!(Arc::ptr_eq(&registry.get(&first.id()).unwrap(), &first));
+    assert!(Arc::ptr_eq(&registry.get(&second.id()).unwrap(), &second));
     assert_eq!(
         registry.get(&first.id()).unwrap().models().await[0],
         "first-model"
@@ -393,11 +393,11 @@ async fn registry_keeps_named_instances_default_leaves_and_types_separate() {
     registry.register(replacement.clone());
     assert_eq!(registry.names().len(), 4);
     assert!(Arc::ptr_eq(
-        registry.get(&first.id()).unwrap(),
+        &registry.get(&first.id()).unwrap(),
         &replacement
     ));
-    assert!(Arc::ptr_eq(registry.get(&second.id()).unwrap(), &second));
-    assert!(Arc::ptr_eq(registry.get(&other.id()).unwrap(), &other));
+    assert!(Arc::ptr_eq(&registry.get(&second.id()).unwrap(), &second));
+    assert!(Arc::ptr_eq(&registry.get(&other.id()).unwrap(), &other));
 }
 
 #[tokio::test]

@@ -70,7 +70,6 @@ async fn web_factory_selects_and_describes_the_exact_same_kind_instance() {
     let factory = CliFactory {
         provider: second.clone(),
         providers,
-        provider_config: hub.handle().current().value.clone(),
         session_plugins: Default::default(),
         provider_login: None,
         config: hub.handle(),
@@ -257,7 +256,6 @@ async fn resume_uses_saved_account_and_model_not_explicit_startup_selection() {
     let factory = CliFactory::for_switches(
         first_instance,
         providers,
-        hub.handle().current().value.clone(),
         hub.handle(),
         opts,
     );
@@ -341,7 +339,6 @@ async fn factories_preflight_only_the_selected_account_before_constructing_resou
     let factory = CliFactory::for_switches(
         startup.clone(),
         providers,
-        hub.handle().current().value.clone(),
         hub.handle(),
         opts,
     );
@@ -499,7 +496,7 @@ async fn web_can_open_a_signed_out_instance_but_no_model_attempt_reaches_it() {
     opts.no_desktop = true;
     opts.no_skills = true;
     let mut factory =
-        CliFactory::for_switches(provider.clone(), providers, config, hub.handle(), opts);
+        CliFactory::for_switches(provider.clone(), providers, hub.handle(), opts);
     factory.provider_login = Some(login.clone());
     let directory = tempfile::tempdir().unwrap();
     let mut web = bruh_web::Factory::create(&factory, directory.path().into())
