@@ -8,7 +8,8 @@ and place bruh among the board's published harnesses for the same model.
     uv run bench/hlb_score.py RUN_DIR [RUN_DIR ...] [--board index.json] [--arm ARM]
 
 The board (harness-hub/harness-leaderboard, results/index.json): per benchmark,
-the resolve rate over every scored trial (three attempts per task); the score is
+the mean over tasks of each task's pass share (at most three scored attempts,
+see below); the score is
 the mean over Terminal-Bench 2.1 and DeepSWE; Overall, its default view, is
 70% score and 30% cost, each relative to the best harness of that model and
 effort: 0.7 * 100 * score / best + 0.3 * 100 * cheapest / cost per trial.
