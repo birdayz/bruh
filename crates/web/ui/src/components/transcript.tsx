@@ -305,6 +305,19 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     );
 
     if (codeExecution) {
+      // With an activity summary, each effect's cards open from its row instead
+      // of hanging below the card (RFC 0036).
+      const activity = !!block.presentation?.activity?.length;
+      const wrap = (className: string, nodes: ReactNode) => <div className={className}>{nodes}</div>;
+      const cards = activity ? {
+        commit: !!block.commits?.length && wrap("tool-commits", block.commits.map((commit, i) => mergeCommits.has(commit.hash) ? null : <CommitCard key={commit.hash} commit={commit} pushedTo={pushedTo?.[i] || undefined} />)),
+        merge: !!block.merges?.length && wrap("tool-commits", block.merges.map((merge, i) => {
+          const at = merge.outcome === Merge_Outcome.MERGED ? commitIndex(merge.result) : -1;
+          return <MergeCard key={`${i}/${merge.ours}/${merge.theirs}`} merge={merge} commit={at >= 0 ? block.commits![at] : undefined} pushedTo={at >= 0 ? pushedTo?.[at] || undefined : undefined} />;
+        })),
+        push: !!block.pushes?.length && wrap("tool-commits", block.pushes.map((push, i) => <PushLine key={`${i}/${push.remote}/${push.branch}/${push.to}`} push={push} />)),
+        spawn: agents, schedule: schedules, skill: skills, message: messages, test: tests,
+      } : undefined;
       return (
         <div className="assistant-tool">
           {showIdentity && identity}
@@ -324,6 +337,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             computer={block.metadata?.computer}
             media={sharedMedia}
             images={block.images}
+            effects={activity ? { commits: block.commits, pushes: block.pushes, merges: block.merges, tests: block.tests, messages: block.messages, skills: block.skills, schedules: block.schedules, spawns } : undefined}
+            cards={cards}
           />
           {widgets.length > 0 && (
             <div className="tool-widgets">
@@ -332,12 +347,14 @@ export const TranscriptBlock = memo(function TranscriptBlock({
               ))}
             </div>
           )}
-          {agents}
-          {commits}
-          {schedules}
-          {skills}
-          {messages}
-          {tests}
+          {!activity && <>
+            {agents}
+            {commits}
+            {schedules}
+            {skills}
+            {messages}
+            {tests}
+          </>}
         </div>
       );
     }

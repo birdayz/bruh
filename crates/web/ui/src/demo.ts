@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/messages`, `/c/agents` and `/c/panel`
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/messages`, `/c/activity` (scripts summarized by what they did, RFC 0036), `/c/agents` and `/c/panel`
  * (prototype: the right-hand panel with a tree of agents and what they publish). Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
@@ -86,7 +86,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", messages: "Coordinate the 0.14 release", agents: "Polish the settings panel", panel: "Ship release 0.14" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", messages: "Coordinate the 0.14 release", activity: "What the scripts did", agents: "Polish the settings panel", panel: "Ship release 0.14" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -626,6 +626,189 @@ const messageTurn: Entry[] = [
   from("root", SenderKind.NOTE, "Thanks. I'll refresh the settings screenshots before 16:00.", "", "s9f2c41e0a7b5"),
   bot("Both changelog fixes are applied, and the docs session is on the screenshots."),
 ];
+// The activity page (RFC 0036): scripts summarized by what their calls did,
+// with the classification core would attach as `activity`.
+const act = (name: string, args: object, result: string, is_error = false, elapsed_ms = 12) =>
+  ({ name, arguments: JSON.stringify(args), result, is_error, elapsed_ms });
+const activityScript = (id: string, source: string, init: {
+  calls: object[]; activity: object[]; files?: object[]; effects?: ReturnType<typeof packEffect>[];
+  omitted?: { calls: number; failed: number }; value?: unknown; error?: string; elapsedMs?: bigint;
+}): Entry[] => [
+  call(id, "script", { source }),
+  { kind: { case: "toolResult", value: {
+    id, elapsedMs: init.elapsedMs ?? 1_240n, isError: !!init.error, effects: init.effects ?? [],
+    presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source, logs: [], value: init.value, error: init.error ?? null,
+      calls: init.calls, files: init.files, omitted: init.omitted, activity: init.activity,
+    }),
+  } } },
+];
+const settingsSrc = `import { useDismiss } from "@/hooks/use-dismiss";
+
+export function SettingsPanel({ onClose }: Props) {
+  const ref = useDismiss(onClose);
+  return <form ref={ref} onBlur={onClose}>`;
+const exploreSource = `const [panel, dismiss] = await Promise.all([
+  read("src/components/settings.tsx"),
+  read("src/hooks/use-dismiss.ts"),
+]);
+const hits = await bash("rg -n 'onBlur|onClose' src --type ts; rg -n useDismiss src; ls src/components");
+const focus = await bash("sed -n 1,40p src/lib/focus.ts");
+return { hits: hits.stdout.split("\\n").length };`;
+const exploreCalls = [
+  act("read", { path: "src/components/settings.tsx" }, settingsSrc, false, 3),
+  act("read", { path: "src/hooks/use-dismiss.ts" }, "export function useDismiss(onDismiss: () => void) { … }", false, 2),
+  act("bash", { command: "rg -n 'onBlur|onClose' src --type ts; rg -n useDismiss src; ls src/components" }, "src/components/settings.tsx:24:  onBlur={onClose}\nsrc/components/drawer.tsx:12:  onClose={onClose}\nsrc/components/settings.tsx:1:import { useDismiss }\n…", false, 48),
+  act("bash", { command: "sed -n 1,40p src/lib/focus.ts" }, "export const within = (root: Element, el: Element | null) => !!el && root.contains(el);", false, 9),
+];
+const exploreActivity = [{ kind: "explore", calls: [0, 1, 2, 3], failed: 0, explore: [
+  { kind: "read", path: "src/components/settings.tsx", call: 0 },
+  { kind: "read", path: "src/hooks/use-dismiss.ts", call: 1 },
+  { kind: "search", pattern: "onBlur|onClose", paths: ["src"], glob: "--type ts", call: 2 },
+  { kind: "search", pattern: "useDismiss", paths: ["src"], call: 2 },
+  { kind: "list", path: "src/components", call: 2 },
+  { kind: "read", path: "src/lib/focus.ts", lines: "1-40", call: 3 },
+] }];
+
+const fixSource = `const p = "src/components/settings.tsx";
+await read(p);
+await edit(p, "<form ref={ref} onBlur={onClose}>", "<form ref={ref} onBlur={(e) => within(e.currentTarget, e.relatedTarget) || onClose()}>");
+await edit("src/components/settings.test.tsx", T.anchor, T.test);
+const types = await bash("npm run typecheck");
+const tests = await bash("npx vitest run settings");
+return { types: types.exitCode, tests: tests.exitCode };`;
+const fixCalls = [
+  act("read", { path: "src/components/settings.tsx" }, settingsSrc, false, 2),
+  act("edit", { path: "src/components/settings.tsx" }, "Edited src/components/settings.tsx (1 replacement at line 24)", false, 5),
+  act("edit", { path: "src/components/settings.test.tsx" }, "Edited src/components/settings.test.tsx (1 replacement at line 38)", false, 4),
+  act("bash", { command: "npm run typecheck" }, "src/components/settings.tsx(24,58): error TS2304: Cannot find name 'within'.\n(exit 2)", true, 3_900),
+  act("bash", { command: "npx vitest run settings" }, " ✓ src/components/settings.test.tsx (7 tests) 41ms\n\n Test Files  1 passed (1)\n      Tests  7 passed (7)", false, 2_310),
+];
+const fixFiles = [
+  { path: "src/components/settings.tsx", added: 1, removed: 1, lines: [
+    { kind: "context", line: 23, text: "  const ref = useDismiss(onClose);" },
+    { kind: "removed", line: 24, text: "  return <form ref={ref} onBlur={onClose}>" },
+    { kind: "added", line: 24, text: "  return <form ref={ref} onBlur={(e) => within(e.currentTarget, e.relatedTarget) || onClose()}>" },
+  ] },
+  { path: "src/components/settings.test.tsx", added: 6, removed: 0, lines: [
+    { kind: "context", line: 37, text: "  });" },
+    { kind: "added", line: 38, text: "  it(\"stays open while focus moves to the theme picker\", async () => {" },
+    { kind: "added", line: 39, text: "    render(<SettingsPanel onClose={onClose} />);" },
+    { kind: "added", line: 40, text: "    await user.click(screen.getByRole(\"combobox\", { name: \"Theme\" }));" },
+    { kind: "added", line: 41, text: "    expect(onClose).not.toHaveBeenCalled();" },
+    { kind: "added", line: 42, text: "  });" },
+    { kind: "added", line: 43, text: "" },
+  ] },
+];
+const fixActivity = [
+  { kind: "explore", calls: [0], failed: 0, explore: [{ kind: "read", path: "src/components/settings.tsx", call: 0 }] },
+  { kind: "edit", calls: [1, 2], failed: 0 },
+  { kind: "command", calls: [3], failed: 1, commands: [{ command: "npm run typecheck", exit: 2, call: 3 }] },
+  { kind: "test", calls: [4], failed: 0 },
+];
+const fixTests = testFx({
+  runner: Runner.VITEST, passed: 7, failed: 0, skipped: 0, durationMs: 41,
+  suites: [{ name: "src/components/settings.test.tsx", failed: false, counts: { passed: 7, failed: 0, skipped: 0 }, durationMs: 41 }],
+});
+
+const shipSource = `await bash("git diff --stat");
+await bash("git add -A && git commit -m 'Keep the settings panel open while focus moves inside it'");
+await bash("git push");`;
+const shipHash = "9b2e41f07c3d5a8e6f1b0c9d8e7f6a5b4c3d2e1f";
+const shipCalls = [
+  act("bash", { command: "git diff --stat" }, " src/components/settings.test.tsx | 6 ++++++\n src/components/settings.tsx      | 2 +-\n 2 files changed, 7 insertions(+), 1 deletion(-)", false, 31),
+  act("bash", { command: "git add -A && git commit -m 'Keep the settings panel open while focus moves inside it'" }, "[main 9b2e41f] Keep the settings panel open while focus moves inside it\n 2 files changed, 7 insertions(+), 1 deletion(-)", false, 212),
+  act("bash", { command: "git push" }, "To github.com:demo/app.git\n   4f1c2ab..9b2e41f  main -> main", false, 1_480),
+];
+const shipActivity = [
+  { kind: "command", calls: [0], failed: 0, commands: [{ command: "git diff --stat", call: 0 }] },
+  { kind: "commit", calls: [1], failed: 0 },
+  { kind: "push", calls: [2], failed: 0 },
+];
+const shipEffects = [
+  commitFx({
+    hash: shipHash, branch: "main", subject: "Keep the settings panel open while focus moves inside it",
+    body: "Close only when focus leaves the form, not when it moves to the theme picker.",
+    author: "Demo Person", email: "demo@example.com", date: new Date(at(-1)).toISOString(),
+    files: [
+      { path: "src/components/settings.tsx", status: FileStatus.MODIFIED, added: 1, removed: 1 },
+      { path: "src/components/settings.test.tsx", status: FileStatus.MODIFIED, added: 6, removed: 0 },
+    ], added: 7, removed: 1,
+  }),
+  pushFx({ remote: "origin", branch: "main", from: "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b", to: shipHash, commits: [shipHash] }),
+];
+
+const houseSource = `await agents.send({ to: "reviewer", message: "Review 9b2e41f for focus regressions." });
+await agents.send({ to: "docs", message: "The settings panel no longer closes on the theme picker." });
+for (const zone of ["office", "hall", "kitchen"]) await zigbee.list_devices({ zone });
+await browser.navigate("https://github.com/demo/app/actions");
+await browser.navigate("https://github.com/demo/app/pull/412");
+return await browser.text();`;
+const houseCalls = [
+  act("agents.send", { to: "reviewer", message: "Review 9b2e41f for focus regressions." }, "Request #4 queued for reviewer.", false, 4),
+  act("agents.send", { to: "docs", message: "The settings panel no longer closes on the theme picker." }, "Note delivered to docs.", false, 3),
+  act("zigbee.list_devices", { zone: "office" }, JSON.stringify([{ name: "desk lamp", state: "on" }]), false, 120),
+  act("zigbee.list_devices", { zone: "hall" }, JSON.stringify([{ name: "ceiling", state: "off" }]), false, 95),
+  act("zigbee.list_devices", { zone: "kitchen" }, "zigbee: zone kitchen is not paired", true, 30),
+  act("browser", { action: "navigate", url: "https://github.com/demo/app/actions" }, "Actions · demo/app", false, 1_900),
+  act("browser", { action: "navigate", url: "https://github.com/demo/app/pull/412" }, "Keep the settings panel open · Pull Request #412", false, 1_400),
+  act("browser", { action: "text" }, "All checks have passed", false, 220),
+];
+const houseActivity = [
+  { kind: "message", calls: [0, 1], failed: 0 },
+  { kind: "tool", name: "zigbee.list_devices", calls: [2, 3, 4], failed: 1 },
+  { kind: "browser", calls: [5, 6, 7], failed: 0, pages: [{ url: "https://github.com/demo/app/actions" }, { url: "https://github.com/demo/app/pull/412" }] },
+];
+const houseEffects = [
+  sentFx({ to: { case: "agent", value: "reviewer" }, kind: SentKind.REQUEST, request: "4", body: "Review 9b2e41f for focus regressions." }),
+  sentFx({ to: { case: "agent", value: "docs" }, kind: SentKind.NOTE, body: "The settings panel no longer closes on the theme picker." }),
+];
+
+const sweepFiles = ["button", "dialog", "drawer", "menu", "popover", "select", "tabs", "tooltip"].map((n) => `src/components/${n}.tsx`);
+const sweepSource = `for (const path of globSync("src/components/*.tsx")) {
+  const text = read.text(path);
+  if (!text.includes("onBlur={onClose}")) continue;
+  await edit(path, "onBlur={onClose}", "onBlur={closeOutside(onClose)}");
+  await bash(\`npx eslint \${path}\`);
+}`;
+const sweepCalls = [
+  act("fs.glob", { pattern: "src/components/*.tsx" }, JSON.stringify(sweepFiles), false, 2),
+  ...sweepFiles.flatMap((path, i) => [
+    act("read.text", { path }, "…", false, 1),
+    act("edit", { path }, `Edited ${path} (1 replacement at line ${10 + i})`, false, 3),
+    act("bash", { command: `npx eslint ${path}` }, i === 5 ? `${path}\n  14:7  error  'closeOutside' is not defined  no-undef\n\n✖ 1 problem (1 error, 0 warnings)\n(exit 1)` : "", i === 5, 640),
+  ]),
+];
+const sweepActivity = [
+  { kind: "explore", calls: [0, ...sweepFiles.map((_, i) => 1 + i * 3)], failed: 0, explore: [
+    { kind: "list", path: "src/components", pattern: "*.tsx", call: 0 },
+    ...sweepFiles.map((path, i) => ({ kind: "read", path, call: 1 + i * 3 })),
+  ] },
+  { kind: "edit", calls: sweepFiles.map((_, i) => 2 + i * 3), failed: 0 },
+  { kind: "command", calls: sweepFiles.map((_, i) => 3 + i * 3), failed: 1, commands: sweepFiles.map((path, i) => ({ command: `npx eslint ${path}`, exit: i === 5 ? 1 : 0, call: 3 + i * 3 })) },
+];
+const sweepDiffs = sweepFiles.map((path, i) => ({ path, added: 1, removed: 1, lines: [
+  { kind: "removed", line: 10 + i, text: "    onBlur={onClose}" },
+  { kind: "added", line: 10 + i, text: "    onBlur={closeOutside(onClose)}" },
+] }));
+
+const activityTurn: Entry[] = [
+  user("Why does the settings panel close when I open the theme picker?"),
+  ...activityScript("a1", exploreSource, { calls: exploreCalls, activity: exploreActivity, value: { hits: 6 }, elapsedMs: 310n }),
+  bot("The form closes on any `blur`, and opening the picker moves focus to its trigger. `focus.ts` already has `within`, which is what the handler should check."),
+  user("Fix it, add a test, and check it."),
+  ...activityScript("a2", fixSource, { calls: fixCalls, activity: fixActivity, files: fixFiles, effects: [fixTests], value: { types: 2, tests: 0 }, elapsedMs: 6_480n }),
+  bot("The test passes, but the typecheck fails: `within` is not imported yet. I added the import; typecheck is clean now."),
+  user("Ship it."),
+  ...activityScript("a3", shipSource, { calls: shipCalls, activity: shipActivity, effects: shipEffects, elapsedMs: 1_790n }),
+  user("Let the reviewer and docs know, check the lights, and look at CI."),
+  ...activityScript("a4", houseSource, { calls: houseCalls, activity: houseActivity, effects: houseEffects, value: "All checks have passed", elapsedMs: 3_820n }),
+  bot("Reviewer and docs have it. The kitchen zone isn't paired; office and hall are fine. CI is green on #412."),
+  user("Use closeOutside in every component that closes on blur."),
+  ...activityScript("a5", sweepSource, { calls: sweepCalls, activity: sweepActivity, files: sweepDiffs, omitted: { calls: 42, failed: 0 }, elapsedMs: 9_120n }),
+  bot("Eight components switched. `select.tsx` fails lint: it needs the import."),
+];
+
 const messageCrew = [
   { name: "reviewer", number: "1", request: reviewBrief, said: "Two entries need changes." },
   { name: "tests", number: "2", request: "Run the settings suite and report failures.", said: testsAnswer },
@@ -876,7 +1059,7 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents" || id === "panel";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : id === "messages" ? messageTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : id === "messages" ? messageTurn : id === "activity" ? activityTurn : turn;
   if (id === "panel") startPanelSim();
   const team = id === "panel" ? squad.map((m) => ({
     status: memberStatus(m),

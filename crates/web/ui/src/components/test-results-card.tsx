@@ -21,7 +21,7 @@ import { CardPreview } from "./card-preview";
 import { TestReport_Runner, TestReport_Unit } from "@/gen/bruh/web/v1/effects_pb";
 import type { TestReport } from "@/lib/chat";
 
-const RUNNERS: Partial<Record<TestReport_Runner, string>> = {
+export const RUNNERS: Partial<Record<TestReport_Runner, string>> = {
   [TestReport_Runner.CARGO]: "cargo test",
   [TestReport_Runner.NEXTEST]: "nextest",
   [TestReport_Runner.GO]: "go test",

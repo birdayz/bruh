@@ -4203,6 +4203,158 @@ html {
 .direct-diff-panel {
   margin-top: 6px;
 }
+/* A script's activity (RFC 0036): one row per kind of thing it did. */
+.activity-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 2px 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  font-size: 13px;
+}
+.activity-row > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 12px 4px 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.activity-row > details > summary::-webkit-details-marker {
+  display: none;
+}
+.activity-row > details > summary:hover {
+  background: var(--soft);
+}
+.activity-row > details > summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.activity-chevron {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted-foreground);
+  opacity: 0.6;
+  transition: transform 120ms ease;
+}
+.activity-row > details[open] > summary .activity-chevron {
+  transform: rotate(90deg);
+}
+.activity-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--success);
+}
+.activity-row.is-failed .activity-icon,
+.activity-failed {
+  color: var(--destructive);
+}
+.activity-verb {
+  flex: none;
+  width: 6.5em;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.activity-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-code,
+.activity-explore code {
+  color: var(--foreground);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-stat {
+  margin-left: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-failed {
+  flex: none;
+  font-size: 12px;
+}
+.activity-message {
+  margin: 0;
+  padding: 0 12px 5px calc(8px + 13px + 8px + 13px + 8px);
+  color: var(--destructive);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.activity-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 2px 10px 8px calc(8px + 13px + 8px);
+}
+.activity-detail > .tool-commits,
+.activity-detail > .tool-tests,
+.activity-detail > .tool-messages,
+.activity-detail > .tool-agents,
+.activity-detail > .tool-skills,
+.activity-detail > .tool-schedules {
+  margin: 0;
+}
+.activity-diffs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.activity-explore {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 2px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--soft);
+  list-style: none;
+  font-size: 12.5px;
+}
+.activity-explore > li {
+  display: contents;
+}
+.activity-explore-verb {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.activity-explore-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+}
+.activity-lines {
+  color: var(--warning);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-pattern {
+  color: var(--success);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-dim {
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+.activity-more {
+  padding: 4px 12px 4px calc(8px + 13px + 8px + 13px + 8px);
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
 .script-error-callout {
   display: flex;
   align-items: center;

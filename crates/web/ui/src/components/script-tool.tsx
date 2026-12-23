@@ -15,6 +15,7 @@ import { RunningToolTime, ToolStatus } from "./tool-heading";
 import { copyText } from "@/lib/clipboard";
 import type { CodeExecution, ToolImage } from "@/lib/chat";
 import { ToolImages } from "./tool-images";
+import { ActivityRows, type ActivityEffects } from "./activity-rows";
 import { formatDuration, sampleCalls, toolSummary } from "@/lib/tool-summary";
 
 const PREVIEW_CHARS = 6000;
@@ -288,6 +289,8 @@ export function ScriptWorkbench({
   computer,
   media,
   images = [],
+  effects,
+  cards,
 }: {
   title: string;
   detail?: { text: string; code: boolean };
@@ -305,6 +308,10 @@ export function ScriptWorkbench({
   media?: ReactNode;
   /** The result's images, in call order; `calls[i].images` says which are whose. */
   images?: ToolImage[];
+  /** What the calls produced, for the activity rows' summaries. */
+  effects?: ActivityEffects;
+  /** The transcript's cards for each effect kind, shown inside their activity rows. */
+  cards?: Partial<Record<string, ReactNode>>;
 }) {
   const files = presentation?.files ?? [];
   const calls: CodeExecution["calls"] =
@@ -360,6 +367,54 @@ export function ScriptWorkbench({
   const toggleTab = (id: string) => {
     setSelectedTab(activeTab === id ? null : id);
   };
+
+  // With an activity summary (RFC 0036) its rows replace the per-call tabs and
+  // the Edits tab: the card reads as what the script did, the source a click away.
+  if (presentation?.activity?.length) {
+    const open = activeTab === "script";
+    return (
+      <div className={`w-full rounded-md border tool-card script-workbench has-activity${open ? " is-open" : ""}`} data-status={state}>
+        <div className="script-tabbar">
+          <ToolStatus state={state} />
+          <div className="script-tablist" role="tablist" aria-label={`${title} views`}>
+            <button type="button" role="tab" aria-selected={open} data-state={open ? "active" : "inactive"} className="script-tab" onClick={() => toggleTab("script")}>
+              <TerminalSquareIcon className="script-tab-icon" aria-hidden />
+              <span className="tool-heading-name">{title}</span>
+            </button>
+          </div>
+          <button type="button" className="script-tabbar-meta" aria-label={open ? `Hide ${title} source` : `Show ${title} source`} onClick={() => toggleTab("script")}>
+            {detail && <span className={`tool-heading-detail${detail.code ? " tool-heading-code" : ""}`} title={detail.text}>{detail.text}</span>}
+            {elapsed != null ? <span className="tool-heading-elapsed">{formatDuration(elapsed)}</span>
+              : state === "input-available" && startedAt !== undefined ? <RunningToolTime startedAt={startedAt} /> : null}
+            <ChevronDownIcon className={`tool-heading-chevron${open ? " is-open" : ""}`} aria-hidden />
+          </button>
+        </div>
+        {open && (
+          <div className="script-tab-panel" role="tabpanel">
+            {notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
+            {computer && <div className="tool-result-heading">Computer: {computer}</div>}
+            <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} />
+            {media}
+          </div>
+        )}
+        {!open && uncaughtError && (
+          <div className="script-error-callout" role="alert">
+            <span>{uncaughtError.trimStart().split(/[\r\n]/, 1)[0].trimEnd() || "Script failed"}</span>
+            <button type="button" className="text-button" onClick={() => setSelectedTab("script")}>Show error</button>
+          </div>
+        )}
+        <ActivityRows
+          presentation={presentation}
+          effects={effects}
+          cards={cards}
+          renderCall={(index) => {
+            const call = calls[index];
+            return call ? <CallRow key={index} call={{ id: String(index), name: call.name, arguments: call.arguments, computer: call.computer, elapsed_ms: call.elapsed_ms, result: { text: call.result, is_error: call.is_error } }} /> : null;
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className={`w-full rounded-md border tool-card script-workbench${activeTab ? " is-open" : ""}`} data-status={state}>
