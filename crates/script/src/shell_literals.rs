@@ -17,15 +17,18 @@ use oxc_ast_visit::{VisitMut, walk_mut};
 use oxc_str::Str;
 
 /// `inserted` are the backslashes [`crate::template_text`] put before template
-/// text JavaScript cannot parse: a command and `String.raw` get that text as
-/// written, without them.
+/// text JavaScript cannot parse, as offsets in `source`, the text `program`
+/// was parsed from: a command and `String.raw` get that text as written,
+/// without them.
 pub(crate) fn keep_shell_backslashes<'a>(
     allocator: &'a Allocator,
     program: &mut Program<'a>,
+    source: &str,
     inserted: &[u32],
 ) {
     ShellLiterals {
         allocator,
+        source,
         inserted,
     }
     .visit_program(program);
@@ -33,6 +36,7 @@ pub(crate) fn keep_shell_backslashes<'a>(
 
 struct ShellLiterals<'a, 'i> {
     allocator: &'a Allocator,
+    source: &'i str,
     inserted: &'i [u32],
 }
 
@@ -133,24 +137,30 @@ impl<'a> ShellLiterals<'a, '_> {
             .get(start)
             .is_some_and(|o| *o < element.span.end)
     }
-    /// The element's raw text without the inserted backslashes.
+    /// The element's raw text without the inserted backslashes. The parser's
+    /// raw value has CRLF and CR as LF, so it no longer lines up with source
+    /// offsets: an element with insertions is read from the source by its
+    /// span, then given the same line ends.
     fn as_written(&self, element: &TemplateElement<'a>) -> String {
-        let raw = element.value.raw.as_str();
-        let mut out = String::with_capacity(raw.len());
+        if !self.has_inserted(element) {
+            return element.value.raw.as_str().to_owned();
+        }
+        let (start, end) = (element.span.start as usize, element.span.end as usize);
+        let text = &self.source[start..end];
+        let mut out = String::with_capacity(text.len());
         let mut last = 0;
         for offset in self.inserted {
-            let Some(at) = offset.checked_sub(element.span.start) else {
+            let Some(at) = (*offset as usize).checked_sub(start) else {
                 continue;
             };
-            let at = at as usize;
-            if at >= raw.len() {
+            if at >= text.len() {
                 break;
             }
-            out.push_str(&raw[last..at]);
+            out.push_str(&text[last..at]);
             last = at + 1;
         }
-        out.push_str(&raw[last..]);
-        out
+        out.push_str(&text[last..]);
+        out.replace("\r\n", "\n").replace('\r', "\n")
     }
     fn template(&self, t: &mut TemplateLiteral<'a>) {
         for quasi in t.quasis.iter_mut() {

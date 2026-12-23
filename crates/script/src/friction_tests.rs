@@ -281,6 +281,11 @@ async fn embedded_text_that_breaks_the_parse_says_why() {
             "At script.ts:1:24, \\\\` is a literal backslash",
         ),
         ("const s = `a ${b c}`;", "interpolation"),
+        // At statement level the parser's only help is a semicolon.
+        (
+            "const s = `a `b` c`;",
+            "The backtick at script.ts:1:14 ends",
+        ),
     ] {
         let error = execute(source, host(), Limits::default())
             .await
@@ -371,4 +376,72 @@ async fn an_undefined_interpolation_says_how_to_write_the_shell_variable() {
         .unwrap_err()
         .0;
     assert!(!error.contains("interpolation"), "{error}");
+}
+
+/// A kept element is read from the source, whose CRLFs the parser's raw value
+/// no longer has: each CRLF before an insertion must not shift what is removed.
+#[tokio::test]
+async fn kept_template_text_survives_crlf_line_ends() {
+    let value = run(
+        "const cmd = await bash(`a\r\n${x:-y}\r\n\r\n\r\n\r\n\\1é`);\r\nconst raw = String.raw`a\r\n${x:-y}`;\r\nreturn { cmd, raw };",
+    )
+    .await;
+    assert_eq!(value["cmd"]["args"]["command"], "a\n${x:-y}\n\n\n\n\\1é");
+    assert_eq!(value["raw"], "a\n${x:-y}");
+}
+
+/// Every script.ts:L:C location in an error.
+fn locations(error: &str) -> Vec<String> {
+    error
+        .split("script.ts:")
+        .skip(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_digit() || *c == ':')
+                .collect::<String>()
+                .trim_end_matches(':')
+                .to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn parse_errors_after_kept_text_show_the_script_as_written() {
+    // Each pair differs only where the first has text to keep, at the same
+    // length, so every location must be the same.
+    for (kept, plain, written, hint) in [
+        (
+            r"await bash(`sed 's/(a)/\1/' f`); foo(;",
+            r"await bash(`sed 's/(a)/x1/' f`); foo(;",
+            r"'s/(a)/\1/'",
+            "",
+        ),
+        (
+            "await edit('a', 'b', `echo ${f##*/} and `x` y`);",
+            "await edit('a', 'b', `echo .{f##*/} and `x` y`);",
+            "echo ${f##*/} and",
+            "The backtick at script.ts:",
+        ),
+    ] {
+        let kept_error = execute(kept, host(), Limits::default())
+            .await
+            .unwrap_err()
+            .0;
+        let plain_error = execute(plain, host(), Limits::default())
+            .await
+            .unwrap_err()
+            .0;
+        assert!(!locations(&kept_error).is_empty(), "{kept_error}");
+        assert_eq!(
+            locations(&kept_error),
+            locations(&plain_error),
+            "{kept_error}\n{plain_error}"
+        );
+        assert!(kept_error.contains(written), "{kept_error}");
+        assert!(
+            !kept_error.contains(r"\\1") && !kept_error.contains(r"\${"),
+            "{kept_error}"
+        );
+        assert!(kept_error.contains(hint), "{kept_error}");
+    }
 }
