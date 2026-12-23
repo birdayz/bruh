@@ -796,20 +796,17 @@ DP-2 disconnected (normal left inverted right x axis y axis)
     #[cfg(unix)]
     #[tokio::test]
     async fn drag_and_hold_release_on_error_and_cancellation() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("calls.log");
         let bin = dir.path().join("fake-xdotool");
-        std::fs::write(
+        bruh_testkit::write_executable(
             &bin,
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = \"mousemove\" ] && [ \"$3\" = \"15\" ]; then exit 1; fi\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
 
         let x11 = X11 {
             display: ":99".into(),

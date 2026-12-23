@@ -1539,32 +1539,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn asks_a_different_user_shell_only_for_its_environment() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::TempDir::new().expect("tempdir");
         let shell = dir.path().join("not-bash");
-        std::fs::write(
+        // Never open for writing here, so no concurrent fork can make it ETXTBSY.
+        bruh_testkit::write_executable(
             &shell,
             "#!/bin/sh\nprintf 'startup chatter\\nPATH=/from/user-shell:/bin\\n'\n",
-        )
-        .expect("write shell");
-        let mut permissions = std::fs::metadata(&shell)
-            .expect("shell metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&shell, permissions).expect("make shell executable");
-        // A test thread that forked while the script was open for writing
-        // holds that descriptor until its child execs, and exec of a file open
-        // for writing fails with ETXTBSY. Wait it out, or this flakes whenever
-        // other tests spawn processes concurrently.
-        for _ in 0..100 {
-            match std::process::Command::new(&shell).status() {
-                Err(e) if e.raw_os_error() == Some(26) => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                _ => break,
-            }
-        }
+            0o755,
+        );
 
         let path = path_from_shell(&shell, Duration::from_secs(1))
             .await
@@ -1811,16 +1793,15 @@ mod tests {
                 .await
                 .is_none()
         );
-        // It finds the git the command found, on the command's PATH. Both
-        // stubs are written before either runs: a child forked while one is
-        // still open for writing would make running it fail (ETXTBSY).
-        use std::os::unix::fs::PermissionsExt;
+        // It finds the git the command found, on the command's PATH. The stubs
+        // are never open for writing in this process: a child another test
+        // forks meanwhile would inherit that handle and make running it fail
+        // (ETXTBSY).
         let stub = |name: &str, script: &str| {
             let bin = dir.path().join(name);
             std::fs::create_dir(&bin).unwrap();
             let git = bin.join("git");
-            std::fs::write(&git, script).unwrap();
-            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bruh_testkit::write_executable(&git, script, 0o755);
             std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()))
         };
         let plain = stub("plain", "#!/bin/sh\necho stub git\n");

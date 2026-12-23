@@ -163,6 +163,13 @@ The first signal:
 4. skips the resume hint after `SIGHUP` (there is no terminal to print on);
 5. exits with `128 + signal`.
 
+Every owned child (one started through `process::isolate`) starts with all
+signals at their default disposition, as libuv's children do. bruh stops groups
+by signalling them, and a signal that was ignored when bruh started (a
+non-interactive shell's background job ignores `SIGINT` and `SIGQUIT`) would
+otherwise stay ignored in every child and turn each graceful stop into the
+`SIGKILL` after the grace.
+
 A second signal during teardown kills every owned group and exits at once. The
 runtime is then shut down with a 2 s bound (`shutdown_timeout`), so a blocking
 job that never returns cannot hold the exit; a final `kill_all` runs after it.

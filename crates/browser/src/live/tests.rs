@@ -816,15 +816,13 @@ fn a_catalog_lists_live_browsers_in_registration_order_and_forgets_dropped_ones(
 
 /// A "Firefox" that only leaves a mark that something tried to start it.
 fn unlaunchable(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let binary = dir.join("firefox");
     let marker = dir.join("launched");
-    std::fs::write(
+    bruh_testkit::write_executable(
         &binary,
         format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     (binary, marker)
 }
 

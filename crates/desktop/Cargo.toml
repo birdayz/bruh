@@ -15,6 +15,7 @@ tokio.workspace = true
 base64 = "0.22"
 
 [dev-dependencies]
+bruh-testkit.workspace = true
 # The oracle for the input test: a browser that can be asked, independently,
 # where a click landed. No cycle — the browser crate knows nothing of this one.
 bruh-browser.workspace = true

@@ -179,11 +179,38 @@ fn is_detached(pgid: i32) -> bool {
 ///
 /// `kill_on_drop` as well: on platforms without process groups it at least
 /// kills the direct child.
+///
+/// The child starts with every signal at its default disposition, as libuv
+/// (and so Node's `child_process`) does. A group is stopped by signalling it
+/// (`SIGINT` at a one-shot's end, a caller's kill signal on a timeout), and a
+/// signal ignored when bruh was started — a shell's background job ignores
+/// `SIGINT` and `SIGQUIT` — would otherwise stay ignored in every child,
+/// turning each graceful stop into a `SIGKILL` after the grace.
 pub fn isolate(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
     cmd.kill_on_drop(true);
     #[cfg(unix)]
-    cmd.process_group(0);
+    {
+        cmd.process_group(0);
+        // SAFETY: runs in the child between fork and exec and only calls
+        // `signal`, which is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(default_signal_dispositions);
+        }
+    }
     cmd
+}
+
+/// Reset every catchable signal to `SIG_DFL` (in a child, before exec).
+/// Handlers are reset by exec anyway; this undoes inherited `SIG_IGN`s.
+#[cfg(unix)]
+fn default_signal_dispositions() -> std::io::Result<()> {
+    for signal in 1..32 {
+        if signal != libc::SIGKILL && signal != libc::SIGSTOP {
+            // SAFETY: async-signal-safe; an invalid number only returns SIG_ERR.
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
+    }
+    Ok(())
 }
 
 /// A set of owned process groups that is torn down together.
@@ -322,10 +349,7 @@ pub async fn terminate_scopes_observed<F>(
             unique.insert(pgid);
         }
     }
-    let mut alive: Vec<i32> = unique
-        .into_iter()
-        .filter(|pgid| signal_group(*pgid, TERM))
-        .collect();
+    let (_stopping, mut alive) = Stopping::signal(unique, TERM);
     if alive.is_empty() {
         return;
     }
@@ -412,15 +436,56 @@ pub fn group_exists(pgid: i32) -> bool {
     signal_group(pgid, 0)
 }
 
+/// Groups a graceful stop has signalled and is still waiting on.
+///
+/// Stops overlap: at exit the root scope, the session's tasks and its agents
+/// are all terminated at once, and every group is in the root as well as in
+/// its own scope. A second `SIGTERM` lands on the handler the first one
+/// started: a shell trap's `touch` is killed half-way, a program that reads a
+/// second interrupt as "quit now" skips its cleanup. A group listed here is
+/// only waited on by the later stop, never signalled again.
+static STOPPING: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+/// The groups one graceful stop signalled, listed in [`STOPPING`] until the
+/// stop ends, however it ends (a stop's future can be dropped mid-grace).
+struct Stopping(Vec<i32>);
+
+impl Stopping {
+    /// `signal` to each of `groups` no other stop has signalled; returns
+    /// the guard and every group still alive, signalled here or before.
+    fn signal(groups: impl IntoIterator<Item = i32>, signal: i32) -> (Stopping, Vec<i32>) {
+        let mut listed = STOPPING.lock().unwrap();
+        let (mut ours, mut alive) = (Vec::new(), Vec::new());
+        for pgid in groups {
+            if listed.contains(&pgid) {
+                if group_exists(pgid) {
+                    alive.push(pgid);
+                }
+            } else if signal_group(pgid, signal) {
+                listed.insert(pgid);
+                ours.push(pgid);
+                alive.push(pgid);
+            }
+        }
+        (Stopping(ours), alive)
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let mut listed = STOPPING.lock().unwrap();
+        for pgid in &self.0 {
+            listed.remove(pgid);
+        }
+    }
+}
+
 /// `signal` to each group, a wait of at most `grace` for them to empty, then
 /// `SIGKILL` for the rest. Exactly one `signal` is sent: a caller choosing its
-/// own (Node's `killSignal`) must not see `SIGTERM` race it.
+/// own (Node's `killSignal`) must not see `SIGTERM` race it, and a group
+/// another stop is already ending is waited on, not signalled again.
 async fn terminate_groups(groups: &[i32], signal: i32, grace: Duration) {
-    let mut alive: Vec<i32> = groups
-        .iter()
-        .copied()
-        .filter(|pgid| signal_group(*pgid, signal))
-        .collect();
+    let (_stopping, mut alive) = Stopping::signal(groups.iter().copied(), signal);
     let deadline = tokio::time::Instant::now() + grace;
     loop {
         // A leader is a zombie until its owner reaps it, which is why the

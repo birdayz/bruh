@@ -750,6 +750,35 @@ async fn cancelled_blocking_file_work_stays_active_until_the_syscall_returns() {
     server.stop().await;
 }
 
+/// A loopback port that refuses connections for as long as the sockets live.
+///
+/// The guest dials 127.0.0.1 and falls back to ::1, so the port must be closed
+/// on both. A port found by binding and dropping a listener is free for the
+/// next bind anywhere: a concurrent test's `bind(…:0)` (the IPv6 connect test
+/// listens on `[::1]:0`) can be handed the same number and accept the
+/// connection. Sockets bound but never listening hold the number on both
+/// addresses and still answer a connect with a reset.
+fn closed_port() -> (u16, Vec<tokio::net::TcpSocket>) {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+    loop {
+        let v4 = tokio::net::TcpSocket::new_v4().unwrap();
+        v4.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let Ok(v6) = tokio::net::TcpSocket::new_v6() else {
+            return (port, vec![v4]);
+        };
+        match v6.bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port))) {
+            Ok(()) => return (port, vec![v4, v6]),
+            // No IPv6 loopback here: nothing can listen on ::1 either.
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                return (port, vec![v4]);
+            }
+            // The number is taken on ::1; try another.
+            Err(_) => continue,
+        }
+    }
+}
+
 fn connect_start(port: u16) -> pb::ConnectRequest {
     pb::ConnectRequest {
         part: Some(pb::__buffa::oneof::connect_request::Part::Start(Box::new(
@@ -868,10 +897,7 @@ async fn connect_default_reaches_an_ipv6_only_service() {
 async fn connect_to_a_closed_port_is_unavailable_and_cancel_closes_the_socket() {
     use tokio::io::AsyncReadExt;
     let server = Server::start().await;
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let (closed, _reserved) = closed_port();
     let mut stream = server.client.connect().await.unwrap();
     stream.send(connect_start(closed)).await.unwrap();
     let error = stream.message().await.unwrap_err();

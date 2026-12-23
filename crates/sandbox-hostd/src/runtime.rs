@@ -3477,8 +3477,7 @@ mod tests {
 
     fn observation_runtime(directory: &Path, command: &str) -> Runtime {
         let runsc = directory.join("fake-observe-runsc");
-        fs::write(&runsc, format!("#!/bin/sh\n{command}\n")).unwrap();
-        fs::set_permissions(&runsc, fs::Permissions::from_mode(0o755)).unwrap();
+        bruh_testkit::write_executable(&runsc, format!("#!/bin/sh\n{command}\n"), 0o755);
         Runtime::for_test(RuntimeConfig {
             runsc,
             state_dir: directory.join("state"),
@@ -5146,7 +5145,7 @@ mod tests {
         let state_file = dir.path().join("status");
         let log_file = dir.path().join("calls");
         let runsc = dir.path().join("fake-runsc");
-        fs::write(
+        bruh_testkit::write_executable(
             &runsc,
             format!(
                 "#!/bin/sh\n\
@@ -5167,9 +5166,8 @@ mod tests {
                 state_file.display(),
                 state_file.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&runsc, fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let runtime = Runtime::for_test(RuntimeConfig {
             runsc,
             state_dir: dir.path().join("state"),

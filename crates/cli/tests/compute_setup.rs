@@ -1,10 +1,7 @@
 //! Nested compute dispatch using recorded local commands, never Docker/SSH/network.
 use bruh_core::{Item, session::SessionRecord};
 use serde_json::{Value, json};
-use std::{
-    os::unix::fs::PermissionsExt,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 fn exercise(block_image: bool, dind: bool) -> (tempfile::TempDir, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
@@ -12,12 +9,11 @@ fn exercise(block_image: bool, dind: bool) -> (tempfile::TempDir, Vec<Value>) {
     std::fs::create_dir(&bin).unwrap();
     for name in ["docker", "ssh"] {
         let path = bin.join(name);
-        std::fs::write(
+        bruh_testkit::write_executable(
             &path,
             include_str!("../../compute-docker/tests/fixtures/setup.py"),
-        )
-        .unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
     }
     if block_image {
         std::fs::write(bin.join("image-missing"), "").unwrap();

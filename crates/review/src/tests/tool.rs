@@ -1091,7 +1091,7 @@ fn a_pr_on_its_own_branch_reviews_the_local_head() {
     let local = git_t(root, &["rev-parse", "HEAD"]);
     let base = git_t(root, &["rev-parse", "main~0"]);
     let gh = root.join("fake-gh");
-    std::fs::write(
+    bruh_testkit::write_executable(
         &gh,
         format!(
             "#!/bin/sh\ncat <<'EOF'\n{}\nEOF\n",
@@ -1099,9 +1099,8 @@ fn a_pr_on_its_own_branch_reviews_the_local_head() {
                 "baseRefOid": base, "baseRefName": "main", "title": "t", "body": "b",
                 "url": "https://github.com/o/r/pull/7"})
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let spec = TargetSpec::Pr {
         number: 7,
         repo: None,

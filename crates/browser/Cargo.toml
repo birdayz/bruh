@@ -34,14 +34,19 @@ lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "s
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[dependencies.bruh-testkit]
+workspace = true
+optional = true
+
 [features]
 # `testing`: a fake Firefox for tests here and in crates that show a browser.
-test-support = []
+test-support = ["dep:bruh-testkit"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # This crate's own integration tests launch the fake in `testing`.
 bruh-browser = { path = ".", features = ["test-support"] }
+bruh-testkit.workspace = true
 # Runs the two scripts the live viewer installs against stand-ins: the stream
 # manager's cleanup paths, which a real Firefox only takes when something fails,
 # and the page recorder's secret-field rules.

@@ -482,6 +482,7 @@ dependencies = [
  "bruh-browser",
  "bruh-core",
  "bruh-secrets",
+ "bruh-testkit",
  "libc",
  "lz4_flex",
  "rquickjs",
@@ -540,6 +541,7 @@ dependencies = [
  "bruh-session-store",
  "bruh-skills",
  "bruh-speech",
+ "bruh-testkit",
  "bruh-tui",
  "bruh-web",
  "buffa",
@@ -588,6 +590,7 @@ dependencies = [
  "bruh-compute",
  "bruh-core",
  "bruh-sandbox-api",
+ "bruh-testkit",
  "libc",
  "serde",
  "serde_json",
@@ -607,6 +610,7 @@ dependencies = [
  "bruh-compute",
  "bruh-core",
  "bruh-sandbox-api",
+ "bruh-testkit",
  "libc",
  "reqwest 0.12.28",
  "ring",
@@ -724,6 +728,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bruh-shell",
+ "bruh-testkit",
  "futures-util",
  "http",
  "image",
@@ -765,6 +770,7 @@ dependencies = [
  "base64 0.22.1",
  "bruh-browser",
  "bruh-core",
+ "bruh-testkit",
  "serde",
  "serde_json",
  "tempfile",
@@ -911,6 +917,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bruh-core",
+ "bruh-testkit",
  "getrandom 0.3.4",
  "regex",
  "reqwest 0.12.28",
@@ -1002,6 +1009,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bruh-sandbox-api",
+ "bruh-testkit",
  "buffa",
  "connectrpc",
  "futures-util",
@@ -1137,6 +1145,10 @@ dependencies = [
  "tempfile",
  "tokio",
 ]
+
+[[package]]
+name = "bruh-testkit"
+version = "0.1.0"
 
 [[package]]
 name = "bruh-tui"
