@@ -1200,6 +1200,42 @@ script shows the first nonblank line of an uncaught error, or `Script failed`
 for a whitespace-only diagnostic. `Show error` opens the script tab with the
 original diagnostic available to read and copy. The terminal shows eight call rows.
 
+A script's presentation carries its *activity* (`CodeExecution.activity`,
+[RFC 0036](../rfcs/0036-script-activity.md)): what its nested calls amounted
+to, as one group per kind (`explore`, `edit`, `command`, `test`, `commit`,
+`push`, `merge`, `message`, `spawn`, `skill`, `schedule`, `browser`, and `tool`
+with one group per tool name), in the order each first appeared among the
+calls. Core (`bruh_core::execution::activity`) classifies each call as it is
+admitted, from its full arguments rather than the audit's excerpts, and folds
+it into its group as it settles, so a group counts every call, itemized or
+counted, and how many failed; a call the script's end cut off counts as
+failed, as the audit counts it. Only calls still running are held one by one.
+A group lists its itemized calls (indexes into `calls`). An `explore` group
+lists what was read, listed, searched and counted (`bruh-shell`'s actions for
+a `bash` or `child_process` command that only explores, with relative paths
+under its leading `cd`; a `read`'s path and lines; an `fs` open for reading
+as a read of its path, a directory listing as a listing), each action once:
+the `fs` calls around a read (`fstat`, `read`, `close`, `stat`, `access`,
+`realpath`) add nothing of their own. The execution host classifies `fs`
+from the request itself, so an `open` for writing, and any operation on a
+handle opened for writing, is an `edit`. A `command` group lists each command
+as written and its exit status (`bash`'s `(exit N)`, a child process's
+`status`, 0 for a `bash` that succeeded; a streaming child's arrives when it
+exits). A `browser` group lists the pages it navigated to. A call whose
+result carries commits, pushes or a test report is in the `commit`, `push` or
+`test` group instead (each of them, when it carries several), never also a
+command; merges are not marked yet. Lists keep the earliest calls (64
+actions, 32 commands, 32 pages per group), strings at most 1 KiB, and count
+the rest. Activity is journaled with the presentation and restored with it;
+a presentation journaled before activity existed (or a script interrupted
+before it finished) gets one derived from its itemized calls when it is
+bounded, where arguments that were clipped make a command, never guessed
+exploration, and its counted calls become one `tool` group without a name.
+On the web wire it is the `ScriptActivity` effect (web § Protocol). Intended,
+not built: a call log beside the journal that records every call, and
+`ListExecutionCalls` paging the calls past the itemized prefix from it (RFC
+0036 § Every call, recorded); frontends drawing the groups as rows.
+
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.
 Nested outcomes remain inspectable even if the guest catches a failure. They do
