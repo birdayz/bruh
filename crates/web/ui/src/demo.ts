@@ -3,7 +3,7 @@
  * web client's calls are then answered in memory with invented data: no host, no
  * access key, no network. It is not part of the embedded client.
  * Pages: `/` (6 projects), `/?many`, `/?empty`, `/?login`, `/c/new`, `/c/chat0`
- * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/messages`, `/c/agents` and `/c/panel`
+ * (Markdown, reasoning, tool calls), `/c/long`, `/c/cards`, `/c/merges`, `/c/schedules`, `/c/skills`, `/c/messages`, `/c/activity` (scripts summarized by what they did, RFC 0036), `/c/agents` and `/c/panel`
  * (prototype: the right-hand panel with a tree of agents and what they publish). Layout checks use
  * `?phones` for device names, `?pending` for a queued change, `?noEffort` for
  * a model without reasoning settings and `?vendors` for real provider types, to
@@ -25,6 +25,7 @@ import {
   Merge_Via as Via, PushSchema, TestReportSchema, TestReport_Runner as Runner,
   ScheduleSchema, Schedule_Action as ScheduleAction, Schedule_Field as ScheduleField, Schedule_State as ScheduleState,
   Schedule_Target_Kind as TargetKind, SkillLoadSchema, MessageSentSchema, MessageSent_Kind as SentKind,
+  ActivityGroup_Kind as Kind, ScriptActivitySchema, type ActivityGroupSchema, type ExploreActionSchema,
 } from "@/gen/bruh/web/v1/effects_pb";
 import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { packEffect } from "@/lib/chat";
@@ -86,7 +87,7 @@ const titles = [
   "Review pending changes", "Streaming tool responses", "Update package lockfiles", "Tune the reader",
   "Working on accessibility", "Clean up unused dependencies",
 ];
-const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", messages: "Coordinate the 0.14 release", agents: "Polish the settings panel", panel: "Ship release 0.14" };
+const scenes: Record<string, string> = { long: "Regression tests for the dropdown fix", cards: "Review and test the settings panel", merges: "Merge the search and accessibility branches", schedules: "Reminders and recurring checks", skills: "Load the skills for the review", messages: "Coordinate the 0.14 release", activity: "What the scripts did", agents: "Polish the settings panel", panel: "Ship release 0.14" };
 const picked = { provider: { type: kind("aurora-plan"), name: "default" }, model: "aurora-2-pro", effort: noEffort ? "" : "high" };
 const chats = Array.from({ length: empty ? 0 : many ? 120 : 36 }, (_, i) => ({
   id: `chat${i}`, title: titles[i % titles.length], model: picked.model, cwd: home + projects[i % projects.length],
@@ -626,6 +627,271 @@ const messageTurn: Entry[] = [
   from("root", SenderKind.NOTE, "Thanks. I'll refresh the settings screenshots before 16:00.", "", "s9f2c41e0a7b5"),
   bot("Both changelog fixes are applied, and the docs session is on the screenshots."),
 ];
+// The activity page (RFC 0036): scripts summarized by what their calls did,
+// with the ScriptActivity effect core would attach.
+const act = (name: string, args: object, result: string, is_error = false, elapsed_ms = 12) =>
+  ({ name, arguments: JSON.stringify(args), result, is_error, elapsed_ms });
+type Group = MessageInitShape<typeof ActivityGroupSchema>;
+type Action = MessageInitShape<typeof ExploreActionSchema>;
+const readAt = (path: string, call?: number, lines?: string): Action => ({ action: { case: "read", value: { path, lines } }, call });
+const searchAt = (pattern: string, paths: string[], call?: number, glob?: string): Action => ({ action: { case: "search", value: { pattern, paths, glob } }, call });
+const listAt = (path: string, call?: number, pattern?: string): Action => ({ action: { case: "list", value: { path, pattern } }, call });
+const activityScript = (id: string, source: string, init: {
+  calls: object[]; groups: Group[]; files?: object[]; effects?: ReturnType<typeof packEffect>[];
+  omitted?: { calls: number; failed: number }; value?: unknown; error?: string; elapsedMs?: bigint;
+}): Entry[] => [
+  call(id, "script", { source }),
+  { kind: { case: "toolResult", value: {
+    id, elapsedMs: init.elapsedMs ?? 1_240n, isError: !!init.error,
+    effects: [...init.effects ?? [], packEffect(create(ScriptActivitySchema, { groups: init.groups }))],
+    presentationJson: JSON.stringify({
+      kind: "code_execution", language: "typescript", source, logs: [], value: init.value, error: init.error ?? null,
+      calls: init.calls, files: init.files, omitted: init.omitted,
+    }),
+  } } },
+];
+const settingsSrc = `import { useDismiss } from "@/hooks/use-dismiss";
+
+export function SettingsPanel({ onClose }: Props) {
+  const ref = useDismiss(onClose);
+  return <form ref={ref} onBlur={onClose}>`;
+const exploreSource = `const [panel, dismiss] = await Promise.all([
+  read("src/components/settings.tsx"),
+  read("src/hooks/use-dismiss.ts"),
+]);
+const hits = await bash("rg -n 'onBlur|onClose' src --type ts; rg -n useDismiss src; ls src/components");
+const focus = await bash("sed -n 1,40p src/lib/focus.ts");
+return { hits: hits.stdout.split("\\n").length };`;
+const exploreCalls = [
+  act("read", { path: "src/components/settings.tsx" }, settingsSrc, false, 3),
+  act("read", { path: "src/hooks/use-dismiss.ts" }, "export function useDismiss(onDismiss: () => void) { … }", false, 2),
+  act("bash", { command: "rg -n 'onBlur|onClose' src --type ts; rg -n useDismiss src; ls src/components" }, "src/components/settings.tsx:24:  onBlur={onClose}\nsrc/components/drawer.tsx:12:  onClose={onClose}\nsrc/components/settings.tsx:1:import { useDismiss }\n…", false, 48),
+  act("bash", { command: "sed -n 1,40p src/lib/focus.ts" }, "export const within = (root: Element, el: Element | null) => !!el && root.contains(el);", false, 9),
+];
+const exploreActivity: Group[] = [{ kind: Kind.EXPLORE, calls: 4, itemized: [0, 1, 2, 3], explore: [
+  readAt("src/components/settings.tsx", 0),
+  readAt("src/hooks/use-dismiss.ts", 1),
+  searchAt("onBlur|onClose", ["src"], 2, "--type ts"),
+  searchAt("useDismiss", ["src"], 2),
+  listAt("src/components", 2),
+  readAt("src/lib/focus.ts", 3, "1-40"),
+] }];
+
+const fixSource = `const p = "src/components/settings.tsx";
+await read(p);
+await edit(p, "<form ref={ref} onBlur={onClose}>", "<form ref={ref} onBlur={(e) => within(e.currentTarget, e.relatedTarget) || onClose()}>");
+await edit("src/components/settings.test.tsx", T.anchor, T.test);
+const types = await bash("npm run typecheck");
+const tests = await bash("npx vitest run settings");
+return { types: types.exitCode, tests: tests.exitCode };`;
+const fixCalls = [
+  act("read", { path: "src/components/settings.tsx" }, settingsSrc, false, 2),
+  act("edit", { path: "src/components/settings.tsx" }, "Edited src/components/settings.tsx (1 replacement at line 24)", false, 5),
+  act("edit", { path: "src/components/settings.test.tsx" }, "Edited src/components/settings.test.tsx (1 replacement at line 38)", false, 4),
+  act("bash", { command: "npm run typecheck" }, "src/components/settings.tsx(24,58): error TS2304: Cannot find name 'within'.\n(exit 2)", true, 3_900),
+  act("bash", { command: "npx vitest run settings" }, " ✓ src/components/settings.test.tsx (7 tests) 41ms\n\n Test Files  1 passed (1)\n      Tests  7 passed (7)", false, 2_310),
+];
+const fixFiles = [
+  { path: "src/components/settings.tsx", added: 1, removed: 1, lines: [
+    { kind: "context", line: 23, text: "  const ref = useDismiss(onClose);" },
+    { kind: "removed", line: 24, text: "  return <form ref={ref} onBlur={onClose}>" },
+    { kind: "added", line: 24, text: "  return <form ref={ref} onBlur={(e) => within(e.currentTarget, e.relatedTarget) || onClose()}>" },
+  ] },
+  { path: "src/components/settings.test.tsx", added: 6, removed: 0, lines: [
+    { kind: "context", line: 37, text: "  });" },
+    { kind: "added", line: 38, text: "  it(\"stays open while focus moves to the theme picker\", async () => {" },
+    { kind: "added", line: 39, text: "    render(<SettingsPanel onClose={onClose} />);" },
+    { kind: "added", line: 40, text: "    await user.click(screen.getByRole(\"combobox\", { name: \"Theme\" }));" },
+    { kind: "added", line: 41, text: "    expect(onClose).not.toHaveBeenCalled();" },
+    { kind: "added", line: 42, text: "  });" },
+    { kind: "added", line: 43, text: "" },
+  ] },
+];
+const fixActivity: Group[] = [
+  { kind: Kind.EXPLORE, calls: 1, itemized: [0], explore: [readAt("src/components/settings.tsx", 0)] },
+  { kind: Kind.EDIT, calls: 2, itemized: [1, 2] },
+  { kind: Kind.COMMAND, calls: 1, failed: 1, itemized: [3], commands: [{ command: "npm run typecheck", exit: 2, call: 3 }] },
+  { kind: Kind.TEST, calls: 1, itemized: [4] },
+];
+const fixTests = testFx({
+  runner: Runner.VITEST, passed: 7, failed: 0, skipped: 0, durationMs: 41,
+  suites: [{ name: "src/components/settings.test.tsx", failed: false, counts: { passed: 7, failed: 0, skipped: 0 }, durationMs: 41 }],
+});
+
+const shipSource = `await bash("git diff --stat");
+await bash("git add -A && git commit -m 'Keep the settings panel open while focus moves inside it'");
+await bash("git push");`;
+const shipHash = "9b2e41f07c3d5a8e6f1b0c9d8e7f6a5b4c3d2e1f";
+const shipCalls = [
+  act("bash", { command: "git diff --stat" }, " src/components/settings.test.tsx | 6 ++++++\n src/components/settings.tsx      | 2 +-\n 2 files changed, 7 insertions(+), 1 deletion(-)", false, 31),
+  act("bash", { command: "git add -A && git commit -m 'Keep the settings panel open while focus moves inside it'" }, "[main 9b2e41f] Keep the settings panel open while focus moves inside it\n 2 files changed, 7 insertions(+), 1 deletion(-)", false, 212),
+  act("bash", { command: "git push" }, "To github.com:demo/app.git\n   4f1c2ab..9b2e41f  main -> main", false, 1_480),
+];
+const shipActivity: Group[] = [
+  { kind: Kind.COMMAND, calls: 1, itemized: [0], commands: [{ command: "git diff --stat", exit: 0, call: 0 }] },
+  { kind: Kind.COMMIT, calls: 1, itemized: [1] },
+  { kind: Kind.PUSH, calls: 1, itemized: [2] },
+];
+const shipEffects = [
+  commitFx({
+    hash: shipHash, branch: "main", subject: "Keep the settings panel open while focus moves inside it",
+    body: "Close only when focus leaves the form, not when it moves to the theme picker.",
+    author: "Demo Person", email: "demo@example.com", date: new Date(at(-1)).toISOString(),
+    files: [
+      { path: "src/components/settings.tsx", status: FileStatus.MODIFIED, added: 1, removed: 1 },
+      { path: "src/components/settings.test.tsx", status: FileStatus.MODIFIED, added: 6, removed: 0 },
+    ], added: 7, removed: 1,
+  }),
+  pushFx({ remote: "origin", branch: "main", from: "4f1c2ab9d0e17c3b5a8f6e2d1c0b9a8f7e6d5c4b", to: shipHash, commits: [shipHash] }),
+];
+
+const houseSource = `await agents.send({ to: "reviewer", message: "Review 9b2e41f for focus regressions." });
+await agents.send({ to: "docs", message: "The settings panel no longer closes on the theme picker." });
+for (const zone of ["office", "hall", "kitchen"]) await zigbee.list_devices({ zone });
+await browser.navigate("https://github.com/demo/app/actions");
+await browser.navigate("https://github.com/demo/app/pull/412");
+return await browser.text();`;
+const houseCalls = [
+  act("agents.send", { to: "reviewer", message: "Review 9b2e41f for focus regressions." }, "Request #4 queued for reviewer.", false, 4),
+  act("agents.send", { to: "docs", message: "The settings panel no longer closes on the theme picker." }, "Note delivered to docs.", false, 3),
+  act("zigbee.list_devices", { zone: "office" }, JSON.stringify([{ name: "desk lamp", state: "on" }]), false, 120),
+  act("zigbee.list_devices", { zone: "hall" }, JSON.stringify([{ name: "ceiling", state: "off" }]), false, 95),
+  act("zigbee.list_devices", { zone: "kitchen" }, "zigbee: zone kitchen is not paired", true, 30),
+  act("browser", { action: "navigate", url: "https://github.com/demo/app/actions" }, "Actions · demo/app", false, 1_900),
+  act("browser", { action: "navigate", url: "https://github.com/demo/app/pull/412" }, "Keep the settings panel open · Pull Request #412", false, 1_400),
+  act("browser", { action: "text" }, "All checks have passed", false, 220),
+];
+const houseActivity: Group[] = [
+  { kind: Kind.MESSAGE, calls: 2, itemized: [0, 1] },
+  { kind: Kind.TOOL, name: "zigbee.list_devices", calls: 3, failed: 1, itemized: [2, 3, 4] },
+  { kind: Kind.BROWSER, calls: 3, itemized: [5, 6, 7], pages: ["https://github.com/demo/app/actions", "https://github.com/demo/app/pull/412"] },
+];
+const houseEffects = [
+  sentFx({ to: { case: "agent", value: "reviewer" }, kind: SentKind.REQUEST, request: "4", body: "Review 9b2e41f for focus regressions." }),
+  sentFx({ to: { case: "agent", value: "docs" }, kind: SentKind.NOTE, body: "The settings panel no longer closes on the theme picker." }),
+];
+
+// One script with the effects the others lack: several commits and pushes, a
+// skill, agents and a schedule.
+const releaseSource = `await skills.load("code-review");
+await bash("git commit -am 'Bump the version to 0.14.0'");
+await bash("git commit -am 'Changelog for 0.14'");
+await bash("git push origin main");
+await bash("git push origin main:release-0.14");
+await Promise.all(crew.map((agent) => agents.spawn(agent)));
+await schedule.create({ name: "Hourly build check", cron: "0 * * * *" });`;
+const releaseCrew = [
+  { name: "accessibility", task: "Check focus order and screen reader labels in the settings panel.\nReport each control that has no accessible name." },
+  { name: "regressions", model: "aurora-2-lite", task: "Find missing regression tests for the focus fix." },
+];
+const [bumpHash, notesHash] = [hex("bump 0.14"), hex("changelog 0.14")];
+const releaseCalls = [
+  act("skills.load", { skill: "code-review" }, "Skill code-review is loaded for this chat.", false, 12),
+  act("bash", { command: "git commit -am 'Bump the version to 0.14.0'" }, `[main ${bumpHash.slice(0, 7)}] Bump the version to 0.14.0\n 2 files changed, 2 insertions(+), 2 deletions(-)`, false, 190),
+  act("bash", { command: "git commit -am 'Changelog for 0.14'" }, `[main ${notesHash.slice(0, 7)}] Changelog for 0.14\n 1 file changed, 14 insertions(+)`, false, 170),
+  act("bash", { command: "git push origin main" }, `To github.com:demo/app.git\n   ${shipHash.slice(0, 7)}..${notesHash.slice(0, 7)}  main -> main`, false, 1_390),
+  act("bash", { command: "git push origin main:release-0.14" }, "To github.com:demo/app.git\n * [new branch]      main -> release-0.14", false, 1_260),
+  ...releaseCrew.map((agent) => act("agents.spawn", agent, `Created ${agent.name}; its task is queued.`, false, 80)),
+  act("schedule.create", { name: "Hourly build check", cron: "0 * * * *" }, "Created schedule b2.", false, 9),
+];
+const releaseActivity: Group[] = [
+  { kind: Kind.SKILL, calls: 1, itemized: [0] },
+  { kind: Kind.COMMIT, calls: 2, itemized: [1, 2] },
+  { kind: Kind.PUSH, calls: 2, itemized: [3, 4] },
+  { kind: Kind.SPAWN, calls: 2, itemized: [5, 6] },
+  { kind: Kind.SCHEDULE, calls: 1, itemized: [7] },
+];
+const releaseEffects = [
+  skillFx(skillLoad("code-review", "Review a code change with reviewers that apply core and repository rules.", reviewSkill, 9_412, "review")),
+  commitFx({
+    hash: bumpHash, branch: "main", subject: "Bump the version to 0.14.0", author: "Demo Person", email: "demo@example.com", date: new Date(at(-1)).toISOString(),
+    files: [{ path: "package.json", status: FileStatus.MODIFIED, added: 1, removed: 1 }, { path: "package-lock.json", status: FileStatus.MODIFIED, added: 1, removed: 1 }], added: 2, removed: 2,
+  }),
+  commitFx({
+    hash: notesHash, branch: "main", subject: "Changelog for 0.14", author: "Demo Person", email: "demo@example.com", date: new Date(at(-1)).toISOString(),
+    files: [{ path: "CHANGELOG.md", status: FileStatus.MODIFIED, added: 14, removed: 0 }], added: 14, removed: 0,
+  }),
+  pushFx({ remote: "origin", branch: "main", from: shipHash, to: notesHash, commits: [bumpHash, notesHash] }),
+  pushFx({ remote: "origin", branch: "release-0.14", to: notesHash, commits: [bumpHash, notesHash] }),
+  scheduleFx({ action: ScheduleAction.CREATED, id: "b2", name: "Hourly build check", timing: { case: "cron", value: { expression: "0 * * * *", timezone: "Europe/Berlin" } },
+    target: { kind: TargetKind.NEW }, message: "Check the project's build status and report any failures.", state: ScheduleState.ACTIVE,
+    nextAt: hourly(4)[0], upcoming: hourly(4).slice(1) }),
+];
+
+// The sweep makes 67 calls; its result itemizes the first 25 (a real audit,
+// 128) and counts the rest, which the call log pages (listExecutionCalls).
+const sweepNames = [
+  "button", "dialog", "drawer", "menu", "popover", "select", "tabs", "tooltip",
+  "accordion", "alert", "avatar", "badge", "breadcrumb", "calendar", "card", "carousel", "checkbox",
+  "collapsible", "combobox", "command", "context-menu", "date-picker", "dropdown", "hover-card", "input", "sheet",
+];
+const sweepPaths = sweepNames.map((n) => `src/components/${n}.tsx`);
+// The first eight close on blur; after them, every third does not.
+const sweepMatches = (i: number) => i < 8 || (i - 8) % 3 !== 2;
+const SWEEP_ITEMIZED = 25;
+type Logged = { call: ReturnType<typeof act>; kind: Kind };
+const sweepLog: Logged[] = [{ call: act("fs.glob", { pattern: "src/components/*.tsx" }, JSON.stringify(sweepPaths), false, 2), kind: Kind.EXPLORE }];
+sweepPaths.forEach((path, i) => {
+  sweepLog.push({ call: act("read.text", { path }, sweepMatches(i) ? "…onBlur={onClose}…" : "…", false, 1), kind: Kind.EXPLORE });
+  if (!sweepMatches(i)) return;
+  sweepLog.push({ call: act("edit", { path }, `Edited ${path} (1 replacement at line ${10 + i})`, false, 3), kind: Kind.EDIT });
+  const lint = i === 5;
+  sweepLog.push({ call: act("bash", { command: `npx eslint ${path}` }, lint ? `${path}\n  14:7  error  'closeOutside' is not defined  no-undef\n\n✖ 1 problem (1 error, 0 warnings)\n(exit 1)` : "", lint, 640), kind: Kind.COMMAND });
+});
+const sweepSource = `for (const path of globSync("src/components/*.tsx")) {
+  const text = read.text(path);
+  if (!text.includes("onBlur={onClose}")) continue;
+  await edit(path, "onBlur={onClose}", "onBlur={closeOutside(onClose)}");
+  await bash(\`npx eslint \${path}\`);
+}`;
+const sweepCalls = sweepLog.slice(0, SWEEP_ITEMIZED).map((s) => s.call);
+/** A sweep group as core would count it: every call, the itemized ones by index. */
+const sweepGroup = (kind: Kind): { kind: Kind; calls: number; failed: number; itemized: number[] } => {
+  const of = sweepLog.map((s, i) => ({ ...s, i })).filter((s) => s.kind === kind);
+  return { kind, calls: of.length, failed: of.filter((s) => s.call.is_error).length, itemized: of.filter((s) => s.i < SWEEP_ITEMIZED).map((s) => s.i) };
+};
+const ordinalOf = (call: ReturnType<typeof act>) => {
+  const i = sweepLog.findIndex((s) => s.call === call);
+  return i < SWEEP_ITEMIZED ? i : undefined;
+};
+// Lists are bounded: 24 explore actions, 16 commands, the rest counted.
+const sweepActions = [listAt("src/components", 0, "*.tsx"), ...sweepLog.filter((s) => s.call.name === "read.text").map((s) => readAt(JSON.parse(s.call.arguments).path, ordinalOf(s.call)))];
+const sweepCommands = sweepLog.filter((s) => s.kind === Kind.COMMAND).map((s) => ({
+  command: JSON.parse(s.call.arguments).command as string, exit: s.call.is_error ? 1 : 0, call: ordinalOf(s.call),
+}));
+const sweepActivity: Group[] = [
+  { ...sweepGroup(Kind.EXPLORE), explore: sweepActions.slice(0, 24), exploreOmitted: sweepActions.length - 24 },
+  sweepGroup(Kind.EDIT),
+  { ...sweepGroup(Kind.COMMAND), commands: sweepCommands.slice(0, 16), commandsOmitted: sweepCommands.length - 16 },
+];
+const sweepDiffs = sweepPaths.flatMap((path, i) => sweepMatches(i) ? [{ path, added: 1, removed: 1, lines: [
+  { kind: "removed", line: 10 + i, text: "    onBlur={onClose}" },
+  { kind: "added", line: 10 + i, text: "    onBlur={closeOutside(onClose)}" },
+] }] : []);
+const sweepOmitted = { calls: sweepLog.length - SWEEP_ITEMIZED, failed: sweepLog.slice(SWEEP_ITEMIZED).filter((s) => s.call.is_error).length };
+/** What the call log holds, by script call id: the activity scene's sweep. */
+const callLogs: Record<string, Logged[]> = { a5: sweepLog };
+
+const activityTurn: Entry[] = [
+  user("Why does the settings panel close when I open the theme picker?"),
+  ...activityScript("a1", exploreSource, { calls: exploreCalls, groups: exploreActivity, value: { hits: 6 }, elapsedMs: 310n }),
+  bot("The form closes on any `blur`, and opening the picker moves focus to its trigger. `focus.ts` already has `within`, which is what the handler should check."),
+  user("Fix it, add a test, and check it."),
+  ...activityScript("a2", fixSource, { calls: fixCalls, groups: fixActivity, files: fixFiles, effects: [fixTests], value: { types: 2, tests: 0 }, elapsedMs: 6_480n }),
+  bot("The test passes, but the typecheck fails: `within` is not imported yet. I added the import; typecheck is clean now."),
+  user("Ship it."),
+  ...activityScript("a3", shipSource, { calls: shipCalls, groups: shipActivity, effects: shipEffects, elapsedMs: 1_790n }),
+  user("Let the reviewer and docs know, check the lights, and look at CI."),
+  ...activityScript("a4", houseSource, { calls: houseCalls, groups: houseActivity, effects: houseEffects, value: "All checks have passed", elapsedMs: 3_820n }),
+  bot("Reviewer and docs have it. The kitchen zone isn't paired; office and hall are fine. CI is green on #412."),
+  user("Cut 0.14: bump, changelog, push, and get the release checks going."),
+  ...activityScript("a6", releaseSource, { calls: releaseCalls, groups: releaseActivity, effects: releaseEffects, elapsedMs: 3_410n }),
+  bot("0.14.0 is on `main` and `release-0.14`. Two agents are checking it, and the build is checked every hour."),
+  user("Use closeOutside in every component that closes on blur."),
+  ...activityScript("a5", sweepSource, { calls: sweepCalls, groups: sweepActivity, files: sweepDiffs, omitted: sweepOmitted, elapsedMs: 9_120n }),
+  bot("Twenty components switched; six had no `onBlur={onClose}`. `select.tsx` fails lint: it needs the import."),
+];
+
 const messageCrew = [
   { name: "reviewer", number: "1", request: reviewBrief, said: "Two entries need changes." },
   { name: "tests", number: "2", request: "Run the settings suite and report failures.", said: testsAnswer },
@@ -876,7 +1142,7 @@ function statusOf(id: string, over: Status = {}): Status {
 
 function snapshot(id: string): MessageInitShape<typeof SnapshotSchema> {
   const fresh = id.startsWith("new"), busy = id === "agents" || id === "panel";
-  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : id === "messages" ? messageTurn : turn;
+  const transcript = fresh ? [] : busy ? [...turn, call("4", "bash", { command: "npm run build" })] : id === "long" ? longTurn : id === "cards" ? cardTurn : id === "merges" ? mergeTurn : id === "schedules" ? scheduleTurn : id === "skills" ? skillTurn : id === "messages" ? messageTurn : id === "activity" ? activityTurn : turn;
   if (id === "panel") startPanelSim();
   const team = id === "panel" ? squad.map((m) => ({
     status: memberStatus(m),
@@ -1075,6 +1341,20 @@ const host: Partial<ServiceImpl<typeof BruhService>> = {
     return {};
   },
   reportPanelView: () => ({}),
+  // The call log (RFC 0036 § Every call, recorded): a script's calls, by group, paged.
+  listExecutionCalls: async ({ conversationId, callId, kind, name, offset, limit }) => {
+    const log = conversationId === "activity" ? callLogs[callId] : undefined;
+    if (!log) throw new ConnectError("The call log has no such script.", Code.NotFound);
+    await pause(350);
+    const picked = log.map((s, ordinal) => ({ ...s, ordinal }))
+      .filter((s) => kind === undefined || (s.kind === kind && (name === undefined || s.call.name === name)));
+    return {
+      total: picked.length,
+      calls: picked.slice(offset, offset + Math.min(limit || 100, 100)).map(({ call, ordinal }) => ({
+        name: call.name, arguments: call.arguments, result: call.result, isError: call.is_error, elapsedMs: BigInt(call.elapsed_ms), ordinal,
+      })),
+    };
+  },
   watchTaskOutput: ({ taskId }, { signal }) => taskOutput(taskId, signal),
   stop: ({ conversationId: id }) => {
     live.get(id)?.turn?.abort();

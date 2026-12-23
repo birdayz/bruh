@@ -4033,6 +4033,29 @@ html {
   background: var(--soft);
   font-family: var(--font-sans);
 }
+/* An opened call is already a surface: its sections are a label over the
+   text, not a frame inside a frame. */
+.script-call-detail .script-section {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.script-call-detail .script-section-header,
+.script-call-detail .script-error > .script-section-header {
+  min-height: 24px;
+  padding-left: 2px;
+  border-bottom: 0;
+  background: transparent;
+}
+.script-call-detail .script-code-viewport {
+  border-radius: 6px;
+  background: var(--card);
+}
+/* Opened, a failed call's error section says it. */
+.script-call > details[open] ~ .script-call-message {
+  display: none;
+}
 .script-call-gap {
   padding: 6px 10px 6px 31px;
   color: var(--muted-foreground);
@@ -4040,11 +4063,6 @@ html {
 }
 .script-calls > .text-button {
   margin-top: 6px;
-}
-.script-calls-omitted {
-  margin: 6px 0 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
 }
 .script-workbench {
   overflow: hidden;
@@ -4106,49 +4124,10 @@ html {
   background: var(--card);
   color: var(--foreground);
 }
-.script-tab.is-failed {
-  color: var(--destructive);
-}
-.script-tab.is-failed[data-state="active"] {
-  border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
-}
 .script-tab-icon {
   flex: none;
   width: 13px;
   height: 13px;
-}
-.script-tab-edits .script-tab-icon {
-  color: var(--brand-ink);
-}
-.script-tab-label {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-}
-.script-tab-edits .script-tab-label {
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-}
-.script-tab-count {
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-foreground);
-  font-size: 11.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.script-tab-target {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 400;
-}
-.script-tab-more {
-  font-family: var(--mono);
-  font-size: 12px;
 }
 .script-tabbar-meta {
   display: inline-flex;
@@ -4174,35 +4153,393 @@ html {
   padding: 10px;
   background: var(--card);
 }
-.script-tab-panel.is-edits {
-  padding: 8px;
-  background: var(--soft);
-}
-.script-edits-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-.script-call-panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-}
-.script-call-panel-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted-foreground);
-  font-family: var(--mono);
-  font-size: 12px;
-}
-.script-call-panel-name {
-  color: var(--foreground);
-  font-weight: 600;
-}
 .direct-diff-panel {
   margin-top: 6px;
 }
+/* A script's activity (RFC 0036): one row per kind of thing it did. */
+/* One column everything under a row lines up with: the verbs'. A row's notes
+   (its files, its failure), what opens from it and the list's footer all start
+   there, so they keep the card's width rather than the summary's. The status
+   icons stand under the heading's and the chevrons under its chevron, as on
+   every other tool heading, which keeps that column near the card's edge. */
+.activity-list {
+  --activity-icon-col: 11px;
+  --activity-verb-col: 37px;
+  --activity-verb-width: 80px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 2px 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  font-size: 13px;
+}
+.activity-row > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 11px 4px var(--activity-icon-col);
+  cursor: pointer;
+  list-style: none;
+}
+.activity-row > details > summary::-webkit-details-marker {
+  display: none;
+}
+.activity-row > details > summary:hover {
+  background: var(--soft);
+}
+.activity-row > details > summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.activity-chevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  color: var(--muted-foreground);
+  opacity: 0.7;
+  transition: transform 150ms;
+}
+.activity-row > details > summary:hover .activity-chevron {
+  opacity: 1;
+}
+.activity-row > details[open] > summary .activity-chevron {
+  transform: rotate(180deg);
+}
+.activity-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  /* The verb starts at the verb column whatever the icon's size. */
+  margin-right: calc(var(--activity-verb-col) - var(--activity-icon-col) - 13px - 8px);
+  color: var(--success);
+}
+.activity-row.is-failed .activity-icon,
+.activity-failed {
+  color: var(--destructive);
+}
+.activity-verb {
+  flex: none;
+  width: var(--activity-verb-width);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.activity-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-code,
+.activity-explore code {
+  color: var(--foreground);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+/* A push's line is said whole: narrow, it wraps rather than losing its range. */
+.activity-row[data-kind="push"] > details > summary {
+  align-items: flex-start;
+}
+.activity-row[data-kind="push"] :is(.activity-icon, .activity-chevron) {
+  margin-top: 3px;
+}
+.activity-row[data-kind="push"] .activity-summary {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.activity-range {
+  color: var(--muted-foreground);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.activity-stat {
+  margin-left: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-failed {
+  flex: none;
+  font-size: 12px;
+}
+.activity-message {
+  margin: 0;
+  padding: 0 12px 5px var(--activity-verb-col);
+  color: var(--destructive);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.activity-message-call {
+  color: var(--muted-foreground);
+}
+.activity-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 2px 11px 8px var(--activity-verb-col);
+}
+.activity-detail > .activity-message {
+  padding: 0;
+}
+/* A push line is text, not a card: it starts at the column like the rest. */
+.activity-detail .push-line {
+  padding-inline: 0;
+}
+.activity-detail > .tool-commits,
+.activity-detail > .tool-tests,
+.activity-detail > .tool-messages,
+.activity-detail > .tool-agents,
+.activity-detail > .tool-skills,
+.activity-detail > .tool-schedules {
+  margin: 0;
+}
+.activity-diffs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+/* Inside a script card nothing else is framed: the card is the one bordered
+   surface. What a row opens to is set apart by its column and by spacing, and
+   where it is a surface of its own (an effect's card, a diff's header, an
+   opened call) by a tint. */
+.activity-detail .commit-card,
+.activity-detail .merge-card,
+.activity-detail .test-results-card,
+.activity-detail .message-card,
+.activity-detail .skill-card,
+.activity-detail .schedule-card,
+.activity-detail .tool-agents {
+  border: 0;
+  background: var(--soft);
+}
+.activity-detail .diff-card {
+  border: 0;
+}
+/* A stopped merge keeps its warning as a rule down its side. */
+.activity-detail .merge-card[data-outcome="conflicted"] {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warning) 60%, transparent);
+}
+/* A row's calls are a list at the column, each opening to a tinted block. */
+.activity-detail .script-call-list,
+.activity-more .script-call-list {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.activity-detail .script-call-list > li + li,
+.activity-more .script-call-list > li + li {
+  border-top: 0;
+}
+.activity-detail .script-call > details,
+.activity-more .script-call > details {
+  margin-inline: -8px -5px;
+  border-radius: 8px;
+}
+.activity-detail .script-call > details[open],
+.activity-more .script-call > details[open] {
+  margin-block: 2px 4px;
+  background: var(--soft);
+}
+.activity-detail .script-call > details > summary,
+.activity-more .script-call > details > summary {
+  padding: 4px 5px 4px 8px;
+  border-radius: 8px;
+}
+.activity-detail .script-call-detail,
+.activity-more .script-call-detail {
+  padding: 2px 5px 6px 8px;
+  border-top: 0;
+  background: transparent;
+}
+.activity-detail .script-call-message,
+.activity-more .script-call-message {
+  padding: 0 0 5px 21px;
+}
+.activity-detail .script-call-more,
+.activity-more .script-call-more {
+  padding: 4px 0 4px 21px;
+}
+.activity-explore {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+}
+.activity-explore > li {
+  display: contents;
+}
+.activity-commands {
+  grid-template-columns: minmax(0, 1fr);
+}
+.activity-explore-verb {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.activity-explore-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+}
+.activity-lines {
+  color: var(--warning);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-pattern {
+  color: var(--success);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-dim {
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+/* An edit row's files, while it is closed; opened, its diffs say it. */
+.activity-files {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: -2px 0 4px;
+  padding: 0 12px 0 var(--activity-verb-col);
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-row > details[open] ~ .activity-files {
+  display: none;
+}
+.activity-files > li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: 1.6;
+}
+.activity-file-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.activity-file-dir {
+  color: var(--muted-foreground);
+}
+.activity-files .activity-stat {
+  flex: none;
+  margin-left: 0;
+}
+.activity-files-more {
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+}
+.activity-files-more > .text-button {
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.activity-files-more > .text-button:hover {
+  color: var(--foreground);
+}
+.activity-calls > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  /* The chevron's own inset, so its glyph starts at the column. */
+  margin-left: -3px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.activity-calls > summary::-webkit-details-marker {
+  display: none;
+}
+.activity-calls > summary:hover {
+  color: var(--foreground);
+}
+.activity-calls > summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.activity-calls-chevron {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  opacity: 0.7;
+  transition: transform 150ms;
+}
+.activity-calls[open] > summary .activity-calls-chevron {
+  transform: rotate(90deg);
+}
+.activity-calls[open] > summary {
+  margin-bottom: 6px;
+}
+.activity-more {
+  margin-top: 2px;
+  padding: 6px 12px 4px var(--activity-verb-col);
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.activity-more > .text-button,
+.script-call-more > .text-button {
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.activity-more > .text-button:hover,
+.script-call-more > .text-button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+.script-call-more > .text-button:disabled {
+  text-decoration: none;
+  cursor: progress;
+}
+/* Calls past the itemized ones, paged from the call log on request. */
+.script-call-more {
+  padding: 6px 10px 6px 31px;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+.script-call-more-error {
+  margin: 0 0 4px;
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+.script-call-more-note {
+  margin: 0;
+}
+.activity-exit {
+  color: var(--destructive);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-omitted > .activity-explore-what {
+  opacity: 0.8;
+}
+
 .script-error-callout {
   display: flex;
   align-items: center;
@@ -4387,21 +4724,14 @@ html {
     gap: 4px;
     padding-inline: 5px;
   }
-  .script-tab-edits .script-tab-target {
-    display: none;
-  }
   .script-tool,
   .script-tab-panel,
-  .script-call-panel,
   .script-call-detail {
     gap: 8px;
   }
   .script-tab-panel,
   .script-call-detail {
     padding: 8px;
-  }
-  .script-tab-panel.is-edits {
-    padding: 6px;
   }
   .script-section-header {
     padding-left: 10px;

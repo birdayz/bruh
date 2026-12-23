@@ -140,6 +140,11 @@ pub trait SessionStore: Send + Sync {
     fn forget_working(&self, _path: &Path) -> Result<()> {
         Ok(())
     }
+    /// The call log of the journal at `path`, for a reader that does not hold
+    /// its lease; `None` when the backend keeps none.
+    fn call_log(&self, _path: &Path) -> Option<Arc<dyn crate::call_log::CallLog>> {
+        None
+    }
 }
 
 pub fn validate_name(name: &str) -> Result<&str> {
@@ -299,6 +304,50 @@ impl SessionWriter for DeferredWriter {
             .as_mut()
             .map_or(Ok(()), |inner| inner.set_working(working))
     }
+
+    /// The created journal's log, looked up as calls arrive: an agent asks
+    /// once, when the journal may not exist yet.
+    fn call_log(&self) -> Option<Arc<dyn crate::call_log::CallLog>> {
+        Some(Arc::new(DeferredCallLog(Arc::downgrade(&self.state))))
+    }
+}
+
+/// [`DeferredWriter`]'s call log: the created journal's, nothing before.
+struct DeferredCallLog(Weak<Mutex<Deferred>>);
+
+impl DeferredCallLog {
+    fn inner(&self) -> Option<Arc<dyn crate::call_log::CallLog>> {
+        let state = self.0.upgrade()?;
+        let state = lock(&state);
+        state.inner.as_ref()?.call_log()
+    }
+}
+
+impl crate::call_log::CallLog for DeferredCallLog {
+    fn begin(&self, execution: &str) -> Result<()> {
+        match self.inner() {
+            Some(log) => log.begin(execution),
+            None => Ok(()),
+        }
+    }
+    fn append(&self, calls: &[crate::call_log::LoggedCall]) -> Result<()> {
+        match self.inner() {
+            Some(log) => log.append(calls),
+            None => Ok(()),
+        }
+    }
+    fn page(
+        &self,
+        execution: &str,
+        filter: Option<&crate::call_log::CallFilter>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Option<crate::call_log::CallPage>> {
+        match self.inner() {
+            Some(log) => log.page(execution, filter, offset, limit),
+            None => Ok(None),
+        }
+    }
 }
 
 /// The store half of [`deferred`]: `inner`, except for the one session that
@@ -408,6 +457,9 @@ impl SessionStore for DeferredStore {
     }
     fn forget_working(&self, path: &Path) -> Result<()> {
         self.inner.forget_working(path)
+    }
+    fn call_log(&self, path: &Path) -> Option<Arc<dyn crate::call_log::CallLog>> {
+        self.inner.call_log(path)
     }
 }
 

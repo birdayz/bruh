@@ -1,5 +1,6 @@
 //! A tool result's effects on the wire: what the call did beyond its text
-//! (commits, pushes, test runs, schedule changes, skill loads, messages sent),
+//! (commits, pushes, test runs, schedule changes, skill loads, messages sent,
+//! and what a script's calls amounted to),
 //! each a message of
 //! `proto/bruh/web/v1/effects.proto`
 //! packed in a `google.protobuf.Any`.
@@ -11,10 +12,11 @@
 //! newer sender's effects cost an older reader nothing.
 
 use bruh_core::tool::{
-    Commit, CommitFile, CommitFileStatus, MessageKind, MessageOutcome, MessageSent, MessageTarget,
-    Push, ScheduleAction, ScheduleChange, ScheduleField, SchedulePrevious, ScheduleState,
-    ScheduleTarget, ScheduleTiming, SkillLoad, TestCounts, TestFailure, TestReport, TestRunner,
-    TestSuite, TestUnit, ToolPresentation,
+    ActivityCommand, ActivityGroup, ActivityKind, Commit, CommitFile, CommitFileStatus,
+    ExploreItem, MessageKind, MessageOutcome, MessageSent, MessageTarget, Push, ScheduleAction,
+    ScheduleChange, ScheduleField, SchedulePrevious, ScheduleState, ScheduleTarget, ScheduleTiming,
+    ScriptActivity, SkillLoad, TestCounts, TestFailure, TestReport, TestRunner, TestSuite,
+    TestUnit, ToolPresentation,
 };
 use buffa::{Message, MessageName};
 use buffa_types::google::protobuf::Any;
@@ -51,16 +53,20 @@ pub fn presentation_to_proto(
         return (None, Vec::new());
     };
     let mut rest = presentation.clone();
-    let (schedules, skills, messages) = match &mut rest {
+    let (schedules, skills, messages, activity) = match &mut rest {
         ToolPresentation::CodeExecution(execution) => (
             std::mem::take(&mut execution.schedules),
             std::mem::take(&mut execution.skills),
             std::mem::take(&mut execution.messages),
+            execution.activity.take(),
         ),
-        ToolPresentation::Skills(skills) => {
-            (Vec::new(), std::mem::take(&mut skills.loads), Vec::new())
-        }
-        _ => (Vec::new(), Vec::new(), Vec::new()),
+        ToolPresentation::Skills(skills) => (
+            Vec::new(),
+            std::mem::take(&mut skills.loads),
+            Vec::new(),
+            None,
+        ),
+        _ => (Vec::new(), Vec::new(), Vec::new(), None),
     };
     let (commits, pushes, tests) = match &mut rest {
         ToolPresentation::Diff(_) | ToolPresentation::Skills(_) => {
@@ -84,6 +90,7 @@ pub fn presentation_to_proto(
     effects.extend(schedules.iter().map(|s| pack(&schedule_to_proto(s))));
     effects.extend(skills.iter().map(|s| pack(&skill_to_proto(s))));
     effects.extend(messages.iter().map(|m| pack(&message_to_proto(m))));
+    effects.extend(activity.iter().map(|a| pack(&activity_to_proto(a))));
     (serde_json::to_string(&rest).ok(), effects)
 }
 
@@ -94,6 +101,7 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
     let mut presentation: ToolPresentation = serde_json::from_str(json?).ok()?;
     let (mut commits, mut pushes, mut reports) = (Vec::new(), Vec::new(), Vec::new());
     let (mut schedules, mut skills, mut messages) = (Vec::new(), Vec::new(), Vec::new());
+    let mut activity = None;
     for any in effects {
         if let Some(commit) = unpack::<pb::Commit>(any) {
             commits.push(commit_from_proto(&commit));
@@ -107,6 +115,8 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             skills.push(skill_from_proto(&skill));
         } else if let Some(message) = unpack::<pb::MessageSent>(any) {
             messages.extend(message_from_proto(&message));
+        } else if let Some(sent) = unpack::<pb::ScriptActivity>(any) {
+            activity = Some(activity_from_proto(&sent));
         }
     }
     match &mut presentation {
@@ -125,6 +135,9 @@ pub fn presentation_from_proto(json: Option<&str>, effects: &[Any]) -> Option<To
             execution.schedules.extend(schedules);
             execution.skills.extend(skills);
             execution.messages.extend(messages);
+            if activity.is_some() {
+                execution.activity = activity;
+            }
         }
         ToolPresentation::Skills(presentation) => presentation.loads.extend(skills),
     }
@@ -618,4 +631,184 @@ pub fn message_from_proto(message: &pb::MessageSent) -> Option<MessageSent> {
         }),
         handoff: None,
     })
+}
+
+fn kind_to_proto(kind: ActivityKind) -> pb::activity_group::Kind {
+    use pb::activity_group::Kind;
+    match kind {
+        ActivityKind::Explore => Kind::KIND_EXPLORE,
+        ActivityKind::Edit => Kind::KIND_EDIT,
+        ActivityKind::Command => Kind::KIND_COMMAND,
+        ActivityKind::Test => Kind::KIND_TEST,
+        ActivityKind::Commit => Kind::KIND_COMMIT,
+        ActivityKind::Push => Kind::KIND_PUSH,
+        ActivityKind::Merge => Kind::KIND_MERGE,
+        ActivityKind::Message => Kind::KIND_MESSAGE,
+        ActivityKind::Spawn => Kind::KIND_SPAWN,
+        ActivityKind::Skill => Kind::KIND_SKILL,
+        ActivityKind::Schedule => Kind::KIND_SCHEDULE,
+        ActivityKind::Browser => Kind::KIND_BROWSER,
+        ActivityKind::Tool => Kind::KIND_TOOL,
+    }
+}
+
+/// None for a kind this side does not know.
+pub(crate) fn kind_from_proto(kind: pb::activity_group::Kind) -> Option<ActivityKind> {
+    use pb::activity_group::Kind;
+    Some(match kind {
+        Kind::KIND_EXPLORE => ActivityKind::Explore,
+        Kind::KIND_EDIT => ActivityKind::Edit,
+        Kind::KIND_COMMAND => ActivityKind::Command,
+        Kind::KIND_TEST => ActivityKind::Test,
+        Kind::KIND_COMMIT => ActivityKind::Commit,
+        Kind::KIND_PUSH => ActivityKind::Push,
+        Kind::KIND_MERGE => ActivityKind::Merge,
+        Kind::KIND_MESSAGE => ActivityKind::Message,
+        Kind::KIND_SPAWN => ActivityKind::Spawn,
+        Kind::KIND_SKILL => ActivityKind::Skill,
+        Kind::KIND_SCHEDULE => ActivityKind::Schedule,
+        Kind::KIND_BROWSER => ActivityKind::Browser,
+        Kind::KIND_TOOL => ActivityKind::Tool,
+        Kind::KIND_UNSPECIFIED => return None,
+    })
+}
+
+fn explore_to_proto(item: &ExploreItem) -> pb::ExploreAction {
+    use bruh_shell::Action;
+    use pb::explore_action::{Count, List, Read, Search};
+    pb::ExploreAction {
+        action: match &item.action {
+            Action::Read { path, lines } => Read {
+                path: path.clone(),
+                lines: lines.clone(),
+                ..Default::default()
+            }
+            .into(),
+            Action::List { path, pattern } => List {
+                path: path.clone(),
+                pattern: pattern.clone(),
+                ..Default::default()
+            }
+            .into(),
+            Action::Search {
+                pattern,
+                paths,
+                glob,
+            } => Search {
+                pattern: pattern.clone(),
+                paths: paths.clone(),
+                glob: glob.clone(),
+                ..Default::default()
+            }
+            .into(),
+            Action::Count { path } => Count {
+                path: path.clone(),
+                ..Default::default()
+            }
+            .into(),
+        },
+        call: item.call.map(count),
+        ..Default::default()
+    }
+}
+
+/// None for an action this side does not know.
+fn explore_from_proto(action: &pb::ExploreAction) -> Option<ExploreItem> {
+    use bruh_shell::Action;
+    use pb::__buffa::oneof::explore_action::Action as Kind;
+    Some(ExploreItem {
+        action: match action.action.as_ref()? {
+            Kind::Read(read) => Action::Read {
+                path: read.path.clone(),
+                lines: read.lines.clone(),
+            },
+            Kind::List(list) => Action::List {
+                path: list.path.clone(),
+                pattern: list.pattern.clone(),
+            },
+            Kind::Search(search) => Action::Search {
+                pattern: search.pattern.clone(),
+                paths: search.paths.clone(),
+                glob: search.glob.clone(),
+            },
+            Kind::Count(c) => Action::Count {
+                path: c.path.clone(),
+            },
+        },
+        call: action.call.map(|n| n as usize),
+    })
+}
+
+pub fn activity_to_proto(activity: &ScriptActivity) -> pb::ScriptActivity {
+    pb::ScriptActivity {
+        groups: activity
+            .groups
+            .iter()
+            .map(|group| pb::ActivityGroup {
+                kind: kind_to_proto(group.kind).into(),
+                calls: count(group.calls),
+                failed: count(group.failed),
+                itemized: group.itemized.iter().copied().map(count).collect(),
+                name: group.name.clone().unwrap_or_default(),
+                explore: group.explore.iter().map(explore_to_proto).collect(),
+                explore_omitted: count(group.explore_omitted),
+                commands: group
+                    .commands
+                    .iter()
+                    .map(|command| pb::ActivityCommand {
+                        command: command.command.clone(),
+                        exit: command.exit,
+                        call: command.call.map(count),
+                        ..Default::default()
+                    })
+                    .collect(),
+                commands_omitted: count(group.commands_omitted),
+                pages: group.pages.clone(),
+                pages_omitted: count(group.pages_omitted),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Activity as core keeps it. A group of a kind this side does not know is
+/// skipped; an explore action it does not know is counted with the omitted.
+pub fn activity_from_proto(activity: &pb::ScriptActivity) -> ScriptActivity {
+    ScriptActivity {
+        groups: activity
+            .groups
+            .iter()
+            .filter_map(|group| {
+                let kind = kind_from_proto(group.kind.as_known()?)?;
+                let explore: Vec<_> = group
+                    .explore
+                    .iter()
+                    .filter_map(explore_from_proto)
+                    .collect();
+                let unknown = group.explore.len() - explore.len();
+                Some(ActivityGroup {
+                    calls: group.calls as usize,
+                    failed: group.failed as usize,
+                    itemized: group.itemized.iter().map(|&i| i as usize).collect(),
+                    name: (!group.name.is_empty()).then(|| group.name.clone()),
+                    explore,
+                    explore_omitted: group.explore_omitted as usize + unknown,
+                    commands: group
+                        .commands
+                        .iter()
+                        .map(|command| ActivityCommand {
+                            command: command.command.clone(),
+                            exit: command.exit,
+                            call: command.call.map(|n| n as usize),
+                        })
+                        .collect(),
+                    commands_omitted: group.commands_omitted as usize,
+                    pages: group.pages.clone(),
+                    pages_omitted: group.pages_omitted as usize,
+                    ..ActivityGroup::new(kind)
+                })
+            })
+            .collect(),
+    }
 }

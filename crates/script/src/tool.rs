@@ -181,6 +181,7 @@ impl bruh_core::tool::ToolRenderer for TypeScriptTool {
             skills_omitted: done.skills_omitted(),
             messages: done.messages().to_vec(),
             messages_omitted: done.messages_omitted(),
+            activity: done.activity().cloned(),
         })))
     }
 }

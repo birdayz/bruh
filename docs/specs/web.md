@@ -190,7 +190,9 @@ tasks and plugin catalogs alongside the transcript. The browser need not draw
 every field the terminal uses. Existing JSON tool argument, presentation and
 result-metadata payloads do not turn this into a core serde transport. What a
 call did beyond its text (its commits, pushes, merges, test runs, schedule
-changes, skill loads and messages sent) is typed:
+changes, skill loads and messages sent, and what a script's calls amounted
+to, `ScriptActivity`: [scripting § Presentation](scripting.md#presentation))
+is typed:
 each is a message of `proto/bruh/web/v1/effects.proto` in
 `ToolResult.effects`, a `google.protobuf.Any`, and the presentation JSON beside
 them does not repeat them (nor does a `TaskUpdate`'s). The set of kinds is open:
@@ -230,6 +232,30 @@ Connect error. Opening remains owned by the stream: disconnect or server shutdow
 cancels an unfinished open, rather than leaving an untracked setup job. Because a
 command's effect only ever arrives on the stream, a command and the view cannot
 disagree, and a second tab is simply a second watcher.
+
+A script's calls past the itemized prefix its result carries come from the
+journal's call log ([scripting § The call log](scripting.md#the-call-log)):
+`ListExecutionCalls` returns a range of one execution's calls (the agent's, the
+root's when unnamed; the outer `call_id`), every call or one activity group's
+(`kind`, and with `KIND_TOOL` a tool `name`), `offset` counted within the
+selection, at most 200 a page (100 when `limit` is 0), in ordinal order, with
+the selection's `total`. Itemized calls are in the log too, so the log alone
+pages everything in order; a group's itemized calls are its first, so a row
+pages from `offset = itemized.length`. A call's `arguments_bytes` and
+`result_bytes` give the full size when its text is clipped, `bare` that the
+log was past its bound and kept neither, and the page's `unrecorded` how many
+of the execution's calls the log only counted. The web sends
+`expected_total`, the script's call count from its result (itemized calls
+and the count of the rest); a log that knows of a different number of calls
+under that call id holds another execution with the same id (or lost some of
+this one's) and the answer is `FAILED_PRECONDITION`, shown like any other
+failure to load. It reads the store, not the
+live conversation, so a closed conversation answers too. A conversation,
+agent, journal without a call log (one written before it existed, or whose log
+is gone) or execution the log does not have is `NOT_FOUND` with a message the
+web shows where the calls would have been (`Could not load the remaining
+calls: …`), keeping the counts and the itemized calls. Its admission is
+`GetTranscript`'s: the server's authentication and a valid conversation id.
 
 The browser retries dropped or truncated read-only unary responses (`GetAccount`,
 `ListProviders`, `GetModelInfo`, `ListConversations`, `GetTranscript`) at most twice, after

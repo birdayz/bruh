@@ -267,8 +267,11 @@ impl ToolPresentation {
     }
 
     /// Within [`PRESENTATION_LINE_BYTES`] per line, [`PRESENTATION_DIFF_BYTES`]
-    /// of diff text, [`PRESENTATION_COMMIT_BYTES`] of commits and
-    /// [`PRESENTATION_PUSH_COMMITS`] pushed hashes; counts stay whole.
+    /// of diff text, [`PRESENTATION_COMMIT_BYTES`] of commits,
+    /// [`PRESENTATION_PUSH_COMMITS`] pushed hashes and a script's activity
+    /// lists ([`ScriptActivity`]); counts stay whole. A script presentation
+    /// with calls but no activity (journaled before activity existed) gets
+    /// one derived from its itemized calls.
     pub fn bounded(mut self) -> Self {
         let mut budget = PRESENTATION_DIFF_BYTES;
         match &mut self {
@@ -293,6 +296,17 @@ impl ToolPresentation {
                         clip_to(&mut was.name, PRESENTATION_LINE_BYTES);
                         clip_to(&mut was.message, 8 * 1024);
                     }
+                }
+                // A journal from before activity was computed: derived from
+                // its itemized calls, so every frontend can rely on it.
+                if execution.activity.is_none()
+                    && (!execution.calls.is_empty() || !execution.omitted.is_empty())
+                {
+                    execution.activity =
+                        crate::execution::activity::derive(&execution.calls, execution.omitted);
+                }
+                if let Some(activity) = &mut execution.activity {
+                    activity.bound();
                 }
             }
             ToolPresentation::Command(command) => {
@@ -447,6 +461,183 @@ pub struct CodeExecution {
     /// Messages sent after the listed ones: sent, not shown.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub messages_omitted: usize,
+    /// What its nested calls amounted to: every call, itemized or counted,
+    /// in one group per kind (RFC 0036). Absent for an execution that made no
+    /// calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ScriptActivity>,
+}
+
+/// Explore actions one activity group lists; the rest are counted.
+pub const ACTIVITY_EXPLORE_ITEMS: usize = 64;
+/// Commands one activity group lists; the rest are counted.
+pub const ACTIVITY_COMMANDS: usize = 32;
+/// Pages one activity group lists; the rest are counted.
+pub const ACTIVITY_PAGES: usize = 32;
+
+/// What a script's nested calls amounted to: one group per kind (one per
+/// tool name for [`ActivityKind::Tool`]), in the order each first appeared.
+/// Computed by core as the calls settle, from their full arguments and
+/// results (`crate::execution::activity`), and journaled with the
+/// presentation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScriptActivity {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<ActivityGroup>,
+}
+
+/// What kind of thing a nested call did. A call is in exactly one group,
+/// except that one whose result carries several effects (a commit and a
+/// push) is in each of those groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Explore,
+    Edit,
+    Command,
+    Test,
+    Commit,
+    Push,
+    Merge,
+    Message,
+    Spawn,
+    Skill,
+    Schedule,
+    Browser,
+    Tool,
+}
+
+/// One kind's calls.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActivityGroup {
+    pub kind: ActivityKind,
+    /// Every call of this kind, itemized or counted.
+    pub calls: usize,
+    /// Those that failed. An unsettled call counts as failed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed: usize,
+    /// Its calls among the itemized ones, as indexes into the presentation's
+    /// `calls`, in order. Fewer than `calls` when some fell past the
+    /// itemized prefix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub itemized: Vec<usize>,
+    /// For [`ActivityKind::Tool`]: the tool's name. A tool group without one
+    /// holds calls whose names are not known (a journal's counted remainder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// For [`ActivityKind::Explore`]: what it read, listed, searched and
+    /// counted, in call order, at most [`ACTIVITY_EXPLORE_ITEMS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explore: Vec<ExploreItem>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub explore_omitted: usize,
+    /// For [`ActivityKind::Command`]: each command and how it ended, in call
+    /// order, at most [`ACTIVITY_COMMANDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<ActivityCommand>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub commands_omitted: usize,
+    /// For [`ActivityKind::Browser`]: the pages it navigated to, in call
+    /// order, at most [`ACTIVITY_PAGES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pages_omitted: usize,
+}
+
+impl ActivityGroup {
+    pub fn new(kind: ActivityKind) -> Self {
+        Self {
+            kind,
+            calls: 0,
+            failed: 0,
+            itemized: Vec::new(),
+            name: None,
+            explore: Vec::new(),
+            explore_omitted: 0,
+            commands: Vec::new(),
+            commands_omitted: 0,
+            pages: Vec::new(),
+            pages_omitted: 0,
+        }
+    }
+}
+
+/// One thing an exploring call did, as `bruh-shell` describes it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExploreItem {
+    pub action: bruh_shell::Action,
+    /// The itemized call it came from, when it was itemized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<usize>,
+}
+
+/// One command a script ran that did more than explore.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActivityCommand {
+    /// As written, at most [`PRESENTATION_LINE_BYTES`].
+    pub command: String,
+    /// Its exit status, when it ended with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// The itemized call it came from, when it was itemized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<usize>,
+}
+
+impl ScriptActivity {
+    /// Within [`ACTIVITY_EXPLORE_ITEMS`], [`ACTIVITY_COMMANDS`] and
+    /// [`ACTIVITY_PAGES`] per group, each string within
+    /// [`PRESENTATION_LINE_BYTES`]; what is cut is counted.
+    fn bound(&mut self) {
+        for group in &mut self.groups {
+            if let Some(name) = &mut group.name {
+                clip_to(name, PRESENTATION_LINE_BYTES);
+            }
+            group.explore_omitted += group.explore.len().saturating_sub(ACTIVITY_EXPLORE_ITEMS);
+            group.explore.truncate(ACTIVITY_EXPLORE_ITEMS);
+            for item in &mut group.explore {
+                clip_action(&mut item.action);
+            }
+            group.commands_omitted += group.commands.len().saturating_sub(ACTIVITY_COMMANDS);
+            group.commands.truncate(ACTIVITY_COMMANDS);
+            for command in &mut group.commands {
+                clip_to(&mut command.command, PRESENTATION_LINE_BYTES);
+            }
+            group.pages_omitted += group.pages.len().saturating_sub(ACTIVITY_PAGES);
+            group.pages.truncate(ACTIVITY_PAGES);
+            for page in &mut group.pages {
+                clip_to(page, PRESENTATION_LINE_BYTES);
+            }
+        }
+    }
+}
+
+/// Every string of `action` within [`PRESENTATION_LINE_BYTES`].
+fn clip_action(action: &mut bruh_shell::Action) {
+    use bruh_shell::Action;
+    let clip = |text: &mut String| clip_to(text, PRESENTATION_LINE_BYTES);
+    match action {
+        Action::Read { path, lines } => {
+            clip(path);
+            lines.iter_mut().for_each(clip);
+        }
+        Action::List { path, pattern } => {
+            path.iter_mut().for_each(clip);
+            pattern.iter_mut().for_each(clip);
+        }
+        Action::Search {
+            pattern,
+            paths,
+            glob,
+        } => {
+            clip(pattern);
+            paths.truncate(ACTIVITY_EXPLORE_ITEMS);
+            paths.iter_mut().for_each(clip);
+            glob.iter_mut().for_each(clip);
+        }
+        Action::Count { path } => clip(path),
+    }
 }
 
 /// Nested calls a bounded audit counted without itemizing. An unsettled call
@@ -478,8 +669,9 @@ pub struct ExecutionCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
     /// How many images the call attached to the execution's result. Those
-    /// follow the images of earlier itemized calls, so a frontend can show
-    /// each with the call that produced it.
+    /// follow the images of earlier itemized calls, so a frontend could show
+    /// each with the call that produced it; none does at present (the web
+    /// shows a script's images together in its `script` tab).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
 }
@@ -862,6 +1054,7 @@ pub(crate) struct Effects {
     pub(crate) skills_omitted: usize,
     pub(crate) messages: Vec<MessageSent>,
     pub(crate) messages_omitted: usize,
+    pub(crate) activity: Option<ScriptActivity>,
 }
 
 /// Optional bespoke presentation implemented by a tool, not by a frontend's
@@ -1281,7 +1474,8 @@ impl Done {
         &self.execution_trace
     }
 
-    /// Nested calls after the itemized trace, counted but not recorded.
+    /// Nested calls after the itemized trace: counted in the audit, not
+    /// itemized; the call log records them.
     pub fn execution_omitted(&self) -> OmittedCalls {
         self.execution_omitted
     }
@@ -1355,6 +1549,18 @@ impl Done {
             .map(|e| std::mem::take(&mut e.pushes));
         self.tidy_effects();
         pushes.unwrap_or_default()
+    }
+
+    /// What a coordinator's nested calls amounted to.
+    pub fn activity(&self) -> Option<&ScriptActivity> {
+        self.effects.as_deref().and_then(|e| e.activity.as_ref())
+    }
+
+    /// The same result, carrying what its nested calls amounted to.
+    pub fn with_activity(mut self, activity: Option<ScriptActivity>) -> Self {
+        self.effects_mut().activity = activity;
+        self.tidy_effects();
+        self
     }
 
     /// Takes the commits out, leaving the result without them.
@@ -1486,6 +1692,7 @@ impl Done {
                 && e.skills_omitted == 0
                 && e.messages.is_empty()
                 && e.messages_omitted == 0
+                && e.activity.is_none()
         }) {
             self.effects = None;
         }
@@ -2922,6 +3129,7 @@ mod tests {
             skills_omitted: 0,
             messages: Vec::new(),
             messages_omitted: 0,
+            activity: None,
         };
         let ToolPresentation::CodeExecution(bounded) =
             ToolPresentation::CodeExecution(Box::new(execution)).bounded()
@@ -3010,6 +3218,7 @@ mod tests {
             skills_omitted: 0,
             messages: Vec::new(),
             messages_omitted: 0,
+            activity: None,
         };
         let bounded = ToolPresentation::CodeExecution(Box::new(execution)).bounded();
         let ToolPresentation::CodeExecution(execution) = &bounded else {

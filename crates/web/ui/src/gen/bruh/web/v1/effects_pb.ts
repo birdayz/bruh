@@ -24,7 +24,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file bruh/web/v1/effects.proto.
  */
 export const file_bruh_web_v1_effects: GenFile = /*@__PURE__*/
-  fileDesc("ChlicnVoL3dlYi92MS9lZmZlY3RzLnByb3RvEgticnVoLndlYi52MSLhAQoGQ29tbWl0EgwKBGhhc2gYASABKAkSEwoGYnJhbmNoGAIgASgJSACIAQESDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEg4KBmF1dGhvchgFIAEoCRINCgVlbWFpbBgGIAEoCRIMCgRkYXRlGAcgASgJEiYKBWZpbGVzGAggAygLMhcuYnJ1aC53ZWIudjEuQ29tbWl0RmlsZRIVCg1maWxlc19vbWl0dGVkGAkgASgNEg0KBWFkZGVkGAogASgNEg8KB3JlbW92ZWQYCyABKA1CCQoHX2JyYW5jaCKrAgoKQ29tbWl0RmlsZRIMCgRwYXRoGAEgASgJEi4KBnN0YXR1cxgCIAEoDjIeLmJydWgud2ViLnYxLkNvbW1pdEZpbGUuU3RhdHVzEhEKBGZyb20YAyABKAlIAIgBARISCgVhZGRlZBgEIAEoDUgBiAEBEhQKB3JlbW92ZWQYBSABKA1IAogBASKCAQoGU3RhdHVzEhYKElNUQVRVU19VTlNQRUNJRklFRBAAEhAKDFNUQVRVU19BRERFRBABEhMKD1NUQVRVU19NT0RJRklFRBACEhIKDlNUQVRVU19ERUxFVEVEEAMSEgoOU1RBVFVTX1JFTkFNRUQQBBIRCg1TVEFUVVNfQ09QSUVEEAVCBwoFX2Zyb21CCAoGX2FkZGVkQgoKCF9yZW1vdmVkIngKBFB1c2gSDgoGcmVtb3RlGAEgASgJEg4KBmJyYW5jaBgCIAEoCRIRCgRmcm9tGAMgASgJSACIAQESCgoCdG8YBCABKAkSDwoHY29tbWl0cxgFIAMoCRIXCg9jb21taXRzX29taXR0ZWQYBiABKA1CBwoFX2Zyb20i0wQKBU1lcmdlEisKB291dGNvbWUYASABKA4yGi5icnVoLndlYi52MS5NZXJnZS5PdXRjb21lEgwKBGZyb20YAiABKAkSDgoGdGFyZ2V0GAMgASgJEgwKBG91cnMYBCABKAkSDgoGdGhlaXJzGAUgASgJEhEKBGJhc2UYBiABKAlIAIgBARITCgZyZXN1bHQYByABKAlIAYgBARIqCghpbmNvbWluZxgIIAMoCzIYLmJydWgud2ViLnYxLk1lcmdlQ29tbWl0EhgKEGluY29taW5nX29taXR0ZWQYCSABKA0SKgoIZGl2ZXJnZWQYCiADKAsyGC5icnVoLndlYi52MS5NZXJnZUNvbW1pdBIYChBkaXZlcmdlZF9vbWl0dGVkGAsgASgNEi0KCWNvbmZsaWN0cxgMIAMoCzIaLmJydWgud2ViLnYxLk1lcmdlQ29uZmxpY3QSFQoIc3RyYXRlZ3kYDSABKAlIAogBARIjCgN2aWEYDiABKA4yFi5icnVoLndlYi52MS5NZXJnZS5WaWEiaAoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASEgoOT1VUQ09NRV9NRVJHRUQQARIYChRPVVRDT01FX0ZBU1RfRk9SV0FSRBACEhYKEk9VVENPTUVfQ09ORkxJQ1RFRBADIjcKA1ZpYRITCg9WSUFfVU5TUEVDSUZJRUQQABINCglWSUFfTUVSR0UQARIMCghWSUFfUFVMTBACQgcKBV9iYXNlQgkKB19yZXN1bHRCCwoJX3N0cmF0ZWd5IkoKC01lcmdlQ29tbWl0EgwKBGhhc2gYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkSDAoEZGF0ZRgEIAEoCSKKAgoNTWVyZ2VDb25mbGljdBIMCgRwYXRoGAEgASgJEgwKBGtpbmQYAiABKAkSEgoFaHVua3MYAyABKA1IAIgBARI5CgpyZXNvbHV0aW9uGAQgASgOMiUuYnJ1aC53ZWIudjEuTWVyZ2VDb25mbGljdC5SZXNvbHV0aW9uIoMBCgpSZXNvbHV0aW9uEhoKFlJFU09MVVRJT05fVU5TUEVDSUZJRUQQABITCg9SRVNPTFVUSU9OX09VUlMQARIVChFSRVNPTFVUSU9OX1RIRUlSUxACEhUKEVJFU09MVVRJT05fRURJVEVEEAMSFgoSUkVTT0xVVElPTl9ERUxFVEVEEARCCAoGX2h1bmtzIs8ECgpUZXN0UmVwb3J0Ei4KBnJ1bm5lchgBIAEoDjIeLmJydWgud2ViLnYxLlRlc3RSZXBvcnQuUnVubmVyEioKBHVuaXQYAiABKA4yHC5icnVoLndlYi52MS5UZXN0UmVwb3J0LlVuaXQSDgoGcGFzc2VkGAMgASgNEg4KBmZhaWxlZBgEIAEoDRIPCgdza2lwcGVkGAUgASgNEhgKC2R1cmF0aW9uX21zGAYgASgNSACIAQESJgoGc3VpdGVzGAcgAygLMhYuYnJ1aC53ZWIudjEuVGVzdFN1aXRlEhYKDnN1aXRlc19vbWl0dGVkGAggASgNEioKCGZhaWx1cmVzGAkgAygLMhguYnJ1aC53ZWIudjEuVGVzdEZhaWx1cmUSGAoQZmFpbHVyZXNfb21pdHRlZBgKIAEoDRIQCghmaWx0ZXJlZBgLIAEoDSKeAQoGUnVubmVyEhYKElJVTk5FUl9VTlNQRUNJRklFRBAAEhAKDFJVTk5FUl9DQVJHTxABEhIKDlJVTk5FUl9ORVhURVNUEAISDQoJUlVOTkVSX0dPEAMSEQoNUlVOTkVSX1BZVEVTVBAEEg8KC1JVTk5FUl9KRVNUEAUSEQoNUlVOTkVSX1ZJVEVTVBAGEhAKDFJVTk5FUl9CQVpFTBAHIlEKBFVuaXQSFAoQVU5JVF9VTlNQRUNJRklFRBAAEg4KClVOSVRfVEVTVFMQARIRCg1VTklUX1BBQ0tBR0VTEAISEAoMVU5JVF9UQVJHRVRTEANCDgoMX2R1cmF0aW9uX21zIowBCglUZXN0U3VpdGUSDAoEbmFtZRgBIAEoCRIOCgZmYWlsZWQYAiABKAgSLAoGY291bnRzGAMgASgLMhcuYnJ1aC53ZWIudjEuVGVzdENvdW50c0gAiAEBEhgKC2R1cmF0aW9uX21zGAQgASgNSAGIAQFCCQoHX2NvdW50c0IOCgxfZHVyYXRpb25fbXMiPQoKVGVzdENvdW50cxIOCgZwYXNzZWQYASABKA0SDgoGZmFpbGVkGAIgASgNEg8KB3NraXBwZWQYAyABKA0iSgoLVGVzdEZhaWx1cmUSDAoEbmFtZRgBIAEoCRISCgVzdWl0ZRgCIAEoCUgAiAEBEg8KB21lc3NhZ2UYAyABKAlCCAoGX3N1aXRlIuoICghTY2hlZHVsZRIsCgZhY3Rpb24YASABKA4yHC5icnVoLndlYi52MS5TY2hlZHVsZS5BY3Rpb24SCgoCaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIMCgJhdBgEIAEoCUgAEioKBGNyb24YBSABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAYgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYByABKAkSKgoFc3RhdGUYCCABKA4yGy5icnVoLndlYi52MS5TY2hlZHVsZS5TdGF0ZRIrCgduZXh0X2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgh1cGNvbWluZxgKIAMoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoHY2hhbmdlZBgLIAMoDjIbLmJydWgud2ViLnYxLlNjaGVkdWxlLkZpZWxkEjAKCHByZXZpb3VzGAwgASgLMh4uYnJ1aC53ZWIudjEuU2NoZWR1bGUuUHJldmlvdXMaLAoEQ3JvbhISCgpleHByZXNzaW9uGAEgASgJEhAKCHRpbWV6b25lGAIgASgJGpoBCgZUYXJnZXQSLwoEa2luZBgBIAEoDjIhLmJydWgud2ViLnYxLlNjaGVkdWxlLlRhcmdldC5LaW5kEhIKCnNlc3Npb25faWQYAiABKAkiSwoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDAoIS0lORF9ORVcQARINCglLSU5EX1RISVMQAhIQCgxLSU5EX1NFU1NJT04QAxqbAQoIUHJldmlvdXMSDAoEbmFtZRgBIAEoCRIMCgJhdBgCIAEoCUgAEioKBGNyb24YAyABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAQgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYBSABKAlCCAoGdGltaW5nIoMBCgZBY3Rpb24SFgoSQUNUSU9OX1VOU1BFQ0lGSUVEEAASEgoOQUNUSU9OX0NSRUFURUQQARISCg5BQ1RJT05fVVBEQVRFRBACEhEKDUFDVElPTl9QQVVTRUQQAxISCg5BQ1RJT05fUkVTVU1FRBAEEhIKDkFDVElPTl9ERUxFVEVEEAUiVgoFU3RhdGUSFQoRU1RBVEVfVU5TUEVDSUZJRUQQABIQCgxTVEFURV9BQ1RJVkUQARIQCgxTVEFURV9QQVVTRUQQAhISCg5TVEFURV9GSU5JU0hFRBADImUKBUZpZWxkEhUKEUZJRUxEX1VOU1BFQ0lGSUVEEAASDgoKRklFTERfTkFNRRABEhEKDUZJRUxEX01FU1NBR0UQAhIQCgxGSUVMRF9USU1JTkcQAxIQCgxGSUVMRF9UQVJHRVQQBEIICgZ0aW1pbmcigwEKCVNraWxsTG9hZBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhEKCWRpcmVjdG9yeRgEIAEoCRIQCghyZXZpc2lvbhgFIAEoCRIMCgRzaXplGAYgASgNEhQKDGluc3RydWN0aW9ucxgHIAEoCSLuAgoLTWVzc2FnZVNlbnQSDwoFYWdlbnQYASABKAlIABIzCgdzZXNzaW9uGAIgASgLMiAuYnJ1aC53ZWIudjEuTWVzc2FnZVNlbnQuU2Vzc2lvbkgAEisKBGtpbmQYAyABKA4yHS5icnVoLndlYi52MS5NZXNzYWdlU2VudC5LaW5kEg8KB3JlcXVlc3QYBCABKAkSDAoEYm9keRgFIAEoCRIMCgRzaXplGAYgASgNEg8KB2F3YWl0ZWQYByABKAgSEAoGYW5zd2VyGAggASgJSAESEQoHZmFpbHVyZRgJIAEoCUgBEhMKC2Fuc3dlcl9zaXplGAogASgNGiQKB1Nlc3Npb24SCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkiPQoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASEAoMS0lORF9SRVFVRVNUEAESDQoJS0lORF9OT1RFEAJCBAoCdG9CCQoHb3V0Y29tZWIGcHJvdG8z", [file_google_protobuf_timestamp]);
+  fileDesc("ChlicnVoL3dlYi92MS9lZmZlY3RzLnByb3RvEgticnVoLndlYi52MSLhAQoGQ29tbWl0EgwKBGhhc2gYASABKAkSEwoGYnJhbmNoGAIgASgJSACIAQESDwoHc3ViamVjdBgDIAEoCRIMCgRib2R5GAQgASgJEg4KBmF1dGhvchgFIAEoCRINCgVlbWFpbBgGIAEoCRIMCgRkYXRlGAcgASgJEiYKBWZpbGVzGAggAygLMhcuYnJ1aC53ZWIudjEuQ29tbWl0RmlsZRIVCg1maWxlc19vbWl0dGVkGAkgASgNEg0KBWFkZGVkGAogASgNEg8KB3JlbW92ZWQYCyABKA1CCQoHX2JyYW5jaCKrAgoKQ29tbWl0RmlsZRIMCgRwYXRoGAEgASgJEi4KBnN0YXR1cxgCIAEoDjIeLmJydWgud2ViLnYxLkNvbW1pdEZpbGUuU3RhdHVzEhEKBGZyb20YAyABKAlIAIgBARISCgVhZGRlZBgEIAEoDUgBiAEBEhQKB3JlbW92ZWQYBSABKA1IAogBASKCAQoGU3RhdHVzEhYKElNUQVRVU19VTlNQRUNJRklFRBAAEhAKDFNUQVRVU19BRERFRBABEhMKD1NUQVRVU19NT0RJRklFRBACEhIKDlNUQVRVU19ERUxFVEVEEAMSEgoOU1RBVFVTX1JFTkFNRUQQBBIRCg1TVEFUVVNfQ09QSUVEEAVCBwoFX2Zyb21CCAoGX2FkZGVkQgoKCF9yZW1vdmVkIngKBFB1c2gSDgoGcmVtb3RlGAEgASgJEg4KBmJyYW5jaBgCIAEoCRIRCgRmcm9tGAMgASgJSACIAQESCgoCdG8YBCABKAkSDwoHY29tbWl0cxgFIAMoCRIXCg9jb21taXRzX29taXR0ZWQYBiABKA1CBwoFX2Zyb20i0wQKBU1lcmdlEisKB291dGNvbWUYASABKA4yGi5icnVoLndlYi52MS5NZXJnZS5PdXRjb21lEgwKBGZyb20YAiABKAkSDgoGdGFyZ2V0GAMgASgJEgwKBG91cnMYBCABKAkSDgoGdGhlaXJzGAUgASgJEhEKBGJhc2UYBiABKAlIAIgBARITCgZyZXN1bHQYByABKAlIAYgBARIqCghpbmNvbWluZxgIIAMoCzIYLmJydWgud2ViLnYxLk1lcmdlQ29tbWl0EhgKEGluY29taW5nX29taXR0ZWQYCSABKA0SKgoIZGl2ZXJnZWQYCiADKAsyGC5icnVoLndlYi52MS5NZXJnZUNvbW1pdBIYChBkaXZlcmdlZF9vbWl0dGVkGAsgASgNEi0KCWNvbmZsaWN0cxgMIAMoCzIaLmJydWgud2ViLnYxLk1lcmdlQ29uZmxpY3QSFQoIc3RyYXRlZ3kYDSABKAlIAogBARIjCgN2aWEYDiABKA4yFi5icnVoLndlYi52MS5NZXJnZS5WaWEiaAoHT3V0Y29tZRIXChNPVVRDT01FX1VOU1BFQ0lGSUVEEAASEgoOT1VUQ09NRV9NRVJHRUQQARIYChRPVVRDT01FX0ZBU1RfRk9SV0FSRBACEhYKEk9VVENPTUVfQ09ORkxJQ1RFRBADIjcKA1ZpYRITCg9WSUFfVU5TUEVDSUZJRUQQABINCglWSUFfTUVSR0UQARIMCghWSUFfUFVMTBACQgcKBV9iYXNlQgkKB19yZXN1bHRCCwoJX3N0cmF0ZWd5IkoKC01lcmdlQ29tbWl0EgwKBGhhc2gYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkSDAoEZGF0ZRgEIAEoCSKKAgoNTWVyZ2VDb25mbGljdBIMCgRwYXRoGAEgASgJEgwKBGtpbmQYAiABKAkSEgoFaHVua3MYAyABKA1IAIgBARI5CgpyZXNvbHV0aW9uGAQgASgOMiUuYnJ1aC53ZWIudjEuTWVyZ2VDb25mbGljdC5SZXNvbHV0aW9uIoMBCgpSZXNvbHV0aW9uEhoKFlJFU09MVVRJT05fVU5TUEVDSUZJRUQQABITCg9SRVNPTFVUSU9OX09VUlMQARIVChFSRVNPTFVUSU9OX1RIRUlSUxACEhUKEVJFU09MVVRJT05fRURJVEVEEAMSFgoSUkVTT0xVVElPTl9ERUxFVEVEEARCCAoGX2h1bmtzIs8ECgpUZXN0UmVwb3J0Ei4KBnJ1bm5lchgBIAEoDjIeLmJydWgud2ViLnYxLlRlc3RSZXBvcnQuUnVubmVyEioKBHVuaXQYAiABKA4yHC5icnVoLndlYi52MS5UZXN0UmVwb3J0LlVuaXQSDgoGcGFzc2VkGAMgASgNEg4KBmZhaWxlZBgEIAEoDRIPCgdza2lwcGVkGAUgASgNEhgKC2R1cmF0aW9uX21zGAYgASgNSACIAQESJgoGc3VpdGVzGAcgAygLMhYuYnJ1aC53ZWIudjEuVGVzdFN1aXRlEhYKDnN1aXRlc19vbWl0dGVkGAggASgNEioKCGZhaWx1cmVzGAkgAygLMhguYnJ1aC53ZWIudjEuVGVzdEZhaWx1cmUSGAoQZmFpbHVyZXNfb21pdHRlZBgKIAEoDRIQCghmaWx0ZXJlZBgLIAEoDSKeAQoGUnVubmVyEhYKElJVTk5FUl9VTlNQRUNJRklFRBAAEhAKDFJVTk5FUl9DQVJHTxABEhIKDlJVTk5FUl9ORVhURVNUEAISDQoJUlVOTkVSX0dPEAMSEQoNUlVOTkVSX1BZVEVTVBAEEg8KC1JVTk5FUl9KRVNUEAUSEQoNUlVOTkVSX1ZJVEVTVBAGEhAKDFJVTk5FUl9CQVpFTBAHIlEKBFVuaXQSFAoQVU5JVF9VTlNQRUNJRklFRBAAEg4KClVOSVRfVEVTVFMQARIRCg1VTklUX1BBQ0tBR0VTEAISEAoMVU5JVF9UQVJHRVRTEANCDgoMX2R1cmF0aW9uX21zIowBCglUZXN0U3VpdGUSDAoEbmFtZRgBIAEoCRIOCgZmYWlsZWQYAiABKAgSLAoGY291bnRzGAMgASgLMhcuYnJ1aC53ZWIudjEuVGVzdENvdW50c0gAiAEBEhgKC2R1cmF0aW9uX21zGAQgASgNSAGIAQFCCQoHX2NvdW50c0IOCgxfZHVyYXRpb25fbXMiPQoKVGVzdENvdW50cxIOCgZwYXNzZWQYASABKA0SDgoGZmFpbGVkGAIgASgNEg8KB3NraXBwZWQYAyABKA0iSgoLVGVzdEZhaWx1cmUSDAoEbmFtZRgBIAEoCRISCgVzdWl0ZRgCIAEoCUgAiAEBEg8KB21lc3NhZ2UYAyABKAlCCAoGX3N1aXRlIuoICghTY2hlZHVsZRIsCgZhY3Rpb24YASABKA4yHC5icnVoLndlYi52MS5TY2hlZHVsZS5BY3Rpb24SCgoCaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIMCgJhdBgEIAEoCUgAEioKBGNyb24YBSABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAYgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYByABKAkSKgoFc3RhdGUYCCABKA4yGy5icnVoLndlYi52MS5TY2hlZHVsZS5TdGF0ZRIrCgduZXh0X2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCgh1cGNvbWluZxgKIAMoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLAoHY2hhbmdlZBgLIAMoDjIbLmJydWgud2ViLnYxLlNjaGVkdWxlLkZpZWxkEjAKCHByZXZpb3VzGAwgASgLMh4uYnJ1aC53ZWIudjEuU2NoZWR1bGUuUHJldmlvdXMaLAoEQ3JvbhISCgpleHByZXNzaW9uGAEgASgJEhAKCHRpbWV6b25lGAIgASgJGpoBCgZUYXJnZXQSLwoEa2luZBgBIAEoDjIhLmJydWgud2ViLnYxLlNjaGVkdWxlLlRhcmdldC5LaW5kEhIKCnNlc3Npb25faWQYAiABKAkiSwoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASDAoIS0lORF9ORVcQARINCglLSU5EX1RISVMQAhIQCgxLSU5EX1NFU1NJT04QAxqbAQoIUHJldmlvdXMSDAoEbmFtZRgBIAEoCRIMCgJhdBgCIAEoCUgAEioKBGNyb24YAyABKAsyGi5icnVoLndlYi52MS5TY2hlZHVsZS5Dcm9uSAASLAoGdGFyZ2V0GAQgASgLMhwuYnJ1aC53ZWIudjEuU2NoZWR1bGUuVGFyZ2V0Eg8KB21lc3NhZ2UYBSABKAlCCAoGdGltaW5nIoMBCgZBY3Rpb24SFgoSQUNUSU9OX1VOU1BFQ0lGSUVEEAASEgoOQUNUSU9OX0NSRUFURUQQARISCg5BQ1RJT05fVVBEQVRFRBACEhEKDUFDVElPTl9QQVVTRUQQAxISCg5BQ1RJT05fUkVTVU1FRBAEEhIKDkFDVElPTl9ERUxFVEVEEAUiVgoFU3RhdGUSFQoRU1RBVEVfVU5TUEVDSUZJRUQQABIQCgxTVEFURV9BQ1RJVkUQARIQCgxTVEFURV9QQVVTRUQQAhISCg5TVEFURV9GSU5JU0hFRBADImUKBUZpZWxkEhUKEUZJRUxEX1VOU1BFQ0lGSUVEEAASDgoKRklFTERfTkFNRRABEhEKDUZJRUxEX01FU1NBR0UQAhIQCgxGSUVMRF9USU1JTkcQAxIQCgxGSUVMRF9UQVJHRVQQBEIICgZ0aW1pbmcigwEKCVNraWxsTG9hZBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhEKCWRpcmVjdG9yeRgEIAEoCRIQCghyZXZpc2lvbhgFIAEoCRIMCgRzaXplGAYgASgNEhQKDGluc3RydWN0aW9ucxgHIAEoCSLuAgoLTWVzc2FnZVNlbnQSDwoFYWdlbnQYASABKAlIABIzCgdzZXNzaW9uGAIgASgLMiAuYnJ1aC53ZWIudjEuTWVzc2FnZVNlbnQuU2Vzc2lvbkgAEisKBGtpbmQYAyABKA4yHS5icnVoLndlYi52MS5NZXNzYWdlU2VudC5LaW5kEg8KB3JlcXVlc3QYBCABKAkSDAoEYm9keRgFIAEoCRIMCgRzaXplGAYgASgNEg8KB2F3YWl0ZWQYByABKAgSEAoGYW5zd2VyGAggASgJSAESEQoHZmFpbHVyZRgJIAEoCUgBEhMKC2Fuc3dlcl9zaXplGAogASgNGiQKB1Nlc3Npb24SCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkiPQoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASEAoMS0lORF9SRVFVRVNUEAESDQoJS0lORF9OT1RFEAJCBAoCdG9CCQoHb3V0Y29tZSI8Cg5TY3JpcHRBY3Rpdml0eRIqCgZncm91cHMYASADKAsyGi5icnVoLndlYi52MS5BY3Rpdml0eUdyb3VwIqoECg1BY3Rpdml0eUdyb3VwEi0KBGtpbmQYASABKA4yHy5icnVoLndlYi52MS5BY3Rpdml0eUdyb3VwLktpbmQSDQoFY2FsbHMYAiABKA0SDgoGZmFpbGVkGAMgASgNEhAKCGl0ZW1pemVkGAQgAygNEgwKBG5hbWUYBSABKAkSKwoHZXhwbG9yZRgGIAMoCzIaLmJydWgud2ViLnYxLkV4cGxvcmVBY3Rpb24SFwoPZXhwbG9yZV9vbWl0dGVkGAcgASgNEi4KCGNvbW1hbmRzGAggAygLMhwuYnJ1aC53ZWIudjEuQWN0aXZpdHlDb21tYW5kEhgKEGNvbW1hbmRzX29taXR0ZWQYCSABKA0SDQoFcGFnZXMYCiADKAkSFQoNcGFnZXNfb21pdHRlZBgLIAEoDSL0AQoES2luZBIUChBLSU5EX1VOU1BFQ0lGSUVEEAASEAoMS0lORF9FWFBMT1JFEAESDQoJS0lORF9FRElUEAISEAoMS0lORF9DT01NQU5EEAMSDQoJS0lORF9URVNUEAQSDwoLS0lORF9DT01NSVQQBRINCglLSU5EX1BVU0gQBhIOCgpLSU5EX01FUkdFEAcSEAoMS0lORF9NRVNTQUdFEAgSDgoKS0lORF9TUEFXThAJEg4KCktJTkRfU0tJTEwQChIRCg1LSU5EX1NDSEVEVUxFEAsSEAoMS0lORF9CUk9XU0VSEAwSDQoJS0lORF9UT09MEA0i1gMKDUV4cGxvcmVBY3Rpb24SLwoEcmVhZBgBIAEoCzIfLmJydWgud2ViLnYxLkV4cGxvcmVBY3Rpb24uUmVhZEgAEi8KBGxpc3QYAiABKAsyHy5icnVoLndlYi52MS5FeHBsb3JlQWN0aW9uLkxpc3RIABIzCgZzZWFyY2gYAyABKAsyIS5icnVoLndlYi52MS5FeHBsb3JlQWN0aW9uLlNlYXJjaEgAEjEKBWNvdW50GAQgASgLMiAuYnJ1aC53ZWIudjEuRXhwbG9yZUFjdGlvbi5Db3VudEgAEhEKBGNhbGwYBSABKA1IAYgBARoyCgRSZWFkEgwKBHBhdGgYASABKAkSEgoFbGluZXMYAiABKAlIAIgBAUIICgZfbGluZXMaRAoETGlzdBIRCgRwYXRoGAEgASgJSACIAQESFAoHcGF0dGVybhgCIAEoCUgBiAEBQgcKBV9wYXRoQgoKCF9wYXR0ZXJuGkQKBlNlYXJjaBIPCgdwYXR0ZXJuGAEgASgJEg0KBXBhdGhzGAIgAygJEhEKBGdsb2IYAyABKAlIAIgBAUIHCgVfZ2xvYhoVCgVDb3VudBIMCgRwYXRoGAEgASgJQggKBmFjdGlvbkIHCgVfY2FsbCJaCg9BY3Rpdml0eUNvbW1hbmQSDwoHY29tbWFuZBgBIAEoCRIRCgRleGl0GAIgASgFSACIAQESEQoEY2FsbBgDIAEoDUgBiAEBQgcKBV9leGl0QgcKBV9jYWxsYgZwcm90bzM", [file_google_protobuf_timestamp]);
 
 /**
  * A commit a command made, as `git show` describes it.
@@ -1369,4 +1369,375 @@ export enum MessageSent_Kind {
  */
 export const MessageSent_KindSchema: GenEnum<MessageSent_Kind> = /*@__PURE__*/
   enumDesc(file_bruh_web_v1_effects, 12, 0);
+
+/**
+ * What a script's calls amounted to: one group per kind, in the order each
+ * kind first appeared (docs/rfcs/0036-script-activity.md). Effect groups
+ * carry no copy of their effects: those are effects of the same result.
+ *
+ * @generated from message bruh.web.v1.ScriptActivity
+ */
+export type ScriptActivity = Message<"bruh.web.v1.ScriptActivity"> & {
+  /**
+   * @generated from field: repeated bruh.web.v1.ActivityGroup groups = 1;
+   */
+  groups: ActivityGroup[];
+};
+
+/**
+ * Describes the message bruh.web.v1.ScriptActivity.
+ * Use `create(ScriptActivitySchema)` to create a new message.
+ */
+export const ScriptActivitySchema: GenMessage<ScriptActivity> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 13);
+
+/**
+ * A script's calls of one kind.
+ *
+ * @generated from message bruh.web.v1.ActivityGroup
+ */
+export type ActivityGroup = Message<"bruh.web.v1.ActivityGroup"> & {
+  /**
+   * @generated from field: bruh.web.v1.ActivityGroup.Kind kind = 1;
+   */
+  kind: ActivityGroup_Kind;
+
+  /**
+   * How many calls it has and how many failed, every call counted.
+   *
+   * @generated from field: uint32 calls = 2;
+   */
+  calls: number;
+
+  /**
+   * @generated from field: uint32 failed = 3;
+   */
+  failed: number;
+
+  /**
+   * Its calls among the itemized ones: indexes into the presentation's
+   * `calls`. Fewer than `calls` when some fell past the itemized prefix; the
+   * call log has the rest.
+   *
+   * @generated from field: repeated uint32 itemized = 4;
+   */
+  itemized: number[];
+
+  /**
+   * For KIND_TOOL: the tool's name.
+   *
+   * @generated from field: string name = 5;
+   */
+  name: string;
+
+  /**
+   * For KIND_EXPLORE: what it read, listed, searched and counted, bounded.
+   *
+   * @generated from field: repeated bruh.web.v1.ExploreAction explore = 6;
+   */
+  explore: ExploreAction[];
+
+  /**
+   * @generated from field: uint32 explore_omitted = 7;
+   */
+  exploreOmitted: number;
+
+  /**
+   * For KIND_COMMAND: each command and how it ended, bounded.
+   *
+   * @generated from field: repeated bruh.web.v1.ActivityCommand commands = 8;
+   */
+  commands: ActivityCommand[];
+
+  /**
+   * @generated from field: uint32 commands_omitted = 9;
+   */
+  commandsOmitted: number;
+
+  /**
+   * For KIND_BROWSER: the pages it navigated to, bounded.
+   *
+   * @generated from field: repeated string pages = 10;
+   */
+  pages: string[];
+
+  /**
+   * @generated from field: uint32 pages_omitted = 11;
+   */
+  pagesOmitted: number;
+};
+
+/**
+ * Describes the message bruh.web.v1.ActivityGroup.
+ * Use `create(ActivityGroupSchema)` to create a new message.
+ */
+export const ActivityGroupSchema: GenMessage<ActivityGroup> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 14);
+
+/**
+ * @generated from enum bruh.web.v1.ActivityGroup.Kind
+ */
+export enum ActivityGroup_Kind {
+  /**
+   * @generated from enum value: KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: KIND_EXPLORE = 1;
+   */
+  EXPLORE = 1,
+
+  /**
+   * @generated from enum value: KIND_EDIT = 2;
+   */
+  EDIT = 2,
+
+  /**
+   * @generated from enum value: KIND_COMMAND = 3;
+   */
+  COMMAND = 3,
+
+  /**
+   * @generated from enum value: KIND_TEST = 4;
+   */
+  TEST = 4,
+
+  /**
+   * @generated from enum value: KIND_COMMIT = 5;
+   */
+  COMMIT = 5,
+
+  /**
+   * @generated from enum value: KIND_PUSH = 6;
+   */
+  PUSH = 6,
+
+  /**
+   * @generated from enum value: KIND_MERGE = 7;
+   */
+  MERGE = 7,
+
+  /**
+   * @generated from enum value: KIND_MESSAGE = 8;
+   */
+  MESSAGE = 8,
+
+  /**
+   * @generated from enum value: KIND_SPAWN = 9;
+   */
+  SPAWN = 9,
+
+  /**
+   * @generated from enum value: KIND_SKILL = 10;
+   */
+  SKILL = 10,
+
+  /**
+   * @generated from enum value: KIND_SCHEDULE = 11;
+   */
+  SCHEDULE = 11,
+
+  /**
+   * @generated from enum value: KIND_BROWSER = 12;
+   */
+  BROWSER = 12,
+
+  /**
+   * @generated from enum value: KIND_TOOL = 13;
+   */
+  TOOL = 13,
+}
+
+/**
+ * Describes the enum bruh.web.v1.ActivityGroup.Kind.
+ */
+export const ActivityGroup_KindSchema: GenEnum<ActivityGroup_Kind> = /*@__PURE__*/
+  enumDesc(file_bruh_web_v1_effects, 14, 0);
+
+/**
+ * One thing an exploring call did, as bruh-shell describes it.
+ *
+ * @generated from message bruh.web.v1.ExploreAction
+ */
+export type ExploreAction = Message<"bruh.web.v1.ExploreAction"> & {
+  /**
+   * @generated from oneof bruh.web.v1.ExploreAction.action
+   */
+  action: {
+    /**
+     * @generated from field: bruh.web.v1.ExploreAction.Read read = 1;
+     */
+    value: ExploreAction_Read;
+    case: "read";
+  } | {
+    /**
+     * @generated from field: bruh.web.v1.ExploreAction.List list = 2;
+     */
+    value: ExploreAction_List;
+    case: "list";
+  } | {
+    /**
+     * @generated from field: bruh.web.v1.ExploreAction.Search search = 3;
+     */
+    value: ExploreAction_Search;
+    case: "search";
+  } | {
+    /**
+     * @generated from field: bruh.web.v1.ExploreAction.Count count = 4;
+     */
+    value: ExploreAction_Count;
+    case: "count";
+  } | { case: undefined; value?: undefined };
+
+  /**
+   * The itemized call it came from, when it was itemized.
+   *
+   * @generated from field: optional uint32 call = 5;
+   */
+  call?: number | undefined;
+};
+
+/**
+ * Describes the message bruh.web.v1.ExploreAction.
+ * Use `create(ExploreActionSchema)` to create a new message.
+ */
+export const ExploreActionSchema: GenMessage<ExploreAction> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 15);
+
+/**
+ * Printed all or part of a file.
+ *
+ * @generated from message bruh.web.v1.ExploreAction.Read
+ */
+export type ExploreAction_Read = Message<"bruh.web.v1.ExploreAction.Read"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * Which lines, as the command chose them (`120-350`, `last 30`); absent
+   * for the whole file.
+   *
+   * @generated from field: optional string lines = 2;
+   */
+  lines?: string | undefined;
+};
+
+/**
+ * Describes the message bruh.web.v1.ExploreAction.Read.
+ * Use `create(ExploreAction_ReadSchema)` to create a new message.
+ */
+export const ExploreAction_ReadSchema: GenMessage<ExploreAction_Read> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 15, 0);
+
+/**
+ * Listed a directory or looked for files by name.
+ *
+ * @generated from message bruh.web.v1.ExploreAction.List
+ */
+export type ExploreAction_List = Message<"bruh.web.v1.ExploreAction.List"> & {
+  /**
+   * Absent for the directory the call ran in.
+   *
+   * @generated from field: optional string path = 1;
+   */
+  path?: string | undefined;
+
+  /**
+   * @generated from field: optional string pattern = 2;
+   */
+  pattern?: string | undefined;
+};
+
+/**
+ * Describes the message bruh.web.v1.ExploreAction.List.
+ * Use `create(ExploreAction_ListSchema)` to create a new message.
+ */
+export const ExploreAction_ListSchema: GenMessage<ExploreAction_List> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 15, 1);
+
+/**
+ * Searched file contents.
+ *
+ * @generated from message bruh.web.v1.ExploreAction.Search
+ */
+export type ExploreAction_Search = Message<"bruh.web.v1.ExploreAction.Search"> & {
+  /**
+   * @generated from field: string pattern = 1;
+   */
+  pattern: string;
+
+  /**
+   * @generated from field: repeated string paths = 2;
+   */
+  paths: string[];
+
+  /**
+   * Which files: a `--glob`, `--type` or `--include`.
+   *
+   * @generated from field: optional string glob = 3;
+   */
+  glob?: string | undefined;
+};
+
+/**
+ * Describes the message bruh.web.v1.ExploreAction.Search.
+ * Use `create(ExploreAction_SearchSchema)` to create a new message.
+ */
+export const ExploreAction_SearchSchema: GenMessage<ExploreAction_Search> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 15, 2);
+
+/**
+ * Counted a file's lines, words or bytes.
+ *
+ * @generated from message bruh.web.v1.ExploreAction.Count
+ */
+export type ExploreAction_Count = Message<"bruh.web.v1.ExploreAction.Count"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message bruh.web.v1.ExploreAction.Count.
+ * Use `create(ExploreAction_CountSchema)` to create a new message.
+ */
+export const ExploreAction_CountSchema: GenMessage<ExploreAction_Count> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 15, 3);
+
+/**
+ * A command a script ran that was neither exploration nor an effect's.
+ *
+ * @generated from message bruh.web.v1.ActivityCommand
+ */
+export type ActivityCommand = Message<"bruh.web.v1.ActivityCommand"> & {
+  /**
+   * @generated from field: string command = 1;
+   */
+  command: string;
+
+  /**
+   * Its exit status, when it ended with one.
+   *
+   * @generated from field: optional int32 exit = 2;
+   */
+  exit?: number | undefined;
+
+  /**
+   * The itemized call it came from, when it was itemized.
+   *
+   * @generated from field: optional uint32 call = 3;
+   */
+  call?: number | undefined;
+};
+
+/**
+ * Describes the message bruh.web.v1.ActivityCommand.
+ * Use `create(ActivityCommandSchema)` to create a new message.
+ */
+export const ActivityCommandSchema: GenMessage<ActivityCommand> = /*@__PURE__*/
+  messageDesc(file_bruh_web_v1_effects, 16);
 

@@ -978,6 +978,7 @@ mod tests {
                 skills_omitted: 0,
                 messages: Vec::new(),
                 messages_omitted: 0,
+                activity: None,
                 logs: vec![format!("log {payload}")],
                 value: Some(serde_json::json!(format!("ret {payload}"))),
                 error: Some(format!("script err {payload}")),

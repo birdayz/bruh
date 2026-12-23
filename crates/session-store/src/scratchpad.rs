@@ -144,6 +144,9 @@ mod unix {
         fn set_working(&mut self, working: bool) -> Result<()> {
             self.inner.set_working(working)
         }
+        fn call_log(&self) -> Option<std::sync::Arc<dyn bruh_core::call_log::CallLog>> {
+            self.inner.call_log()
+        }
         fn scratchpad(&self) -> Result<Option<PathBuf>> {
             self.allocate()
                 .map(Some)

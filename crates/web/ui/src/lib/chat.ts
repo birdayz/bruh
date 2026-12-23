@@ -2,11 +2,11 @@ import { parsePanel, type PanelDoc } from "./side-panel";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, MessageSentSchema, MessageSent_Kind, PushSchema, ScheduleSchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type MessageSent, type Push, type Schedule, type SkillLoad, type TestReport,
+  CommitSchema, MergeSchema, MessageSentSchema, MessageSent_Kind, PushSchema, ScheduleSchema, ScriptActivitySchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type MessageSent, type Push, type Schedule, type ScriptActivity, type SkillLoad, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, MessageSent, Push, Schedule, SkillLoad, TestReport };
+export type { Commit, Merge, MessageSent, Push, Schedule, ScriptActivity, SkillLoad, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -62,7 +62,7 @@ export type CodeExecution = {
   error?: string | null;
   /** `images`: how many of the result's images this call attached, after those of earlier calls. */
   calls: { name: string; arguments: string; result: string; is_error: boolean; computer?: string; elapsed_ms?: number; images?: number }[];
-  /** Calls after the itemized prefix of `calls`: counted, not recorded. */
+  /** Calls after the itemized prefix of `calls`: counted here, paged from the call log (ListExecutionCalls). */
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
@@ -180,8 +180,9 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad | MessageSent): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad | MessageSent | ScriptActivity): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.ScriptActivity": return anyPack(ScriptActivitySchema, message);
     case "bruh.web.v1.MessageSent": return anyPack(MessageSentSchema, message);
     case "bruh.web.v1.SkillLoad": return anyPack(SkillLoadSchema, message);
     case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
@@ -213,6 +214,8 @@ export type Effects = {
   skillsOmitted?: number;
   /** Messages sent after the listed ones: counted, not shown. */
   messagesOmitted?: number;
+  /** What a script's calls amounted to, by kind (RFC 0036). */
+  activity?: ScriptActivity;
 };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
@@ -235,6 +238,7 @@ export function effectsOf(effects: readonly Any[]): Effects {
           (out.messages ??= []).push(message);
       }
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
+      else if (anyIs(any, ScriptActivitySchema)) out.activity = anyUnpack(any, ScriptActivitySchema)!;
     } catch { /* One that does not decode is not shown. */ }
   }
   return out;
@@ -603,7 +607,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
             ...(e.value.effects.length ? {
-              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined, messages: undefined,
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined, messages: undefined, activity: undefined,
               ...effectsOf(e.value.effects),
               schedulesOmitted: presentation?.schedules_omitted || undefined,
               skillsOmitted: presentation?.skills_omitted || undefined,

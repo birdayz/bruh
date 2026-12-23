@@ -1199,3 +1199,29 @@ async fn a_refused_api_key_catalog_reports_why_until_a_load_succeeds() {
     );
     assert_eq!(provider.catalog_error(), None);
 }
+
+#[test]
+fn two_interactions_for_the_same_request_mint_distinct_call_ids() {
+    let items = [user("Read it")];
+    let tools = read_file();
+    let req = request(HYDROGEN, &items, &tools, None);
+    let (tx, _rx) = bruh_core::event::channel();
+    let mint = || -> String {
+        let mut fold = wire::Fold::new(PLAN_PROVIDER, &req, std::time::Instant::now());
+        // A call step without an id.
+        for event in [
+            json!({ "event_type": "step.start", "index": 0, "step": { "type": "function_call", "name": "read_file", "arguments": {} } }),
+            json!({ "event_type": "step.stop", "index": 0 }),
+        ] {
+            fold.event(&event, &tx).unwrap();
+        }
+        fold.finish()
+            .into_iter()
+            .find_map(|item| match item {
+                Item::ToolCall { id, .. } => Some(id),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_ne!(mint(), mint());
+}

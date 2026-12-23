@@ -7345,3 +7345,2174 @@ pub mod message_sent {
     #[doc(inline)]
     pub use super::__buffa::view::oneof::message_sent::Outcome as OutcomeView;
 }
+/// What a script's calls amounted to: one group per kind, in the order each
+/// kind first appeared (docs/rfcs/0036-script-activity.md). Effect groups
+/// carry no copy of their effects: those are effects of the same result.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ScriptActivity {
+    /// Field 1: `groups`
+    #[serde(
+        rename = "groups",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub groups: ::buffa::alloc::vec::Vec<ActivityGroup>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ScriptActivity {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ScriptActivity").field("groups", &self.groups).finish()
+    }
+}
+impl ScriptActivity {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ScriptActivity";
+}
+::buffa::impl_default_instance!(ScriptActivity);
+impl ::buffa::MessageName for ScriptActivity {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "ScriptActivity";
+    const FULL_NAME: &'static str = "bruh.web.v1.ScriptActivity";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ScriptActivity";
+}
+impl ::buffa::Message for ScriptActivity {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        for v in &self.groups {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        for v in &self.groups {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.groups.push(elem);
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.groups.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ScriptActivity {
+    const PROTO_FQN: &'static str = "bruh.web.v1.ScriptActivity";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ScriptActivity {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __SCRIPT_ACTIVITY_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.ScriptActivity",
+    to_json: ::buffa::type_registry::any_to_json::<ScriptActivity>,
+    from_json: ::buffa::type_registry::any_from_json::<ScriptActivity>,
+    is_wkt: false,
+};
+/// A script's calls of one kind.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ActivityGroup {
+    /// Field 1: `kind`
+    #[serde(
+        rename = "kind",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub kind: ::buffa::EnumValue<activity_group::Kind>,
+    /// How many calls it has and how many failed, every call counted.
+    ///
+    /// Field 2: `calls`
+    #[serde(
+        rename = "calls",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub calls: u32,
+    /// Field 3: `failed`
+    #[serde(
+        rename = "failed",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub failed: u32,
+    /// Its calls among the itemized ones: indexes into the presentation's
+    /// `calls`. Fewer than `calls` when some fell past the itemized prefix; the
+    /// call log has the rest.
+    ///
+    /// Field 4: `itemized`
+    #[serde(
+        rename = "itemized",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub itemized: ::buffa::alloc::vec::Vec<u32>,
+    /// For KIND_TOOL: the tool's name.
+    ///
+    /// Field 5: `name`
+    #[serde(
+        rename = "name",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub name: ::buffa::alloc::string::String,
+    /// For KIND_EXPLORE: what it read, listed, searched and counted, bounded.
+    ///
+    /// Field 6: `explore`
+    #[serde(
+        rename = "explore",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub explore: ::buffa::alloc::vec::Vec<ExploreAction>,
+    /// Field 7: `explore_omitted`
+    #[serde(
+        rename = "exploreOmitted",
+        alias = "explore_omitted",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub explore_omitted: u32,
+    /// For KIND_COMMAND: each command and how it ended, bounded.
+    ///
+    /// Field 8: `commands`
+    #[serde(
+        rename = "commands",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub commands: ::buffa::alloc::vec::Vec<ActivityCommand>,
+    /// Field 9: `commands_omitted`
+    #[serde(
+        rename = "commandsOmitted",
+        alias = "commands_omitted",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub commands_omitted: u32,
+    /// For KIND_BROWSER: the pages it navigated to, bounded.
+    ///
+    /// Field 10: `pages`
+    #[serde(
+        rename = "pages",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub pages: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// Field 11: `pages_omitted`
+    #[serde(
+        rename = "pagesOmitted",
+        alias = "pages_omitted",
+        with = "::buffa::json_helpers::uint32",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
+    )]
+    pub pages_omitted: u32,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ActivityGroup {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ActivityGroup")
+            .field("kind", &self.kind)
+            .field("calls", &self.calls)
+            .field("failed", &self.failed)
+            .field("itemized", &self.itemized)
+            .field("name", &self.name)
+            .field("explore", &self.explore)
+            .field("explore_omitted", &self.explore_omitted)
+            .field("commands", &self.commands)
+            .field("commands_omitted", &self.commands_omitted)
+            .field("pages", &self.pages)
+            .field("pages_omitted", &self.pages_omitted)
+            .finish()
+    }
+}
+impl ActivityGroup {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ActivityGroup";
+}
+::buffa::impl_default_instance!(ActivityGroup);
+impl ::buffa::MessageName for ActivityGroup {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "ActivityGroup";
+    const FULL_NAME: &'static str = "bruh.web.v1.ActivityGroup";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ActivityGroup";
+}
+impl ::buffa::Message for ActivityGroup {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.kind.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if self.calls != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.calls) as u64;
+        }
+        if self.failed != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.failed) as u64;
+        }
+        if !self.itemized.is_empty() {
+            let payload: u64 = self
+                .itemized
+                .iter()
+                .map(|&v| ::buffa::types::uint32_encoded_len(v) as u64)
+                .sum::<u64>();
+            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
+        }
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        for v in &self.explore {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.explore_omitted != 0u32 {
+            size
+                += 1u64
+                    + ::buffa::types::uint32_encoded_len(self.explore_omitted) as u64;
+        }
+        for v in &self.commands {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.commands_omitted != 0u32 {
+            size
+                += 1u64
+                    + ::buffa::types::uint32_encoded_len(self.commands_omitted) as u64;
+        }
+        for v in &self.pages {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.pages_omitted != 0u32 {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(self.pages_omitted) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.kind.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if self.calls != 0u32 {
+            ::buffa::types::put_uint32_field(2u32, self.calls, buf);
+        }
+        if self.failed != 0u32 {
+            ::buffa::types::put_uint32_field(3u32, self.failed, buf);
+        }
+        if !self.itemized.is_empty() {
+            let payload: u64 = self
+                .itemized
+                .iter()
+                .map(|&v| ::buffa::types::uint32_encoded_len(v) as u64)
+                .sum::<u64>();
+            ::buffa::types::put_len_delimited_header(4u32, payload, buf);
+            for &v in &self.itemized {
+                ::buffa::types::encode_uint32(v, buf);
+            }
+        }
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.name, buf);
+        }
+        for v in &self.explore {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if self.explore_omitted != 0u32 {
+            ::buffa::types::put_uint32_field(7u32, self.explore_omitted, buf);
+        }
+        for v in &self.commands {
+            ::buffa::types::put_len_delimited_header(
+                8u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if self.commands_omitted != 0u32 {
+            ::buffa::types::put_uint32_field(9u32, self.commands_omitted, buf);
+        }
+        for v in &self.pages {
+            ::buffa::types::put_string_field(10u32, v, buf);
+        }
+        if self.pages_omitted != 0u32 {
+            ::buffa::types::put_uint32_field(11u32, self.pages_omitted, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.kind = ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?);
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.calls = ::buffa::types::decode_uint32(buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.failed = ::buffa::types::decode_uint32(buf)?;
+            }
+            4u32 => {
+                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
+                    let len = ::buffa::encoding::decode_varint(buf)?;
+                    let len = usize::try_from(len)
+                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
+                    if buf.remaining() < len {
+                        return ::core::result::Result::Err(
+                            ::buffa::DecodeError::UnexpectedEof,
+                        );
+                    }
+                    if buf.chunk().len() >= len {
+                        ::buffa::types::extend_packed_uint32(
+                            &buf.chunk()[..len],
+                            &mut self.itemized,
+                            len,
+                        )?;
+                        buf.advance(len);
+                    } else {
+                        self.itemized.reserve(len);
+                        let mut limited = buf.take(len);
+                        while limited.has_remaining() {
+                            self.itemized
+                                .push(::buffa::types::decode_uint32_packed(&mut limited)?);
+                        }
+                        let leftover = limited.remaining();
+                        if leftover > 0 {
+                            limited.advance(leftover);
+                        }
+                    }
+                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
+                    self.itemized.push(::buffa::types::decode_uint32(buf)?);
+                } else {
+                    return ::core::result::Result::Err(
+                        ::buffa::encoding::wire_type_mismatch(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        ),
+                    );
+                }
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.name, buf)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.explore.push(elem);
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.explore_omitted = ::buffa::types::decode_uint32(buf)?;
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.commands.push(elem);
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.commands_omitted = ::buffa::types::decode_uint32(buf)?;
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.pages.push(__elem);
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.pages_omitted = ::buffa::types::decode_uint32(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.kind = ::buffa::EnumValue::from(0);
+        self.calls = 0u32;
+        self.failed = 0u32;
+        self.itemized.clear();
+        self.name.clear();
+        self.explore.clear();
+        self.explore_omitted = 0u32;
+        self.commands.clear();
+        self.commands_omitted = 0u32;
+        self.pages.clear();
+        self.pages_omitted = 0u32;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ActivityGroup {
+    const PROTO_FQN: &'static str = "bruh.web.v1.ActivityGroup";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ActivityGroup {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __ACTIVITY_GROUP_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.ActivityGroup",
+    to_json: ::buffa::type_registry::any_to_json::<ActivityGroup>,
+    from_json: ::buffa::type_registry::any_from_json::<ActivityGroup>,
+    is_wkt: false,
+};
+pub mod activity_group {
+    #[allow(unused_imports)]
+    use super::*;
+    #[allow(non_camel_case_types)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    #[repr(i32)]
+    pub enum Kind {
+        KIND_UNSPECIFIED = 0i32,
+        KIND_EXPLORE = 1i32,
+        KIND_EDIT = 2i32,
+        KIND_COMMAND = 3i32,
+        KIND_TEST = 4i32,
+        KIND_COMMIT = 5i32,
+        KIND_PUSH = 6i32,
+        KIND_MERGE = 7i32,
+        KIND_MESSAGE = 8i32,
+        KIND_SPAWN = 9i32,
+        KIND_SKILL = 10i32,
+        KIND_SCHEDULE = 11i32,
+        KIND_BROWSER = 12i32,
+        KIND_TOOL = 13i32,
+    }
+    impl Kind {
+        ///Idiomatic alias for [`Self::KIND_UNSPECIFIED`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Unspecified: Self = Self::KIND_UNSPECIFIED;
+        ///Idiomatic alias for [`Self::KIND_EXPLORE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Explore: Self = Self::KIND_EXPLORE;
+        ///Idiomatic alias for [`Self::KIND_EDIT`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Edit: Self = Self::KIND_EDIT;
+        ///Idiomatic alias for [`Self::KIND_COMMAND`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Command: Self = Self::KIND_COMMAND;
+        ///Idiomatic alias for [`Self::KIND_TEST`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Test: Self = Self::KIND_TEST;
+        ///Idiomatic alias for [`Self::KIND_COMMIT`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Commit: Self = Self::KIND_COMMIT;
+        ///Idiomatic alias for [`Self::KIND_PUSH`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Push: Self = Self::KIND_PUSH;
+        ///Idiomatic alias for [`Self::KIND_MERGE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Merge: Self = Self::KIND_MERGE;
+        ///Idiomatic alias for [`Self::KIND_MESSAGE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Message: Self = Self::KIND_MESSAGE;
+        ///Idiomatic alias for [`Self::KIND_SPAWN`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Spawn: Self = Self::KIND_SPAWN;
+        ///Idiomatic alias for [`Self::KIND_SKILL`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Skill: Self = Self::KIND_SKILL;
+        ///Idiomatic alias for [`Self::KIND_SCHEDULE`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Schedule: Self = Self::KIND_SCHEDULE;
+        ///Idiomatic alias for [`Self::KIND_BROWSER`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Browser: Self = Self::KIND_BROWSER;
+        ///Idiomatic alias for [`Self::KIND_TOOL`]; `Debug` prints the variant name.
+        #[allow(non_upper_case_globals)]
+        pub const Tool: Self = Self::KIND_TOOL;
+    }
+    impl ::core::default::Default for Kind {
+        fn default() -> Self {
+            Self::KIND_UNSPECIFIED
+        }
+    }
+    impl ::serde::Serialize for Kind {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            s.serialize_str(::buffa::Enumeration::proto_name(self))
+        }
+    }
+    impl<'de> ::serde::Deserialize<'de> for Kind {
+        fn deserialize<D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            struct _V;
+            impl ::serde::de::Visitor<'_> for _V {
+                type Value = Kind;
+                fn expecting(
+                    &self,
+                    f: &mut ::core::fmt::Formatter<'_>,
+                ) -> ::core::fmt::Result {
+                    f.write_str(
+                        concat!("a string, integer, or null for ", stringify!(Kind)),
+                    )
+                }
+                fn visit_str<E: ::serde::de::Error>(
+                    self,
+                    v: &str,
+                ) -> ::core::result::Result<Kind, E> {
+                    <Kind as ::buffa::Enumeration>::from_proto_name(v)
+                        .ok_or_else(|| { ::serde::de::Error::unknown_variant(v, &[]) })
+                }
+                fn visit_i64<E: ::serde::de::Error>(
+                    self,
+                    v: i64,
+                ) -> ::core::result::Result<Kind, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Kind as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_u64<E: ::serde::de::Error>(
+                    self,
+                    v: u64,
+                ) -> ::core::result::Result<Kind, E> {
+                    let v32 = i32::try_from(v)
+                        .map_err(|_| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("enum value {v} out of i32 range"),
+                            )
+                        })?;
+                    <Kind as ::buffa::Enumeration>::from_i32(v32)
+                        .ok_or_else(|| {
+                            ::serde::de::Error::custom(
+                                ::buffa::alloc::format!("unknown enum value {v32}"),
+                            )
+                        })
+                }
+                fn visit_unit<E: ::serde::de::Error>(
+                    self,
+                ) -> ::core::result::Result<Kind, E> {
+                    ::core::result::Result::Ok(::core::default::Default::default())
+                }
+            }
+            d.deserialize_any(_V)
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Kind {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    impl ::buffa::Enumeration for Kind {
+        fn from_i32(value: i32) -> ::core::option::Option<Self> {
+            match value {
+                0i32 => ::core::option::Option::Some(Self::KIND_UNSPECIFIED),
+                1i32 => ::core::option::Option::Some(Self::KIND_EXPLORE),
+                2i32 => ::core::option::Option::Some(Self::KIND_EDIT),
+                3i32 => ::core::option::Option::Some(Self::KIND_COMMAND),
+                4i32 => ::core::option::Option::Some(Self::KIND_TEST),
+                5i32 => ::core::option::Option::Some(Self::KIND_COMMIT),
+                6i32 => ::core::option::Option::Some(Self::KIND_PUSH),
+                7i32 => ::core::option::Option::Some(Self::KIND_MERGE),
+                8i32 => ::core::option::Option::Some(Self::KIND_MESSAGE),
+                9i32 => ::core::option::Option::Some(Self::KIND_SPAWN),
+                10i32 => ::core::option::Option::Some(Self::KIND_SKILL),
+                11i32 => ::core::option::Option::Some(Self::KIND_SCHEDULE),
+                12i32 => ::core::option::Option::Some(Self::KIND_BROWSER),
+                13i32 => ::core::option::Option::Some(Self::KIND_TOOL),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn to_i32(&self) -> i32 {
+            *self as i32
+        }
+        fn proto_name(&self) -> &'static str {
+            match self {
+                Self::KIND_UNSPECIFIED => "KIND_UNSPECIFIED",
+                Self::KIND_EXPLORE => "KIND_EXPLORE",
+                Self::KIND_EDIT => "KIND_EDIT",
+                Self::KIND_COMMAND => "KIND_COMMAND",
+                Self::KIND_TEST => "KIND_TEST",
+                Self::KIND_COMMIT => "KIND_COMMIT",
+                Self::KIND_PUSH => "KIND_PUSH",
+                Self::KIND_MERGE => "KIND_MERGE",
+                Self::KIND_MESSAGE => "KIND_MESSAGE",
+                Self::KIND_SPAWN => "KIND_SPAWN",
+                Self::KIND_SKILL => "KIND_SKILL",
+                Self::KIND_SCHEDULE => "KIND_SCHEDULE",
+                Self::KIND_BROWSER => "KIND_BROWSER",
+                Self::KIND_TOOL => "KIND_TOOL",
+            }
+        }
+        fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+            match name {
+                "KIND_UNSPECIFIED" => {
+                    ::core::option::Option::Some(Self::KIND_UNSPECIFIED)
+                }
+                "KIND_EXPLORE" => ::core::option::Option::Some(Self::KIND_EXPLORE),
+                "KIND_EDIT" => ::core::option::Option::Some(Self::KIND_EDIT),
+                "KIND_COMMAND" => ::core::option::Option::Some(Self::KIND_COMMAND),
+                "KIND_TEST" => ::core::option::Option::Some(Self::KIND_TEST),
+                "KIND_COMMIT" => ::core::option::Option::Some(Self::KIND_COMMIT),
+                "KIND_PUSH" => ::core::option::Option::Some(Self::KIND_PUSH),
+                "KIND_MERGE" => ::core::option::Option::Some(Self::KIND_MERGE),
+                "KIND_MESSAGE" => ::core::option::Option::Some(Self::KIND_MESSAGE),
+                "KIND_SPAWN" => ::core::option::Option::Some(Self::KIND_SPAWN),
+                "KIND_SKILL" => ::core::option::Option::Some(Self::KIND_SKILL),
+                "KIND_SCHEDULE" => ::core::option::Option::Some(Self::KIND_SCHEDULE),
+                "KIND_BROWSER" => ::core::option::Option::Some(Self::KIND_BROWSER),
+                "KIND_TOOL" => ::core::option::Option::Some(Self::KIND_TOOL),
+                _ => ::core::option::Option::None,
+            }
+        }
+        fn values() -> &'static [Self] {
+            &[
+                Self::KIND_UNSPECIFIED,
+                Self::KIND_EXPLORE,
+                Self::KIND_EDIT,
+                Self::KIND_COMMAND,
+                Self::KIND_TEST,
+                Self::KIND_COMMIT,
+                Self::KIND_PUSH,
+                Self::KIND_MERGE,
+                Self::KIND_MESSAGE,
+                Self::KIND_SPAWN,
+                Self::KIND_SKILL,
+                Self::KIND_SCHEDULE,
+                Self::KIND_BROWSER,
+                Self::KIND_TOOL,
+            ]
+        }
+    }
+}
+/// One thing an exploring call did, as bruh-shell describes it.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize)]
+#[serde(default)]
+pub struct ExploreAction {
+    /// The itemized call it came from, when it was itemized.
+    ///
+    /// Field 5: `call`
+    #[serde(
+        rename = "call",
+        with = "::buffa::json_helpers::opt_uint32",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub call: ::core::option::Option<u32>,
+    #[serde(flatten)]
+    pub action: ::core::option::Option<__buffa::oneof::explore_action::Action>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ExploreAction {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ExploreAction")
+            .field("call", &self.call)
+            .field("action", &self.action)
+            .finish()
+    }
+}
+impl ExploreAction {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction";
+}
+impl ExploreAction {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::call`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_call(mut self, value: u32) -> Self {
+        self.call = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(ExploreAction);
+impl ::buffa::MessageName for ExploreAction {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "ExploreAction";
+    const FULL_NAME: &'static str = "bruh.web.v1.ExploreAction";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction";
+}
+impl ::buffa::Message for ExploreAction {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let ::core::option::Option::Some(ref v) = self.action {
+            match v {
+                __buffa::oneof::explore_action::Action::Read(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::explore_action::Action::List(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::explore_action::Action::Search(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+                __buffa::oneof::explore_action::Action::Count(x) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
+            }
+        }
+        if let Some(v) = self.call {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let ::core::option::Option::Some(ref v) = self.action {
+            match v {
+                __buffa::oneof::explore_action::Action::Read(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        1u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::explore_action::Action::List(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        2u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::explore_action::Action::Search(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        3u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::explore_action::Action::Count(x) => {
+                    ::buffa::types::put_len_delimited_header(
+                        4u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+            }
+        }
+        if let Some(v) = self.call {
+            ::buffa::types::put_uint32_field(5u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::explore_action::Action::Read(ref mut existing),
+                ) = self.action
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.action = ::core::option::Option::Some(
+                        __buffa::oneof::explore_action::Action::Read(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::explore_action::Action::List(ref mut existing),
+                ) = self.action
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.action = ::core::option::Option::Some(
+                        __buffa::oneof::explore_action::Action::List(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::explore_action::Action::Search(ref mut existing),
+                ) = self.action
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.action = ::core::option::Option::Some(
+                        __buffa::oneof::explore_action::Action::Search(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::explore_action::Action::Count(ref mut existing),
+                ) = self.action
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.action = ::core::option::Option::Some(
+                        __buffa::oneof::explore_action::Action::Count(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.call = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint32(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.action = ::core::option::Option::None;
+        self.call = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ExploreAction {
+    const PROTO_FQN: &'static str = "bruh.web.v1.ExploreAction";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ExploreAction {
+    fn deserialize<D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        struct _V;
+        impl<'de> ::serde::de::Visitor<'de> for _V {
+            type Value = ExploreAction;
+            fn expecting(
+                &self,
+                f: &mut ::core::fmt::Formatter<'_>,
+            ) -> ::core::fmt::Result {
+                f.write_str("struct ExploreAction")
+            }
+            #[allow(clippy::field_reassign_with_default)]
+            fn visit_map<A: ::serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> ::core::result::Result<ExploreAction, A::Error> {
+                let mut __f_call: ::core::option::Option<::core::option::Option<u32>> = None;
+                let mut __oneof_action: ::core::option::Option<
+                    __buffa::oneof::explore_action::Action,
+                > = None;
+                while let Some(key) = map.next_key::<::buffa::alloc::string::String>()? {
+                    match key.as_str() {
+                        "call" => {
+                            __f_call = Some({
+                                struct _S;
+                                impl<'de> ::serde::de::DeserializeSeed<'de> for _S {
+                                    type Value = ::core::option::Option<u32>;
+                                    fn deserialize<D: ::serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> ::core::result::Result<
+                                        ::core::option::Option<u32>,
+                                        D::Error,
+                                    > {
+                                        ::buffa::json_helpers::opt_uint32::deserialize(d)
+                                    }
+                                }
+                                map.next_value_seed(_S)?
+                            });
+                        }
+                        "read" => {
+                            let v: ::core::option::Option<explore_action::Read> = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            explore_action::Read,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_action.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'action'",
+                                        ),
+                                    );
+                                }
+                                __oneof_action = Some(
+                                    __buffa::oneof::explore_action::Action::Read(
+                                        ::buffa::alloc::boxed::Box::new(v),
+                                    ),
+                                );
+                            }
+                        }
+                        "list" => {
+                            let v: ::core::option::Option<explore_action::List> = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            explore_action::List,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_action.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'action'",
+                                        ),
+                                    );
+                                }
+                                __oneof_action = Some(
+                                    __buffa::oneof::explore_action::Action::List(
+                                        ::buffa::alloc::boxed::Box::new(v),
+                                    ),
+                                );
+                            }
+                        }
+                        "search" => {
+                            let v: ::core::option::Option<explore_action::Search> = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            explore_action::Search,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_action.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'action'",
+                                        ),
+                                    );
+                                }
+                                __oneof_action = Some(
+                                    __buffa::oneof::explore_action::Action::Search(
+                                        ::buffa::alloc::boxed::Box::new(v),
+                                    ),
+                                );
+                            }
+                        }
+                        "count" => {
+                            let v: ::core::option::Option<explore_action::Count> = map
+                                .next_value_seed(
+                                    ::buffa::json_helpers::NullableDeserializeSeed(
+                                        ::buffa::json_helpers::DefaultDeserializeSeed::<
+                                            explore_action::Count,
+                                        >::new(),
+                                    ),
+                                )?;
+                            if let Some(v) = v {
+                                if __oneof_action.is_some() {
+                                    return Err(
+                                        ::serde::de::Error::custom(
+                                            "multiple oneof fields set for 'action'",
+                                        ),
+                                    );
+                                }
+                                __oneof_action = Some(
+                                    __buffa::oneof::explore_action::Action::Count(
+                                        ::buffa::alloc::boxed::Box::new(v),
+                                    ),
+                                );
+                            }
+                        }
+                        _ => {
+                            map.next_value::<::serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                let mut __r = <ExploreAction as ::core::default::Default>::default();
+                if let ::core::option::Option::Some(v) = __f_call {
+                    __r.call = v;
+                }
+                __r.action = __oneof_action;
+                Ok(__r)
+            }
+        }
+        d.deserialize_map(_V)
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ExploreAction {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __EXPLORE_ACTION_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.ExploreAction",
+    to_json: ::buffa::type_registry::any_to_json::<ExploreAction>,
+    from_json: ::buffa::type_registry::any_from_json::<ExploreAction>,
+    is_wkt: false,
+};
+pub mod explore_action {
+    #[allow(unused_imports)]
+    use super::*;
+    /// Printed all or part of a file.
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize, ::serde::Deserialize)]
+    #[serde(default)]
+    pub struct Read {
+        /// Field 1: `path`
+        #[serde(
+            rename = "path",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub path: ::buffa::alloc::string::String,
+        /// Which lines, as the command chose them (`120-350`, `last 30`); absent
+        /// for the whole file.
+        ///
+        /// Field 2: `lines`
+        #[serde(
+            rename = "lines",
+            skip_serializing_if = "::core::option::Option::is_none"
+        )]
+        pub lines: ::core::option::Option<::buffa::alloc::string::String>,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for Read {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("Read")
+                .field("path", &self.path)
+                .field("lines", &self.lines)
+                .finish()
+        }
+    }
+    impl Read {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.Read";
+    }
+    impl Read {
+        #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+        #[inline]
+        ///Sets [`Self::lines`] to `Some(value)`, consuming and returning `self`.
+        pub fn with_lines(
+            mut self,
+            value: impl Into<::buffa::alloc::string::String>,
+        ) -> Self {
+            self.lines = Some(value.into());
+            self
+        }
+    }
+    ::buffa::impl_default_instance!(Read);
+    impl ::buffa::MessageName for Read {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "ExploreAction.Read";
+        const FULL_NAME: &'static str = "bruh.web.v1.ExploreAction.Read";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.Read";
+    }
+    impl ::buffa::Message for Read {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            if !self.path.is_empty() {
+                size += 1u64 + ::buffa::types::string_encoded_len(&self.path) as u64;
+            }
+            if let Some(ref v) = self.lines {
+                size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            _cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            if !self.path.is_empty() {
+                ::buffa::types::put_string_field(1u32, &self.path, buf);
+            }
+            if let Some(ref v) = self.lines {
+                ::buffa::types::put_string_field(2u32, v, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.path, buf)?;
+                }
+                2u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(
+                        self
+                            .lines
+                            .get_or_insert_with(::buffa::alloc::string::String::new),
+                        buf,
+                    )?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.path.clear();
+            self.lines = ::core::option::Option::None;
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for Read {
+        const PROTO_FQN: &'static str = "bruh.web.v1.ExploreAction.Read";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Read {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __READ_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.ExploreAction.Read",
+        to_json: ::buffa::type_registry::any_to_json::<Read>,
+        from_json: ::buffa::type_registry::any_from_json::<Read>,
+        is_wkt: false,
+    };
+    /// Listed a directory or looked for files by name.
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize, ::serde::Deserialize)]
+    #[serde(default)]
+    pub struct List {
+        /// Absent for the directory the call ran in.
+        ///
+        /// Field 1: `path`
+        #[serde(
+            rename = "path",
+            skip_serializing_if = "::core::option::Option::is_none"
+        )]
+        pub path: ::core::option::Option<::buffa::alloc::string::String>,
+        /// Field 2: `pattern`
+        #[serde(
+            rename = "pattern",
+            skip_serializing_if = "::core::option::Option::is_none"
+        )]
+        pub pattern: ::core::option::Option<::buffa::alloc::string::String>,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for List {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("List")
+                .field("path", &self.path)
+                .field("pattern", &self.pattern)
+                .finish()
+        }
+    }
+    impl List {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.List";
+    }
+    impl List {
+        #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+        #[inline]
+        ///Sets [`Self::path`] to `Some(value)`, consuming and returning `self`.
+        pub fn with_path(
+            mut self,
+            value: impl Into<::buffa::alloc::string::String>,
+        ) -> Self {
+            self.path = Some(value.into());
+            self
+        }
+        #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+        #[inline]
+        ///Sets [`Self::pattern`] to `Some(value)`, consuming and returning `self`.
+        pub fn with_pattern(
+            mut self,
+            value: impl Into<::buffa::alloc::string::String>,
+        ) -> Self {
+            self.pattern = Some(value.into());
+            self
+        }
+    }
+    ::buffa::impl_default_instance!(List);
+    impl ::buffa::MessageName for List {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "ExploreAction.List";
+        const FULL_NAME: &'static str = "bruh.web.v1.ExploreAction.List";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.List";
+    }
+    impl ::buffa::Message for List {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            if let Some(ref v) = self.path {
+                size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+            }
+            if let Some(ref v) = self.pattern {
+                size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            _cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            if let Some(ref v) = self.path {
+                ::buffa::types::put_string_field(1u32, v, buf);
+            }
+            if let Some(ref v) = self.pattern {
+                ::buffa::types::put_string_field(2u32, v, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(
+                        self
+                            .path
+                            .get_or_insert_with(::buffa::alloc::string::String::new),
+                        buf,
+                    )?;
+                }
+                2u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(
+                        self
+                            .pattern
+                            .get_or_insert_with(::buffa::alloc::string::String::new),
+                        buf,
+                    )?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.path = ::core::option::Option::None;
+            self.pattern = ::core::option::Option::None;
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for List {
+        const PROTO_FQN: &'static str = "bruh.web.v1.ExploreAction.List";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for List {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __LIST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.ExploreAction.List",
+        to_json: ::buffa::type_registry::any_to_json::<List>,
+        from_json: ::buffa::type_registry::any_from_json::<List>,
+        is_wkt: false,
+    };
+    /// Searched file contents.
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize, ::serde::Deserialize)]
+    #[serde(default)]
+    pub struct Search {
+        /// Field 1: `pattern`
+        #[serde(
+            rename = "pattern",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub pattern: ::buffa::alloc::string::String,
+        /// Field 2: `paths`
+        #[serde(
+            rename = "paths",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+            deserialize_with = "::buffa::json_helpers::null_as_default"
+        )]
+        pub paths: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+        /// Which files: a `--glob`, `--type` or `--include`.
+        ///
+        /// Field 3: `glob`
+        #[serde(
+            rename = "glob",
+            skip_serializing_if = "::core::option::Option::is_none"
+        )]
+        pub glob: ::core::option::Option<::buffa::alloc::string::String>,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for Search {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("Search")
+                .field("pattern", &self.pattern)
+                .field("paths", &self.paths)
+                .field("glob", &self.glob)
+                .finish()
+        }
+    }
+    impl Search {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.Search";
+    }
+    impl Search {
+        #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+        #[inline]
+        ///Sets [`Self::glob`] to `Some(value)`, consuming and returning `self`.
+        pub fn with_glob(
+            mut self,
+            value: impl Into<::buffa::alloc::string::String>,
+        ) -> Self {
+            self.glob = Some(value.into());
+            self
+        }
+    }
+    ::buffa::impl_default_instance!(Search);
+    impl ::buffa::MessageName for Search {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "ExploreAction.Search";
+        const FULL_NAME: &'static str = "bruh.web.v1.ExploreAction.Search";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.Search";
+    }
+    impl ::buffa::Message for Search {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            if !self.pattern.is_empty() {
+                size += 1u64 + ::buffa::types::string_encoded_len(&self.pattern) as u64;
+            }
+            for v in &self.paths {
+                size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+            }
+            if let Some(ref v) = self.glob {
+                size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            _cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            if !self.pattern.is_empty() {
+                ::buffa::types::put_string_field(1u32, &self.pattern, buf);
+            }
+            for v in &self.paths {
+                ::buffa::types::put_string_field(2u32, v, buf);
+            }
+            if let Some(ref v) = self.glob {
+                ::buffa::types::put_string_field(3u32, v, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.pattern, buf)?;
+                }
+                2u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    let __elem = ::buffa::types::decode_string(buf)?;
+                    ctx.register_element_memory(
+                        ::buffa::__private::element_footprint(&__elem),
+                    )?;
+                    self.paths.push(__elem);
+                }
+                3u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(
+                        self
+                            .glob
+                            .get_or_insert_with(::buffa::alloc::string::String::new),
+                        buf,
+                    )?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.pattern.clear();
+            self.paths.clear();
+            self.glob = ::core::option::Option::None;
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for Search {
+        const PROTO_FQN: &'static str = "bruh.web.v1.ExploreAction.Search";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Search {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __SEARCH_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.ExploreAction.Search",
+        to_json: ::buffa::type_registry::any_to_json::<Search>,
+        from_json: ::buffa::type_registry::any_from_json::<Search>,
+        is_wkt: false,
+    };
+    /// Counted a file's lines, words or bytes.
+    #[derive(Clone, PartialEq, Default)]
+    #[derive(::serde::Serialize, ::serde::Deserialize)]
+    #[serde(default)]
+    pub struct Count {
+        /// Field 1: `path`
+        #[serde(
+            rename = "path",
+            with = "::buffa::json_helpers::proto_string",
+            skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+        )]
+        pub path: ::buffa::alloc::string::String,
+        #[serde(skip)]
+        #[doc(hidden)]
+        pub __buffa_unknown_fields: ::buffa::UnknownFields,
+    }
+    impl ::core::fmt::Debug for Count {
+        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            f.debug_struct("Count").field("path", &self.path).finish()
+        }
+    }
+    impl Count {
+        /// Protobuf type URL for this message, for use with `Any::pack` and
+        /// `Any::unpack_if`.
+        ///
+        /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+        pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.Count";
+    }
+    ::buffa::impl_default_instance!(Count);
+    impl ::buffa::MessageName for Count {
+        const PACKAGE: &'static str = "bruh.web.v1";
+        const NAME: &'static str = "ExploreAction.Count";
+        const FULL_NAME: &'static str = "bruh.web.v1.ExploreAction.Count";
+        const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ExploreAction.Count";
+    }
+    impl ::buffa::Message for Count {
+        /// Returns the total encoded size in bytes.
+        ///
+        /// Accumulates in `u64` (which cannot overflow for in-memory
+        /// data) and saturates to `u32` at return, so a message whose
+        /// encoded size exceeds the 2 GiB protobuf limit yields a value
+        /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+        /// points reject, never a silently wrapped size.
+        #[allow(clippy::let_and_return)]
+        fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            let mut size = 0u64;
+            if !self.path.is_empty() {
+                size += 1u64 + ::buffa::types::string_encoded_len(&self.path) as u64;
+            }
+            size += self.__buffa_unknown_fields.encoded_len() as u64;
+            ::buffa::saturate_size(size)
+        }
+        fn write_to(
+            &self,
+            _cache: &mut ::buffa::SizeCache,
+            buf: &mut impl ::buffa::EncodeSink,
+        ) {
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            if !self.path.is_empty() {
+                ::buffa::types::put_string_field(1u32, &self.path, buf);
+            }
+            self.__buffa_unknown_fields.write_to(buf);
+        }
+        fn merge_field(
+            &mut self,
+            tag: ::buffa::encoding::Tag,
+            buf: &mut impl ::buffa::bytes::Buf,
+            ctx: ::buffa::DecodeContext<'_>,
+        ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+            #[allow(unused_imports)]
+            use ::buffa::bytes::Buf as _;
+            #[allow(unused_imports)]
+            use ::buffa::Enumeration as _;
+            match tag.field_number() {
+                1u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                        ::buffa::encoding::WireType::LengthDelimited,
+                    )?;
+                    ::buffa::types::merge_string(&mut self.path, buf)?;
+                }
+                _ => {
+                    self.__buffa_unknown_fields
+                        .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+                }
+            }
+            ::core::result::Result::Ok(())
+        }
+        fn clear(&mut self) {
+            self.path.clear();
+            self.__buffa_unknown_fields.clear();
+        }
+    }
+    impl ::buffa::ExtensionSet for Count {
+        const PROTO_FQN: &'static str = "bruh.web.v1.ExploreAction.Count";
+        fn unknown_fields(&self) -> &::buffa::UnknownFields {
+            &self.__buffa_unknown_fields
+        }
+        fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+            &mut self.__buffa_unknown_fields
+        }
+    }
+    impl ::buffa::json_helpers::ProtoElemJson for Count {
+        fn serialize_proto_json<S: ::serde::Serializer>(
+            v: &Self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            ::serde::Serialize::serialize(v, s)
+        }
+        fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+            d: D,
+        ) -> ::core::result::Result<Self, D::Error> {
+            <Self as ::serde::Deserialize>::deserialize(d)
+        }
+    }
+    #[doc(hidden)]
+    pub const __COUNT_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+        type_url: "type.googleapis.com/bruh.web.v1.ExploreAction.Count",
+        to_json: ::buffa::type_registry::any_to_json::<Count>,
+        from_json: ::buffa::type_registry::any_from_json::<Count>,
+        is_wkt: false,
+    };
+    #[doc(inline)]
+    pub use super::__buffa::oneof::explore_action::Action;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::ReadView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::ReadOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::ListView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::ListOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::SearchView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::SearchOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::CountView;
+    #[doc(inline)]
+    pub use super::__buffa::view::explore_action::CountOwnedView;
+    #[doc(inline)]
+    pub use super::__buffa::view::oneof::explore_action::Action as ActionView;
+}
+/// A command a script ran that was neither exploration nor an effect's.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ActivityCommand {
+    /// Field 1: `command`
+    #[serde(
+        rename = "command",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub command: ::buffa::alloc::string::String,
+    /// Its exit status, when it ended with one.
+    ///
+    /// Field 2: `exit`
+    #[serde(
+        rename = "exit",
+        with = "::buffa::json_helpers::opt_int32",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub exit: ::core::option::Option<i32>,
+    /// The itemized call it came from, when it was itemized.
+    ///
+    /// Field 3: `call`
+    #[serde(
+        rename = "call",
+        with = "::buffa::json_helpers::opt_uint32",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub call: ::core::option::Option<u32>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ActivityCommand {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ActivityCommand")
+            .field("command", &self.command)
+            .field("exit", &self.exit)
+            .field("call", &self.call)
+            .finish()
+    }
+}
+impl ActivityCommand {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ActivityCommand";
+}
+impl ActivityCommand {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::exit`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_exit(mut self, value: i32) -> Self {
+        self.exit = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::call`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_call(mut self, value: u32) -> Self {
+        self.call = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(ActivityCommand);
+impl ::buffa::MessageName for ActivityCommand {
+    const PACKAGE: &'static str = "bruh.web.v1";
+    const NAME: &'static str = "ActivityCommand";
+    const FULL_NAME: &'static str = "bruh.web.v1.ActivityCommand";
+    const TYPE_URL: &'static str = "type.googleapis.com/bruh.web.v1.ActivityCommand";
+}
+impl ::buffa::Message for ActivityCommand {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.command.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.command) as u64;
+        }
+        if let Some(v) = self.exit {
+            size += 1u64 + ::buffa::types::int32_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.call {
+            size += 1u64 + ::buffa::types::uint32_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.command.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.command, buf);
+        }
+        if let Some(v) = self.exit {
+            ::buffa::types::put_int32_field(2u32, v, buf);
+        }
+        if let Some(v) = self.call {
+            ::buffa::types::put_uint32_field(3u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.command, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.exit = ::core::option::Option::Some(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.call = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint32(buf)?,
+                );
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.command.clear();
+        self.exit = ::core::option::Option::None;
+        self.call = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ActivityCommand {
+    const PROTO_FQN: &'static str = "bruh.web.v1.ActivityCommand";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ActivityCommand {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __ACTIVITY_COMMAND_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/bruh.web.v1.ActivityCommand",
+    to_json: ::buffa::type_registry::any_to_json::<ActivityCommand>,
+    from_json: ::buffa::type_registry::any_from_json::<ActivityCommand>,
+    is_wkt: false,
+};

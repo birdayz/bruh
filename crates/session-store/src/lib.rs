@@ -15,6 +15,7 @@ use bruh_core::session_store::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+mod calls;
 mod file_writer;
 mod forks;
 mod inbox;
@@ -25,6 +26,7 @@ pub use forks::{
 mod journal;
 mod jsonl;
 mod scratchpad;
+pub use calls::{copy_calls, remove_calls};
 use file_writer::FileWriter;
 pub use jsonl::JsonlStore;
 pub use scratchpad::with_scratchpad;
@@ -317,6 +319,10 @@ impl SessionStore for LocalStore {
         durable_inbox(path, &self.0.sessions)
     }
 
+    fn call_log(&self, path: &Path) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
+        Some(Arc::new(calls::Calls::beside(path)))
+    }
+
     fn working(&self) -> Result<Vec<PathBuf>> {
         inbox::working(&self.0.sessions.join(inbox::INDEX))
     }
@@ -578,6 +584,9 @@ impl SessionWriter for LocalWriter {
     }
     fn set_working(&mut self, working: bool) -> Result<()> {
         self.inner.set_working(working)
+    }
+    fn call_log(&self) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
+        self.inner.call_log()
     }
 }
 

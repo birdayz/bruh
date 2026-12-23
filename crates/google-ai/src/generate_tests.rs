@@ -555,3 +555,36 @@ fn extra_headers_reject_unknown_variables_and_reserved_names_for_both_types() {
         assert!(format!("{error:#}").contains("extra_headers"), "{error:#}");
     }
 }
+
+#[test]
+fn two_responses_to_the_same_request_mint_distinct_call_ids() {
+    let items = [user("Read both")];
+    let tools = read_file();
+    let req = request(HYDROGEN, &items, &tools, None);
+    let (tx, _rx) = bruh_core::event::channel();
+    let call = json!({ "functionCall": { "name": "read_file", "args": {} } });
+    let mint = || -> Vec<String> {
+        let mut fold = generate::Fold::new(API_KEY_PROVIDER, &req, std::time::Instant::now());
+        fold.event(
+            &json!({ "candidates": [{ "content": { "role": "model", "parts": [call, call] } }] }),
+            &tx,
+        )
+        .unwrap();
+        fold.finish()
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::ToolCall { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+    let (first, second) = (mint(), mint());
+    assert_eq!((first.len(), second.len()), (2, 2));
+    assert_ne!(first[0], first[1]);
+    // Nothing in the request tells them apart, and compaction may shorten it:
+    // the ids are unique by construction.
+    assert!(
+        first.iter().all(|id| !second.contains(id)),
+        "{first:?} {second:?}"
+    );
+}

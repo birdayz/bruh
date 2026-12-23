@@ -73,7 +73,8 @@ pub struct Meta {
 pub struct ExecutionTrace {
     pub call_id: String,
     pub calls: Vec<crate::tool::ExecutionCall>,
-    /// Calls after the itemized prefix, counted but not recorded.
+    /// Calls after the itemized prefix: counted in the audit, not itemized;
+    /// the call log records them.
     #[serde(default, skip_serializing_if = "crate::tool::OmittedCalls::is_empty")]
     pub omitted: crate::tool::OmittedCalls,
     /// Completed presentation, including source, retained when the outer result
@@ -291,6 +292,12 @@ pub trait SessionWriter: Send + Sync {
     /// load at startup, a missing one loses a resume.
     fn set_working(&mut self, _working: bool) -> Result<()> {
         Ok(())
+    }
+    /// This journal's call log (RFC 0036 § Every call, recorded), when the
+    /// backend keeps one: every nested call of its scripts, beside the
+    /// journal and never part of it.
+    fn call_log(&self) -> Option<std::sync::Arc<dyn crate::call_log::CallLog>> {
+        None
     }
 }
 

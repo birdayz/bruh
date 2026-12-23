@@ -50,6 +50,7 @@ fn invocation(registry: &Registry) -> Invocation {
         handoffs: None,
         progress: None,
         background: false,
+        calls: Default::default(),
     }
 }
 fn host(invocation: Invocation) -> InvocationHost {
@@ -1117,7 +1118,7 @@ async fn an_unsettled_counted_call_stays_failed_like_an_uncertain_itemized_one()
         host.call("echo", json!({"value":i})).await.unwrap();
     }
     let traced = host.begin("echo", "{}");
-    assert!(matches!(traced, Traced::Counted));
+    assert!(matches!(traced, Traced::Counted(128)));
     let collected = host.collected.lock().unwrap();
     assert_eq!(
         collected.omitted,
@@ -3242,4 +3243,208 @@ impl Tool for Pictures {
         });
         ToolOut::Done(done)
     }
+}
+
+/// Every call an execution records, as a journal's log would get them.
+#[derive(Default)]
+struct MemoryLog(Mutex<Vec<crate::call_log::LoggedCall>>);
+impl crate::call_log::CallLog for MemoryLog {
+    fn begin(&self, execution: &str) -> anyhow::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|call| call.execution != execution);
+        Ok(())
+    }
+    fn append(&self, calls: &[crate::call_log::LoggedCall]) -> anyhow::Result<()> {
+        self.0.lock().unwrap().extend_from_slice(calls);
+        Ok(())
+    }
+    fn page(
+        &self,
+        _: &str,
+        _: Option<&crate::call_log::CallFilter>,
+        _: usize,
+        _: usize,
+    ) -> anyhow::Result<Option<crate::call_log::CallPage>> {
+        Ok(None)
+    }
+}
+
+struct Many;
+#[async_trait]
+impl Coordinator for Many {
+    async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        for value in 0..args["calls"].as_i64().unwrap() {
+            host.call("echo", json!({ "value": value })).await?;
+        }
+        // One that fails, past the itemized prefix too.
+        let _ = host.call("echo", json!({"value":"wrong"})).await;
+        Ok(Value::Null)
+    }
+}
+#[async_trait]
+impl Tool for Many {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn every_call_of_a_long_execution_reaches_the_call_log_with_its_group() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Echo(Arc::default())), definition("echo"))
+        .unwrap();
+    let mut def = definition("many");
+    def.parameters = json!({"type":"object"});
+    registry.register(Arc::new(Many), def).unwrap();
+    let invocation = invocation(&registry);
+    let log = Arc::new(MemoryLog::default());
+    invocation
+        .calls
+        .attach(invocation.generation, Some(log.clone()));
+    let done = finish(invocation.admit("many", r#"{"calls":200}"#, false).await).await;
+    assert_eq!(done.execution_trace().len(), TRACE_CALLS);
+    // Flushed when the execution ended, off the executor.
+    for _ in 0..200 {
+        if log.0.lock().unwrap().len() == 201 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let mut calls = log.0.lock().unwrap().clone();
+    calls.sort_by_key(|call| call.ordinal);
+    assert_eq!(
+        calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+        (0..201).collect::<Vec<_>>()
+    );
+    assert!(calls.iter().all(|c| c.execution == invocation.call_id));
+    assert_eq!(calls[150].arguments, r#"{"value":150}"#);
+    assert!(calls[150].result.contains("150"));
+    assert!(calls[150].elapsed_ms.is_some());
+    assert_eq!(
+        calls[150].groups,
+        [crate::call_log::CallGroup {
+            kind: crate::tool::ActivityKind::Tool,
+            name: Some("echo".into()),
+        }]
+    );
+    assert!(calls[200].is_error && !calls[199].is_error);
+
+    // Another script under the same call id (some providers repeat ids):
+    // the log keeps only its calls.
+    finish(invocation.admit("many", r#"{"calls":2}"#, false).await).await;
+    let logged = || log.0.lock().unwrap().len();
+    for _ in 0..200 {
+        if logged() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let mut calls = log.0.lock().unwrap().clone();
+    calls.sort_by_key(|call| call.ordinal);
+    assert_eq!(
+        calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(calls[1].arguments, r#"{"value":1}"#);
+}
+
+struct SpawnsAndLeaves(Arc<tokio::sync::Notify>);
+#[async_trait]
+impl Coordinator for SpawnsAndLeaves {
+    async fn execute(&self, _: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        let mut spawned = host
+            .spawn("child_process.spawn", process_request("exit 3"), ALL_PIPES)
+            .await?
+            .map_err(|errno| errno.to_string())?;
+        events_of(&mut spawned).await;
+        // A child still running when the script returns; it dies with its
+        // handle, after the script ended.
+        let _running = host
+            .spawn(
+                "child_process.spawn",
+                process_request("exec sleep 30"),
+                ALL_PIPES,
+            )
+            .await?
+            .map_err(|errno| errno.to_string())?;
+        // A call left running when the script returns.
+        let leaf = host.clone();
+        tokio::spawn(async move { leaf.call("hang", json!({"value":1})).await });
+        self.0.notified().await;
+        Ok(Value::Null)
+    }
+}
+#[async_trait]
+impl Tool for SpawnsAndLeaves {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn the_call_log_records_streaming_children_as_they_exited_or_started_and_a_call_cut_off_as_unsettled()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = bash_registry();
+    let started = Arc::new(tokio::sync::Notify::new());
+    registry
+        .register(
+            Arc::new(Hanging {
+                started: started.clone(),
+                dropped: Arc::default(),
+            }),
+            definition("hang"),
+        )
+        .unwrap();
+    let mut def = definition("leaves");
+    def.parameters = json!({"type":"object"});
+    registry
+        .register(Arc::new(SpawnsAndLeaves(started)), def)
+        .unwrap();
+    let mut invocation = invocation(&registry);
+    invocation.cwd = dir.path().to_path_buf();
+    let log = Arc::new(MemoryLog::default());
+    invocation
+        .calls
+        .attach(invocation.generation, Some(log.clone()));
+    finish(invocation.admit("leaves", "{}", false).await).await;
+    for _ in 0..200 {
+        if log.0.lock().unwrap().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // Its exit, after the script ended, records nothing more.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let mut calls = log.0.lock().unwrap().clone();
+    calls.sort_by_key(|call| call.ordinal);
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let child = &calls[0];
+    assert_eq!(child.name, "child_process.spawn");
+    assert!(
+        child.is_error && child.result.contains(r#""status":3"#),
+        "{child:?}"
+    );
+    assert_eq!(child.groups[0].kind, crate::tool::ActivityKind::Command);
+    let running = &calls[1];
+    assert!(
+        !running.is_error && running.result.contains("pid"),
+        "{running:?}"
+    );
+    assert!(!running.result.contains("status"), "{running:?}");
+    let cut = &calls[2];
+    assert_eq!(cut.name, "hang");
+    assert!(
+        cut.is_error && cut.result == UNSETTLED && cut.elapsed_ms.is_none(),
+        "{cut:?}"
+    );
 }

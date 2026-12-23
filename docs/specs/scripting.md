@@ -848,12 +848,8 @@ more tightly when file diffs are present without an uncaught error, and draws
 each file diff after the calls with `✎` and the same syntax-highlighted,
 row-tinted diff presentation as `edit` and `write`. The web renders both direct
 `Diff` presentations and `CodeExecution.files` with the same colored,
-syntax-highlighted diff cards inside a tabbed script workbench: tab 0 shows the
-full script level (source, call trace, logs, return value, errors), the next tab
-(`Edits`, selected by default whenever files changed) shows all changed-file
-diffs together, and subsequent tabs represent individual non-edit operations
-(such as `bash`, `read`, or MCP calls) switching the single panel below the tab
-bar in place. Directory and metadata changes
+syntax-highlighted diff cards: a script's under its `edit` activity row (§
+Presentation), or in its `script` tab when it has no activity. Directory and metadata changes
 are not shown as diffs; the trace lists them.
 
 ## Node child processes
@@ -1191,14 +1187,91 @@ rows. Short of them it gives up its source first, then its earlier calls, down t
 the latest one; only what still does not fit is cropped, keeping its heading and
 the latest rows. When the script ends, the settled exchange replaces it; changed
 files always show as diffs there. The full source and output stay in Ctrl-R.
-An attached terminal receives the same reports over `Watch`. The web's script tab lists calls open (each expandable to its arguments and
-result), while the top tab bar exposes `script`, `Edits` (all file diffs
-together, active by default when files changed), and individual tabs for
-detected non-edit calls above a single shared panel; a call's tab shows the
-images that call attached, and the `script` tab shows them all. A collapsed
-script shows the first nonblank line of an uncaught error, or `Script failed`
-for a whitespace-only diagnostic. `Show error` opens the script tab with the
-original diagnostic available to read and copy. The terminal shows eight call rows.
+An attached terminal receives the same reports over `Watch`. The web draws a
+script as one card: a heading (status, `script`, call count, elapsed) whose
+chevron opens the `script` tab, and under it, open or not, one row per
+activity group (below). The `script` tab holds the source, every call in order
+(each expandable to its arguments and result, those past the itemized prefix
+paged from the call log), logs, the outcome and the images the calls attached.
+A script that made no calls is its heading alone, its source and returned value
+in the tab. A collapsed script shows the first nonblank line of an uncaught
+error, or `Script failed` for a whitespace-only diagnostic. `Show error` opens
+the script tab with the original diagnostic available to read and copy. The
+terminal shows eight call rows.
+
+A script's presentation carries its *activity* (`CodeExecution.activity`,
+[RFC 0036](../rfcs/0036-script-activity.md)): what its nested calls amounted
+to, as one group per kind (`explore`, `edit`, `command`, `test`, `commit`,
+`push`, `merge`, `message`, `spawn`, `skill`, `schedule`, `browser`, and `tool`
+with one group per tool name), in the order each first appeared among the
+calls. Core (`bruh_core::execution::activity`) classifies each call as it is
+admitted, from its full arguments rather than the audit's excerpts, and folds
+it into its group as it settles, so a group counts every call, itemized or
+counted, and how many failed; a call the script's end cut off counts as
+failed, as the audit counts it. Only calls still running are held one by one.
+A group lists its itemized calls (indexes into `calls`). An `explore` group
+lists what was read, listed, searched and counted (`bruh-shell`'s actions for
+a `bash` or `child_process` command that only explores, with relative paths
+under its leading `cd`; a `read`'s path and lines; an `fs` open for reading
+as a read of its path, a directory listing as a listing), each action once:
+the `fs` calls around a read (`fstat`, `read`, `close`, `stat`, `access`,
+`realpath`) add nothing of their own. The execution host classifies `fs`
+from the request itself, so an `open` for writing, and any operation on a
+handle opened for writing, is an `edit`. A `command` group lists each command
+as written and its exit status (`bash`'s `(exit N)`, a child process's
+`status`, 0 for a `bash` that succeeded; a streaming child's arrives when it
+exits). A `browser` group lists the pages it navigated to. A call whose
+result carries commits, pushes or a test report is in the `commit`, `push` or
+`test` group instead (each of them, when it carries several), never also a
+command; merges are not marked yet. Lists keep the earliest calls (64
+actions, 32 commands, 32 pages per group), strings at most 1 KiB, and count
+the rest. Activity is journaled with the presentation and restored with it;
+a presentation journaled before activity existed (or a script interrupted
+before it finished) gets one derived from its itemized calls when it is
+bounded, where arguments that were clipped make a command, never guessed
+exploration, and its counted calls become one `tool` group without a name.
+On the web wire it is the `ScriptActivity` effect (web § Protocol). The web
+draws the groups as rows; the terminal does not yet.
+
+### The call log
+
+The audit itemizes an execution's first 128 calls; the *call log*
+(`bruh_core::call_log`, RFC 0036 § Every call, recorded) records every call,
+itemized or not, as it settles: its execution (the outer call ID), its ordinal
+among all the execution's calls, name, arguments and result (each clipped to
+64 KiB, full size kept), outcome, computer, duration, and the activity groups
+it counted in (kind, and a tool group's name), so selecting one group's calls
+is a scan, never a second classification. A call still running when its
+execution ended is recorded as not settled; a streaming child when it exits.
+The log is not provider history: it is never sent to a model and never read on
+resume, only paged by a frontend.
+
+Core buffers settled calls per agent and hands them to the session writer's
+`CallLog` (`SessionWriter::call_log`) at the agent boundaries the audit is
+flushed at, when an execution ends, and when 8 MiB are pending. Past 64 MiB
+pending (flushes falling behind what settles) new calls are dropped, as are
+calls of a session with no log and of a session generation no longer attached.
+A failed append loses its batch. A crash loses at
+most the unflushed tail, which the activity's counts still cover.
+
+Storage belongs to the session store. Both local backends keep it beside the
+journal as `<journal stem>.calls/`, one file per execution, a JSON line per
+call in the order flushed (readers order by ordinal, the last record of an
+ordinal winning, and skip an unfinished last line); no catalog discovers it.
+An execution starts its file afresh when it begins (`CallLog::begin`, after
+what is pending has been flushed), so a script under a call id used before
+(a provider that repeats ids despite provider § Tool call ids, or a script
+run again after a restart) leaves no stale calls. The earlier script's calls
+are gone then: a page says how many calls the log holds of the call id in any
+selection (`recorded`, beside `unrecorded`), and a reader that knows how
+many its script made compares, so it never shows another script's calls as
+its own (web § Protocol, `expected_total`). A journal's log holds 256 MiB in full (each agent's
+journal has its own log and bound); past that a call is recorded bare (name, outcome, duration,
+sizes), past twice that only counted, and a page says how many were only
+counted (`unrecorded`). A fork copies the log of the executions in its
+copied prefix; compaction never touches it; `remove_calls` removes it with
+its journal. `SessionStore::call_log` reads it without the lease; a page holds
+at most 200 calls. The web serves it as `ListExecutionCalls` (web § Protocol).
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.

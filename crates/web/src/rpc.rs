@@ -985,6 +985,109 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         })
     }
 
+    async fn list_execution_calls(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, pb::ListExecutionCallsRequest>,
+    ) -> ServiceResult<pb::ListExecutionCallsResponse> {
+        bounded(request.agent, 64, "agent")?;
+        bounded(request.call_id, 256, "call id")?;
+        crate::valid_id(request.conversation_id).map_err(invalid)?;
+        if request.call_id.is_empty() {
+            return Err(invalid("call id is required"));
+        }
+        let filter = match request.kind {
+            None => None,
+            Some(kind) => {
+                let kind = kind
+                    .as_known()
+                    .and_then(crate::effects::kind_from_proto)
+                    .ok_or_else(|| invalid("unknown activity kind"))?;
+                if let Some(name) = request.name {
+                    bounded(name, 1024, "name")?;
+                }
+                Some(bruh_core::call_log::CallFilter {
+                    kind,
+                    name: request.name.map(str::to_owned),
+                })
+            }
+        };
+        let root = self.0.path(request.conversation_id).map_err(invalid)?;
+        let agent = request.agent.to_owned();
+        let call_id = request.call_id.to_owned();
+        let offset = request.offset as usize;
+        let expected_total = request.expected_total;
+        let limit = match request.limit {
+            0 => 100,
+            limit => (limit as usize).min(bruh_core::call_log::CALL_PAGE_LIMIT),
+        };
+        let store = self.0.store.clone();
+        let page = tokio::task::spawn_blocking(move || -> Result<_, ConnectError> {
+            if !root.is_file() {
+                return Err(ConnectError::not_found(format!(
+                    "no conversation `{}`",
+                    root.file_stem().unwrap_or_default().to_string_lossy()
+                )));
+            }
+            let journal = if agent.is_empty() || agent == bruh_agents::ROOT {
+                root
+            } else {
+                bruh_agents::journal_of(&root, &agent)
+                    .map_err(failed)?
+                    .ok_or_else(|| ConnectError::not_found(format!("no agent `{agent}`")))?
+            };
+            let log = store.call_log(&journal).ok_or_else(|| {
+                ConnectError::not_found("This conversation's store keeps no call log")
+            })?;
+            let page = log
+                .page(&call_id, filter.as_ref(), offset, limit)
+                .map_err(failed)?
+                .ok_or_else(|| {
+                    ConnectError::not_found(
+                        "The call log has no calls of this script: it ran before calls were logged, or its log is gone",
+                    )
+                })?;
+            // A call id can repeat: a log that knows of a different number of
+            // calls under it is another script's, or not all of this one's.
+            if let Some(expected) = expected_total
+                && page.recorded + page.unrecorded != u64::from(expected)
+            {
+                return Err(ConnectError::failed_precondition(
+                    "The call log holds another execution with this call id, or not all of this script's calls",
+                ));
+            }
+            Ok(page)
+        })
+        .await
+        .map_err(internal)??;
+        let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+        Response::ok(pb::ListExecutionCallsResponse {
+            total: count(page.total),
+            unrecorded: count(page.unrecorded),
+            calls: page
+                .calls
+                .into_iter()
+                .map(|call| pb::ExecutionCall {
+                    arguments_bytes: (call.bare
+                        || call.arguments_bytes > call.arguments.len() as u64)
+                        .then_some(call.arguments_bytes),
+                    result_bytes: (call.bare || call.result_bytes > call.result.len() as u64)
+                        .then_some(call.result_bytes),
+                    name: call.name,
+                    arguments: call.arguments,
+                    result: call.result,
+                    is_error: call.is_error,
+                    elapsed_ms: call.elapsed_ms,
+                    computer: call.computer,
+                    ordinal: count(call.ordinal),
+                    bare: call.bare,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
     async fn send_session_message(
         &self,
         _: RequestContext,
@@ -1471,7 +1574,15 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
             tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
         let shutdown = self.0.shutdown.clone();
         // (output, changes, from, first, done, heartbeat, shutdown)
-        let state = (output, changes, request.from, true, false, heartbeat, shutdown);
+        let state = (
+            output,
+            changes,
+            request.from,
+            true,
+            false,
+            heartbeat,
+            shutdown,
+        );
         let stream = futures_util::stream::unfold(state, |mut state| async move {
             let (output, changes, from, first, done, heartbeat, shutdown) = &mut state;
             if *done {

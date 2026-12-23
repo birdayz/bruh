@@ -148,11 +148,14 @@ export function CommitCard({ commit, pushedTo }: { commit: Commit; pushedTo?: st
   );
 }
 
+/** A push's range, as its push line writes it. */
+export const pushRange = (push: Push) => (push.from ? `${push.from.slice(0, 7)}..${push.to.slice(0, 7)}` : `new branch at ${push.to.slice(0, 7)}`);
+
 /** One push a command sent: how many commits went to which branch, and the range. */
 export function PushLine({ push }: { push: Push }) {
   const count = push.commits.length + push.commitsOmitted;
   const where = `${push.remote}/${push.branch}`;
-  const range = push.from ? `${push.from.slice(0, 7)}..${push.to.slice(0, 7)}` : `new branch at ${push.to.slice(0, 7)}`;
+  const range = pushRange(push);
   return (
     <div className="push-line" aria-label={`Pushed ${count} commit${count === 1 ? "" : "s"} to ${where}`}>
       <ArrowUp size={13} aria-hidden className="push-line-icon" />

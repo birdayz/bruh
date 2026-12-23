@@ -106,3 +106,44 @@ async fn a_created_agents_commands_are_told_its_journal_not_the_roots() {
     );
     agents.shutdown(bruh_core::process::GRACE).await;
 }
+
+#[test]
+fn an_agents_journal_is_the_live_one_by_its_name_else_the_latest_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("session.jsonl");
+    let spec = |name: &str, created: u64, deleted: bool| Spec {
+        name: name.into(),
+        parent: ROOT.into(),
+        provider: ProviderId::default_instance("mock"),
+        model: String::new(),
+        effort: None,
+        cwd: dir.path().into(),
+        computer: None,
+        tools: None,
+        plugin_tools: None,
+        journal: Some(dir.path().join(format!("{name}-{created}.jsonl"))),
+        deleted,
+        created,
+    };
+    write_manifest(
+        &agents_dir(&root),
+        &[
+            spec("helper", 1, true),
+            spec("helper", 2, false),
+            spec("helper", 3, true),
+            spec("gone", 5, true),
+            spec("gone", 9, true),
+            spec("gone", 7, true),
+        ],
+    )
+    .unwrap();
+    let journal = |name: &str| journal_of(&root, name).unwrap();
+    assert_eq!(journal("helper"), Some(dir.path().join("helper-2.jsonl")));
+    assert_eq!(journal("gone"), Some(dir.path().join("gone-9.jsonl")));
+    assert_eq!(journal("never"), None);
+    // A session that never had agents has no manifest.
+    assert_eq!(
+        journal_of(&dir.path().join("other.jsonl"), "helper").unwrap(),
+        None
+    );
+}

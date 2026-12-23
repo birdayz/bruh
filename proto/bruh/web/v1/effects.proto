@@ -368,3 +368,94 @@ message MessageSent {
   // The answer's full size in bytes.
   uint32 answer_size = 10;
 }
+
+// What a script's calls amounted to: one group per kind, in the order each
+// kind first appeared (docs/rfcs/0036-script-activity.md). Effect groups
+// carry no copy of their effects: those are effects of the same result.
+message ScriptActivity {
+  repeated ActivityGroup groups = 1;
+}
+
+// A script's calls of one kind.
+message ActivityGroup {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_EXPLORE = 1;
+    KIND_EDIT = 2;
+    KIND_COMMAND = 3;
+    KIND_TEST = 4;
+    KIND_COMMIT = 5;
+    KIND_PUSH = 6;
+    KIND_MERGE = 7;
+    KIND_MESSAGE = 8;
+    KIND_SPAWN = 9;
+    KIND_SKILL = 10;
+    KIND_SCHEDULE = 11;
+    KIND_BROWSER = 12;
+    KIND_TOOL = 13;
+  }
+  Kind kind = 1;
+  // How many calls it has and how many failed, every call counted.
+  uint32 calls = 2;
+  uint32 failed = 3;
+  // Its calls among the itemized ones: indexes into the presentation's
+  // `calls`. Fewer than `calls` when some fell past the itemized prefix; the
+  // call log has the rest.
+  repeated uint32 itemized = 4;
+  // For KIND_TOOL: the tool's name.
+  string name = 5;
+  // For KIND_EXPLORE: what it read, listed, searched and counted, bounded.
+  repeated ExploreAction explore = 6;
+  uint32 explore_omitted = 7;
+  // For KIND_COMMAND: each command and how it ended, bounded.
+  repeated ActivityCommand commands = 8;
+  uint32 commands_omitted = 9;
+  // For KIND_BROWSER: the pages it navigated to, bounded.
+  repeated string pages = 10;
+  uint32 pages_omitted = 11;
+}
+
+// One thing an exploring call did, as bruh-shell describes it.
+message ExploreAction {
+  // Printed all or part of a file.
+  message Read {
+    string path = 1;
+    // Which lines, as the command chose them (`120-350`, `last 30`); absent
+    // for the whole file.
+    optional string lines = 2;
+  }
+  // Listed a directory or looked for files by name.
+  message List {
+    // Absent for the directory the call ran in.
+    optional string path = 1;
+    optional string pattern = 2;
+  }
+  // Searched file contents.
+  message Search {
+    string pattern = 1;
+    repeated string paths = 2;
+    // Which files: a `--glob`, `--type` or `--include`.
+    optional string glob = 3;
+  }
+  // Counted a file's lines, words or bytes.
+  message Count {
+    string path = 1;
+  }
+  oneof action {
+    Read read = 1;
+    List list = 2;
+    Search search = 3;
+    Count count = 4;
+  }
+  // The itemized call it came from, when it was itemized.
+  optional uint32 call = 5;
+}
+
+// A command a script ran that was neither exploration nor an effect's.
+message ActivityCommand {
+  string command = 1;
+  // Its exit status, when it ended with one.
+  optional int32 exit = 2;
+  // The itemized call it came from, when it was itemized.
+  optional uint32 call = 3;
+}

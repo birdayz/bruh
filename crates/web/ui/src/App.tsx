@@ -51,6 +51,7 @@ import { mergeTitles, observeTitle, reuseChats, type TitleObservation } from "./
 import { applyListChange, toChat } from "./lib/conversation-list";
 import { client, Code, errorMessage, isCode, withProgress } from "./lib/rpc";
 import { agentColor, waitingNotice } from "./lib/agents";
+import { ExecutionScopeContext } from "./lib/execution-calls";
 import { BrowserControl, BrowserControlAction, SessionSwitchState, type McpServer, type McpSettings, type SessionSwitch } from "./gen/bruh/web/v1/web_pb";
 import { paneWidth } from "./lib/browser";
 import type { ProviderId } from "./lib/provider";
@@ -1274,6 +1275,8 @@ export default function App() {
     [messaged, controlBrowser],
   );
   const chat = chats.find((c) => c.id === state.id);
+  // Which transcript a script's calls are paged from (RFC 0036).
+  const executionScope = useMemo(() => ({ conversationId: state.id ?? "", agent: agent?.name ?? "" }), [state.id, agent?.name]);
   const blocks = agent?.blocks ?? [];
   // Where each commit shown went, from every push in this transcript.
   const pushed = useMemo(() => pushedCommits(agent?.blocks ?? []), [agent?.blocks]);
@@ -1638,6 +1641,7 @@ export default function App() {
                     <div className="conversation-date" data-transcript-head="">
                       {conversationDate(chat?.activity ?? Date.now())}
                     </div>
+                    <ExecutionScopeContext.Provider value={executionScope}>
                     {blocks.map((block, i) => (
                       <Suspense
                         key={block.key}
@@ -1662,6 +1666,7 @@ export default function App() {
                         />
                       </Suspense>
                     ))}
+                    </ExecutionScopeContext.Provider>
                     {!blocks.length && !busy && (
                       <div className="turn-notice">
                         Nothing here yet.

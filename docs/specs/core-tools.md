@@ -123,6 +123,15 @@ and sessions (`messages`, [agents § Messages a script sent](agents.md#messages-
 at most 16 in the audit's order, the rest counted, each body and answer at most
 8 KiB with its full size kept.
 
+A script's presentation also carries its activity: what its nested calls
+amounted to, one group per kind, counting every call ([scripting §
+Presentation](scripting.md#presentation)). Each group lists at most 64 explore
+actions, 32 commands and 32 pages, each string at most 1 KiB, the rest counted;
+a script presentation restored without activity gets one derived from its
+itemized calls. Every call, itemized or not, is also recorded in the session's
+call log beside the journal ([scripting § The call log](scripting.md#the-call-log)),
+which no presentation carries and nothing replays.
+
 A presentation is bounded however much its tool wrote: a diff line is clipped at
 1 KiB with `…`, and one presentation carries at most 256 KiB of diff text over
 all its files; the lines past that become a `… N more lines` summary, and the
