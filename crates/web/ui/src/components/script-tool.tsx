@@ -151,7 +151,7 @@ function ScriptCalls({ trace, omitted, callId, loadRest = false }: { trace: Trac
     next = index + 1;
   }
   if (trace.length > next) rows.push(gap(trace.length - next, "gap-end"));
-  if (omitted.calls > 0) rows.push(<MoreCalls key="more" callId={callId} offset={trace.length} total={total} renderCall={loggedCallRow} autoLoad={loadRest} />);
+  if (omitted.calls > 0) rows.push(<MoreCalls key="more" callId={callId} offset={trace.length} total={total} expectedTotal={total} renderCall={loggedCallRow} autoLoad={loadRest} />);
   return <section className="script-calls" role="group" aria-label="Tool calls">
     <div className="tool-result-heading">
       <span>Tool calls</span>
@@ -284,7 +284,7 @@ export function ScriptWorkbench({
         <div className="script-tab-panel" role="tabpanel">
           {notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
           {computer && <div className="tool-result-heading">Computer: {computer}</div>}
-          <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} callId={callId} />
+          <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={!activity?.groups.length} callId={callId} />
           {media}
         </div>
       )}
