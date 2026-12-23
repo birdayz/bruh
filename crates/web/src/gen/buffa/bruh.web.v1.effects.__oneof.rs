@@ -143,3 +143,83 @@ pub mod message_sent {
         }
     }
 }
+pub mod explore_action {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, PartialEq, Debug)]
+    pub enum Action {
+        Read(::buffa::alloc::boxed::Box<super::super::super::explore_action::Read>),
+        List(::buffa::alloc::boxed::Box<super::super::super::explore_action::List>),
+        Search(::buffa::alloc::boxed::Box<super::super::super::explore_action::Search>),
+        Count(::buffa::alloc::boxed::Box<super::super::super::explore_action::Count>),
+    }
+    impl ::buffa::Oneof for Action {}
+    impl From<super::super::super::explore_action::Read> for Action {
+        fn from(v: super::super::super::explore_action::Read) -> Self {
+            Self::Read(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::explore_action::Read>
+    for ::core::option::Option<Action> {
+        fn from(v: super::super::super::explore_action::Read) -> Self {
+            Self::Some(Action::from(v))
+        }
+    }
+    impl From<super::super::super::explore_action::List> for Action {
+        fn from(v: super::super::super::explore_action::List) -> Self {
+            Self::List(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::explore_action::List>
+    for ::core::option::Option<Action> {
+        fn from(v: super::super::super::explore_action::List) -> Self {
+            Self::Some(Action::from(v))
+        }
+    }
+    impl From<super::super::super::explore_action::Search> for Action {
+        fn from(v: super::super::super::explore_action::Search) -> Self {
+            Self::Search(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::explore_action::Search>
+    for ::core::option::Option<Action> {
+        fn from(v: super::super::super::explore_action::Search) -> Self {
+            Self::Some(Action::from(v))
+        }
+    }
+    impl From<super::super::super::explore_action::Count> for Action {
+        fn from(v: super::super::super::explore_action::Count) -> Self {
+            Self::Count(::buffa::alloc::boxed::Box::new(v))
+        }
+    }
+    impl From<super::super::super::explore_action::Count>
+    for ::core::option::Option<Action> {
+        fn from(v: super::super::super::explore_action::Count) -> Self {
+            Self::Some(Action::from(v))
+        }
+    }
+    impl ::serde::Serialize for Action {
+        fn serialize<S: ::serde::Serializer>(
+            &self,
+            s: S,
+        ) -> ::core::result::Result<S::Ok, S::Error> {
+            use ::serde::ser::SerializeMap;
+            let mut map = s.serialize_map(Some(1))?;
+            match self {
+                Self::Read(v) => {
+                    map.serialize_entry("read", &**v)?;
+                }
+                Self::List(v) => {
+                    map.serialize_entry("list", &**v)?;
+                }
+                Self::Search(v) => {
+                    map.serialize_entry("search", &**v)?;
+                }
+                Self::Count(v) => {
+                    map.serialize_entry("count", &**v)?;
+                }
+            }
+            map.end()
+        }
+    }
+}

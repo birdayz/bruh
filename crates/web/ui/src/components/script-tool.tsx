@@ -13,7 +13,9 @@ import type { ToolPart } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
 import { RunningToolTime, ToolStatus } from "./tool-heading";
 import { copyText } from "@/lib/clipboard";
-import type { CodeExecution, ToolImage } from "@/lib/chat";
+import type { CodeExecution, ScriptActivity, ToolImage } from "@/lib/chat";
+import type { LoggedCall } from "@/lib/execution-calls";
+import { MoreCalls } from "./more-calls";
 import { ToolImages } from "./tool-images";
 import { ActivityRows, type ActivityEffects } from "./activity-rows";
 import { formatDuration, sampleCalls, toolSummary } from "@/lib/tool-summary";
@@ -132,8 +134,14 @@ function CallRow({ call }: { call: Trace }) {
   </li>;
 }
 
-/** The calls a script made, in order: failures kept in view, the rest a click away. */
-function ScriptCalls({ trace, omitted }: { trace: Trace[]; omitted: { calls: number; failed: number } }) {
+/** A call paged from the call log, as a row like the itemized ones. */
+export const loggedCallRow = (call: LoggedCall) => <CallRow key={`log-${call.ordinal}`} call={{ id: String(call.ordinal), name: call.name, arguments: call.arguments, computer: call.computer, elapsed_ms: call.elapsed_ms, result: { text: call.result, is_error: call.is_error } }} />;
+
+/**
+ * The calls a script made, in order: failures kept in view, the rest a click
+ * away, and those past the itemized ones paged from the call log.
+ */
+function ScriptCalls({ trace, omitted, callId, loadRest = false }: { trace: Trace[]; omitted: { calls: number; failed: number }; callId?: string; loadRest?: boolean }) {
   const [all, setAll] = useState(false);
   const total = trace.length + omitted.calls;
   if (total === 0) return null;
@@ -148,14 +156,14 @@ function ScriptCalls({ trace, omitted }: { trace: Trace[]; omitted: { calls: num
     next = index + 1;
   }
   if (trace.length > next) rows.push(gap(trace.length - next, "gap-end"));
+  if (omitted.calls > 0) rows.push(<MoreCalls key="more" callId={callId} offset={trace.length} total={total} renderCall={loggedCallRow} autoLoad={loadRest} />);
   return <section className="script-calls" role="group" aria-label="Tool calls">
     <div className="tool-result-heading">
       <span>Tool calls</span>
       <span className="script-calls-count">{total.toLocaleString()}{failed > 0 && <span className="script-calls-failed"> · {failed.toLocaleString()} failed</span>}</span>
     </div>
     <ol className="script-call-list">{rows}</ol>
-    {shown.length < trace.length && <button type="button" className="text-button" onClick={() => setAll(true)}>Show all {trace.length.toLocaleString()} recorded calls</button>}
-    {omitted.calls > 0 && <p className="script-calls-omitted">{omitted.calls.toLocaleString()} more call{omitted.calls === 1 ? " was" : "s were"} counted but not recorded individually{omitted.failed > 0 ? ` · ${omitted.failed.toLocaleString()} failed` : ""}</p>}
+    {shown.length < trace.length && <button type="button" className="text-button" onClick={() => setAll(true)}>{omitted.calls ? `Show the first ${trace.length.toLocaleString()} calls` : `Show all ${trace.length.toLocaleString()} calls`}</button>}
   </section>;
 }
 
@@ -168,6 +176,8 @@ export function ScriptTool({
   presentation,
   showSource = true,
   showFiles = true,
+  callId,
+  loadRest,
 }: {
   source: string;
   /** The call's text blocks, `T.name` in the script. */
@@ -178,6 +188,10 @@ export function ScriptTool({
   presentation?: CodeExecution;
   showSource?: boolean;
   showFiles?: boolean;
+  /** The script's own call id, for paging its calls past the itemized ones. */
+  callId?: string;
+  /** Page them in at once. */
+  loadRest?: boolean;
 }) {
   const result: ScriptResult | null = presentation ? {
     result: { value: presentation.value, logs: presentation.logs },
@@ -190,7 +204,7 @@ export function ScriptTool({
     {showSource && <ScriptSection title={presentation && !["typescript", "ts"].includes(presentation.language) ? `${presentation.language} source` : "TypeScript source"} text={presentation?.source ?? source} language={!presentation || ["typescript", "ts"].includes(presentation.language) ? "typescript" : "text"} />}
     {showSource && texts && Object.entries(texts).map(([name, text]) => <ScriptSection key={name} title={`T.${name}`} label={`Text block ${name}`} text={text} />)}
     {result ? <>
-      <ScriptCalls trace={result.trace} omitted={presentation?.omitted ?? { calls: 0, failed: 0 }} />
+      <ScriptCalls trace={result.trace} omitted={presentation?.omitted ?? { calls: 0, failed: 0 }} callId={callId} loadRest={loadRest} />
       {showFiles && presentation?.files?.map((diff, index) => <FileDiffView key={`${diff.path}-${index}`} diff={diff} defaultOpen={index < 6} />)}
       {!!result.result?.logs.length && <ScriptSection title="Logs" label="Console logs" text={result.result.logs.join("\n")} />}
       {value != null && <ScriptSection title="Return value" text={readable(value)} language={typeof value === "string" ? "text" : "json"} />}
@@ -291,6 +305,8 @@ export function ScriptWorkbench({
   images = [],
   effects,
   cards,
+  activity,
+  callId,
 }: {
   title: string;
   detail?: { text: string; code: boolean };
@@ -312,6 +328,10 @@ export function ScriptWorkbench({
   effects?: ActivityEffects;
   /** The transcript's cards for each effect kind, shown inside their activity rows. */
   cards?: Partial<Record<string, ReactNode>>;
+  /** What the calls amounted to (RFC 0036): with groups, rows replace the per-call tabs. */
+  activity?: ScriptActivity;
+  /** The script's own call id, for paging its calls past the itemized ones. */
+  callId?: string;
 }) {
   const files = presentation?.files ?? [];
   const calls: CodeExecution["calls"] =
@@ -354,6 +374,8 @@ export function ScriptWorkbench({
   // Automatic default tab: "edits" whenever files changed, otherwise collapsed (null).
   const defaultTab = files.length > 0 ? "edits" : null;
   const [selectedTab, setSelectedTab] = useState<string | null | undefined>(undefined);
+  // The script tab pages in every call at once when opened to show them all.
+  const [loadRest, setLoadRest] = useState(false);
   const rawTab = selectedTab === undefined ? defaultTab : selectedTab;
   const activeTab =
     rawTab === "edits" && files.length === 0
@@ -370,7 +392,7 @@ export function ScriptWorkbench({
 
   // With an activity summary (RFC 0036) its rows replace the per-call tabs and
   // the Edits tab: the card reads as what the script did, the source a click away.
-  if (presentation?.activity?.length) {
+  if (activity?.groups.length) {
     const open = activeTab === "script";
     return (
       <div className={`w-full rounded-md border tool-card script-workbench has-activity${open ? " is-open" : ""}`} data-status={state}>
@@ -393,7 +415,7 @@ export function ScriptWorkbench({
           <div className="script-tab-panel" role="tabpanel">
             {notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
             {computer && <div className="tool-result-heading">Computer: {computer}</div>}
-            <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} />
+            <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} callId={callId} loadRest={loadRest} />
             {media}
           </div>
         )}
@@ -404,7 +426,11 @@ export function ScriptWorkbench({
           </div>
         )}
         <ActivityRows
-          presentation={presentation}
+          activity={activity}
+          presentation={{ calls, files, omitted }}
+          callId={callId}
+          renderLogged={loggedCallRow}
+          onShowAll={() => { setLoadRest(true); setSelectedTab("script"); }}
           effects={effects}
           cards={cards}
           renderCall={(index) => {
@@ -556,6 +582,7 @@ export function ScriptWorkbench({
                 presentation={presentation}
                 showSource={showSource}
                 showFiles={false}
+                callId={callId}
               />
               {media}
             </>

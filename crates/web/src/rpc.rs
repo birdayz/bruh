@@ -985,6 +985,17 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
         })
     }
 
+    async fn list_execution_calls(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, pb::ListExecutionCallsRequest>,
+    ) -> ServiceResult<pb::ListExecutionCallsResponse> {
+        // The call log (RFC 0036 § Every call, recorded) is not built yet.
+        Err(ConnectError::unimplemented(
+            "this host does not keep a call log yet",
+        ))
+    }
+
     async fn send_session_message(
         &self,
         _: RequestContext,

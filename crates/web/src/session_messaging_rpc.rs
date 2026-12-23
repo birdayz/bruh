@@ -326,6 +326,7 @@ impl crate::connect::bruh::web::v1::BruhService for Endpoint {
         run_action(RunActionRequest) -> RunActionResponse,
         delete_agent(DeleteAgentRequest) -> DeleteAgentResponse,
         report_panel_view(ReportPanelViewRequest) -> ReportPanelViewResponse,
+        list_execution_calls(ListExecutionCallsRequest) -> ListExecutionCallsResponse,
         force_switch(ForceSwitchRequest) -> ForceSwitchResponse,
         open_browser(OpenBrowserRequest) -> OpenBrowserResponse,
         start_browser_stream(StartBrowserStreamRequest) -> StartBrowserStreamResponse,

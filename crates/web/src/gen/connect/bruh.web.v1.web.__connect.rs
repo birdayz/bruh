@@ -110,6 +110,14 @@ pub type OwnedGetTranscriptRequestView = ::buffa::view::OwnedView<
 pub type OwnedGetTranscriptResponseView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::GetTranscriptResponseView<'static>,
 >;
+///Shorthand for `OwnedView<ListExecutionCallsRequestView<'static>>`.
+pub type OwnedListExecutionCallsRequestView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsRequestView<'static>,
+>;
+///Shorthand for `OwnedView<ListExecutionCallsResponseView<'static>>`.
+pub type OwnedListExecutionCallsResponseView = ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsResponseView<'static>,
+>;
 ///Shorthand for `OwnedView<SendRequestView<'static>>`.
 pub type OwnedSendRequestView = ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::SendRequestView<'static>,
@@ -820,6 +828,40 @@ for crate::proto::bruh::web::v1::__buffa::view::GetTranscriptResponseView<'_> {
 impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::GetTranscriptResponse>
 for ::buffa::view::OwnedView<
     crate::proto::bruh::web::v1::__buffa::view::GetTranscriptResponseView<'static>,
+> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
+    }
+    /// An `OwnedView` still holds the buffer it was decoded from, so
+    /// its large fields can be handed to the response body by
+    /// reference count instead of copied. The bare view impl above
+    /// cannot do this: it has borrows but no buffer to name.
+    fn encode_segments(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body_segments(
+            self.reborrow(),
+            self.bytes(),
+            codec,
+        )
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ListExecutionCallsResponse>
+for crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsResponseView<'_> {
+    fn encode(
+        &self,
+        codec: ::connectrpc::CodecFormat,
+    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
+        ::connectrpc::__codegen::encode_view_body(self, codec)
+    }
+}
+impl ::connectrpc::Encodable<crate::proto::bruh::web::v1::ListExecutionCallsResponse>
+for ::buffa::view::OwnedView<
+    crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsResponseView<'static>,
 > {
     fn encode(
         &self,
@@ -1996,6 +2038,12 @@ pub const BRUH_SERVICE_GET_TRANSCRIPT_SPEC: ::connectrpc::Spec = ::connectrpc::S
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
+/// Static [`Spec`](::connectrpc::Spec) for the `ListExecutionCalls` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
+pub const BRUH_SERVICE_LIST_EXECUTION_CALLS_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
+        "/bruh.web.v1.BruhService/ListExecutionCalls",
+        ::connectrpc::StreamType::Unary,
+    )
+    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `Send` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const BRUH_SERVICE_SEND_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/bruh.web.v1.BruhService/Send",
@@ -2563,6 +2611,32 @@ pub trait BruhService: Send + Sync + 'static {
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 crate::proto::bruh::web::v1::GetTranscriptResponse,
+            > + Send + use<'a, Self>,
+        >,
+    > + Send;
+    /// A range of the calls one script made, from the session's call log
+    /// (docs/rfcs/0036-script-activity.md § Every call, recorded): every call,
+    /// including those past the itemized prefix its result carries. Fails with
+    /// NOT_FOUND when the call log has no such execution.
+    ///
+    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
+    ///
+    /// `request` is borrowed from the request body and is valid for the
+    /// duration of the call; message fields are read directly on it
+    /// (zero-copy). The response cannot borrow from `request` — use
+    /// `.to_owned_message()` (or copy the specific fields) for anything
+    /// returned, stored, or moved into `tokio::spawn`.
+    fn list_execution_calls<'a>(
+        &'a self,
+        ctx: ::connectrpc::RequestContext,
+        request: ::connectrpc::ServiceRequest<
+            '_,
+            crate::proto::bruh::web::v1::ListExecutionCallsRequest,
+        >,
+    ) -> impl ::std::future::Future<
+        Output = ::connectrpc::ServiceResult<
+            impl ::connectrpc::Encodable<
+                crate::proto::bruh::web::v1::ListExecutionCallsResponse,
             > + Send + use<'a, Self>,
         >,
     > + Send;
@@ -3732,6 +3806,35 @@ impl<S: BruhService> BruhServiceExt for S {
             .with_spec(BRUH_SERVICE_GET_TRANSCRIPT_SPEC)
             .route_view(
                 BRUH_SERVICE_SERVICE_NAME,
+                "ListExecutionCalls",
+                {
+                    let svc = ::std::sync::Arc::clone(&self);
+                    ::connectrpc::view_handler_fn(move |
+                        ctx,
+                        req: ::buffa::view::OwnedView<
+                            crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsRequestView<
+                                'static,
+                            >,
+                        >,
+                        format|
+                    {
+                        let svc = ::std::sync::Arc::clone(&svc);
+                        async move {
+                            let sreq = ::connectrpc::ServiceRequest::<
+                                crate::proto::bruh::web::v1::ListExecutionCallsRequest,
+                            >::from_parts(req.reborrow(), req.bytes());
+                            svc.list_execution_calls(ctx, sreq)
+                                .await?
+                                .encode::<
+                                    crate::proto::bruh::web::v1::ListExecutionCallsResponse,
+                                >(format)
+                        }
+                    })
+                },
+            )
+            .with_spec(BRUH_SERVICE_LIST_EXECUTION_CALLS_SPEC)
+            .route_view(
+                BRUH_SERVICE_SERVICE_NAME,
                 "Send",
                 {
                     let svc = ::std::sync::Arc::clone(&self);
@@ -4754,6 +4857,12 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .with_spec(BRUH_SERVICE_GET_TRANSCRIPT_SPEC),
                 )
             }
+            "ListExecutionCalls" => {
+                Some(
+                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
+                        .with_spec(BRUH_SERVICE_LIST_EXECUTION_CALLS_SPEC),
+                )
+            }
             "Send" => {
                 Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -5172,6 +5281,28 @@ impl<T: BruhService> ::connectrpc::Dispatcher for BruhServiceServer<T> {
                         .await?
                         .encode::<
                             crate::proto::bruh::web::v1::GetTranscriptResponse,
+                        >(format)
+                })
+            }
+            "ListExecutionCalls" => {
+                let svc = ::std::sync::Arc::clone(&self.inner);
+                Box::pin(async move {
+                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
+                        crate::proto::bruh::web::v1::ListExecutionCallsRequest,
+                    >(request.encoded()?, format)?;
+                    let req: crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsRequestView<
+                        '_,
+                    > = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
+                        &body,
+                        ctx.decode_options(),
+                    )?;
+                    let req = ::connectrpc::ServiceRequest::<
+                        crate::proto::bruh::web::v1::ListExecutionCallsRequest,
+                    >::from_parts(&req, &body);
+                    svc.list_execution_calls(ctx, req)
+                        .await?
+                        .encode::<
+                            crate::proto::bruh::web::v1::ListExecutionCallsResponse,
                         >(format)
                 })
             }
@@ -6678,6 +6809,51 @@ where
                 &self.transport,
                 &self.config,
                 BRUH_SERVICE_GET_TRANSCRIPT_SPEC
+                    .with_origin(::connectrpc::SpecOrigin::Client),
+                request,
+                options,
+            )
+            .await
+    }
+    /// Call the ListExecutionCalls RPC. Sends a request to /bruh.web.v1.BruhService/ListExecutionCalls.
+    pub async fn list_execution_calls(
+        &self,
+        request: crate::proto::bruh::web::v1::ListExecutionCallsRequest,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        self.list_execution_calls_with_options(
+                request,
+                ::connectrpc::client::CallOptions::default(),
+            )
+            .await
+    }
+    /// Call the ListExecutionCalls RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
+    pub async fn list_execution_calls_with_options(
+        &self,
+        request: crate::proto::bruh::web::v1::ListExecutionCallsRequest,
+        options: ::connectrpc::client::CallOptions,
+    ) -> Result<
+        ::connectrpc::client::UnaryResponse<
+            ::buffa::view::OwnedView<
+                crate::proto::bruh::web::v1::__buffa::view::ListExecutionCallsResponseView<
+                    'static,
+                >,
+            >,
+        >,
+        ::connectrpc::ConnectError,
+    > {
+        ::connectrpc::client::call_unary(
+                &self.transport,
+                &self.config,
+                BRUH_SERVICE_LIST_EXECUTION_CALLS_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

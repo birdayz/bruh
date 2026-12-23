@@ -169,7 +169,9 @@ it("counts calls past the itemized trace in its totals", async () => {
   expect(presentation?.omitted).toEqual({ calls: 1500, failed: 2 });
   await act(async () => root.render(<ScriptTool source="" presentation={presentation} />));
   expect(container.querySelector(".script-calls .tool-result-heading")?.textContent).toBe("Tool calls1,501 · 2 failed");
-  expect(container.querySelector(".script-calls-omitted")?.textContent).toBe("1,500 more calls were counted but not recorded individually · 2 failed");
+  // The rest page in from the call log, a page at a time.
+  expect(container.querySelector(".script-call-more button")?.textContent).toBe("Show 100 more calls · 1,500 left");
+  expect(container.querySelector(".script-calls")!.textContent).not.toMatch(/not recorded/);
 });
 
 it("keeps failed calls in view in long traces and shows the rest on request", async () => {
@@ -184,7 +186,7 @@ it("keeps failed calls in view in long traces and shows the rest on request", as
     "10 more calls",
   ]);
   expect(container.querySelector(".script-call-failed .script-call-message")!.textContent).toBe("message 30 not found");
-  await click("Show all 40 recorded calls");
+  await click("Show all 40 calls");
   expect(rows()).toHaveLength(40);
   await act(async () => { container.querySelectorAll("details").forEach(d => { d.open = true; }); });
   expect(container.querySelector('[aria-label="inbox.get_message result"]')!.textContent).toContain('"subject": "S0"');

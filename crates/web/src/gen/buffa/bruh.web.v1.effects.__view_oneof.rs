@@ -47,3 +47,30 @@ pub mod message_sent {
         Failure(&'a str),
     }
 }
+pub mod explore_action {
+    #[allow(unused_imports)]
+    use super::*;
+    #[derive(Clone, Debug)]
+    pub enum Action<'a> {
+        Read(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::explore_action::ReadView<'a>,
+            >,
+        ),
+        List(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::explore_action::ListView<'a>,
+            >,
+        ),
+        Search(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::explore_action::SearchView<'a>,
+            >,
+        ),
+        Count(
+            ::buffa::alloc::boxed::Box<
+                super::super::super::super::__buffa::view::explore_action::CountView<'a>,
+            >,
+        ),
+    }
+}

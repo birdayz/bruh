@@ -1504,6 +1504,7 @@ mod projections {
         unsupported! {
             get_account(GetAccountRequest) -> GetAccountResponse,
             report_panel_view(ReportPanelViewRequest) -> ReportPanelViewResponse,
+            list_execution_calls(ListExecutionCallsRequest) -> ListExecutionCallsResponse,
             list_providers(ListProvidersRequest) -> ListProvidersResponse,
             submit_provider_login(SubmitProviderLoginRequest) -> SubmitProviderLoginResponse,
             get_model_info(GetModelInfoRequest) -> GetModelInfoResponse,

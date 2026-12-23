@@ -4291,6 +4291,9 @@ html {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.activity-message-call {
+  color: var(--muted-foreground);
+}
 .activity-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -4416,6 +4419,43 @@ html {
   padding: 4px 12px 4px calc(8px + 13px + 8px + 13px + 8px);
   color: var(--muted-foreground);
   font-size: 12px;
+}
+.activity-more > .text-button,
+.script-call-more > .text-button {
+  padding: 0;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.activity-more > .text-button:hover,
+.script-call-more > .text-button:hover:not(:disabled) {
+  color: var(--foreground);
+}
+.script-call-more > .text-button:disabled {
+  text-decoration: none;
+  cursor: progress;
+}
+/* Calls past the itemized ones, paged from the call log on request. */
+.script-call-more {
+  padding: 6px 10px;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+.script-call-more-error {
+  margin: 0 0 4px;
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+.activity-exit {
+  color: var(--destructive);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.activity-omitted > .activity-explore-what {
+  opacity: 0.8;
 }
 
 .script-error-callout {

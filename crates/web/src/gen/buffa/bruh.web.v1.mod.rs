@@ -53,6 +53,14 @@ pub mod __buffa {
         reg.register_json_any(super::__SKILL_LOAD_JSON_ANY);
         reg.register_json_any(super::__MESSAGE_SENT_JSON_ANY);
         reg.register_json_any(super::message_sent::__SESSION_JSON_ANY);
+        reg.register_json_any(super::__SCRIPT_ACTIVITY_JSON_ANY);
+        reg.register_json_any(super::__ACTIVITY_GROUP_JSON_ANY);
+        reg.register_json_any(super::__EXPLORE_ACTION_JSON_ANY);
+        reg.register_json_any(super::explore_action::__READ_JSON_ANY);
+        reg.register_json_any(super::explore_action::__LIST_JSON_ANY);
+        reg.register_json_any(super::explore_action::__SEARCH_JSON_ANY);
+        reg.register_json_any(super::explore_action::__COUNT_JSON_ANY);
+        reg.register_json_any(super::__ACTIVITY_COMMAND_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_ACCOUNT_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_PROVIDERS_REQUEST_JSON_ANY);
@@ -100,6 +108,9 @@ pub mod __buffa {
         reg.register_json_any(super::__TRANSCRIPT_CURSOR_JSON_ANY);
         reg.register_json_any(super::__GET_TRANSCRIPT_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_TRANSCRIPT_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__LIST_EXECUTION_CALLS_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_EXECUTION_CALLS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__EXECUTION_CALL_JSON_ANY);
         reg.register_json_any(super::__WATCH_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__DELETED_AGENTS_UPDATE_JSON_ANY);
         reg.register_json_any(super::__HEARTBEAT_JSON_ANY);
@@ -313,6 +324,22 @@ pub use self::__buffa::view::MessageSentView;
 #[doc(inline)]
 pub use self::__buffa::view::MessageSentOwnedView;
 #[doc(inline)]
+pub use self::__buffa::view::ScriptActivityView;
+#[doc(inline)]
+pub use self::__buffa::view::ScriptActivityOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ActivityGroupView;
+#[doc(inline)]
+pub use self::__buffa::view::ActivityGroupOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ExploreActionView;
+#[doc(inline)]
+pub use self::__buffa::view::ExploreActionOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ActivityCommandView;
+#[doc(inline)]
+pub use self::__buffa::view::ActivityCommandOwnedView;
+#[doc(inline)]
 pub use self::__buffa::view::GetAccountRequestView;
 #[doc(inline)]
 pub use self::__buffa::view::GetAccountRequestOwnedView;
@@ -500,6 +527,18 @@ pub use self::__buffa::view::GetTranscriptRequestOwnedView;
 pub use self::__buffa::view::GetTranscriptResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::GetTranscriptResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ListExecutionCallsRequestView;
+#[doc(inline)]
+pub use self::__buffa::view::ListExecutionCallsRequestOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ListExecutionCallsResponseView;
+#[doc(inline)]
+pub use self::__buffa::view::ListExecutionCallsResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::ExecutionCallView;
+#[doc(inline)]
+pub use self::__buffa::view::ExecutionCallOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::WatchResponseView;
 #[doc(inline)]

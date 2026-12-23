@@ -1,8 +1,10 @@
 # RFC 0036 — What a script did, at a glance
 
 **Status:** proposed on branch `feat/script-activity`. The web side is
-prototyped against demo data (`npm run demo`, `/c/activity`); core and the
-terminal are not built yet.
+prototyped against demo data (`npm run demo`, `/c/activity`), with activity
+as a typed effect and `ListExecutionCalls` served by the demo host; core, the
+call log (the real host answers `UNIMPLEMENTED`) and the terminal are not
+built yet.
 
 ## Problem
 
@@ -82,9 +84,8 @@ where they are (the web's `script` tab, the terminal's Ctrl-R).
 A call is in one group. The effect kinds win over `command`: a `bash` that
 committed is in `commit`, not also in `Ran`. A call whose result carries
 several effects (`git commit && git push`) is listed in each of those groups.
-Calls past the audit's itemized prefix are not classified; the frontends say
-`N more calls` from `omitted`, as they do now, so the summary never claims
-less happened than did.
+Every call is classified as it settles, including those past the audit's
+itemized prefix, so the counts are always whole (§ Every call, recorded).
 
 Web search (a `web.search` tool, backed by the browser or a search engine) is
 parked; when it exists it gets its own kind.
@@ -103,9 +104,10 @@ A summary is a way in, never a wall. Every count opens to what it counts
 their arguments and results, even when it first shows something of its own (an
 exploration's actions, an edit's diffs, a commit's card). Folded noise is
 folded only in the summary: the `fs.open`/`fs.close` calls behind a read are
-in its row's calls. Calls the audit counted but did not record (past its
-itemized prefix) are said to be unrecorded, not shown as if hidden one click
-away. The `script` tab keeps the source and every recorded call in order.
+in its row's calls. Calls past the audit's itemized prefix are recorded too
+(§ Every call, recorded): a row lists its itemized calls, then `Show N more
+calls` pages the rest in from the call log as ordinary call rows. The
+`script` tab keeps the source and every call in order, paged the same way.
 
 ### Failures stay visible
 
@@ -116,42 +118,178 @@ success. A call cut off by the script's end is marked not finished.
 
 ### Core computes, frontends draw
 
-The classification lives in core (`bruh_core::execution::activity`) and runs
-where the `CodeExecution` presentation is built, live and on resume. It is
-derived from the audit (call names, arguments, results) and the presentation's
-own files and effects, so it needs no new journal record, like a diff. Core is
-where `bruh-shell` (tree-sitter-bash) runs; the web cannot parse shell, and
-the terminal and web must not disagree.
+The classification lives in core (`bruh_core::execution::activity`). It runs
+as each nested call settles, over every call, itemized or not, and the result
+is kept on the `CodeExecution` presentation, so it is journaled with it and
+restored on resume rather than recomputed from a clipped audit. Core is where
+`bruh-shell` (tree-sitter-bash) runs; the web cannot parse shell, and the
+terminal and web must not disagree. Effect groups take their membership from
+the call that produced the effect (core already knows which settled call
+reported a commit, a test report or a message).
 
-The audit clips arguments within its 64 KiB budget. A command whose arguments
-were clipped is a `command`, never guessed to be exploration; a read whose
-path survived is still a read.
+It classifies the call's full arguments and result as they settle, not the
+audit's excerpts, so a long command is still read as what it is.
 
-`activity` rides in the presentation JSON, beside `calls` and `files`, not in
-`effects.proto`: it is a view of the call, rebuildable from it, not a fact the
-call produced. The effects stay the record; an effect group points at them by
-kind and the frontends render the cards they already have.
+### On the wire: a typed effect
 
-Shape (presentation JSON, snake case):
+Activity travels the way every other thing a call did beyond its text does
+([web § Protocol](../specs/web.md#protocol)): as a message of
+`proto/bruh/web/v1/effects.proto` packed in a `google.protobuf.Any` in
+`ToolResult.effects`. Core keeps it inside its `CodeExecution` presentation
+(`activity`) and journals it there; `crates/web/src/effects.rs` moves it out
+for the wire, the presentation JSON beside it no longer repeats it, and
+reading a result back puts it where core keeps it. A client that does not
+know the kind skips it and draws the script as before. The terminal's binary
+gRPC carries the same message.
 
-```json
-"activity": [
-  { "kind": "explore", "calls": [0, 1, 2, 4], "failed": 0,
-    "explore": [
-      { "kind": "read", "path": "src/a.rs", "lines": "120-350", "call": 0 },
-      { "kind": "search", "pattern": "fn main", "paths": ["src"], "call": 1 },
-      { "kind": "list", "path": "docs", "call": 2 } ] },
-  { "kind": "edit", "calls": [3], "failed": 0 },
-  { "kind": "command", "calls": [5], "failed": 1,
-    "commands": [{ "command": "cargo build", "exit": 101, "call": 5 }] },
-  { "kind": "tool", "name": "zigbee.list_devices", "calls": [6, 7, 8], "failed": 0 }
-]
+```proto
+// What a script's calls amounted to: one group per kind, in the order each
+// kind first appeared (docs/rfcs/0036-script-activity.md).
+message ScriptActivity {
+  repeated ActivityGroup groups = 1;
+}
+
+message ActivityGroup {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_EXPLORE = 1;
+    KIND_EDIT = 2;
+    KIND_COMMAND = 3;
+    KIND_TEST = 4;
+    KIND_COMMIT = 5;
+    KIND_PUSH = 6;
+    KIND_MERGE = 7;
+    KIND_MESSAGE = 8;
+    KIND_SPAWN = 9;
+    KIND_SKILL = 10;
+    KIND_SCHEDULE = 11;
+    KIND_BROWSER = 12;
+    KIND_TOOL = 13;
+  }
+  Kind kind = 1;
+  // How many calls it has and how many failed, every call counted.
+  uint32 calls = 2;
+  uint32 failed = 3;
+  // Its calls among the itemized ones: indexes into the presentation's
+  // `calls`. Fewer than `calls` when some fell past the itemized prefix;
+  // the full call log has the rest (§ Every call, recorded).
+  repeated uint32 itemized = 4;
+  // For KIND_TOOL: the tool's name.
+  string name = 5;
+  // For KIND_EXPLORE: what it read, listed, searched and counted, bounded.
+  repeated ExploreAction explore = 6;
+  uint32 explore_omitted = 7;
+  // For KIND_COMMAND: each command and how it ended, bounded.
+  repeated ActivityCommand commands = 8;
+  uint32 commands_omitted = 9;
+  // For KIND_BROWSER: the pages it navigated to, bounded.
+  repeated string pages = 10;
+  uint32 pages_omitted = 11;
+}
+
+// One thing an exploring call did, as bruh-shell describes it.
+message ExploreAction {
+  message Read {
+    string path = 1;
+    optional string lines = 2;
+  }
+  message List {
+    optional string path = 1;
+    optional string pattern = 2;
+  }
+  message Search {
+    string pattern = 1;
+    repeated string paths = 2;
+    optional string glob = 3;
+  }
+  message Count {
+    string path = 1;
+  }
+  oneof action {
+    Read read = 1;
+    List list = 2;
+    Search search = 3;
+    Count count = 4;
+  }
+  // The itemized call it came from, when it was itemized.
+  optional uint32 call = 5;
+}
+
+message ActivityCommand {
+  string command = 1;
+  // Its exit status, when it ended with one.
+  optional int32 exit = 2;
+  optional uint32 call = 3;
+}
 ```
 
-`calls` index the presentation's `calls`. `explore` items are `bruh-shell`'s
-`Action`s with the call they came from; neighbouring reads of one file merge
-their ranges, as the terminal's `Explored` does. `browser` groups carry the
-pages navigated to (`pages: [{ url }]`).
+Effect groups carry no copy of their effects: the commits, pushes, merges,
+test reports, messages, skill loads and schedule changes are already
+effects of the same result, and the row opens to their cards.
+
+### Every call, recorded
+
+The audit itemizes a script's first 128 calls within 64 KiB and only counts
+the rest. Over the same fourteen days, 87 scripts (0.3%) went past 128 calls,
+but they made 115,585 of the 223,193 calls (52%): loops polling a browser or a
+phone, sweeps over files, Node's file internals. The largest made 24,813. Half
+of what scripts did is therefore `N more calls · counted, not recorded`, which
+breaks § Nothing is summarized away.
+
+So every call is recorded, in two tiers:
+
+- **The journal keeps what it keeps now**: the itemized prefix (first paint,
+  resume, provider-independent replay) and the activity, which is accumulated
+  as calls settle and so counts every call.
+- **A call log beside the journal keeps every call**: one append-only file
+  per session (`<journal>.calls/`), a line per call as it settles: its
+  execution (outer call ID), ordinal, name, arguments and result (each up to
+  64 KiB, clipped with its full size), outcome, computer and duration. It is
+  not provider history, is never sent to a model, and is not read on resume.
+  Writing is buffered and flushed at agent boundaries like the audit; a crash
+  loses at most the unflushed tail, which the activity's counts still cover.
+- **Drill-down pages it.** The web asks for a range of one execution's calls,
+  optionally of one activity group; the terminal's Ctrl-R pages the same
+  file. Itemized calls come from the journal as now; the rest from the log.
+  A group's itemized calls are its first ones (the prefix is the script's
+  first calls), so a row pages from `offset = itemized.length`.
+
+  ```proto
+  // In BruhService (proto/bruh/web/v1/web.proto):
+  rpc ListExecutionCalls(ListExecutionCallsRequest) returns (ListExecutionCallsResponse);
+
+  message ListExecutionCallsRequest {
+    string conversation_id = 1;
+    string agent = 2;                     // the root when empty
+    string call_id = 3;                   // the script's outer ToolCall.id
+    optional ActivityGroup.Kind kind = 4; // one group's calls; all when absent
+    optional string name = 5;             // with KIND_TOOL: the tool's name
+    uint32 offset = 6;                    // within the selection
+    uint32 limit = 7;                     // the host may return fewer
+  }
+  message ListExecutionCallsResponse {
+    repeated ExecutionCall calls = 1;     // in the order they ran
+    uint32 total = 2;                     // the selection's size
+  }
+  message ExecutionCall {
+    string name = 1;
+    string arguments = 2;
+    string result = 3;
+    bool is_error = 4;
+    optional uint64 elapsed_ms = 5;
+    optional string computer = 6;
+    uint32 ordinal = 7;                   // among all the script's calls
+  }
+  ```
+- **Bounds.** A session's call log is capped (256 MiB); past the cap a call
+  is recorded without its arguments and result (name, outcome, duration), and
+  past twice the cap only counted, which the reader is told. It is removed with
+  its session, copied with a fork's journal, and survives compaction, which
+  never touches it.
+- **Missing log** (journals from before this, a deleted file): the host
+  answers `NOT_FOUND`, and the web says so where the calls would have
+  appeared (`Could not load the remaining calls: …`), keeping the counts and
+  the itemized calls.
 
 ### One vocabulary for direct calls too
 
@@ -168,12 +306,22 @@ visible while the card is collapsed. A row opens in place:
 - `explore`: one line per action, verb shown once for a run (`Read`,
   `Search`, `List`), paths and ranges in code type;
 - `edit`: the file diffs (today's `Edits` tab);
-- `command`: each command, with its exit status and the first lines of a
-  failure;
+- `command`: each command, with its exit status when it failed (one command
+  is its row's summary instead), and the first lines of a failure under the
+  row, after the failing call's summary when the group has several calls;
 - effect rows: the cards they have today (commit, merge, push line, test
   results, message, skill, schedule, agent), moved inside the row instead of
   below the card;
-- `tool`, `browser`: the calls as today's call rows.
+- `browser`: the pages it navigated to;
+- `tool`: the calls as today's call rows.
+
+Bounded lists end with how many more there were (`3 more actions`, `4 more
+commands`, `2 more pages`). A row that shows something of its own keeps its
+calls one click further (`27 calls`); every row's call list ends, when the
+group has calls past the itemized prefix, with `Show N more calls`, which
+pages them from `ListExecutionCalls` (a loading state while it waits, the
+host's error if it fails). The script's `N more calls` line under the rows
+opens the `script` tab and pages every remaining call into its list.
 
 The per-call tabs go: the rows replace them. The `script` tab stays.
 
@@ -206,9 +354,14 @@ changes. Ctrl-R keeps the source and every call.
 - **Chronological runs** (agy's choice: `Messaged`, `Explored`, `Messaged`).
   Faithful to order but a long script becomes a long list again. Order stays
   available inside each row.
-- **A typed `Activity` effect in `effects.proto`.** Effects are facts the call
-  produced and are journaled; activity is a view rebuilt from the call.
-  Keeping it in the presentation means no journal or proto change.
+- **Activity as untyped presentation JSON.** The first prototype did this;
+  it bypasses the typed effects every other extracted fact uses, needs a
+  hand-written validator in each client, and gives the terminal's gRPC
+  nothing typed. Rejected for the effect.
+- **A bigger audit instead of a call log.** Raising the itemized prefix to
+  thousands of calls puts megabytes per script into the journal, which is
+  read on every resume and paged to every client. The journal keeps the
+  first paint; the log keeps the rest.
 
 ## Not done
 

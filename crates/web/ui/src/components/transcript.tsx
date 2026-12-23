@@ -307,7 +307,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     if (codeExecution) {
       // With an activity summary, each effect's cards open from its row instead
       // of hanging below the card (RFC 0036).
-      const activity = !!block.presentation?.activity?.length;
+      const activity = !!block.activity?.groups.length;
       const wrap = (className: string, nodes: ReactNode) => <div className={className}>{nodes}</div>;
       const cards = activity ? {
         commit: !!block.commits?.length && wrap("tool-commits", block.commits.map((commit, i) => mergeCommits.has(commit.hash) ? null : <CommitCard key={commit.hash} commit={commit} pushedTo={pushedTo?.[i] || undefined} />)),
@@ -339,6 +339,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             images={block.images}
             effects={activity ? { commits: block.commits, pushes: block.pushes, merges: block.merges, tests: block.tests, messages: block.messages, skills: block.skills, schedules: block.schedules, spawns } : undefined}
             cards={cards}
+            activity={block.activity}
+            callId={block.toolId}
           />
           {widgets.length > 0 && (
             <div className="tool-widgets">

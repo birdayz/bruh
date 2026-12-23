@@ -2,14 +2,18 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { create } from "@bufbuild/protobuf";
-import { EntrySchema } from "@/gen/bruh/web/v1/web_pb";
-import { CommitSchema } from "@/gen/bruh/web/v1/effects_pb";
-import { blocksOf, packEffect, parsePresentation } from "@/lib/chat";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { Code, ConnectError, createClient, createRouterTransport, type ServiceImpl } from "@connectrpc/connect";
+import { BruhService, EntrySchema, type ListExecutionCallsRequest } from "@/gen/bruh/web/v1/web_pb";
+import { ActivityGroup_Kind as Kind, CommitSchema, ScriptActivitySchema, type ActivityGroupSchema } from "@/gen/bruh/web/v1/effects_pb";
+import { blocksOf, packEffect } from "@/lib/chat";
+import { ExecutionScopeContext } from "@/lib/execution-calls";
+import { client } from "@/lib/rpc";
 import { TranscriptBlock } from "./transcript";
 
 let root: Root;
 let el: HTMLDivElement;
+const original = { ...client };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   el = document.createElement("div");
@@ -19,6 +23,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   el.remove();
+  Object.assign(client, original);
   vi.unstubAllGlobals();
 });
 
@@ -31,27 +36,46 @@ const calls = [
   act_("zigbee.list_devices", {}, "[]"),
   act_("zigbee.list_devices", {}, "[]"),
 ];
-const activity = [
-  { kind: "explore", calls: [0, 1], failed: 0, explore: [{ kind: "read", path: "src/a.ts", call: 0 }, { kind: "search", pattern: "foo", paths: ["src"], call: 1 }] },
-  { kind: "command", calls: [2], failed: 1, commands: [{ command: "npm run typecheck", exit: 2, call: 2 }] },
-  { kind: "commit", calls: [3], failed: 0 },
-  { kind: "tool", name: "zigbee.list_devices", calls: [4, 5], failed: 0 },
+type Group = MessageInitShape<typeof ActivityGroupSchema>;
+const groups: Group[] = [
+  { kind: Kind.EXPLORE, calls: 2, itemized: [0, 1], explore: [
+    { action: { case: "read", value: { path: "src/a.ts" } }, call: 0 },
+    { action: { case: "search", value: { pattern: "foo", paths: ["src"] } }, call: 1 },
+  ] },
+  { kind: Kind.COMMAND, calls: 1, failed: 1, itemized: [2], commands: [{ command: "npm run typecheck", exit: 2, call: 2 }] },
+  { kind: Kind.COMMIT, calls: 1, itemized: [3] },
+  { kind: Kind.TOOL, name: "zigbee.list_devices", calls: 2, itemized: [4, 5] },
 ];
-const presentation = (extra: object = {}) => JSON.stringify({ kind: "code_execution", language: "typescript", source: "", logs: [], calls, activity, omitted: { calls: 3, failed: 0 }, ...extra });
+const presentation = (extra: object = {}) => JSON.stringify({ kind: "code_execution", language: "typescript", source: "", logs: [], calls, omitted: { calls: 3, failed: 0 }, ...extra });
 const commit = packEffect(create(CommitSchema, { hash: "abc1234def", branch: "main", subject: "Fix it", author: "A", email: "a@x", date: new Date().toISOString(), files: [], added: 1, removed: 0 }));
+const activity = (of: Group[] = groups) => packEffect(create(ScriptActivitySchema, { groups: of }));
 
-const render = (json = presentation()) => {
+const render = (json = presentation(), effects = [commit, activity()]) => {
   const { blocks } = blocksOf([
     create(EntrySchema, { kind: { case: "toolCall", value: { id: "s", name: "script", args: JSON.stringify({ source: "" }) } } }),
-    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", elapsedMs: 10n, presentationJson: json, effects: [commit] } } }),
+    create(EntrySchema, { kind: { case: "toolResult", value: { id: "s", elapsedMs: 10n, presentationJson: json, effects } } }),
   ], 0);
-  return act(async () => root.render(<>{blocks.map((block) => (
+  return act(async () => root.render(<ExecutionScopeContext.Provider value={{ conversationId: "c1", agent: "root" }}>{blocks.map((block) => (
     <TranscriptBlock key={block.key} block={block} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => "red"} />
-  ))}</>));
+  ))}</ExecutionScopeContext.Provider>));
 };
 const rows = () => [...el.querySelectorAll(".activity-row")].map((row) => [
   row.querySelector(".activity-verb")!.textContent, row.querySelector(".activity-summary")!.textContent,
 ]);
+/** A host whose call log is `log`, recording what it was asked. */
+const callLog = (log: typeof calls, impl: Partial<ServiceImpl<typeof BruhService>> = {}) => {
+  const asked: ListExecutionCallsRequest[] = [];
+  Object.assign(client, createClient(BruhService, createRouterTransport(({ service }) => void service(BruhService, {
+    listExecutionCalls: (request) => {
+      asked.push(request);
+      const picked = log.map((call, ordinal) => ({ ...call, ordinal })).filter((call) => request.name === undefined || call.name === request.name);
+      return { total: picked.length, calls: picked.slice(request.offset, request.offset + request.limit).map(({ is_error, ...call }) => ({ ...call, isError: is_error })) };
+    },
+    ...impl,
+  }))));
+  return asked;
+};
+const names = (scope: Element) => [...scope.querySelectorAll(".script-call-name")].map((n) => n.textContent);
 
 it("summarizes a script by kind, in the order each kind first appeared", async () => {
   await render();
@@ -61,7 +85,7 @@ it("summarizes a script by kind, in the order each kind first appeared", async (
     ["Committed", "abc1234 Fix it"],
     ["Called", "zigbee.list_devices ×2"],
   ]);
-  expect(el.querySelector(".activity-more")!.textContent).toBe("3 more calls · counted, not recorded");
+  expect(el.querySelector(".activity-more")!.textContent).toBe("3 more calls");
   // Without per-call tabs: the rows stand for them.
   expect(el.querySelectorAll(".script-tab")).toHaveLength(1);
 });
@@ -73,6 +97,12 @@ it("keeps a failure in view, with the line that says what failed", async () => {
   expect(failed.querySelector(".activity-message")!.textContent).toBe("src/a.ts(1,1): error TS2304: Cannot find name 'x'.");
 });
 
+it("says which of several calls failed", async () => {
+  await render(presentation(), [commit, activity([{ kind: Kind.COMMAND, calls: 2, failed: 1, itemized: [1, 2] }])]);
+  expect(el.querySelector(".activity-message")!.textContent).toBe("npm run typecheck: src/a.ts(1,1): error TS2304: Cannot find name 'x'.");
+  expect(el.querySelector(".activity-failed")!.textContent).toBe("1 failed");
+});
+
 it("opens an effect's card inside its row instead of below the card", async () => {
   await render();
   const commitRow = el.querySelector('.activity-row[data-kind="commit"]')!;
@@ -80,40 +110,77 @@ it("opens an effect's card inside its row instead of below the card", async () =
   expect(el.querySelectorAll(".tool-commits")).toHaveLength(1);
 });
 
-it("lists an exploration's actions, the verb once for a run", async () => {
+it("lists an exploration's actions, the verb once for a run, and how many more", async () => {
   await render();
-  const verbs = [...el.querySelectorAll('.activity-row[data-kind="explore"] .activity-explore-verb')].map((v) => v.textContent);
-  expect(verbs).toEqual(["Read", "Search"]);
+  const verbs = () => [...el.querySelectorAll('.activity-row[data-kind="explore"] .activity-explore-verb')].map((v) => v.textContent);
+  expect(verbs()).toEqual(["Read", "Search"]);
+  await render(presentation(), [activity([{ ...groups[0], exploreOmitted: 5 }])]);
+  expect(rows()[0]).toEqual(["Explored", "1 file, 1 search, 5 more"]);
+  expect(el.querySelector(".activity-omitted")!.textContent).toBe("5 more actions");
 });
 
-it("keeps the cards below a script without activity", async () => {
-  await render(presentation({ activity: undefined }));
+it("draws the old workbench for a result without the activity effect", async () => {
+  await render(presentation(), [commit]);
   expect(el.querySelector(".activity-list")).toBeNull();
+  expect(el.querySelectorAll(".script-tab").length).toBeGreaterThan(1);
   expect(el.querySelectorAll(".tool-commits")).toHaveLength(1);
 });
 
 it("lists an edit's files while closed, and the rest on request", async () => {
   const files = Array.from({ length: 6 }, (_, i) => ({ path: `src/f${i}.ts`, added: 1, removed: 0, lines: [] }));
-  await render(presentation({ files, activity: [{ kind: "edit", calls: [0], failed: 0 }] }));
-  const names = () => [...el.querySelectorAll(".activity-file-path")].map((p) => p.textContent);
-  expect(names()).toEqual(["src/f0.ts", "src/f1.ts", "src/f2.ts", "src/f3.ts"]);
+  await render(presentation({ files }), [activity([{ kind: Kind.EDIT, calls: 1, itemized: [0] }])]);
+  const paths = () => [...el.querySelectorAll(".activity-file-path")].map((p) => p.textContent);
+  expect(paths()).toEqual(["src/f0.ts", "src/f1.ts", "src/f2.ts", "src/f3.ts"]);
   await act(async () => el.querySelector<HTMLButtonElement>(".activity-files-more button")!.click());
-  expect(names()).toHaveLength(6);
+  expect(paths()).toHaveLength(6);
   expect(el.querySelector(".activity-files-more")).toBeNull();
 });
 
 it("opens every row to the calls behind it, whatever it summarizes first", async () => {
   await render();
-  for (const row of el.querySelectorAll(".activity-row")) {
-    const names = [...row.querySelectorAll(".script-call-name")].map((n) => n.textContent);
-    expect(names.length, row.getAttribute("data-kind")!).toBeGreaterThan(0);
-  }
+  for (const row of el.querySelectorAll(".activity-row"))
+    expect(names(row).length, row.getAttribute("data-kind")!).toBeGreaterThan(0);
   const explore = el.querySelector('.activity-row[data-kind="explore"]')!;
-  expect([...explore.querySelectorAll(".script-call-name")].map((n) => n.textContent)).toEqual(["read", "bash"]);
+  expect(names(explore)).toEqual(["read", "bash"]);
   expect(explore.querySelector(".activity-calls > summary")!.textContent).toBe("2 calls");
 });
 
-it("rejects a malformed activity rather than half-drawing it", () => {
-  expect(parsePresentation(presentation({ activity: [{ kind: "explore", calls: "0" }] }))).toBeUndefined();
-  expect(parsePresentation(presentation())?.activity).toHaveLength(4);
+it("pages a group's calls past the itemized ones from the call log", async () => {
+  const log = [...calls, act_("zigbee.list_devices", { zone: "hall" }, "[]"), act_("zigbee.list_devices", { zone: "attic" }, "no such zone", true)];
+  const asked = callLog(log);
+  await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 4, failed: 1, itemized: [4, 5] }])]);
+  const row = el.querySelector('.activity-row[data-kind="tool"]')!;
+  expect(rows()[0]).toEqual(["Called", "zigbee.list_devices ×4"]);
+  expect(row.textContent).not.toMatch(/not (recorded|itemized)/);
+  const more = row.querySelector<HTMLButtonElement>(".script-call-more button")!;
+  expect(more.textContent).toBe("Show 2 more calls");
+  await act(async () => more.click());
+  await vi.waitFor(() => expect(names(row)).toHaveLength(4));
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toMatchObject({ conversationId: "c1", agent: "root", callId: "s", kind: Kind.TOOL, name: "zigbee.list_devices", offset: 2 });
+  // Paged calls are ordinary rows: they open to their arguments and result.
+  expect(row.querySelector('[aria-label="zigbee.list_devices arguments"]')).not.toBeNull();
+  expect(row.querySelectorAll(".script-call-failed")).toHaveLength(1);
+  expect(row.querySelector(".script-call-more")).toBeNull();
+});
+
+it("says why the remaining calls did not load, and keeps the way to retry", async () => {
+  callLog([], { listExecutionCalls: () => { throw new ConnectError("this host does not keep a call log yet", Code.Unimplemented); } });
+  await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 4, itemized: [4, 5] }])]);
+  await act(async () => el.querySelector<HTMLButtonElement>(".script-call-more button")!.click());
+  await vi.waitFor(() => expect(el.querySelector(".script-call-more-error")).not.toBeNull());
+  expect(el.querySelector(".script-call-more-error")!.textContent).toBe("Could not load the remaining calls: this host does not keep a call log yet");
+  expect(el.querySelector<HTMLButtonElement>(".script-call-more button")!.disabled).toBe(false);
+});
+
+it("opens the script's full list from its more-calls row and pages the rest into it", async () => {
+  const log = [...calls, ...Array.from({ length: 3 }, (_, i) => act_("read", { path: `src/more${i}.ts` }, ""))];
+  const asked = callLog(log);
+  await render();
+  await act(async () => el.querySelector<HTMLButtonElement>(".activity-more button")!.click());
+  const list = el.querySelector(".script-calls")!;
+  await vi.waitFor(() => expect(names(list)).toHaveLength(9));
+  expect(asked[0]).toMatchObject({ callId: "s", offset: 6 });
+  expect(asked[0].kind).toBeUndefined();
+  expect(list.textContent).not.toMatch(/not (recorded|itemized)/);
 });

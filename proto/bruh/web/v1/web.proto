@@ -19,6 +19,7 @@ syntax = "proto3";
 
 package bruh.web.v1;
 
+import "bruh/web/v1/effects.proto";
 import "google/protobuf/any.proto";
 
 service BruhService {
@@ -60,6 +61,11 @@ service BruhService {
   // Settled entries of one agent from before its snapshot window. Fails with
   // FAILED_PRECONDITION when the epoch is no longer the agent's.
   rpc GetTranscript(GetTranscriptRequest) returns (GetTranscriptResponse);
+  // A range of the calls one script made, from the session's call log
+  // (docs/rfcs/0036-script-activity.md § Every call, recorded): every call,
+  // including those past the itemized prefix its result carries. Fails with
+  // NOT_FOUND when the call log has no such execution.
+  rpc ListExecutionCalls(ListExecutionCallsRequest) returns (ListExecutionCallsResponse);
 
   // Input for one agent of the conversation, the root unless named. Queued:
   // it joins the agent's running turn at its next boundary, or starts one.
@@ -490,6 +496,45 @@ message GetTranscriptResponse {
   repeated Entry entries = 1;
   // The index of `entries[0]`.
   uint64 start = 2;
+}
+
+message ListExecutionCallsRequest {
+  string conversation_id = 1;
+  // The root when empty.
+  string agent = 2;
+  // The script's own call: the outer `ToolCall.id`.
+  string call_id = 3;
+  // Only the calls of one activity group (ScriptActivity); every call when
+  // absent.
+  optional ActivityGroup.Kind kind = 4;
+  // With KIND_TOOL: the tool's name, as the group has it.
+  optional string name = 5;
+  // The first call to return, counted within the selection.
+  uint32 offset = 6;
+  // At most this many; the host may return fewer.
+  uint32 limit = 7;
+}
+
+message ListExecutionCallsResponse {
+  // In the order they ran.
+  repeated ExecutionCall calls = 1;
+  // How many calls the selection has, past this page too.
+  uint32 total = 2;
+}
+
+// One call a script made, as the call log recorded it.
+message ExecutionCall {
+  string name = 1;
+  // JSON, clipped to 64 KiB.
+  string arguments = 2;
+  // Clipped to 64 KiB.
+  string result = 3;
+  bool is_error = 4;
+  optional uint64 elapsed_ms = 5;
+  // The computer it ran on, when not this one.
+  optional string computer = 6;
+  // Its place among all the script's calls, from 0.
+  uint32 ordinal = 7;
 }
 
 message WatchResponse {

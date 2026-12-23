@@ -2,11 +2,11 @@ import { parsePanel, type PanelDoc } from "./side-panel";
 import { create, createRegistry, type Registry } from "@bufbuild/protobuf";
 import { anyIs, anyPack, anyUnpack, EmptySchema, type Any } from "@bufbuild/protobuf/wkt";
 import {
-  CommitSchema, MergeSchema, MessageSentSchema, MessageSent_Kind, PushSchema, ScheduleSchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
-  type Commit, type Merge, type MessageSent, type Push, type Schedule, type SkillLoad, type TestReport,
+  CommitSchema, MergeSchema, MessageSentSchema, MessageSent_Kind, PushSchema, ScheduleSchema, ScriptActivitySchema, SkillLoadSchema, TestReportSchema, file_bruh_web_v1_effects,
+  type Commit, type Merge, type MessageSent, type Push, type Schedule, type ScriptActivity, type SkillLoad, type TestReport,
 } from "@/gen/bruh/web/v1/effects_pb";
 
-export type { Commit, Merge, MessageSent, Push, Schedule, SkillLoad, TestReport };
+export type { Commit, Merge, MessageSent, Push, Schedule, ScriptActivity, SkillLoad, TestReport };
 import {
   AgentState,
   Delta_Kind,
@@ -62,7 +62,7 @@ export type CodeExecution = {
   error?: string | null;
   /** `images`: how many of the result's images this call attached, after those of earlier calls. */
   calls: { name: string; arguments: string; result: string; is_error: boolean; computer?: string; elapsed_ms?: number; images?: number }[];
-  /** Calls after the itemized prefix of `calls`: counted, not recorded. */
+  /** Calls after the itemized prefix of `calls`: counted here, paged from the call log (ListExecutionCalls). */
   omitted?: { calls: number; failed: number };
   /** What the execution did to files, one diff per file. */
   files?: FileDiff[];
@@ -72,35 +72,7 @@ export type CodeExecution = {
   skills_omitted?: number;
   /** Messages sent after the ones in its effects: counted, not shown. */
   messages_omitted?: number;
-  /** What the calls amounted to, one group per kind (RFC 0036). */
-  activity?: ActivityGroup[];
 };
-/** One thing an exploring call did, as `bruh-shell` describes it, and which call. */
-export type ExploreAction =
-  | { kind: "read"; path: string; lines?: string; call?: number }
-  | { kind: "list"; path?: string; pattern?: string; call?: number }
-  | { kind: "search"; pattern: string; paths?: string[]; glob?: string; call?: number }
-  | { kind: "count"; path: string; call?: number };
-/**
- * A script's calls of one kind: `explore`, `edit`, `test`, `commit`, `push`,
- * `merge`, `message`, `spawn`, `skill`, `schedule`, `browser`, `command` or
- * `tool` (one group per `name`). `calls` index the presentation's `calls`.
- */
-export type ActivityGroup = {
-  kind: string;
-  calls: number[];
-  failed: number;
-  name?: string;
-  explore?: ExploreAction[];
-  commands?: { command: string; exit?: number; call?: number }[];
-  pages?: { url: string; title?: string }[];
-};
-const isActivity = (groups: unknown) => Array.isArray(groups) && groups.every((g) =>
-  g && typeof g === "object" && typeof g.kind === "string" && Array.isArray(g.calls)
-  && g.calls.every((c: unknown) => Number.isSafeInteger(c)) && Number.isSafeInteger(g.failed)
-  && (g.explore == null || (Array.isArray(g.explore) && g.explore.every((a: { kind?: unknown }) => a && typeof a.kind === "string")))
-  && (g.commands == null || (Array.isArray(g.commands) && g.commands.every((c: { command?: unknown }) => c && typeof c.command === "string")))
-  && (g.pages == null || (Array.isArray(g.pages) && g.pages.every((p: { url?: unknown }) => p && typeof p.url === "string"))));
 /** An agent a call started, as the call asked for it. */
 export type AgentSpawn = {
   name: string;
@@ -208,8 +180,9 @@ export const effectsRegistry: Registry = Object.assign({}, knownEffects, {
   getMessage: (typeName: string) => knownEffects.getMessage(typeName) ?? EmptySchema,
 });
 /** One effect for a result's `effects`, as a host sends it (the demo and tests). */
-export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad | MessageSent): Any {
+export function packEffect(message: Commit | Push | Merge | TestReport | Schedule | SkillLoad | MessageSent | ScriptActivity): Any {
   switch (message.$typeName) {
+    case "bruh.web.v1.ScriptActivity": return anyPack(ScriptActivitySchema, message);
     case "bruh.web.v1.MessageSent": return anyPack(MessageSentSchema, message);
     case "bruh.web.v1.SkillLoad": return anyPack(SkillLoadSchema, message);
     case "bruh.web.v1.Schedule": return anyPack(ScheduleSchema, message);
@@ -241,6 +214,8 @@ export type Effects = {
   skillsOmitted?: number;
   /** Messages sent after the listed ones: counted, not shown. */
   messagesOmitted?: number;
+  /** What a script's calls amounted to, by kind (RFC 0036). */
+  activity?: ScriptActivity;
 };
 /**
  * What a call did beyond its text, from its result's `effects`: each a
@@ -263,6 +238,7 @@ export function effectsOf(effects: readonly Any[]): Effects {
           (out.messages ??= []).push(message);
       }
       else if (anyIs(any, TestReportSchema)) (out.tests ??= []).push(anyUnpack(any, TestReportSchema)!);
+      else if (anyIs(any, ScriptActivitySchema)) out.activity = anyUnpack(any, ScriptActivitySchema)!;
     } catch { /* One that does not decode is not shown. */ }
   }
   return out;
@@ -328,7 +304,7 @@ function isFileDiff(value: unknown): value is FileDiff {
 export function parsePresentation(text?: string): CodeExecution | undefined {
   try {
     const p = JSON.parse(text ?? "");
-    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && [p.schedules_omitted, p.skills_omitted, p.messages_omitted].every((n) => n == null || (Number.isSafeInteger(n) && n >= 0)) && (p.activity == null || isActivity(p.activity))) return p;
+    if (p?.kind === "code_execution" && typeof p.language === "string" && typeof p.source === "string" && Array.isArray(p.logs) && p.logs.every((log: unknown) => typeof log === "string") && (p.error == null || typeof p.error === "string") && Array.isArray(p.calls) && p.calls.every((c: CodeExecution["calls"][number]) => c && typeof c.name === "string" && typeof c.arguments === "string" && typeof c.result === "string" && typeof c.is_error === "boolean" && (c.computer == null || typeof c.computer === "string") && (c.elapsed_ms == null || Number.isFinite(c.elapsed_ms)) && (c.images == null || (Number.isSafeInteger(c.images) && c.images >= 0))) && (p.omitted == null || (Number.isInteger(p.omitted.calls) && Number.isInteger(p.omitted.failed))) && (p.files == null || (Array.isArray(p.files) && p.files.every(isFileDiff))) && [p.schedules_omitted, p.skills_omitted, p.messages_omitted].every((n) => n == null || (Number.isSafeInteger(n) && n >= 0))) return p;
   } catch { /* Unknown presentation retains the ordinary tool output. */ }
   return undefined;
 }
@@ -631,7 +607,7 @@ function applyEntry({ blocks, nextKey }: Blocks, entry: Entry): Blocks {
             diff: parseDiffPresentation(e.value.presentationJson) ?? old.diff,
             // A result without effects keeps the ones an earlier copy had.
             ...(e.value.effects.length ? {
-              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined, messages: undefined,
+              commits: undefined, pushes: undefined, merges: undefined, tests: undefined, schedules: undefined, skills: undefined, messages: undefined, activity: undefined,
               ...effectsOf(e.value.effects),
               schedulesOmitted: presentation?.schedules_omitted || undefined,
               skillsOmitted: presentation?.skills_omitted || undefined,
