@@ -70,7 +70,8 @@ run a binary that does not match the checkout, unless told `--allow-stale`.
 Both arms run in **one Harbor job**, which orders trials attempt, then task, then
 arm: the two harnesses alternate on each task, share the pulled image, and meet
 the same API load at the same time of day. Both authenticate with the same
-Anthropic API key (`ANTHROPIC_API_KEY`).
+Anthropic API key (`ANTHROPIC_API_KEY`), or both with the Claude subscription
+(below).
 
 ### Suites and arms
 
@@ -178,9 +179,9 @@ packages, bruh's baseline, Claude Code's pinned release kept off PATH), built
 once by [`images/Dockerfile`](images/Dockerfile) and cached. Agent setup drops
 from about four minutes per trial to seconds; what the agents find in the
 container is unchanged. `run` builds missing ones itself, `uv run
-bench/tbench.py prepare <suite>` builds them ahead, `--no-ready` installs per
-trial as before. An image is rebuilt when its recipe (the Dockerfile, the package
-list, the Claude Code versions) changes.
+bench/tbench.py prepare <suite>` builds them ahead, `--no-ready` (or `ready =
+false` in the suite) installs per trial as before. An image is rebuilt when its
+recipe (the Dockerfile, the package list, the Claude Code versions) changes.
 
 `build.sh` options: `BRUH_BUILD_PROFILE=dev` builds unoptimized (an incremental
 rebuild in about a minute); `BRUH_BUILD_PIN_ONLY=1` writes only
@@ -202,7 +203,11 @@ host's sign-in when it would expire within two hours, and copies every host
 refresh into the mounted copy ([`harbor/claude_auth.py`](harbor/claude_auth.py)),
 so trials of any length see a current token and no guest can rotate the
 refresh token. A bare `harbor run` has no mount and gets an uploaded copy
-that expires with its token.
+that expires with its token. A Claude Code arm with `kwargs.subscription =
+true` signs in through the same mount (`bench/harbor/claude_code.py` links
+`$CLAUDE_CONFIG_DIR/.credentials.json` to it) and gets no key: `tbench.py`
+refuses such an arm with `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or
+`CLAUDE_CODE_OAUTH_TOKEN` in its env.
 
 `BRUH_BUILD_REV=<commit> ./bench/build.sh` builds a commit exported clean rather
 than the working tree: an old commit as a baseline, or HEAD while the checkout

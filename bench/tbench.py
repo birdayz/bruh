@@ -173,6 +173,10 @@ def agent_config(arm: str, spec: dict[str, Any], plan: dict[str, Any]) -> dict[s
     return agent
 
 
+# What Claude Code would sign in with in preference to a credentials file.
+CLAUDE_CODE_KEY_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+
 def claude_code_subscription(spec: dict[str, Any]) -> bool:
     """A Claude Code arm signed in with the Claude subscription (`kwargs.subscription`)."""
     return "claude_code" in spec["agent"] and bool((spec.get("kwargs") or {}).get("subscription"))
@@ -269,7 +273,11 @@ def credential_source(arms: dict[str, Any], model: str, *, check: bool = True) -
                 selected = credentials(provider, get, kwargs.get("provider_env"),
                                        has_config=kwargs.get("config") is not None)
             elif claude_code_subscription(spec):
-                selected = {}  # the mounted sign-in, no key
+                # The mounted sign-in, no key; one in the arm env would reach the
+                # CLI, which prefers it, and be saved to disk with the job.
+                if keys := sorted(arm_env.keys() & set(CLAUDE_CODE_KEY_ENV)):
+                    raise ValueError(f"{', '.join(keys)} in the arm env would bypass the subscription sign-in")
+                selected = {}
             else:
                 selected = credential_env(get, ("ANTHROPIC_API_KEY",))
             overlap = selected.keys() & arm_env.keys()
