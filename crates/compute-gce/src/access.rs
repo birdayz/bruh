@@ -149,7 +149,9 @@ struct Mount {
     _guard: Guard,
 }
 impl Mount {
-    fn refresh(&mut self) {
+    /// Look again; `true` when a process has ended (as opposed to the mount
+    /// changing under live processes), whose stderr may still be in the pipe.
+    fn refresh(&mut self) -> bool {
         for process in [&mut self.sshfs, &mut self.transport] {
             match process.0.try_wait() {
                 Ok(None) => {}
@@ -159,7 +161,7 @@ impl Mount {
                         "mount process ended ({result:?}): {}. Unmount before retrying.",
                         text(&self.errors)
                     ));
-                    return;
+                    return true;
                 }
             }
         }
@@ -180,6 +182,7 @@ impl Mount {
                     Some(format!("mount identity changed or disappeared: {result:?}"));
             }
         }
+        false
     }
 }
 
@@ -318,7 +321,7 @@ impl Mounts {
         let mount = mounts.get_mut(computer).unwrap();
         let deadline = tokio::time::Instant::now() + READY;
         loop {
-            mount.refresh();
+            let ended = mount.refresh();
             match mount.entry.state.as_str() {
                 "mounted" => return Ok(mount.entry.clone()),
                 "disconnected" => {
@@ -326,9 +329,14 @@ impl Mounts {
                     // (as with a forward's ssh). The ended process's drain is
                     // the one that reaches end-of-file first; wait for it,
                     // bounded, since a child of it could hold the pipe open.
-                    let _ = tokio::time::timeout(Duration::from_secs(2), mount._drains.join_next())
-                        .await;
-                    mount.refresh();
+                    // A changed mount under live processes has nothing to wait
+                    // for, and this holds the mounts lock.
+                    if ended {
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(2), mount._drains.join_next())
+                                .await;
+                        mount.refresh();
+                    }
                     bail!(
                         "mount failed: {}; record retained, unmount before retrying",
                         mount.entry.error.as_deref().unwrap_or("transport closed")
