@@ -28,6 +28,19 @@ pub(super) struct NativeTrace {
 }
 
 impl NativeTrace {
+    /// What the call's result carries that makes it a commit, push or test
+    /// run in its execution's activity; before it settles.
+    pub(super) fn effects(&self, done: &Done) {
+        let kinds = super::activity::effects_of(done);
+        if !kinds.is_empty() {
+            self.collected
+                .lock()
+                .unwrap()
+                .activity
+                .effects(self.ordinal, kinds);
+        }
+    }
+
     pub(super) fn settle(&self, result: &str, is_error: bool, computer: Option<String>) {
         if self.settled.swap(true, Ordering::AcqRel) {
             return;
@@ -36,7 +49,7 @@ impl NativeTrace {
         collected.settle(self.traced, result, is_error, computer);
         // Counted ordinary calls update counts only, not a cloned trace.
         match self.traced {
-            Traced::Counted => {
+            Traced::Counted(_) => {
                 if let Some(trace) = self
                     .audit
                     .0

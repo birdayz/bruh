@@ -306,6 +306,7 @@ fn execution_audit_round_trips_both_backends_without_entering_conversation() {
                 skills_omitted: 0,
                 messages: Vec::new(),
                 messages_omitted: 0,
+                activity: None,
             }))),
             omitted: bruh_core::tool::OmittedCalls {
                 calls: 3,

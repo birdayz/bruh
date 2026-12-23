@@ -342,6 +342,7 @@ mod tests {
             skills_omitted: 0,
             messages: Vec::new(),
             messages_omitted: 0,
+            activity: None,
         }
     }
 

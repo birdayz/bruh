@@ -1117,7 +1117,7 @@ async fn an_unsettled_counted_call_stays_failed_like_an_uncertain_itemized_one()
         host.call("echo", json!({"value":i})).await.unwrap();
     }
     let traced = host.begin("echo", "{}");
-    assert!(matches!(traced, Traced::Counted));
+    assert!(matches!(traced, Traced::Counted(128)));
     let collected = host.collected.lock().unwrap();
     assert_eq!(
         collected.omitted,

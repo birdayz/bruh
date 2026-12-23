@@ -34,4 +34,5 @@ libc = "0.2"
 [dev-dependencies]
 anyhow.workspace = true
 bruh-browser = { workspace = true, features = ["test-support"] }
+bruh-shell.workspace = true
 tempfile = "3"
