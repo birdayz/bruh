@@ -114,6 +114,8 @@ async fn connect(
             }
         });
     }
+    // A server that runs out of memory is the OOM killer's choice, not bruh.
+    bruh_core::process::oom::prefer(&mut command);
     let mut child = tokio::task::spawn_blocking(move || command.spawn())
         .await
         .map_err(|error| ConnectError::new(format!("MCP process launcher stopped: {error}")))?

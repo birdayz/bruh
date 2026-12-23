@@ -40,6 +40,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+pub mod oom;
+
 /// How long a graceful shutdown waits after its first signal before `SIGKILL`.
 pub const GRACE: Duration = Duration::from_secs(2);
 
@@ -177,10 +179,14 @@ fn is_detached(pgid: i32) -> bool {
 /// Make `cmd` lead its own process group. Call before spawning, then adopt the
 /// child's pid with [`Group::adopt`] with no await point in between.
 ///
+/// It is also made the out-of-memory killer's first choice over bruh
+/// ([`oom::prefer`]).
+///
 /// `kill_on_drop` as well: on platforms without process groups it at least
 /// kills the direct child.
 pub fn isolate(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
     cmd.kill_on_drop(true);
+    oom::prefer(cmd);
     #[cfg(unix)]
     cmd.process_group(0);
     cmd

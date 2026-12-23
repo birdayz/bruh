@@ -72,7 +72,7 @@ fn resolve(ctx: &ToolCtx, path: &str) -> PathBuf {
 }
 
 #[cfg(test)]
-mod test_support {
+pub(crate) mod test_support {
     use super::*;
     use crate::tool::{Done, Tool, ToolOut};
     use tempfile::TempDir;
