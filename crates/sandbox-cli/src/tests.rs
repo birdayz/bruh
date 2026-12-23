@@ -13,21 +13,10 @@ fn parse(args: &[&str]) -> Cli {
     Cli::parse_args(std::iter::once("bruh sandbox").chain(args.iter().copied())).unwrap()
 }
 
-/// An executable shell script at `path`. A child process writes it: a file
-/// this process had open for writing could be inherited by a command another
-/// test forks meanwhile, and running the script would then fail with ETXTBSY.
+/// An executable shell script at `path`, written without this process ever
+/// holding it open (see [`bruh_testkit::write_executable`]: ETXTBSY).
 fn stub(path: &Path, body: &str) {
-    let status = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
-            "sh",
-        ])
-        .arg(path)
-        .arg(body)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    bruh_testkit::write_executable(path, format!("#!/bin/sh\n{body}\n"), 0o755);
 }
 
 /// What was written so far, readable while it is being written.

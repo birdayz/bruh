@@ -26,18 +26,13 @@ fn connect(s: &mut Session, fake: &FakeGitHub, bin: &Path) -> String {
     let head = git_out(s.repo.path(), &["rev-parse", "HEAD"]);
     let base = git_out(s.repo.path(), &["rev-parse", "HEAD~1"]);
     let gh = bin.join(format!("gh-{}", &head[..8]));
-    std::fs::write(
+    bruh_testkit::write_executable(
         &gh,
         format!(
             "#!/bin/sh\necho '{{\"number\": 7, \"headRefOid\": \"{head}\", \"baseRefOid\": \"{base}\", \"baseRefName\": \"main\", \"title\": \"Add two\", \"body\": \"\", \"url\": \"https://github.com/o/r/pull/7\"}}'\n"
         ),
-    )
-    .unwrap();
-    std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&gh)
-        .status()
-        .unwrap();
+        0o755,
+    );
     s.env.github = Some(fake.github());
     s.env.gh = Some(gh);
     s.env.hold = Hold {

@@ -18,7 +18,6 @@ use bruh_browser::Browser;
 use bruh_core::tool::{Done, Tool, ToolCtx, ToolOut};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -334,13 +333,13 @@ impl Fake {
 
 /// Firefox's stand-in: announces a BiDi port on stderr, then sleeps.
 ///
-/// Written **once per test binary**, not once per test, and that is not an
-/// optimisation. A fork inherits the writing thread's file descriptors, so a
-/// script being written while another test forks leaves a child holding a write
-/// handle to it — and `execve` on a file open for writing fails with `ETXTBSY`.
-/// Twenty-three tests writing twenty-three scripts hit that race regularly.
-/// One script, published through a `OnceLock` after its handle is closed,
-/// cannot: nothing can fork for it before the write has finished.
+/// Written **once per test binary**, through [`bruh_testkit::write_executable`].
+/// A fork inherits the writing thread's file descriptors, so a script being
+/// written while another test forks leaves a child holding a write handle to it
+/// — and `execve` on a file open for writing fails with `ETXTBSY`. The
+/// `OnceLock` alone does not prevent that (any test's fork inherits the
+/// handle); a script written by a child process, never opened for writing
+/// here, does.
 ///
 /// The port therefore cannot be baked in, so the script reads it out of the
 /// profile's parent directory — the profile path is the one per-test value it
@@ -381,9 +380,7 @@ exec sleep 300
         // Rewriting an identical script would reopen it for writing for no
         // reason, which is the one thing this function exists to avoid.
         if std::fs::read_to_string(&path).ok().as_deref() != Some(BODY) {
-            std::fs::write(&path, BODY).expect("write the stand-in");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("make the stand-in executable");
+            bruh_testkit::write_executable(&path, BODY, 0o755);
         }
         path
     })
@@ -4783,12 +4780,11 @@ async fn dropping_the_tool_kills_the_browser() {
 async fn a_browser_that_exits_reports_what_it_said() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("firefox");
-    std::fs::write(
+    bruh_testkit::write_executable(
         &script,
         "#!/bin/sh\necho 'Error: no display available' >&2\nexit 3\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let b = Browser::at(script)
         .with_profile(dir.path().join("profile"))
