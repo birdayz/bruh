@@ -511,10 +511,20 @@ async fn a_command_moved_to_the_background_is_not_run_again_after_a_restart() {
         return;
     }
     let session = Session::new();
+    let spool = session.call_spool("moved");
+    // Held until the moved command has recorded its exit, so the batch with
+    // the receipt is committed after it ended, whatever the machine's load.
     let slow = call(
         "slow",
         "bash",
-        &serde_json::json!({ "command": "sleep 1.5", "timeout_ms": 20000 }).to_string(),
+        &serde_json::json!({
+            "command": format!(
+                "while [ ! -e '{}/exit' ]; do sleep 0.02; done",
+                spool.display()
+            ),
+            "timeout_ms": 60000,
+        })
+        .to_string(),
     );
     let (first, ids) = session
         .run_calls(vec![
@@ -528,7 +538,6 @@ async fn a_command_moved_to_the_background_is_not_run_again_after_a_restart() {
         .await;
     assert_eq!(ids.len(), 1, "only the moved call became a task");
     let moved = ids[0].clone();
-    let spool = session.call_spool("moved");
     assert!(
         spool.join("exit").exists(),
         "the receipt's commit collected the spool of an unsettled task"
@@ -573,7 +582,33 @@ async fn reloading_the_live_history_does_not_take_a_running_task_twice() {
 #[tokio::test]
 async fn background_work_a_script_started_is_reported_lost() {
     let session = Session::new();
-    let (first, _) = session.run_calls(vec![call("s1", "code", "{}")]).await;
+    // A parallel call ahead of the script commits its own batch first, while
+    // the script's TaskStarted is already queued: it must wait for the
+    // script's result, which holds the receipt (checked in `run_calls`).
+    let (first, _) = session
+        .run_calls(vec![
+            bash_call("f1", "true", false),
+            call("s1", "code", "{}"),
+        ])
+        .await;
+    let fast = session
+        .batches
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|batch| {
+            batch.iter().any(
+                |record| matches!(record, SessionRecord::Item(Item::ToolResult { id, .. }) if id == "f1"),
+            )
+        })
+        .cloned()
+        .expect("the fast call's batch");
+    assert!(
+        !fast
+            .iter()
+            .any(|record| matches!(record, SessionRecord::Durable(Fact::TaskStarted(_)))),
+        "TaskStarted went with another call's result: {fast:?}"
+    );
     let started = session.started();
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0].tool, "hang");
@@ -703,4 +738,84 @@ async fn cancelling_a_task_settles_it_and_removes_its_spool() {
     agent.run("more", &tx).await.unwrap();
     assert!(!spool.exists(), "the spool of a settled task stayed");
     assert!(!session.listed.load(Ordering::SeqCst));
+}
+
+/// A live process whose command line names `dir`, which is how a spool's
+/// supervisor is recognised: the spool at `dir` then reads as still running.
+fn fake_supervisor(dir: &Path) -> std::process::Child {
+    std::fs::create_dir_all(dir).unwrap();
+    use std::os::unix::process::CommandExt;
+    // Its own group, so stopping it takes its `sleep` too.
+    let child = std::process::Command::new("sh")
+        .args(["-c", "sleep 100; :", "fake-supervisor"])
+        .arg(dir)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    std::fs::write(dir.join("pid"), format!("{}\n", child.id())).unwrap();
+    assert!(matches!(
+        crate::spool::found(dir),
+        crate::spool::Found::Alive(_)
+    ));
+    child
+}
+
+/// Stop a [`fake_supervisor`] and everything in its group.
+fn stop(mut supervisor: std::process::Child) {
+    let pgid = i32::try_from(supervisor.id()).unwrap();
+    // SAFETY: a signal to a process group this test created.
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    supervisor.wait().unwrap();
+}
+
+/// Settle task `q1` while its spool's supervisor still runs: the batch that
+/// journals `TaskSettled` must leave the spool. Returns the agent, the spool
+/// and its supervisor.
+async fn settle_while_alive(session: &Session) -> (Agent, PathBuf, std::process::Child) {
+    let (mut agent, ids) = session
+        .run_calls_then(
+            vec![call("q1", "quick", "{}")],
+            vec![vec![Item::assistant("one")], vec![Item::assistant("two")]],
+        )
+        .await;
+    let spool = session.spool("q1");
+    let supervisor = fake_supervisor(&spool);
+    let id = agent.tasks().parse_public_id(&ids[0]).unwrap();
+    eventually("it never finished", || {
+        agent.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    assert!(agent.tasks().take(id).is_some());
+    let (tx, _rx) = crate::event::channel();
+    agent.run("anything", &tx).await.unwrap();
+    assert!(!session.open(&ids[0]), "collect did not settle it");
+    assert!(spool.exists(), "a running supervisor's spool was removed");
+    (agent, spool, supervisor)
+}
+
+/// A settled task's spool its command still held goes with a later batch.
+#[tokio::test]
+async fn a_settled_spool_still_alive_is_removed_with_a_later_batch() {
+    let session = Session::new();
+    let (mut agent, spool, supervisor) = settle_while_alive(&session).await;
+    stop(supervisor);
+    let (tx, _rx) = crate::event::channel();
+    agent.run("more", &tx).await.unwrap();
+    assert!(!spool.exists(), "the retry did not remove it");
+}
+
+/// A settled task's spool its command still held when its bruh went is
+/// removed when the journal is next replayed.
+#[tokio::test]
+async fn a_settled_spool_still_alive_is_removed_on_the_next_replay() {
+    let session = Session::new();
+    let (agent, spool, supervisor) = settle_while_alive(&session).await;
+    drop(agent);
+    stop(supervisor);
+    assert!(spool.exists());
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    assert!(!spool.exists(), "the replay did not remove it");
 }

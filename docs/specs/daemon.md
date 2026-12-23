@@ -304,14 +304,16 @@ journals that may need work (`SessionStore::working`) and, for each:
 - maps an agent's journal (`agents/<root stem>/<name>-<created>.jsonl`) to its
   root journal, and skips a root this daemon already hosts;
 - leaves a journal not modified for 24 hours alone, logging it once;
-- first folds the listed journals: ones with no running turn, owed reply or
-  queued input were stale entries and are forgotten without opening anything;
+- first folds the listed journals: ones with no running turn, owed reply,
+  background task open in them or queued input were stale entries and are
+  forgotten without opening anything;
 - opens the rest through the path a `Watch` uses (`Agent::recover`), at most
   four at a time. The conversation's driver runs the recovered turn at once. A
   journal another process holds the writer lease of is skipped and stays in the
   index;
-- once opened, if the root and every agent are idle, with empty inboxes and
-  nothing owed, forgets the entry (`forget_working`).
+- once opened, if the root and every agent are idle, with empty inboxes,
+  nothing owed and no background task open, forgets the entry
+  (`forget_working`).
 
 Background tasks come back with their conversation: replaying its journal
 re-registers every task whose receipt was journaled and that was not settled,

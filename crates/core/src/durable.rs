@@ -176,8 +176,10 @@ impl Durable {
         }
     }
 
-    /// Whether some executor has to act on this journal: a turn to drive, or
-    /// a reply still owed to a requester.
+    /// Whether a turn or a reply needs an executor: a turn to drive, or a
+    /// reply still owed to a requester. Not the whole answer for a journal:
+    /// a background task open in it needs one too, so callers deciding
+    /// whether a journal needs an executor use [`Self::needs_work_at`].
     pub fn needs_work(&self) -> bool {
         self.working || !self.owed.is_empty()
     }
