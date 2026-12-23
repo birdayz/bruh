@@ -52,6 +52,15 @@ its processes running forever.
 | **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
 | **Graceful** (`async`, bounded) | Close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
 
+Graceful stops overlap (at exit the root scope, a session's tasks and its
+agents are stopped at once, and every group is in the root too). A group is
+signalled once, by the first stop to reach it; a later stop, whatever its
+signal, only waits for that group and `SIGKILL`s it after its own grace. A
+second `SIGTERM` would land in the handler the first one started, and many
+programs read a second interrupt as "quit now". A stop that is dropped
+mid-grace lets go of its groups, so the next stop signals them again
+(`process::STOPPING`).
+
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
