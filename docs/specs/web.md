@@ -233,6 +233,25 @@ cancels an unfinished open, rather than leaving an untracked setup job. Because 
 command's effect only ever arrives on the stream, a command and the view cannot
 disagree, and a second tab is simply a second watcher.
 
+A script's calls past the itemized prefix its result carries come from the
+session's call log ([scripting § The call log](scripting.md#the-call-log)):
+`ListExecutionCalls` returns a range of one execution's calls (the agent's, the
+root's when unnamed; the outer `call_id`), every call or one activity group's
+(`kind`, and with `KIND_TOOL` a tool `name`), `offset` counted within the
+selection, at most 200 a page (100 when `limit` is 0), in ordinal order, with
+the selection's `total`. Itemized calls are in the log too, so the log alone
+pages everything in order; a group's itemized calls are its first, so a row
+pages from `offset = itemized.length`. A call's `arguments_bytes` and
+`result_bytes` give the full size when its text is clipped, `bare` that the
+log was past its bound and kept neither, and the page's `unrecorded` how many
+of the execution's calls the log only counted. It reads the store, not the
+live conversation, so a closed conversation answers too. A conversation,
+agent, journal without a call log (one written before it existed, or whose log
+is gone) or execution the log does not have is `NOT_FOUND` with a message the
+web shows where the calls would have been (`Could not load the remaining
+calls: …`), keeping the counts and the itemized calls. Its admission is
+`GetTranscript`'s: the server's authentication and a valid conversation id.
+
 The browser retries dropped or truncated read-only unary responses (`GetAccount`,
 `ListProviders`, `GetModelInfo`, `ListConversations`, `GetTranscript`) at most twice, after
 200 ms and 800 ms. Cancellation interrupts both backoff and the request; server

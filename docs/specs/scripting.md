@@ -1191,14 +1191,17 @@ rows. Short of them it gives up its source first, then its earlier calls, down t
 the latest one; only what still does not fit is cropped, keeping its heading and
 the latest rows. When the script ends, the settled exchange replaces it; changed
 files always show as diffs there. The full source and output stay in Ctrl-R.
-An attached terminal receives the same reports over `Watch`. The web's script tab lists calls open (each expandable to its arguments and
-result), while the top tab bar exposes `script`, `Edits` (all file diffs
-together, active by default when files changed), and individual tabs for
-detected non-edit calls above a single shared panel; a call's tab shows the
-images that call attached, and the `script` tab shows them all. A collapsed
-script shows the first nonblank line of an uncaught error, or `Script failed`
-for a whitespace-only diagnostic. `Show error` opens the script tab with the
-original diagnostic available to read and copy. The terminal shows eight call rows.
+An attached terminal receives the same reports over `Watch`. The web draws a
+script as one card: a heading (status, `script`, call count, elapsed) whose
+chevron opens the `script` tab, and under it, open or not, one row per
+activity group (below). The `script` tab holds the source, every call in order
+(each expandable to its arguments and result, those past the itemized prefix
+paged from the call log), logs, the outcome and the images the calls attached.
+A script that made no calls is its heading alone, its source and returned value
+in the tab. A collapsed script shows the first nonblank line of an uncaught
+error, or `Script failed` for a whitespace-only diagnostic. `Show error` opens
+the script tab with the original diagnostic available to read and copy. The
+terminal shows eight call rows.
 
 A script's presentation carries its *activity* (`CodeExecution.activity`,
 [RFC 0036](../rfcs/0036-script-activity.md)): what its nested calls amounted
@@ -1231,10 +1234,41 @@ a presentation journaled before activity existed (or a script interrupted
 before it finished) gets one derived from its itemized calls when it is
 bounded, where arguments that were clipped make a command, never guessed
 exploration, and its counted calls become one `tool` group without a name.
-On the web wire it is the `ScriptActivity` effect (web § Protocol). Intended,
-not built: a call log beside the journal that records every call, and
-`ListExecutionCalls` paging the calls past the itemized prefix from it (RFC
-0036 § Every call, recorded); frontends drawing the groups as rows.
+On the web wire it is the `ScriptActivity` effect (web § Protocol). The web
+draws the groups as rows; the terminal does not yet.
+
+### The call log
+
+The audit itemizes an execution's first 128 calls; the *call log*
+(`bruh_core::call_log`, RFC 0036 § Every call, recorded) records every call,
+itemized or not, as it settles: its execution (the outer call ID), its ordinal
+among all the execution's calls, name, arguments and result (each clipped to
+64 KiB, full size kept), outcome, computer, duration, and the activity groups
+it counted in (kind, and a tool group's name), so selecting one group's calls
+is a scan, never a second classification. A call still running when its
+execution ended is recorded as not settled; a streaming child when it exits.
+The log is not provider history: it is never sent to a model and never read on
+resume, only paged by a frontend.
+
+Core buffers settled calls per agent and hands them to the session writer's
+`CallLog` (`SessionWriter::call_log`) at the agent boundaries the audit is
+flushed at, when an execution ends, and when 8 MiB are pending (64 MiB pending
+at most; past that, and when the session has no log, calls are dropped). A
+call of a session generation no longer attached goes nowhere. A crash loses at
+most the unflushed tail, which the activity's counts still cover.
+
+Storage belongs to the session store. Both local backends keep it beside the
+journal as `<journal stem>.calls/`, one file per execution, a JSON line per
+call in the order flushed (readers order by ordinal, the last record of an
+ordinal winning, and skip an unfinished last line); no catalog discovers it.
+A writer that first touches an execution starts its file again, so a script
+run again under the same call id leaves no stale calls. A session's log holds
+256 MiB in full; past that a call is recorded bare (name, outcome, duration,
+sizes), past twice that only counted, and a page says how many were only
+counted (`unrecorded`). A fork copies the log of the executions in its
+copied prefix; compaction never touches it; `remove_calls` removes it with
+its journal. `SessionStore::call_log` reads it without the lease; a page holds
+at most 200 calls. The web serves it as `ListExecutionCalls` (web § Protocol).
 
 Generic `CodeExecution` presentation metadata carries code and result sections;
 core does not render terminal escape sequences or depend on a specific language.

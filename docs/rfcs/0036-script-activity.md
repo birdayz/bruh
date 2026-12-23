@@ -1,14 +1,13 @@
 # RFC 0036 — What a script did, at a glance
 
-**Status:** proposed on branch `feat/script-activity`. The web side is
-prototyped against demo data (`npm run demo`, `/c/activity`), with activity
-as a typed effect and `ListExecutionCalls` served by the demo host. Core
-computes, journals and restores the activity and the web boundary carries it
-as the `ScriptActivity` effect (branch `feat/script-activity-core`; [scripting
-§ Presentation](../specs/scripting.md#presentation) describes it as built,
-and § As built below where it differs from this text). The call log (the
-real host answers `UNIMPLEMENTED`), merges, direct calls and the terminal are
-not built yet.
+**Status:** built on branch `feat/script-activity`, except merges, direct
+calls and the terminal (after RFC 0037). Core computes, journals and restores
+the activity, the web boundary carries it as the `ScriptActivity` effect, and
+the web draws every script as its activity card (the per-call tabs are gone).
+Every call is recorded in the call log and the host serves
+`ListExecutionCalls` from it. [Scripting § Presentation](../specs/scripting.md#presentation)
+and [§ The call log](../specs/scripting.md#the-call-log) describe it as built;
+§ As built below says where it differs from this text.
 
 ## Problem
 
@@ -413,6 +412,31 @@ Where core differs from, or settles what, the text above leaves open:
   counted calls are one `tool` group without a name.
 - **On the wire**, a group of a kind the reader does not know is skipped,
   and an explore action it does not know is counted in `explore_omitted`.
+- **The call log's layout.** `<journal stem>.calls/` is a directory with one
+  file per execution (`c-<call id>.ndjson`, or `h-<sha256>.ndjson` for an id
+  that is not a plain file name), so a page reads one execution's file and a
+  fork copies files. Both local backends share it (the SQLite catalog only
+  indexes journals); it sits behind `SessionWriter::call_log` and
+  `SessionStore::call_log` (append a batch, page one execution with an
+  optional group). A record also carries the groups the call counted in, so a
+  group's page is a scan. Itemized calls are logged too: the log alone pages
+  every call in order.
+- **Bounds on the wire.** A page also says how many of the execution's calls
+  were only counted (`unrecorded`), and a call its full sizes when clipped
+  (`arguments_bytes`, `result_bytes`) and whether it was kept `bare`.
+- **Flushing** is at the audit's agent boundaries, when an execution ends,
+  and when 8 MiB are pending. A streaming child is recorded when it exits; a
+  call still running when its execution ended, as not settled. A writer that
+  first touches an execution starts its file again, so a script run again
+  under the same call id leaves no stale calls.
+- **Removal.** Nothing deletes sessions yet; `remove_calls` removes a log
+  with its journal for whatever does. A fork copies the logs of the
+  executions in its prefix (whole logs: forks cut by records, not by call);
+  an agent's journal has its own log, found through the agents manifest.
+- **The script with no calls** is its heading; the `script` tab has its
+  source and returned value. A result without activity (an old journal's
+  output parsed from text) draws the same heading with its effect cards
+  below it.
 
 ## Alternatives
 

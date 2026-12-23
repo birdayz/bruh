@@ -128,7 +128,9 @@ amounted to, one group per kind, counting every call ([scripting §
 Presentation](scripting.md#presentation)). Each group lists at most 64 explore
 actions, 32 commands and 32 pages, each string at most 1 KiB, the rest counted;
 a script presentation restored without activity gets one derived from its
-itemized calls.
+itemized calls. Every call, itemized or not, is also recorded in the session's
+call log beside the journal ([scripting § The call log](scripting.md#the-call-log)),
+which no presentation carries and nothing replays.
 
 A presentation is bounded however much its tool wrote: a diff line is clipped at
 1 KiB with `…`, and one presentation carries at most 256 KiB of diff text over
