@@ -27,6 +27,7 @@ mod render;
 pub use render::value_text;
 mod result;
 mod shell_literals;
+mod template_text;
 mod transform;
 pub use limits::SourceLimits;
 
@@ -101,10 +102,13 @@ impl Execution {
 }
 /// What a model needs to fix the common runtime errors that are not about its
 /// own logic, appended to the error.
-fn runtime_hint(mut error: ScriptError, sdk_call_pending: bool) -> ScriptError {
+fn runtime_hint(mut error: ScriptError, sdk_call_pending: bool, source: &str) -> ScriptError {
     let first = error.0.lines().next().unwrap_or("");
+    let interpolated = interpolated_undefined(first, source);
     let hint = if first.starts_with("ReferenceError: self is not defined") {
         Some("self is not a global here; import { self } from 'bruh'.")
+    } else if let Some(hint) = interpolated.as_deref() {
+        Some(hint)
     } else if first.contains("ERR_NO_CRYPTO") {
         Some(
             "node:crypto is unavailable in scripts; hash with bash (sha256sum, md5sum) or execFileSync('sha256sum', {input}), and take random bytes from /dev/urandom.",
@@ -128,6 +132,26 @@ fn runtime_hint(mut error: ScriptError, sdk_call_pending: bool) -> ScriptError {
         error.0.push_str(hint);
     }
     error
+}
+
+/// For `ReferenceError: NAME is not defined` where the script interpolates
+/// `${NAME` in a template: the shell's or the file's own variable, written as
+/// JavaScript interpolation.
+fn interpolated_undefined(first: &str, source: &str) -> Option<String> {
+    let name = first
+        .strip_prefix("ReferenceError: ")?
+        .strip_suffix(" is not defined")?;
+    let needle = format!("${{{name}");
+    let interpolates = source.match_indices(&needle).any(|(at, _)| {
+        !source[at + needle.len()..]
+            .starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+    });
+    interpolates.then(|| {
+        format!(
+            "${{{name}…}} in a template literal is JavaScript interpolation, and nothing defines \
+             {name}. For the shell's or the file's own variable, write \\${{ there instead of ${{."
+        )
+    })
 }
 
 /// Says what stopped the script and how to run work that takes longer.
@@ -1563,6 +1587,7 @@ fn run(
             runtime_hint(
                 modules.remap(transform::shift_line_one(mapped, transformed.line_one_shift)),
                 pending_sdk.get() > 0,
+                &source,
             )
         });
     // The interrupt handler stops the guest wherever it is — in Node's

@@ -11,17 +11,39 @@
 //! quote that is not its delimiter; escapes with a meaning in JavaScript
 //! (`\\`, its own quote, `\n`, `\x..`, `\u..`) cook as before.
 
-use oxc_allocator::{Allocator, FromIn};
+use oxc_allocator::{Allocator, Box as ArenaBox, FromIn, TakeIn};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{VisitMut, walk_mut};
 use oxc_str::Str;
 
-pub(crate) fn keep_shell_backslashes<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
-    ShellLiterals { allocator }.visit_program(program);
+/// `inserted` are the backslashes [`crate::template_text`] put before template
+/// text JavaScript cannot parse, as offsets in `source`, the text `program`
+/// was parsed from: a command and `String.raw` get that text as written,
+/// without them.
+pub(crate) fn keep_shell_backslashes<'a>(
+    allocator: &'a Allocator,
+    program: &mut Program<'a>,
+    source: &str,
+    inserted: &[u32],
+) {
+    ShellLiterals {
+        allocator,
+        source,
+        inserted,
+    }
+    .visit_program(program);
 }
 
-struct ShellLiterals<'a> {
+struct ShellLiterals<'a, 'i> {
     allocator: &'a Allocator,
+    source: &'i str,
+    inserted: &'i [u32],
+}
+
+fn is_string_raw(tag: &Expression<'_>) -> bool {
+    matches!(tag, Expression::StaticMemberExpression(member)
+        if member.property.name == "raw"
+            && matches!(&member.object, Expression::Identifier(id) if id.name == "String"))
 }
 
 /// `bash`, `bash.bg`, `tools.bash`, `sdk.bash`, `execSync`, `cp.execSync`.
@@ -50,7 +72,14 @@ pub(crate) fn is_shell_callee(callee: &Expression<'_>) -> bool {
     names.contains(&"bash") && matches!(*last, "bash" | "bg")
 }
 
-impl<'a> VisitMut<'a> for ShellLiterals<'a> {
+impl<'a> VisitMut<'a> for ShellLiterals<'a, '_> {
+    fn visit_expression(&mut self, it: &mut Expression<'a>) {
+        // Every nested expression passes here: keep this frame small.
+        if !self.inserted.is_empty() {
+            self.raw_as_written(it);
+        }
+        walk_mut::walk_expression(self, it);
+    }
     fn visit_call_expression(&mut self, it: &mut CallExpression<'a>) {
         if is_shell_callee(&it.callee)
             && let Some(first) = it.arguments.first_mut()
@@ -84,10 +113,58 @@ impl<'a> VisitMut<'a> for ShellLiterals<'a> {
     }
 }
 
-impl<'a> ShellLiterals<'a> {
+impl<'a> ShellLiterals<'a, '_> {
+    /// String.raw keeps every backslash, the inserted ones too: the same
+    /// value is an untagged template whose text is the raw text as written.
+    #[inline(never)]
+    fn raw_as_written(&self, it: &mut Expression<'a>) {
+        if let Expression::TaggedTemplateExpression(tagged) = it
+            && is_string_raw(&tagged.tag)
+            && tagged.quasi.quasis.iter().any(|q| self.has_inserted(q))
+        {
+            let mut quasi = tagged.quasi.take_in(&self.allocator);
+            for element in quasi.quasis.iter_mut() {
+                let text = self.as_written(element);
+                element.value.raw = Str::from_in(template_raw(&text), self.allocator);
+                element.value.cooked = Some(Str::from_in(text, self.allocator));
+            }
+            *it = Expression::TemplateLiteral(ArenaBox::new_in(quasi, &self.allocator));
+        }
+    }
+    fn has_inserted(&self, element: &TemplateElement<'a>) -> bool {
+        let start = self.inserted.partition_point(|o| *o < element.span.start);
+        self.inserted
+            .get(start)
+            .is_some_and(|o| *o < element.span.end)
+    }
+    /// The element's raw text without the inserted backslashes. The parser's
+    /// raw value has CRLF and CR as LF, so it no longer lines up with source
+    /// offsets: an element with insertions is read from the source by its
+    /// span, then given the same line ends.
+    fn as_written(&self, element: &TemplateElement<'a>) -> String {
+        if !self.has_inserted(element) {
+            return element.value.raw.as_str().to_owned();
+        }
+        let (start, end) = (element.span.start as usize, element.span.end as usize);
+        let text = &self.source[start..end];
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for offset in self.inserted {
+            let Some(at) = (*offset as usize).checked_sub(start) else {
+                continue;
+            };
+            if at >= text.len() {
+                break;
+            }
+            out.push_str(&text[last..at]);
+            last = at + 1;
+        }
+        out.push_str(&text[last..]);
+        out.replace("\r\n", "\n").replace('\r', "\n")
+    }
     fn template(&self, t: &mut TemplateLiteral<'a>) {
         for quasi in t.quasis.iter_mut() {
-            let text = literal(quasi.value.raw.as_str());
+            let text = literal(&self.as_written(quasi));
             if quasi.value.cooked.as_ref().map(|c| c.as_str()) != Some(text.as_str()) {
                 quasi.value.raw = Str::from_in(template_raw(&text), self.allocator);
                 quasi.value.cooked = Some(Str::from_in(text, self.allocator));

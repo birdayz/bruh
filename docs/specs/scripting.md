@@ -379,11 +379,40 @@ ergonomic script-native bindings (also installed as non-shadowing globals):
     that position keeps the backslash of an escape JavaScript would only strip
     (`\(`, `\.`, `\d`, `\|`, `\b`) and of the quote that is not its
     delimiter; its own quote, `\\`, `\n`, `\x..` and `\u..` cook as
-    JavaScript cooks them. The compiler does this; it is the one place source
-    text means something other than JavaScript. It exists because models write
-    shell text between the backticks, and a rule to double backslashes is one
+    JavaScript cooks them. The compiler does this; it and the template-text
+    rule below are the only places source text means something other than
+    JavaScript. It exists because models write shell text between the
+    backticks, and a rule to double backslashes is one
     they forget. In a tagged template, interpolated values are already
     shell-quoted; do not put `${value}` inside shell quotes.
+  - **Template text that cannot be JavaScript stays text.** In the inline
+    script, a template literal's `${…}` that only shell syntax gives a
+    meaning, where parsing fails inside it (`${#x}`, `${!x}`, `${x[@]}`,
+    `${x:-y}`, `${x:=y}`, `${x#p}`, `${x%%p}`, `${x/a/b}`, `${x^^}`,
+    `${x,}`, `${x:1:2}`, `${1##*/}`, `${@:2}`), is the text `${…}`, as if
+    written `\${`. So is an escape an untagged template cannot hold (`\1`,
+    `\0` before a digit, `\x` or `\u` without their hex digits): it is the
+    backslash and what follows, as a tagged template keeps it. A command
+    (above) gets both exactly as written, an untagged template's value and
+    `String.raw`'s hold them as written, and error locations refer to the
+    script as written. This is what shell scripts, sed backreferences and
+    file content mean, and JavaScript has no other reading of them. Imported
+    modules are JavaScript as written. A parse error elsewhere in such a
+    script is reported against the script as written too: its snippet and
+    locations never show the backslashes.
+  - **Interpolation stays interpolation.** A `${NAME}` that is valid
+    JavaScript is interpolation even when nothing defines NAME: a misspelt
+    binding fails loudly rather than handing the shell an empty variable.
+    When such a reference throws ReferenceError and the script has `${NAME`
+    in a template, the error says to write `\${` for the shell's or the
+    file's own variable.
+  - **A backtick is never guessed to be text.** A backtick in a template's
+    text ends it, and what follows can as well be code as text, so nothing
+    rewrites it. When parsing fails after one, the error names the backtick
+    that most likely ended the literal (escaping it would let the parse get
+    further) with its location, and says to write \` there. A backtick after
+    `\\` (a literal backslash, then the end of the template: an escape doubled
+    as if for JSON) is named as that.
   - **Values for code are whole.** A bash stream the tool spilled past its
     model-facing cap (each stream that spilled has a file of its own, apart from
     the model's file of both), and a `read.text` past the read cap, are read
@@ -600,10 +629,12 @@ choose, or that declare an output schema.
 ### Errors that say how to fix them
 
 Failures that have one usual cause carry a `Hint:` naming it: a parse error
-right after a backtick (a backtick in template text), inside an unclosed `${`
-(a shell variable in a template), on an invalid escape (`\1` in an untagged
-template), or an unterminated string; `self` used as a global; `node:crypto` and
-`node:zlib`, which the runtime does not have. A script stopped by its wall time
+after a backtick in template text (naming that backtick's `script.ts`
+location, and a doubled `\\` before it as such), inside an unclosed `${`
+that is not shell syntax, on an invalid escape in an imported module (the
+inline script keeps it as text), or an unterminated string; a ReferenceError
+for a `${NAME}` interpolation nothing defines; `self` used as a global;
+`node:crypto` and `node:zlib`, which the runtime does not have. A script stopped by its wall time
 says the limit, that its logs are above, and to use `background: true` or
 `bash.bg` for longer work.
 
