@@ -161,6 +161,7 @@ function ScriptCalls({ trace, omitted }: { trace: Trace[]; omitted: { calls: num
 /** A script as it happened: its source, the calls it made, its logs, then its outcome. */
 export function ScriptTool({
   source,
+  texts,
   output,
   isError,
   presentation,
@@ -168,6 +169,8 @@ export function ScriptTool({
   showFiles = true,
 }: {
   source: string;
+  /** The call's text blocks, `T.name` in the script. */
+  texts?: Record<string, string>;
   output?: string;
   isError?: boolean;
   elapsed?: number;
@@ -184,6 +187,7 @@ export function ScriptTool({
   const value = result?.result?.value;
   return <div className="script-tool">
     {showSource && <ScriptSection title={presentation && !["typescript", "ts"].includes(presentation.language) ? `${presentation.language} source` : "TypeScript source"} text={presentation?.source ?? source} language={!presentation || ["typescript", "ts"].includes(presentation.language) ? "typescript" : "text"} />}
+    {showSource && texts && Object.entries(texts).map(([name, text]) => <ScriptSection key={name} title={`T.${name}`} label={`Text block ${name}`} text={text} />)}
     {result ? <>
       <ScriptCalls trace={result.trace} omitted={presentation?.omitted ?? { calls: 0, failed: 0 }} />
       {showFiles && presentation?.files?.map((diff, index) => <FileDiffView key={`${diff.path}-${index}`} diff={diff} defaultOpen={index < 6} />)}
@@ -272,6 +276,7 @@ export function ScriptWorkbench({
   title,
   detail,
   source,
+  texts,
   output,
   isError,
   elapsed,
@@ -287,6 +292,7 @@ export function ScriptWorkbench({
   title: string;
   detail?: { text: string; code: boolean };
   source: string;
+  texts?: Record<string, string>;
   output?: string;
   isError?: boolean;
   elapsed?: number;
@@ -488,6 +494,7 @@ export function ScriptWorkbench({
               {computer && <div className="tool-result-heading">Computer: {computer}</div>}
               <ScriptTool
                 source={source}
+                texts={texts}
                 output={output}
                 isError={isError}
                 elapsed={elapsed}

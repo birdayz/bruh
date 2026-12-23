@@ -84,6 +84,45 @@ errors identify the source and show the offending excerpt when the parser
 provides a location. Diagnostics distinguish an unfinished template literal
 from an unterminated quoted string; incomplete source is not repaired or run.
 
+### Text blocks
+
+**implemented, off by default while measured** (`tools.script.text`). File
+content written from a script has to survive JavaScript's string syntax, and
+every in-language string form has a trap: in a template literal a backtick ends
+the string, `${` interpolates and a backslash starts an escape (`String.raw`
+keeps backslashes, so it cannot hold a backtick at all); quoted strings need
+every quote, newline and backslash escaped. Markdown, shell, Go raw strings and
+JavaScript itself are full of these characters, and models get them wrong. Only
+text that never passes through the JavaScript parser avoids the trap.
+
+With `tools.script.text` on, `script` advertises an optional `text`
+parameter beside `source`: an object of named strings. The provider delivers
+them as JSON strings, so they need JSON's escaping, which models produce
+reliably, and never JavaScript's. In the script the blocks are the frozen
+global `T` (`T.readme`) and the `bruh` module's `text` export, the same
+object. Reading a name the call did not pass throws a `ReferenceError` that
+names it and lists the blocks the call did pass (or says it passed none);
+`then`, `toJSON` and `Object.prototype`'s members read as usual, so the
+object can be awaited, logged and serialized. A script's own `T` binding
+shadows the global. Off, the parameter is not advertised and `T` is not
+defined; a call that passes `text` anyway still gets its blocks.
+
+Blocks are data, not source: the complexity limits do not apply. Each block
+counts against `script.source.bytes`; the source, every block and every name
+together against `script.source.total_bytes`, and the rejection names the
+block and the limit. A block that is not a string, or an empty name, is an
+error before anything runs.
+
+The blocks are part of the call's arguments, so the journal keeps them and
+replay shows them as the call made them. The terminal shows one row per block
+under the source (`T.name · 12 lines`), the web each block as a section of its
+own after the source; files the script wrote from them still show as diffs.
+
+`tools.script.text_hint` (off by default) is the alternative without a new
+parameter: one sentence in the description naming the three escapes. Both
+switches are `BuiltinSettings` and reconfigure the tool at the next model
+step like `tools.edit.strategy` ([tools](tools.md#strategies)).
+
 Runtime, transform, serialization and source-map details belong in the script
 crate. Engine heap, stack, source, wall time, output, logs,
 call count and outstanding-call limits are enforced independently. An in-process

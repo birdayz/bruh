@@ -51,7 +51,7 @@ RATIOS = ("steps", "input", "uncached", "output", "reasoning", "result_bytes")
 # Printed as a second table, one row per counter: background polling, stubbed
 # results, and edit failures and script errors by class.
 DETAIL = ("script_calls", "poll_steps", "not_ready", "stubs", *(f"edit_fail_{k}" for k in EDIT_FAILURES),
-          *(f"script_err_{k}" for k in SCRIPT_ERRORS))
+          *(f"script_err_{k}" for k in SCRIPT_ERRORS), "string_syntax", "text_calls", "text_blocks", "text_missing")
 
 
 def run_dirs(patterns: list[str]) -> list[Path]:

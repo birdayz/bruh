@@ -27,6 +27,33 @@ pub(crate) fn source_from_args(name: &str, args: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// A script call's text blocks (its `text` argument): one dim row each,
+/// `T.name · 12 lines`. The full text stays in the journal and Ctrl-R; what
+/// the script wrote from it shows as diffs.
+pub(crate) fn text_blocks_from_args(name: &str, args: &str) -> Vec<Line<'static>> {
+    if name != "script" {
+        return Vec::new();
+    }
+    let Ok(args) = serde_json::from_str::<serde_json::Value>(args) else {
+        return Vec::new();
+    };
+    let Some(blocks) = args.get("text").and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .map(|(name, text)| {
+            let text = text.as_str().unwrap_or_default();
+            let lines = text.lines().count();
+            let row = format!(
+                "       T.{name} · {lines} line{}",
+                if lines == 1 { "" } else { "s" }
+            );
+            clip_line(Line::styled(row, dim()), WIDTH)
+        })
+        .collect()
+}
+
 pub(crate) fn source(source: &str, language: &str, palette: &SyntaxPalette) -> Vec<Line<'static>> {
     source_bounded(source, language, SOURCE_LINES, palette)
 }
@@ -387,6 +414,51 @@ mod tests {
                 .any(|r| r.line.to_string().contains("… 6 more lines"))
         );
         assert!(exchange.iter().any(|r| r.line.style.bg.is_some()));
+    }
+
+    /// Text blocks are one row each under the source, not their text: what
+    /// the script wrote from them shows as diffs.
+    #[test]
+    fn text_blocks_are_one_row_each_under_the_source() {
+        let args = serde_json::json!({
+            "source": "await write('a.md', T.doc);",
+            "text": {"doc": "# Title\n\nRun `make`.\n", "one": "x"},
+        })
+        .to_string();
+        let mut done = bruh_core::tool::Done::ok("{}");
+        done.presentation = Some(bruh_core::tool::ToolPresentation::CodeExecution(Box::new(
+            CodeExecution {
+                source: "await write('a.md', T.doc);".into(),
+                ..report(Vec::new())
+            },
+        )));
+        for done in [done, bruh_core::tool::Done::ok("{}")] {
+            let rows: Vec<String> = crate::view::tool_exchange_lines(
+                "script",
+                &args,
+                &done,
+                &SyntaxPalette::default(),
+                &Places::default(),
+            )
+            .iter()
+            .map(|row| row.line.to_string())
+            .collect();
+            let source = rows
+                .iter()
+                .position(|row| row.contains("await write"))
+                .expect("the source");
+            let doc = rows
+                .iter()
+                .position(|row| row.contains("T.doc · 3 lines"))
+                .unwrap_or_else(|| panic!("{rows:#?}"));
+            assert!(source < doc, "{rows:#?}");
+            assert!(
+                rows.iter().any(|row| row.contains("T.one · 1 line")),
+                "{rows:#?}"
+            );
+            assert!(!rows.iter().any(|row| row.contains("# Title")), "{rows:#?}");
+        }
+        assert!(text_blocks_from_args("bash", &args).is_empty());
     }
 
     #[test]

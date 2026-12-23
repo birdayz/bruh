@@ -146,6 +146,15 @@ function geolocTitle(raw: string): string {
   }
   return `Location included: ${raw}`;
 }
+/** A script call's text blocks (its `text` argument), named raw strings shown beside the source. */
+function scriptTexts(input: unknown): Record<string, string> | undefined {
+  if (typeof input !== "object" || input === null || !("text" in input)) return undefined;
+  const text = input.text;
+  if (typeof text !== "object" || text === null || Array.isArray(text)) return undefined;
+  const entries = Object.entries(text).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 /** A collapsed card's summary: what a script did, or what any other call was on. */
 function toolDetail(block: Block): { text: string; code: boolean } | undefined {
   const calls = block.presentation?.calls;
@@ -212,6 +221,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
         ? input.path
         : undefined;
     const source = typeof input === "object" && input !== null && "source" in input && typeof input.source === "string" ? input.source : undefined;
+    const texts = block.name === "script" ? scriptTexts(input) : undefined;
     const legacyOutput = (block.outputKind == null || block.outputKind === OutputKind.UNSPECIFIED || block.outputKind === OutputKind.TEXT) && !block.metadata?.computer && !block.metadata?.read && !block.metadata?.notes?.length;
     const codeExecution = block.presentation !== undefined || (legacyOutput && block.name === "script" && source !== undefined);
     const directDiff = !codeExecution ? block.diff : undefined;
@@ -302,6 +312,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             title={headingTitle}
             detail={headingDetail}
             source={source ?? ""}
+            texts={texts}
             output={block.output}
             isError={block.isError}
             elapsed={block.elapsed}

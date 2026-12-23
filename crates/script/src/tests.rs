@@ -1613,6 +1613,7 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
             ..Limits::default()
         }),
         secret_guard: None,
+        text: false,
     };
 
     // Larger timeout_ms is clamped to the configured foreground wall_time.
@@ -1648,6 +1649,7 @@ async fn timeout_ms_can_narrow_wall_time_but_cannot_extend_configured_deadline()
             ..Limits::default()
         }),
         secret_guard: None,
+        text: false,
     };
     let err = tokio::time::timeout(
         Duration::from_secs(60),

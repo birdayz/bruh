@@ -168,6 +168,10 @@ registry reconfigures those tools, executor and definition, at the next
 model-step snapshot ([tools](tools.md#strategies)). An unknown value retains
 the last accepted configuration.
 
+`tools.script.text` and `tools.script.text_hint` (`on`/`off` or booleans,
+both `off` by default) add `script`'s `text` parameter and its escape-hint
+sentence; see [scripting](scripting.md#text-blocks). They travel the same way.
+
 The `featureflags` section holds boolean switches for behaviour being rolled
 out; an unknown flag is a validation error, not silently ignored. Each flag has
 one consumer. `tools_mcp_only` (default `true`) selects MCP tool exposure; the

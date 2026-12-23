@@ -192,14 +192,66 @@ pub type SecretHandleCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct TypeScriptEngine {
     pub limits: bruh_core::managed::Managed<Limits>,
     pub secret_guard: Option<SecretHandleCheck>,
+    /// `tools.script.text`: `T` is defined even when a call passes no
+    /// `text`, so a missing block says how to pass one.
+    pub text: bool,
 }
 impl Default for TypeScriptEngine {
     fn default() -> Self {
         Self {
             limits: bruh_core::managed::Managed::fixed(Limits::default()),
             secret_guard: None,
+            text: false,
         }
     }
+}
+/// The `script` tool's `text` argument: named raw strings beside the
+/// source, `T.name` in the script (`docs/specs/scripting.md#text-blocks`).
+pub type TextBlocks = std::collections::BTreeMap<String, String>;
+
+/// A call's `text` argument; `None` when it passed none and the feature
+/// is off, so `T` stays undefined.
+fn text_blocks(args: &Value, always: bool) -> Result<Option<TextBlocks>, String> {
+    match args.get("text") {
+        None | Some(Value::Null) => Ok(always.then(TextBlocks::new)),
+        Some(Value::Object(blocks)) => blocks
+            .iter()
+            .map(|(name, text)| match text {
+                Value::String(text) => Ok((name.clone(), text.clone())),
+                _ => Err(format!(
+                    "text.{name} must be a string; text holds named raw strings"
+                )),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(_) => Err("text must be an object of named strings, {\"name\": \"...\"}".into()),
+    }
+}
+
+/// Text blocks are data, not source: no complexity limits, but each counts
+/// against the per-source byte limit and all of them, with the source,
+/// against the graph's total.
+fn admit_text(source: &str, text: &TextBlocks, limits: &SourceLimits) -> Result<(), ScriptError> {
+    let mut total = source.len();
+    for (name, block) in text {
+        if name.is_empty() {
+            return Err(ScriptError("text block names must not be empty".into()));
+        }
+        if block.len() > limits.bytes {
+            return Err(ScriptError(format!(
+                "text block '{name}' exceeds the byte limit ({} bytes; script.source.bytes)",
+                limits.bytes
+            )));
+        }
+        total = total.saturating_add(name.len() + block.len());
+    }
+    if total > limits.total_bytes {
+        return Err(ScriptError(format!(
+            "source and text blocks together exceed the total byte limit ({} bytes; script.source.total_bytes)",
+            limits.total_bytes
+        )));
+    }
+    Ok(())
 }
 impl TypeScriptEngine {
     pub fn with_secret_guard(mut self, guard: SecretHandleCheck) -> Self {
@@ -271,10 +323,12 @@ impl bruh_core::execution::Coordinator for TypeScriptEngine {
             }
             limits.wall_time = limits.wall_time.min(Duration::from_millis(timeout_ms));
         }
+        let text = text_blocks(&args, self.text)?;
         let logs = Logs::default();
         let scratchpad = host.scratchpad();
-        match execute_logged_with_guard(
+        match execute_with_text(
             source,
+            text,
             host,
             limits,
             logs.clone(),
@@ -554,6 +608,19 @@ pub async fn execute_logged_with_guard(
     logs: Logs,
     secret_guard: Option<SecretHandleCheck>,
 ) -> Result<Execution, ScriptError> {
+    execute_with_text(source, None, host, limits, logs, secret_guard).await
+}
+
+/// [`execute_logged_with_guard`] with the `script` tool's text blocks:
+/// `Some` defines `T` (and the `bruh` module's `text`), even when empty.
+pub async fn execute_with_text(
+    source: impl Into<String>,
+    text: Option<TextBlocks>,
+    host: Arc<dyn Host>,
+    limits: Limits,
+    logs: Logs,
+    secret_guard: Option<SecretHandleCheck>,
+) -> Result<Execution, ScriptError> {
     let source = source.into();
     limits.source.validate().map_err(ScriptError)?;
     if source.len() > limits.source.bytes {
@@ -569,6 +636,9 @@ pub async fn execute_logged_with_guard(
         )));
     }
     check_complexity(&source, &limits.source)?;
+    if let Some(text) = &text {
+        admit_text(&source, text, &limits.source)?;
+    }
     static ADMISSION: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
     let admission = ADMISSION
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
@@ -603,6 +673,7 @@ pub async fn execute_logged_with_guard(
     spawn_admitted(admission, move |admission| {
         let value = run(
             source,
+            text,
             operations,
             routes,
             limits,
@@ -1017,6 +1088,7 @@ impl std::task::Wake for HandoffWake {
 #[allow(clippy::too_many_arguments)]
 fn run(
     source: String,
+    text: Option<TextBlocks>,
     operations: Vec<Operation>,
     routes: discovery::Routes,
     limits: Limits,
@@ -1068,12 +1140,18 @@ fn run(
     let described = discovery::catalog(&operations, &routes, &namespaces);
     let catalog = serde_json::to_string(&described).map_err(|e| ScriptError(e.to_string()))?;
     let sdk = format!(
-        "export const tools=globalThis.__sdk.tools; export const describe=globalThis.__sdk.describe; export const search=globalThis.__sdk.search; {} delete globalThis.__sdk;",
+        "export const tools=globalThis.__sdk.tools; export const describe=globalThis.__sdk.describe; export const search=globalThis.__sdk.search; {} {} delete globalThis.__sdk;",
         namespaces
             .iter()
             .map(|ns| format!("export const {ns}=globalThis.__sdk[{ns:?}];"))
             .collect::<Vec<_>>()
-            .join(" ")
+            .join(" "),
+        // The text blocks, when the call has them; a namespace of that name wins.
+        if namespaces.contains("text") {
+            ""
+        } else {
+            "export const text=globalThis[Symbol.for('bruh.text')];"
+        }
     );
     let modules = modules::Modules::new(cwd.as_deref(), limits.source.clone(), &source);
     rt.set_loader(
@@ -1234,6 +1312,15 @@ fn run(
             let complete: Function = boot
                 .call((catalog_value, revision.as_str(), namespace_list))
                 .map_err(|e| js_error(&ctx, e))?;
+            if let Some(text) = &text {
+                let blocks = serde_json::to_string(text).map_err(|e| ScriptError(e.to_string()))?;
+                let blocks = ctx
+                    .json_parse(blocks.as_bytes())
+                    .map_err(|e| js_error(&ctx, e))?;
+                ctx.eval::<Function, _>(include_str!("text_blocks.js"))
+                    .and_then(|define| define.call::<_, ()>((blocks,)))
+                    .map_err(|e| js_error(&ctx, e))?;
+            }
             let serialize: Function = ctx
                 .globals()
                 .get("__serialize")
@@ -2054,6 +2141,8 @@ mod node_tests;
 mod source_safety_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
 
 // Fail closed before invoking the recursive parser. This intentionally counts
 // literal/comment contents too: no second, incomplete JS lexer guards Oxc.

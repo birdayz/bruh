@@ -299,6 +299,19 @@ def _error_head(output: str) -> str:
     return re.split(r"\n\s+at ", output or "", maxsplit=1)[0]
 
 
+_STRING_MESSAGE = re.compile(r"template literal|Unterminated string|escape", re.I)
+_EXCERPT_BACKTICK = re.compile(r"^\s*\d+ \|.*`", re.M)
+
+
+def string_syntax(output: str) -> bool:
+    """A syntax error that JavaScript's string syntax caused: its message is
+    about a template literal, an unterminated string or an escape, or a source
+    line it quotes holds a backtick (a backtick that ended a template literal
+    early is reported where the parser then stumbled)."""
+    head = _error_head((output or "").lstrip())
+    return bool(_STRING_MESSAGE.search(head[:300]) or _EXCERPT_BACKTICK.search(head))
+
+
 def script_error_kind(output: str, source: str = "", nested_failed: bool = False) -> str:
     """Why a `script` call failed, from its result.
 
@@ -388,11 +401,17 @@ def mechanisms(path: Path) -> dict[str, int]:
 
     Failures by class: `edit_fail_<kind>` per edit_failure_kind (an edit
     refused before it ran, such as `edit(p, [old, new])`, is counted from the
-    script's error), `script_err_<kind>` per script_error_kind.
+    script's error), `script_err_<kind>` per script_error_kind, and
+    `string_syntax` the syntax errors string_syntax blames on string syntax.
+
+    Text blocks (`script`'s `text` parameter): `text_calls` the scripts that
+    passed any, `text_blocks` how many, `text_missing` the scripts that failed
+    reading a block they did not pass.
     """
     counts = dict.fromkeys(("edits", "edit_failures", "rereads", "writes", "script_calls", "script_errors",
                             "result_bytes", "large_results", "cut_results", "spill_reads",
-                            "poll_steps", "not_ready", "stubs"), 0)
+                            "poll_steps", "not_ready", "stubs", "string_syntax", "text_calls",
+                            "text_blocks", "text_missing"), 0)
     counts.update({f"edit_fail_{k}": 0 for k in EDIT_FAILURES})
     counts.update({f"script_err_{k}": 0 for k in SCRIPT_ERRORS})
     names: dict[str, str] = {}
@@ -421,6 +440,10 @@ def mechanisms(path: Path) -> dict[str, int]:
             if name == "script":
                 counts["script_calls"] += 1
                 sources[call_id] = str(arguments.get("source", ""))
+                blocks = arguments.get("text")
+                if isinstance(blocks, dict) and blocks:
+                    counts["text_calls"] += 1
+                    counts["text_blocks"] += len(blocks)
                 # Until its nested calls are seen: a script that only sleeps.
                 polls[call_id] = bool(_SLEEP_CALL.search(sources[call_id]))
             else:
@@ -486,6 +509,8 @@ def mechanisms(path: Path) -> dict[str, int]:
     for call_id, output in script_failures:
         kind = script_error_kind(output, sources.get(call_id, ""), nested_failed.get(call_id, False))
         counts[f"script_err_{kind}"] += 1
+        counts["string_syntax"] += kind == "syntax" and string_syntax(output)
+        counts["text_missing"] += "no text block named" in output or "passed no text blocks" in output
         # Refused before the edit tool ran, so no nested call recorded it.
         if kind == "edit" and "must be { old, new }" in _error_head(output):
             counts["edit_fail_shape"] += 1

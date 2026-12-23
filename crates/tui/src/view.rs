@@ -1215,10 +1215,20 @@ pub fn tool_exchange_lines(
                         .into_iter()
                         .map(OutputRow::from),
                     );
+                    out.extend(
+                        crate::execution::text_blocks_from_args(name, args)
+                            .into_iter()
+                            .map(OutputRow::from),
+                    );
                 }
             } else if let Some(source) = crate::execution::source_from_args(name, args) {
                 out.extend(
                     crate::execution::source(&source, "typescript", syntax)
+                        .into_iter()
+                        .map(OutputRow::from),
+                );
+                out.extend(
+                    crate::execution::text_blocks_from_args(name, args)
                         .into_iter()
                         .map(OutputRow::from),
                 );
