@@ -50,6 +50,7 @@ fn invocation(registry: &Registry) -> Invocation {
         handoffs: None,
         progress: None,
         background: false,
+        calls: Default::default(),
     }
 }
 fn host(invocation: Invocation) -> InvocationHost {
@@ -3242,4 +3243,88 @@ impl Tool for Pictures {
         });
         ToolOut::Done(done)
     }
+}
+
+/// Every call an execution records, as a session's log would get them.
+#[derive(Default)]
+struct MemoryLog(Mutex<Vec<crate::call_log::LoggedCall>>);
+impl crate::call_log::CallLog for MemoryLog {
+    fn append(&self, calls: &[crate::call_log::LoggedCall]) -> anyhow::Result<()> {
+        self.0.lock().unwrap().extend_from_slice(calls);
+        Ok(())
+    }
+    fn page(
+        &self,
+        _: &str,
+        _: Option<&crate::call_log::CallFilter>,
+        _: usize,
+        _: usize,
+    ) -> anyhow::Result<Option<crate::call_log::CallPage>> {
+        Ok(None)
+    }
+}
+
+struct Many;
+#[async_trait]
+impl Coordinator for Many {
+    async fn execute(&self, args: Value, host: Arc<dyn Host>) -> Result<Value, String> {
+        for value in 0..args["calls"].as_i64().unwrap() {
+            host.call("echo", json!({ "value": value })).await?;
+        }
+        // One that fails, past the itemized prefix too.
+        let _ = host.call("echo", json!({"value":"wrong"})).await;
+        Ok(Value::Null)
+    }
+}
+#[async_trait]
+impl Tool for Many {
+    fn coordinator(&self) -> Option<&dyn Coordinator> {
+        Some(self)
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOut {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn every_call_of_a_long_execution_reaches_the_call_log_with_its_group() {
+    let registry = Registry::new();
+    registry
+        .register(Arc::new(Echo(Arc::default())), definition("echo"))
+        .unwrap();
+    let mut def = definition("many");
+    def.parameters = json!({"type":"object"});
+    registry.register(Arc::new(Many), def).unwrap();
+    let invocation = invocation(&registry);
+    let log = Arc::new(MemoryLog::default());
+    invocation
+        .calls
+        .attach(invocation.generation, Some(log.clone()));
+    let done = finish(invocation.admit("many", r#"{"calls":200}"#, false).await).await;
+    assert_eq!(done.execution_trace().len(), TRACE_CALLS);
+    // Flushed when the execution ended, off the executor.
+    for _ in 0..200 {
+        if log.0.lock().unwrap().len() == 201 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let mut calls = log.0.lock().unwrap().clone();
+    calls.sort_by_key(|call| call.ordinal);
+    assert_eq!(
+        calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+        (0..201).collect::<Vec<_>>()
+    );
+    assert!(calls.iter().all(|c| c.execution == invocation.call_id));
+    assert_eq!(calls[150].arguments, r#"{"value":150}"#);
+    assert!(calls[150].result.contains("150"));
+    assert!(calls[150].elapsed_ms.is_some());
+    assert_eq!(
+        calls[150].groups,
+        [crate::call_log::CallGroup {
+            kind: crate::tool::ActivityKind::Tool,
+            name: Some("echo".into()),
+        }]
+    );
+    assert!(calls[200].is_error && !calls[199].is_error);
 }

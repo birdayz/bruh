@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use bruh_core::session::{DurableInbox, Loaded, Meta, SessionRecord, SessionWriter};
 use std::sync::Arc;
 
+use super::calls::Calls;
 use super::inbox::{FileInbox, default_index};
 use super::journal::{Journal, Record};
 use super::{
@@ -21,6 +22,8 @@ pub(crate) struct FileWriter {
     failed: bool,
     /// Where this journal's durable inbox and working marker live.
     inbox: Arc<FileInbox>,
+    /// Every nested call of its scripts, beside it.
+    calls: Arc<Calls>,
     /// Ends the lease when the writer is dropped.
     _lease: Leased,
 }
@@ -60,6 +63,7 @@ impl FileWriter {
         let inner = Journal::create(lease.0.try_clone()?, meta)?;
         let mut writer = Self {
             inbox: Arc::new(FileInbox::new(&path, &default_index(&path))?),
+            calls: Arc::new(Calls::beside(&path)),
             path,
             meta: meta.clone(),
             inner,
@@ -98,6 +102,7 @@ impl FileWriter {
         let (inner, meta, opened) = open(lease.0.try_clone()?)?;
         let mut writer = Self {
             inbox: Arc::new(FileInbox::new(&path, &default_index(&path))?),
+            calls: Arc::new(Calls::beside(&path)),
             path,
             meta,
             inner,
@@ -154,6 +159,9 @@ impl SessionWriter for FileWriter {
     }
     fn set_working(&mut self, working: bool) -> Result<()> {
         self.inbox.set_working(working)
+    }
+    fn call_log(&self) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
+        Some(self.calls.clone())
     }
     fn append_records(&mut self, records: &[SessionRecord]) -> Result<()> {
         if records.is_empty() {

@@ -292,6 +292,12 @@ pub trait SessionWriter: Send + Sync {
     fn set_working(&mut self, _working: bool) -> Result<()> {
         Ok(())
     }
+    /// This journal's call log (RFC 0036 § Every call, recorded), when the
+    /// backend keeps one: every nested call of its scripts, beside the
+    /// journal and never part of it.
+    fn call_log(&self) -> Option<std::sync::Arc<dyn crate::call_log::CallLog>> {
+        None
+    }
 }
 
 #[cfg(test)]

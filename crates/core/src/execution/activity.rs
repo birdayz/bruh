@@ -6,6 +6,7 @@
 //! leaves nothing but its group's counts and bounded lists behind.
 
 use super::Kept;
+use crate::call_log::CallGroup;
 use crate::tool::{
     ACTIVITY_COMMANDS, ACTIVITY_EXPLORE_ITEMS, ACTIVITY_PAGES, ActivityCommand, ActivityGroup,
     ActivityKind, Done, ExecutionCall, ExploreItem, OmittedCalls, PRESENTATION_LINE_BYTES,
@@ -344,6 +345,14 @@ fn exit_status(how: Exit, result: &str, is_error: bool) -> Option<i32> {
     }
 }
 
+/// What a settled call counted in, for the call log.
+pub(crate) struct Settled {
+    pub(crate) groups: Vec<CallGroup>,
+    /// A streaming child that started: its exit is still to come
+    /// ([`Activity::exited`]).
+    pub(crate) awaits_exit: bool,
+}
+
 struct Call {
     classified: Classified,
     itemized: Option<usize>,
@@ -393,12 +402,22 @@ impl Activity {
         }
     }
 
-    /// The call at `ordinal` settled with `result`. Settling twice, or one
-    /// never begun, does nothing.
-    pub(crate) fn settle(&mut self, ordinal: u64, result: &str, is_error: bool) {
-        if let Some(call) = self.pending.remove(&ordinal) {
-            self.fold(ordinal, call, Some(result), is_error);
-        }
+    /// The call at `ordinal` settled with `result`: the groups it counted
+    /// in. Settling twice, or one never begun, does nothing.
+    pub(crate) fn settle(&mut self, ordinal: u64, result: &str, is_error: bool) -> Option<Settled> {
+        let call = self.pending.remove(&ordinal)?;
+        Some(self.fold(ordinal, call, Some(result), is_error))
+    }
+
+    /// Count the calls still running as failed, in call order: what each
+    /// counted in.
+    pub(crate) fn unsettled(&mut self) -> Vec<(u64, Settled)> {
+        let mut unsettled: Vec<_> = self.pending.drain().collect();
+        unsettled.sort_by_key(|(ordinal, _)| *ordinal);
+        unsettled
+            .into_iter()
+            .map(|(ordinal, call)| (ordinal, self.fold(ordinal, call, None, true)))
+            .collect()
     }
 
     /// A streaming child that settled when it started exited.
@@ -455,7 +474,7 @@ impl Activity {
 
     /// Count a call into its groups. `result` is `None` for one that never
     /// settled: it counts as failed, as the audit counts it.
-    fn fold(&mut self, ordinal: u64, call: Call, result: Option<&str>, is_error: bool) {
+    fn fold(&mut self, ordinal: u64, call: Call, result: Option<&str>, is_error: bool) -> Settled {
         let Call {
             classified,
             itemized,
@@ -467,10 +486,17 @@ impl Activity {
             group.itemized.extend(itemized);
         };
         if !effects.is_empty() {
+            let groups = effects
+                .iter()
+                .map(|&kind| CallGroup { kind, name: None })
+                .collect();
             for kind in effects {
                 count(self.group(kind, None, ordinal));
             }
-            return;
+            return Settled {
+                groups,
+                awaits_exit: false,
+            };
         }
         let Classified {
             kind,
@@ -481,9 +507,17 @@ impl Activity {
             exit,
             awaits_exit,
         } = classified;
-        if awaits_exit && result.is_some() && !is_error {
+        let awaits_exit = awaits_exit && result.is_some() && !is_error;
+        if awaits_exit {
             self.running.insert(ordinal, (kind, name.clone()));
         }
+        let settled = Settled {
+            groups: vec![CallGroup {
+                kind,
+                name: name.clone(),
+            }],
+            awaits_exit,
+        };
         let group = self.group(kind, name, ordinal);
         count(group);
         // The same read (or listing, or search) again is not a new action:
@@ -519,17 +553,14 @@ impl Activity {
             clip_to(&mut page, PRESENTATION_LINE_BYTES);
             group.pages.keep(ordinal, vec![page], 0);
         }
+        settled
     }
 
     /// The groups, in the order each kind first appeared; calls still
     /// running count as failed. `None` when no call was made. What settles
     /// afterwards is not counted here.
     pub(crate) fn finish(&mut self) -> Option<ScriptActivity> {
-        let mut unsettled: Vec<_> = self.pending.drain().collect();
-        unsettled.sort_by_key(|(ordinal, _)| *ordinal);
-        for (ordinal, call) in unsettled {
-            self.fold(ordinal, call, None, true);
-        }
+        self.unsettled();
         self.running.clear();
         let mut groups = std::mem::take(&mut self.groups);
         if groups.is_empty() {

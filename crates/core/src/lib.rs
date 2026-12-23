@@ -15,6 +15,7 @@
 pub mod action;
 pub mod agent;
 pub mod batch;
+pub mod call_log;
 pub mod compaction;
 pub mod computer;
 pub mod context;

@@ -159,6 +159,10 @@ impl SessionStore for JsonlStore {
         super::durable_inbox(path, &self.0.sessions)
     }
 
+    fn call_log(&self, path: &Path) -> Option<Arc<dyn bruh_core::call_log::CallLog>> {
+        Some(Arc::new(crate::calls::Calls::beside(path)))
+    }
+
     fn working(&self) -> Result<Vec<PathBuf>> {
         crate::inbox::working(&self.index())
     }

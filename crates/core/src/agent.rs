@@ -180,6 +180,9 @@ pub struct Agent {
     tasks: task::Tasks,
     execution_host: Option<Arc<dyn crate::execution::Host>>,
     execution_audit: crate::execution::AuditQueue,
+    /// Nested calls of this agent's scripts on their way to the session's
+    /// call log, flushed with the audit.
+    execution_calls: crate::call_log::CallQueue,
     model_interceptors: Vec<Box<dyn ModelInterceptor>>,
     tool_gates: Vec<Arc<dyn ToolGate>>,
     compactor: Option<SharedCompactor>,
@@ -331,6 +334,7 @@ impl Agent {
             tasks,
             execution_host: None,
             execution_audit: crate::execution::AuditQueue::default(),
+            execution_calls: crate::call_log::CallQueue::default(),
             model_interceptors: Vec::new(),
             tool_gates: Vec::new(),
             compactor: None,
@@ -653,6 +657,7 @@ impl Agent {
         self.inbox.set_durable_inbox(session.durable_inbox());
         self.session = Some(session);
         self.refresh_scratchpad(None);
+        self.attach_call_log();
         self.publish_snapshot();
         self
     }
@@ -785,6 +790,7 @@ impl Agent {
         self.publish_snapshot();
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
+        self.attach_call_log();
         self.reattach_tasks();
     }
 
@@ -1043,6 +1049,7 @@ impl Agent {
         std::thread::spawn(move || drop((left, unpublished)));
         self.announced_repairs.clear();
         self.refresh_scratchpad(None);
+        self.attach_call_log();
         Ok(repairs)
     }
 
@@ -1178,6 +1185,7 @@ impl Agent {
         let session = self.session.take();
         self.session_detached |= session.is_some();
         self.refresh_scratchpad(None);
+        self.attach_call_log();
         self.inbox.set_session_path(None);
         self.inbox.set_durable_inbox(None);
         self.publish_snapshot();
@@ -2470,6 +2478,7 @@ impl Agent {
                 .with_scratchpad(self.scratchpad()),
             handoffs: None,
             background: false,
+            calls: self.execution_calls.clone(),
         };
         let name = name.to_owned();
         let args = args.to_owned();
@@ -2999,7 +3008,18 @@ impl Agent {
         let records = std::mem::take(&mut *self.auxiliary.lock().unwrap());
         self.record_auxiliary(records, tx)?;
         let audit = self.execution_audit.drain(self.inbox.generation());
-        commit_records(&mut self.session, &mut self.plugins, &audit, tx)
+        commit_records(&mut self.session, &mut self.plugins, &audit, tx)?;
+        self.execution_calls.flush();
+        Ok(())
+    }
+
+    /// Point the call log at the current session's, after its generation
+    /// changed: calls of the one left behind go nowhere else.
+    fn attach_call_log(&self) {
+        self.execution_calls.attach(
+            self.inbox.generation(),
+            self.session.as_ref().and_then(|session| session.call_log()),
+        );
     }
 
     fn record_auxiliary(&mut self, records: Vec<AuxiliaryRecord>, tx: &EventTx) -> Result<()> {
