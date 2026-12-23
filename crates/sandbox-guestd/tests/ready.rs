@@ -1,4 +1,6 @@
 //! The readiness pipe: one byte only once the guest socket listens, EOF otherwise.
+//! The daemon binary runs only in a Linux guest (docs/specs/platforms.md).
+#![cfg(target_os = "linux")]
 use std::{
     fs::File,
     io::Read,

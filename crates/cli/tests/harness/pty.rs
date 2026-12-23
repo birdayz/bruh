@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 use super::vt::Vt;
 
+mod sys;
+
 pub struct Pty {
     master: RawFd,
     child: Child,
@@ -59,7 +61,7 @@ impl Pty {
                 if libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())
@@ -458,10 +460,8 @@ fn open_master() -> io::Result<RawFd> {
 }
 
 fn slave_name(master: RawFd) -> io::Result<String> {
-    let mut buf = [0i8; 128];
-    if unsafe { libc::ptsname_r(master, buf.as_mut_ptr(), buf.len()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let mut buf = [0 as libc::c_char; 128];
+    sys::slave_name(master, &mut buf)?;
     let bytes: Vec<u8> = buf
         .iter()
         .take_while(|c| **c != 0)

@@ -784,7 +784,8 @@ async fn streamed_source_bounds_apply_even_if_the_file_outgrows_fstat() {
     for total_bound in [false, true] {
         let mut host = LocalModules::new(None);
         Arc::get_mut(&mut host).unwrap().stat_override = Some(fs_op::Stat {
-            mode: libc::S_IFREG,
+            // mode_t is u16 on macOS.
+            mode: libc::S_IFREG as _,
             size: 0,
             ..Default::default()
         });
@@ -1007,7 +1008,7 @@ async fn expanded_and_canonical_urls_have_independent_byte_bounds() {
 async fn a_nonregular_open_source_is_closed_without_trying_to_read_it() {
     let mut host = LocalModules::new(None);
     Arc::get_mut(&mut host).unwrap().stat_override = Some(fs_op::Stat {
-        mode: libc::S_IFIFO,
+        mode: libc::S_IFIFO as _,
         ..Default::default()
     });
     host.put("fifo.ts", "export default 1;");

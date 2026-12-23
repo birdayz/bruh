@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 //! Live tests against a running bruh-sandbox-hostd, through `Channel::host`.
 //! They need the host service, gVisor, a Btrfs pool and (for an image tag)
 //! registry access, so they are ignored by default:

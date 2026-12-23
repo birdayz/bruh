@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use bruh_core::{Agent, SYSTEM_PROMPT, provider::Provider, tool::ToolCtx, tools};
 
 use crate::configuration::plugins::session::SessionPlugins;
+use sys::{remove_owned_socket, socket_identity};
 use crate::{Opts, classifier, configured_mcp_name, default_sessions_dir};
 
 /// Owned outside-core resources (e.g. MCP subprocesses), closed after a session.
@@ -182,113 +183,6 @@ pub async fn run(
     hub.close().await;
     loader.close().await;
     result
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug)]
-struct SocketOwner(std::fs::File);
-
-#[cfg(target_os = "linux")]
-impl SocketOwner {
-    fn id(&self) -> Option<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = self.0.metadata().ok()?;
-        Some((meta.dev(), meta.ino()))
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn socket_identity(path: &std::path::Path) -> Option<SocketOwner> {
-    use std::ffi::CString;
-    use std::os::fd::{FromRawFd as _, OwnedFd};
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::FileTypeExt as _;
-
-    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    // Pin the socket inode with O_PATH while draining so the kernel cannot
-    // free and recycle its inode number to a replacement daemon (e.g. on ext4).
-    let fd = unsafe {
-        libc::open(
-            c_path.as_ptr(),
-            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return None;
-    }
-    let pinned = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    let meta = pinned.metadata().ok()?;
-    if !meta.file_type().is_socket() {
-        return None;
-    }
-    Some(SocketOwner(pinned))
-}
-
-#[cfg(target_os = "linux")]
-fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
-    use std::os::unix::fs::MetadataExt as _;
-    if let Some(owner) = owner
-        && let Some(owner_id) = owner.id()
-        && let Ok(meta) = std::fs::symlink_metadata(path)
-        && (meta.dev(), meta.ino()) == owner_id
-    {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SocketOwner {
-    dev: u64,
-    ino: u64,
-    ctime: i64,
-    ctime_nsec: i64,
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-impl SocketOwner {
-    fn id(&self) -> (u64, u64, i64, i64) {
-        (self.dev, self.ino, self.ctime, self.ctime_nsec)
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn socket_identity(path: &std::path::Path) -> Option<SocketOwner> {
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_socket() {
-        return None;
-    }
-    Some(SocketOwner {
-        dev: meta.dev(),
-        ino: meta.ino(),
-        ctime: meta.ctime(),
-        ctime_nsec: meta.ctime_nsec(),
-    })
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
-    if let Some(owner) = owner
-        && socket_identity(path) == Some(owner)
-    {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-#[cfg(not(unix))]
-struct SocketOwner;
-
-#[cfg(not(unix))]
-fn socket_identity(_path: &std::path::Path) -> Option<SocketOwner> {
-    Some(SocketOwner)
-}
-
-#[cfg(not(unix))]
-fn remove_owned_socket(path: &std::path::Path, owner: Option<SocketOwner>) {
-    if owner.is_some() {
-        let _ = std::fs::remove_file(path);
-    }
 }
 
 /// The web frontend's browser, in a catalog its live pane can find it and
@@ -1490,6 +1384,7 @@ impl bruh_web::Resources for WebResources {
 }
 
 mod host_mcp;
+mod sys;
 #[cfg(test)]
 mod tests;
 

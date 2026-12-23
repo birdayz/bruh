@@ -17,6 +17,10 @@ mod lifecycle;
 mod render;
 mod review_cmd;
 mod secrets;
+#[cfg(target_os = "linux")]
+mod service;
+#[cfg(not(target_os = "linux"))]
+#[path = "service_unsupported.rs"]
 mod service;
 mod session;
 mod speech_tool;
