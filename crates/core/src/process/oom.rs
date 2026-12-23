@@ -21,9 +21,6 @@
 //! killed, so a command that ended badly while that count rose can say it
 //! probably ran out of memory. See `docs/specs/lifecycle.md`.
 
-/// The `oom_score_adj` a child sets for itself: the most killable there is.
-pub const CHILD_SCORE_ADJ: i32 = 1000;
-
 /// Make `cmd`'s process, and everything it starts, the OOM killer's first
 /// choice over bruh. Call before spawning.
 ///
@@ -41,6 +38,17 @@ pub fn prefer(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command
 /// rest of the script and everything it starts. Empty where [`prefer`] does
 /// nothing.
 pub const SHELL_PREFIX: &str = sys::SHELL_PREFIX;
+
+/// For tests: lower this process's own `oom_score_adj` as far as an
+/// unprivileged process may (to the minimum it inherited), when that ends at
+/// `at_most` or below, and return the new score. `None` where it cannot get
+/// there, or where there are no scores. A test that checks children are
+/// raised to 1000 must start below 1000: a test run from a bruh command
+/// inherits 1000 and would pass with nothing raising anything.
+#[doc(hidden)]
+pub fn lower_own_score(at_most: i32) -> Option<i32> {
+    sys::lower_own_score(at_most)
+}
 
 /// How many processes of bruh's cgroup (and the cgroups below it, where
 /// commands run) the OOM killer has killed so far; `None` when this platform

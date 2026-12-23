@@ -169,6 +169,9 @@ class Detail(unittest.TestCase):
             ("TypeError: edit: edits[0] must be { old, new } or [old, new]" + stack, "", False, "edit"),
             ("Error: Error: /a.ts: `old` not found" + stack + "\n\nTask duration: 443ms" + stack, "", True, "edit"),
             ("Error: fatal: not a git repository\n(exit 128)" + stack, "", True, "exit"),
+            ("Error: Killed\n(exit 137, killed by SIGKILL; likely out of memory: the kernel's OOM killer "
+             "killed 1 process while it ran)" + stack, "", True, "exit"),
+            ("Error: (killed by SIGKILL, no output)" + stack, "", True, "exit"),
             ("Error: count mismatch 3 4" + stack, "if (a !== b) throw new Error('count mismatch')", False,
              "model_thrown"),
             ("Error: Access to this API has been restricted" + stack, "throw x", False, "other"),

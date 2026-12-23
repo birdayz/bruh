@@ -42,10 +42,13 @@ def _records(path: Path) -> Iterator[dict[str, Any]]:
             continue
 
 
-# bash's own endings: "(exit 2)", "(exit 2, no output)", "(killed by signal)".
-_EXIT = re.compile(r"\((exit -?\d+|killed by signal)(, no output)?\)\W*$")
+# bash's own endings: "(exit 2)", "(exit 2, no output)", "(killed by SIGKILL)",
+# "(exit 137, killed by SIGKILL)", any of them with "; likely out of memory: ..."
+# (and older journals' "(killed by signal)").
+_ENDING = r"\((exit -?\d+|killed by [\w ]+?)([,;][^()\n]*)?\)"
+_EXIT = re.compile(_ENDING + r"\W*$")
 _TIMEOUT = re.compile(r"\(timed out after \d+ms|\btimed out after \d+ms")
-_EXIT_INSIDE = re.compile(r"\((exit -?\d+|killed by signal)(, no output)?\)")
+_EXIT_INSIDE = re.compile(_ENDING)
 _UNSUPPORTED = re.compile(r"ERR_NO_CRYPTO|is unavailable in scripts|is not supported|not implemented")
 # The script runtime's parser reports like " x Expected ..." with a source frame.
 _SYNTAX = re.compile(r"^\s*x |SyntaxError|Unexpected token|Expected .* but found")
@@ -257,7 +260,7 @@ _EDIT_MESSAGE = re.compile(r"`old` (not found|matches \d+ times)|old and new are
 _UNSETTLED = "[uncertain: operation did not settle"
 _TIMED_OUT = re.compile(r"\(timed out after \d+ms")
 _NUL = re.compile(r"internal null bytes|contains a NUL character")
-_EXITED = re.compile(r"\((exit -?\d+|killed by signal)(, no output)?\)")
+_EXITED = re.compile(_ENDING)
 _THROWN = re.compile(r"^(Uncaught \[)?(ReferenceError|TypeError|RangeError)\b")
 _REFUSED = "Access to this API has been restricted"
 _POLL_ACTIONS = {"collect", "status", "wait", "list"}

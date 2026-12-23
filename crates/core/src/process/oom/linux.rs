@@ -2,7 +2,19 @@
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
-pub(super) const SHELL_PREFIX: &str = "echo 1000 2>/dev/null >/proc/self/oom_score_adj\n";
+/// The `oom_score_adj` a child sets for itself, the most killable there is:
+/// one literal for both the shell and the pre-exec writer.
+macro_rules! child_score {
+    () => {
+        "1000"
+    };
+}
+
+pub(super) const SHELL_PREFIX: &str = concat!(
+    "echo ",
+    child_score!(),
+    " 2>/dev/null >/proc/self/oom_score_adj\n"
+);
 
 pub(super) fn prefer(cmd: &mut tokio::process::Command) {
     // SAFETY: runs in the child between fork and exec, and calls only open,
@@ -15,13 +27,25 @@ pub(super) fn prefer(cmd: &mut tokio::process::Command) {
                 libc::O_WRONLY | libc::O_CLOEXEC,
             );
             if fd >= 0 {
-                const VALUE: &[u8] = b"1000";
+                const VALUE: &[u8] = child_score!().as_bytes();
                 libc::write(fd, VALUE.as_ptr().cast(), VALUE.len());
                 libc::close(fd);
             }
             Ok(())
         });
     }
+}
+
+pub(super) fn lower_own_score(at_most: i32) -> Option<i32> {
+    const PATH: &str = "/proc/self/oom_score_adj";
+    // Below the inherited minimum the kernel refuses (EACCES); the first
+    // value it accepts is that minimum, rounded up to a step.
+    let _ = (0..=at_most)
+        .step_by(100)
+        .chain([at_most])
+        .find(|value| std::fs::write(PATH, value.to_string()).is_ok());
+    let score: i32 = std::fs::read_to_string(PATH).ok()?.trim().parse().ok()?;
+    (score <= at_most).then_some(score)
 }
 
 /// From `memory.events` (cgroup v2: `oom_kill` counts kills of processes in

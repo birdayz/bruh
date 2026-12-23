@@ -31,18 +31,34 @@ mod linux {
     use super::super::super::isolate;
     use std::process::Stdio;
 
-    fn own_score() -> String {
+    fn own_score() -> i32 {
         std::fs::read_to_string("/proc/self/oom_score_adj")
             .unwrap()
             .trim()
-            .to_owned()
+            .parse()
+            .unwrap()
+    }
+
+    /// This test process's score, lowered below the children's once for all
+    /// the tests in it (they run concurrently), so that a child reading 1000
+    /// was raised rather than inherited it. `None`: it cannot be, and the test
+    /// is skipped.
+    fn below_children() -> Option<i32> {
+        static LOWERED: std::sync::LazyLock<Option<i32>> =
+            std::sync::LazyLock::new(|| super::super::lower_own_score(900));
+        if LOWERED.is_none() {
+            eprintln!("skipped: this process cannot lower its oom_score_adj below 1000");
+        }
+        *LOWERED
     }
 
     /// The child sets its score before it executes, and what it starts
     /// inherits it; bruh's own is left alone.
     #[tokio::test]
     async fn an_isolated_child_and_its_descendants_are_the_oom_killers_first_choice() {
-        let before = own_score();
+        let Some(before) = below_children() else {
+            return;
+        };
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c")
             .arg("cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj'")
@@ -74,14 +90,12 @@ mod linux {
     }
 
     async fn bash(command: &str) -> crate::tool::Done {
+        bash_with(serde_json::json!({ "command": command })).await
+    }
+
+    async fn bash_with(args: serde_json::Value) -> crate::tool::Done {
         let (_dir, ctx) = crate::tools::test_support::fixture();
-        match crate::tool::Tool::run(
-            &crate::tools::Bash::default(),
-            serde_json::json!({ "command": command }),
-            &ctx,
-        )
-        .await
-        {
+        match crate::tool::Tool::run(&crate::tools::Bash::default(), args, &ctx).await {
             crate::tool::ToolOut::Done(done) => done,
             crate::tool::ToolOut::Deferred(work) => work.await,
         }
@@ -90,12 +104,42 @@ mod linux {
     /// A `bash` command, under its supervisor, and what it starts.
     #[tokio::test]
     async fn a_bash_command_is_the_oom_killers_first_choice() {
+        if below_children().is_none() {
+            return;
+        }
         let out = bash("cat /proc/self/oom_score_adj; (cat /proc/self/oom_score_adj)").await;
         assert_eq!(out.text, "1000\n1000\n");
     }
 
+    /// A detached launch has no supervisor: the score is set before exec.
+    #[tokio::test]
+    async fn a_detached_bash_command_is_the_oom_killers_first_choice() {
+        if below_children().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("score");
+        let out = bash_with(serde_json::json!({
+            "command": format!("cat /proc/self/oom_score_adj > '{}.tmp' && mv '{0}.tmp' '{0}'", file.display()),
+            "detach": true,
+        }))
+        .await;
+        assert!(!out.is_error, "{}", out.text);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !file.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the command never wrote its score"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1000\n");
+    }
+
     const HELPER: &str = "BRUH_TEST_OOM_HELPER";
     const LIMIT: &str = "MemoryMax=192M";
+    /// The highest score the helper may have; see the outer test.
+    const HELPER_SCORE: i32 = 500;
 
     /// In a cgroup with a memory limit — a systemd user scope, which needs no
     /// root — a command that allocates past the limit is killed, this process
@@ -105,6 +149,10 @@ mod linux {
     #[tokio::test]
     async fn out_of_memory_in_a_limited_cgroup_kills_the_command_not_bruh() {
         if std::env::var_os(HELPER).is_some() {
+            // Inherited from the outer test, which lowered its own: a helper
+            // at 1000 like its command would be picked for its size.
+            let own = own_score();
+            assert!(own <= HELPER_SCORE, "{own}");
             // bruh is the larger process here: without the children's
             // score the killer would pick this one.
             let ballast = std::hint::black_box(vec![1u8; 100 << 20]);
@@ -144,8 +192,26 @@ mod linux {
                 .stdin(Stdio::null())
                 .output()
         };
-        if !scope(&["true"]).is_ok_and(|out| out.status.success()) {
-            eprintln!("skipped: no user systemd scope with a memory limit here");
+        // The helper inherits this score. Lowered further than the other
+        // tests need: with 100 MB of ballast in a 192 MB limit, a helper above
+        // about 800 outscores its command.
+        if super::super::lower_own_score(HELPER_SCORE).is_none() {
+            eprintln!("skipped: this process cannot lower its oom_score_adj to {HELPER_SCORE}");
+            return;
+        }
+        // A scope that starts but does not enforce the limit (no memory
+        // controller delegated to the user's manager) would let the command
+        // take a gigabyte and fail rather than skip.
+        let enforced = scope(&[
+            "sh",
+            "-c",
+            "cat \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/memory.max\"",
+        ])
+        .is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "201326592"
+        });
+        if !enforced {
+            eprintln!("skipped: no user systemd scope with an enforced memory limit here");
             return;
         }
         let exe = std::env::current_exe().unwrap();

@@ -141,19 +141,23 @@ On Linux every child bruh starts for work sets its own `oom_score_adj` to
 1000, the maximum, before it runs anything else, and what it starts inherits
 it. A `bash` command's supervisor does it as its first shell command
 (`process::oom::SHELL_PREFIX`); every other child between fork and exec
-(`process::oom::prefer`). This covers `bash` commands with their supervisor and everything in
-their group, detached launches, sudo commands (the value survives a setuid
-exec), script child processes and git helpers (`process::isolate`), and MCP
-stdio servers, which are reconnectable and must not take bruh down either.
-Raising one's own score needs no privilege. bruh keeps the score it was given;
-lowering it would need `CAP_SYS_RESOURCE`, and is unnecessary: a process at
-1000 scores at least the whole memory it may use, more than bruh can, so every
-such child is taken before bruh. Not covered: the crash reaper (tiny, and
-needed if bruh dies anyway), Firefox and other processes started outside
-core's process module, and a cgroup with `memory.oom.group` set, where the
-kernel kills the whole cgroup, bruh included, and a systemd unit with the
-default `OOMPolicy=stop`, where systemd stops the unit, bruh included, after the
-kernel killed any process in it (a unit running bruh wants `OOMPolicy=continue`).
+(`process::oom::prefer`). This covers `bash` commands with their supervisor and
+everything in their group, detached launches, sudo commands (the value survives
+a setuid exec), everything started through `process::isolate` (script child
+processes, git helpers, the login-shell `PATH` probe, local computer exec, the
+desktop and phone helpers), and MCP stdio servers, which are reconnectable and
+must not take bruh down either.
+Raising one's own score needs no privilege. bruh keeps the score it was given:
+lowering a score below the minimum it inherited needs `CAP_SYS_RESOURCE`, and
+is unnecessary: a process at 1000 scores at least the whole memory it may use,
+more than bruh can, so every such child is taken before bruh.
+
+Not covered: the crash reaper (tiny, and needed if bruh dies anyway); Firefox
+and other processes started neither through `process::isolate` nor by the
+paths above; a cgroup with `memory.oom.group` set, where the kernel kills the
+whole cgroup, bruh included; and a systemd unit with the default
+`OOMPolicy=stop`, where systemd stops the unit, bruh included, after the kernel
+killed any process in it (a unit running bruh wants `OOMPolicy=continue`).
 The cost of `prefer` is that its children are forked rather than
 `posix_spawn`ed, which is why the supervisor, the common case, uses the shell.
 

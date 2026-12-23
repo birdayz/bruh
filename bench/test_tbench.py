@@ -241,6 +241,12 @@ class BruhFailures(unittest.TestCase):
             ("bash", "ModuleNotFoundError: No module named 'run'\n(exit 1)"): "exit",
             ("bash", "(exit 2, no output)"): "exit",
             ("bash", "out of memory\n(killed by signal)"): "exit",
+            ("bash", "Killed\n(exit 137, killed by SIGKILL; likely out of memory: the kernel's OOM "
+                     "killer killed 1 process while it ran)"): "exit",
+            ("bash", "(killed by SIGKILL, no output)"): "exit",
+            ("bash", "(exit 2; likely out of memory: the kernel's OOM killer killed 2 processes "
+                     "while it ran, no output)"): "exit",
+            ("script", "Error: Killed (exit 137, killed by SIGKILL) at script.ts:3:1"): "exit",
             ("edit", "src/a.rs: `old` not found"): "edit",
             ("bash", "bad arguments: missing field `command`"): "rejected",
             ("read", "no such file"): "other",

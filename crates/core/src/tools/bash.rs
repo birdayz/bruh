@@ -1132,8 +1132,9 @@ async fn run_bounded_inner<O: Reader, E: Reader>(
     command: Option<&str>,
     tests: &mut Option<crate::tool::TestReport>,
 ) -> Done {
-    // Before it can have run out of memory: a kill counted after this is one
-    // that happened while it ran.
+    // Kills counted after this happened while bruh watched the command: for a
+    // fresh one, while it ran; for one reattached after a restart, only since
+    // the reattach.
     let oom_before = crate::process::oom::kills();
     let (detach_tx, detach_rx) = tokio::sync::watch::channel(false);
     let scan = || command.and_then(super::test_report::Scan::new);
@@ -1485,7 +1486,9 @@ impl ToolRenderer for Bash {
 
 /// How many lines the command printed, and the exit status it failed with,
 /// from the result text this tool wrote: the output, then `(exit N)` on a line
-/// of its own, or `(exit N, no output)` alone, then any truncation note.
+/// of its own, or `(exit N, no output)` alone, then any truncation note. The
+/// ending may say more after the code (`(exit 137, killed by SIGKILL)`, an
+/// out-of-memory note) or name a signal instead (`(killed by SIGKILL)`).
 fn output_shape(text: &str, is_error: bool) -> (usize, Option<i32>) {
     let text = match text.strip_prefix(PIPE_NOTE_START) {
         Some(rest) => rest.split_once('\n').map_or("", |(_, rest)| rest),
@@ -1501,12 +1504,23 @@ fn output_shape(text: &str, is_error: bool) -> (usize, Option<i32>) {
     if !is_error {
         return (text.lines().count(), None);
     }
-    let code = |s: &str| s.strip_prefix("(exit ")?.parse().ok();
+    // The code is the number the ending starts with; what follows explains it.
+    let code = |s: &str| {
+        let rest = s.strip_prefix("(exit ")?;
+        let digits = rest
+            .char_indices()
+            .find(|&(at, c)| !(c.is_ascii_digit() || (at == 0 && c == '-')))
+            .map_or(rest, |(at, _)| &rest[..at]);
+        digits.parse().ok()
+    };
     if let Some(alone) = text.strip_suffix(", no output)") {
         return (0, code(alone));
     }
     let note = |line: &str| {
-        (line.starts_with("(exit ") || line.starts_with("(timed out after ")) && line.ends_with(')')
+        (line.starts_with("(exit ")
+            || line.starts_with("(killed by ")
+            || line.starts_with("(timed out after "))
+            && line.ends_with(')')
     };
     match text.rsplit_once('\n') {
         Some((body, last)) if note(last) => (body.lines().count(), code(&last[..last.len() - 1])),
@@ -2553,6 +2567,24 @@ mod tests {
         assert_eq!(output_shape("a\nb\n", false), (2, None));
         assert_eq!(output_shape("(exit 1, no output)", true), (0, Some(1)));
         assert_eq!(output_shape("a\nb\n(exit 2)", true), (2, Some(2)));
+        // A code with an explanation after it, and a signal instead of one.
+        assert_eq!(
+            output_shape("a\nKilled\n(exit 137, killed by SIGKILL)", true),
+            (2, Some(137))
+        );
+        assert_eq!(
+            output_shape(
+                "a\n(exit 101; likely out of memory: the kernel's OOM killer killed 1 process \
+                 while it ran)",
+                true
+            ),
+            (1, Some(101))
+        );
+        assert_eq!(
+            output_shape("(exit 137, killed by SIGKILL, no output)", true),
+            (0, Some(137))
+        );
+        assert_eq!(output_shape("a\n(killed by SIGKILL)", true), (1, None));
         assert_eq!(
             output_shape("a\nb\n\n[truncated: 4 of 9 bytes shown]", false),
             (2, None)

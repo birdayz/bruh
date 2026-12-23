@@ -6,6 +6,10 @@ pub(super) const SHELL_PREFIX: &str = "";
 
 pub(super) fn prefer(_cmd: &mut tokio::process::Command) {}
 
+pub(super) fn lower_own_score(_at_most: i32) -> Option<i32> {
+    None
+}
+
 pub(super) fn kills() -> Option<u64> {
     None
 }
