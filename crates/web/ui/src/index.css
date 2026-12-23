@@ -4204,7 +4204,12 @@ html {
   margin-top: 6px;
 }
 /* A script's activity (RFC 0036): one row per kind of thing it did. */
+/* One column everything under a row lines up with: the verbs'. A row's notes
+   (its files, its failure), what opens from it and the list's footer all start
+   there, so they keep the card's width rather than the summary's. */
 .activity-list {
+  --activity-verb-col: calc(8px + 13px + 8px + 13px + 8px);
+  --activity-verb-width: 88px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   margin: 0;
@@ -4255,7 +4260,7 @@ html {
 }
 .activity-verb {
   flex: none;
-  width: 6.5em;
+  width: var(--activity-verb-width);
   color: var(--foreground);
   font-weight: 600;
 }
@@ -4284,7 +4289,7 @@ html {
 }
 .activity-message {
   margin: 0;
-  padding: 0 12px 5px calc(8px + 13px + 8px + 13px + 8px);
+  padding: 0 12px 5px var(--activity-verb-col);
   color: var(--destructive);
   font-family: var(--mono);
   font-size: 12px;
@@ -4298,7 +4303,7 @@ html {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin: 2px 10px 8px calc(8px + 13px + 8px);
+  margin: 2px 10px 8px var(--activity-verb-col);
 }
 .activity-detail > .tool-commits,
 .activity-detail > .tool-tests,
@@ -4357,11 +4362,12 @@ html {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   margin: -2px 0 4px;
-  padding: 0 12px 0 calc(8px + 13px + 8px + 13px + 8px + 6.5 * 13px + 8px);
+  padding: 0 12px 0 var(--activity-verb-col);
   list-style: none;
   font-family: var(--mono);
   font-size: 12px;
 }
+.activity-row > details[open] ~ .activity-message,
 .activity-row > details[open] ~ .activity-files {
   display: none;
 }
@@ -4416,7 +4422,7 @@ html {
   margin-bottom: 6px;
 }
 .activity-more {
-  padding: 4px 12px 4px calc(8px + 13px + 8px + 13px + 8px);
+  padding: 4px 12px 4px var(--activity-verb-col);
   color: var(--muted-foreground);
   font-size: 12px;
 }
