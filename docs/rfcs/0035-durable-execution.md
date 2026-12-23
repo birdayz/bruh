@@ -257,7 +257,8 @@ attempt still runs out of attempts.
   notes are not, because recovery regenerates them.
 - **The working index** is one marker file per journal in
   `<sessions>/.working/` (a hash of the path), created with `TurnStarted` or a
-  queued entry and removed with `TurnEnded` once the inbox is empty. It is
+  queued entry, and removed once no turn runs, the inbox is empty and no
+  background task whose completion notice is still owed is open. It is
   derived and conservative; an executor loads and folds each candidate.
 - **Executors**: the daemon (and `bruh web`) adopts on start and every 30 s,
   at most four at a time, skipping journals another writer holds and work

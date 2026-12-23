@@ -182,8 +182,8 @@ impl Server {
     }
 
     /// No journal in `journals` has a turn to drive, a reply owed, a
-    /// background task open in it or input waiting. A journal that cannot be
-    /// read is not settled.
+    /// background task open in it whose notice is still owed, or input
+    /// waiting. A journal that cannot be read is not settled.
     async fn settled(&self, journals: &[PathBuf]) -> bool {
         let store = self.store.clone();
         let journals = journals.to_vec();

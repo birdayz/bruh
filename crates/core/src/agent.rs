@@ -826,13 +826,27 @@ impl Agent {
             if self.tasks.parse_public_id(&open.task.id).is_ok() {
                 continue;
             }
+            // Reattached only when it provably ran here, under a supervisor:
+            // its spool is in this journal's `.calls`. A tool that is
+            // detached now may have run elsewhere then (a computer the agent
+            // was attached to, or one its arguments named), and a spool that
+            // never existed proves nothing about a remote run. Running such a
+            // call again could run its command twice: it is reported lost.
+            let args: serde_json::Value =
+                serde_json::from_str(&open.task.args).unwrap_or(serde_json::Value::Null);
+            let ran_here = |call: &str| {
+                args.get("computer").is_none()
+                    && crate::spool::task_spools(call)
+                        .iter()
+                        .any(|dir| crate::spool::calls_dir(&path).join(dir).exists())
+            };
             let tool = catalog
                 .get(&open.task.tool)
-                .filter(|_| catalog.effect(&open.task.tool) == crate::tool::Effect::Detached);
+                .filter(|_| catalog.effect(&open.task.tool) == crate::tool::Effect::Detached)
+                .filter(|_| open.task.call.as_deref().is_some_and(ran_here));
             match (tool, open.task.call.as_deref()) {
                 (Some(tool), Some(call)) => {
-                    let args =
-                        serde_json::from_str(&open.task.args).unwrap_or(serde_json::Value::Null);
+                    let args = args.clone();
                     let ctx = ToolCtx {
                         cwd: self.ctx.cwd.clone(),
                     };
@@ -3061,9 +3075,9 @@ impl Agent {
 
     /// List the journal in the store's working index while some executor has
     /// to act on it: a running turn, or a background task open in it whose
-    /// notice a later executor must deliver (docs/specs/daemon.md).
+    /// notice a later executor must still deliver (docs/specs/daemon.md).
     fn sync_working_index(&mut self, tx: &EventTx) {
-        let want = self.working || self.tasks.open_in_journal();
+        let want = self.working || self.tasks.notice_owed();
         if want == self.listed || !self.index_working {
             return;
         }

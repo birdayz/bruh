@@ -1,5 +1,6 @@
 //! Sessions an earlier bruh left with work to continue (RFC 0035): a turn
-//! running, a reply owed, or a background task open in the journal.
+//! running, a reply owed, or a background task open in the journal whose
+//! completion notice is still owed.
 //!
 //! A crash, `SIGKILL` or closed terminal leaves the journal saying a turn is
 //! running (or a task open), and its entry in the store's working index. A running daemon
@@ -14,9 +15,10 @@ use std::path::{Path, PathBuf};
 /// free, so nobody is running them now. `skip` is a journal about to be
 /// resumed anyway. Blocking: loads each candidate.
 ///
-/// Stale entries (finished turns, journals with nothing owed and no
-/// background task open) are dropped from the index on the way. A journal held by another process, or one that
-/// cannot be read, is left alone and not reported.
+/// Stale entries (finished turns, journals with nothing owed and no open
+/// background task whose notice is still owed) are dropped from the index
+/// on the way. A journal held by another process, or one that cannot be
+/// read, is left alone and not reported.
 pub fn find(store: &dyn SessionStore, skip: Option<&Path>) -> Vec<PathBuf> {
     let Ok(candidates) = store.working() else {
         return Vec::new();

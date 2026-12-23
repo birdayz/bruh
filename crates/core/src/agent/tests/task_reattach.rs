@@ -824,3 +824,78 @@ async fn a_settled_spool_still_alive_is_removed_on_the_next_replay() {
     next.recover(session.records()).unwrap();
     assert!(!spool.exists(), "the replay did not remove it");
 }
+
+/// A task with no spool in this journal's `.calls` (it ran on a computer the
+/// agent was attached to, or never started) cannot be proven unstarted: it is
+/// reported lost after a restart and its call is never run again, even though
+/// `bash` is local and detached now.
+#[tokio::test]
+async fn a_task_without_a_local_spool_is_reported_lost_not_run_again() {
+    let session = Session::new();
+    let (first, ids) = session.first_run(HELD, false).await;
+    let bash = ids[0].clone();
+    session.release();
+    let spool = session.spool("c1");
+    eventually("the command never finished", || spool.join("exit").exists()).await;
+    drop(first);
+    // As if it had run elsewhere: nothing of it here.
+    std::fs::remove_dir_all(&spool).unwrap();
+    std::fs::remove_file(session.cwd.join("counter")).unwrap();
+
+    let (mut next, provider) = session.agent(vec![vec![Item::assistant("noted")]]);
+    next.recover(session.records()).unwrap();
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    assert_eq!(next.tasks().state(id), Some(crate::task::State::Failed));
+    let (tx, _rx) = crate::event::channel();
+    assert!(next.run_pending(&tx).await.unwrap());
+    let (_, notice) = seen(&provider);
+    assert!(
+        notice.contains(&format!(
+            "Task {bash} (`bash`) {}",
+            crate::durable::TASK_LOST
+        )),
+        "{notice}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(session.counter(), "", "the call was run again");
+    assert!(!spool.exists());
+}
+
+/// A task whose completion notice was delivered only waits for the model to
+/// collect it: its journal leaves the working index and needs no executor.
+#[tokio::test]
+async fn a_notified_task_does_not_keep_its_journal_listed() {
+    let session = Session::new();
+    let (mut first, ids) = session
+        .first_run_then(HELD, false, vec![vec![Item::assistant("noted")]])
+        .await;
+    let bash = ids[0].clone();
+    assert!(session.listed.load(Ordering::SeqCst));
+    assert!(Durable::fold(&session.records()).needs_work_at(&session.path));
+    session.release();
+    let id = first.tasks().parse_public_id(&bash).unwrap();
+    eventually("the command never finished", || {
+        first.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    let (tx, _rx) = crate::event::channel();
+    assert!(first.run_pending(&tx).await.unwrap());
+    assert!(session.open(&bash), "the notice settled it");
+    assert!(
+        !session.listed.load(Ordering::SeqCst),
+        "a notified task kept the journal listed"
+    );
+    assert!(!Durable::fold(&session.records()).needs_work_at(&session.path));
+    drop(first);
+
+    // Opening the session still takes it back to collect.
+    let (mut next, _) = session.agent(vec![]);
+    next.recover(session.records()).unwrap();
+    assert!(!session.listed.load(Ordering::SeqCst));
+    let id = next.tasks().parse_public_id(&bash).unwrap();
+    eventually("the result never arrived", || {
+        next.tasks().state(id) == Some(crate::task::State::Finished)
+    })
+    .await;
+    assert!(next.tasks().take(id).unwrap().text.contains("finished"));
+}

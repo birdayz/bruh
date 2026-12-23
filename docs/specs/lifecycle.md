@@ -127,10 +127,14 @@ fork copies its source's history but never its tasks. A task the live table
 already owns is left alone.
 
 - A task of a *detached* tool started by one of the agent's own calls (local
-  `bash`) runs that call again with its call id, which reattaches it exactly as
-  a cut-off detached call is reattached: a recorded exit is its result, a live
-  supervisor is adopted and waited for, a spool with neither reads as cut off,
-  and no spool at all means it never started, so it starts now. When it ends,
+  `bash`) whose spool is in this journal's `.calls` ran here under a
+  supervisor. It runs that call again with its call id, which reattaches it
+  exactly as a cut-off detached call is reattached: a recorded exit is its
+  result, a live supervisor is adopted and waited for, and a spool with neither
+  reads as cut off. Without a local spool, or with arguments naming a computer,
+  nothing proves where or whether it ran (it may have run on a computer the
+  agent was attached to): it is reported lost like the tasks below, never run
+  again. When it ends,
   the usual completion notice reaches the model, unless one was delivered before
   the restart, and `tasks collect` with the old id returns its result. A task
   that finished while bruh was down is delivered the same way, at once.
@@ -143,10 +147,12 @@ already owns is left alone.
   before the restart had finished: it is not announced again, and collecting it
   says its result was not kept.
 
-A journal with a task open in it stays in the store's working index after its
-turn ends (`Durable::needs_work_at` counts the tasks it recorded itself), so a
-daemon restart adopts it like a running turn; it leaves the index once its
-last task is settled and no turn runs.
+A journal with a task open in it whose completion notice is still owed stays in
+the store's working index after its turn ends (`Durable::needs_work_at` counts
+the tasks it recorded itself), so a daemon restart adopts it like a running
+turn. It leaves the index once no turn runs and every open task has been
+settled or notified: a delivered notice leaves only the model's collect, which
+needs no executor, and opening the session later still takes the task back.
 
 Whether a reattached command was still running depends on how the last process
 ended: a daemon's suspend leaves it running, so it is adopted; an in-process

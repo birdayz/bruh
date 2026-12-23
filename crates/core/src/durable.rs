@@ -233,9 +233,10 @@ impl Durable {
     }
 
     /// [`Self::needs_work`] for the journal at `journal`, counting the
-    /// background tasks it recorded and did not settle: a later executor has
-    /// to take them back and deliver their notices. Tasks a fork copied from
-    /// its source do not count.
+    /// background tasks it recorded, did not settle and has not delivered the
+    /// completion notice of: a later executor has to take them back and
+    /// deliver it. A notified task only waits for the model to collect it.
+    /// Tasks a fork copied from its source do not count.
     pub fn needs_work_at(&self, journal: &std::path::Path) -> bool {
         if self.needs_work() {
             return true;
@@ -244,7 +245,7 @@ impl Durable {
         [Some(journal), canonical.as_deref().ok()]
             .into_iter()
             .flatten()
-            .any(|path| !self.tasks_of(path).is_empty())
+            .any(|path| self.tasks_of(path).iter().any(|open| !open.notified))
     }
 }
 

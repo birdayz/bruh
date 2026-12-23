@@ -817,14 +817,16 @@ impl Tasks {
         id
     }
 
-    /// Whether some task is open in its journal: recorded, not settled.
-    pub(crate) fn open_in_journal(&self) -> bool {
+    /// Whether some task is open in its journal (recorded, not settled) with
+    /// its completion notice still owed to the model. Once the notice is
+    /// delivered only the model can still collect it; no executor is needed.
+    pub(crate) fn notice_owed(&self) -> bool {
         self.inner
             .lock()
             .unwrap()
             .tasks
             .values()
-            .any(|task| task.open_in_journal)
+            .any(|task| task.open_in_journal && !task.notified)
     }
 
     /// Whether an open task of call `call` may still need that call's own
