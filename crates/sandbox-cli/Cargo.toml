@@ -28,6 +28,7 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [dev-dependencies]
+bruh-testkit.workspace = true
 connectrpc = { version = "0.9", features = ["client", "server"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "service", "server", "server-auto", "http1", "http2"] }

@@ -52,6 +52,15 @@ its processes running forever.
 | **Hard** (`Drop`) | Abort tasks, drop futures; a dropped `process::Group` sends `SIGKILL` to its whole process group. Runs on cancellation, timeouts, a dropped owner, and during a panic's unwinding. | `process::Group`, `Tasks` (last handle), `Agent`, slot `Driver`, `Agents` owner |
 | **Graceful** (`async`, bounded) | Close the scope (a process adopted into a closed scope is killed at once), signal every group it owns (normally `SIGTERM`) while the operations that started them still run to reap them, wait until each group is empty or `process::GRACE` (2 s) has passed, `SIGKILL` the rest, then abort/drop as above. | `Scope::terminate`, `Tasks::shutdown`, `Agents::shutdown`/`delete`, `process::shutdown`, frontends |
 
+Graceful stops overlap (at exit the root scope, a session's tasks and its
+agents are stopped at once, and every group is in the root too). A group is
+signalled once, by the first stop to reach it; a later stop, whatever its
+signal, only waits for that group and `SIGKILL`s it after its own grace. A
+second `SIGTERM` would land in the handler the first one started, and many
+programs read a second interrupt as "quit now". A stop that is dropped
+mid-grace lets go of its groups, so the next stop signals them again
+(`process::STOPPING`).
+
 Graceful paths: quit, end of input, a handled signal, `agents delete`, a session
 switch (`attach_root`), a web conversation's close. Each wait has a deadline;
 after it, the hard phase runs regardless of how the processes, tools, providers
@@ -186,6 +195,49 @@ processes from such tasks captures the scope first (`Scope::current()`,
 
 Escaping the group — `setsid`, a daemon double-fork, a container started through
 a daemon, `sudo` processes bruh may not signal — is outside this guarantee.
+
+## Out of memory: the command dies, not bruh
+
+A command that exhausts memory — the machine's, or a cgroup limit such as a
+container's or a systemd unit's `MemoryMax` — wakes the kernel's OOM killer,
+which kills the process with the highest badness (memory use plus
+`oom_score_adj`). bruh and its commands share a cgroup, so without a hint a
+large bruh is a candidate, and killing it ends the session (observed in a
+benchmark container: the model's 2 GB `python3` killed, then bruh).
+
+On Linux every child bruh starts for work sets its own `oom_score_adj` to
+1000, the maximum, before it runs anything else, and what it starts inherits
+it. A `bash` command's supervisor does it as its first shell command
+(`process::oom::SHELL_PREFIX`); every other child between fork and exec
+(`process::oom::prefer`). This covers `bash` commands with their supervisor and
+everything in their group, detached launches, sudo commands (the value survives
+a setuid exec), everything started through `process::isolate` (script child
+processes, git helpers, the login-shell `PATH` probe, local computer exec, the
+desktop and phone helpers), and MCP stdio servers, which are reconnectable and
+must not take bruh down either.
+Raising one's own score needs no privilege. bruh keeps the score it was given:
+lowering a score below the minimum it inherited needs `CAP_SYS_RESOURCE`, and
+is unnecessary: a process at 1000 scores at least the whole memory it may use,
+more than bruh can, so every such child is taken before bruh.
+
+Not covered: the crash reaper (tiny, and needed if bruh dies anyway); Firefox
+and other processes started neither through `process::isolate` nor by the
+paths above; a cgroup with `memory.oom.group` set, where the kernel kills the
+whole cgroup, bruh included; and a systemd unit with the default
+`OOMPolicy=stop`, where systemd stops the unit, bruh included, after the kernel
+killed any process in it (a unit running bruh wants `OOMPolicy=continue`).
+The cost of `prefer` is that its children are forked rather than
+`posix_spawn`ed, which is why the supervisor, the common case, uses the shell.
+
+A tool reports the kill rather than a bare failure: see
+[`bash`](core-tools.md#bash). bruh reads its own cgroup's OOM kill count
+(`oom_kill` in cgroup v2 `memory.events`, which counts kills in the cgroup
+and below it by any OOM killer; `memory.oom_control` in v1;
+`process::oom::kills`) when a command starts and when it ends.
+
+macOS has no OOM killer to steer (memory pressure is met by compression, swap
+and jetsam, with no per-process score an unprivileged process can raise), so
+this is a no-op there and no kill is attributed to memory.
 
 ## Signals
 

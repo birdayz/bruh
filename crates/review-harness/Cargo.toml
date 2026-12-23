@@ -17,6 +17,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+bruh-testkit.workspace = true
 bruh-review = { workspace = true, features = ["testutil"] }
 bruh-script.workspace = true
 bruh-session-store.workspace = true

@@ -538,14 +538,18 @@ fn worth_counting(actions: &[Action], printed: usize) -> Option<String> {
 }
 
 /// The end of a failed command's output, where the complaint is: stderr comes
-/// after stdout, and the exit status is already in the heading.
+/// after stdout, and the exit status is already in the heading. An ending
+/// that says more than its code (`(exit 137, killed by SIGKILL)`, an
+/// out-of-memory note) is kept: the heading has only the code.
 fn failure(text: &str, hooked: bool) -> Vec<Line<'static>> {
     let text = crate::view::display_input(text);
     let mut lines: Vec<&str> = text.lines().collect();
-    if lines
-        .last()
-        .is_some_and(|l| l.starts_with("(exit ") && l.ends_with(')'))
-    {
+    let bare_exit = |line: &str| {
+        line.strip_prefix("(exit ")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|code| code.trim_start_matches('-').parse::<u32>().is_ok())
+    };
+    if lines.last().is_some_and(|l| bare_exit(l)) {
         lines.pop();
     }
     let style = Style::default().fg(ERROR);
@@ -642,6 +646,23 @@ mod tests {
         assert!(shown.contains("Ctrl-R for full output"));
         assert!(!shown.contains("omitted"));
         assert!(!shown.contains("(exit 1)"));
+    }
+
+    /// The heading has the code; an ending that explains it is still shown.
+    #[test]
+    fn failure_keeps_an_ending_that_says_why() {
+        let shown = |text: &str| {
+            failure(text, false)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let oom = "(exit 137, killed by SIGKILL; likely out of memory: the kernel's OOM killer \
+                   killed 1 process while it ran)";
+        assert!(shown(&format!("building\n{oom}")).contains("likely out of memory"));
+        assert!(shown("Killed\n(exit 137, killed by SIGKILL)").contains("killed by SIGKILL"));
+        assert!(!shown("complaint\n(exit 2)").contains("(exit 2)"));
     }
 
     #[test]

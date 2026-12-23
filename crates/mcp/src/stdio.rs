@@ -114,6 +114,8 @@ async fn connect(
             }
         });
     }
+    // A server that runs out of memory is the OOM killer's choice, not bruh.
+    bruh_core::process::oom::prefer(&mut command);
     let mut child = tokio::task::spawn_blocking(move || command.spawn())
         .await
         .map_err(|error| ConnectError::new(format!("MCP process launcher stopped: {error}")))?
@@ -1263,6 +1265,56 @@ wait
     }
 
     #[cfg(unix)]
+    /// A stdio server is the OOM killer's first choice over bruh. The test
+    /// process first lowers its own score: run from a bruh command it would
+    /// otherwise pass on 1000 itself.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stdio_server_is_the_oom_killers_first_choice() {
+        if bruh_core::process::oom::lower_own_score(900).is_none() {
+            eprintln!("skipped: this process cannot lower its oom_score_adj below 1000");
+            return;
+        }
+        let script = r#"
+read init
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}'
+read initialized
+read list
+echo '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"score","inputSchema":{"type":"object"}}]}}'
+read call
+echo "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"score=$(cat /proc/self/oom_score_adj)\"}]}}"
+wait
+"#;
+        let config = McpServer {
+            enabled: true,
+            catalog_ttl_seconds: None,
+            http: None,
+            stdio: Some(StdioMcpServer {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), script.into()],
+                cwd: None,
+                env: BTreeMap::new(),
+            }),
+        };
+        let connected = StdioConnector
+            .connect("oom", &config, 1, Cancellation::pending())
+            .await
+            .unwrap();
+        let registry = bruh_core::Registry::new();
+        let source = registry.register_set(connected.tools).unwrap();
+        let out = registry
+            .get("oom.score")
+            .unwrap()
+            .run(json!({}), &ToolCtx { cwd: "/tmp".into() })
+            .await;
+        let ToolOut::Done(done) = out else {
+            panic!("MCP call deferred");
+        };
+        source.close();
+        connected.connection.close().await;
+        assert_eq!(done.text, "score=1000");
+    }
+
     #[tokio::test]
     async fn ambient_bw_session_is_stripped_while_explicit_config_env_is_preserved() {
         struct RestoreEnv(Option<std::ffi::OsString>);

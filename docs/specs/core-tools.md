@@ -936,7 +936,16 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   to the null device; redirect output in the command if a log is wanted. This
   option cannot be combined with `background: true`, `timeout_ms` or `sudo: true`,
   or used on a routed remote computer. It does not replace a service manager.
-- Non-zero exit is an error carrying the code, with the output.
+- Non-zero exit is an error carrying the code, with the output. SIGKILL is
+  named, whether the shell was killed (`(killed by SIGKILL)`) or reports a
+  command killed by it (`(exit 137, killed by SIGKILL)`); another signal reads
+  `(killed by SIGSEGV)`. When the OOM killer killed a process of bruh's cgroup
+  while the command ran (Linux, where the count is readable), the ending adds
+  `; likely out of memory: the kernel's OOM killer killed N process(es) while
+  it ran`, whatever the status: a build whose compiler was killed exits with
+  its own code. The count is the cgroup's, so a concurrent kill elsewhere in
+  it reads the same; hence "likely". A command's processes are the OOM
+  killer's first choice over bruh ([lifecycle](lifecycle.md#out-of-memory-the-command-dies-not-bruh)).
 - A local command is *detached* ([RFC 0035](../rfcs/0035-durable-execution.md),
   effect class `Detached`): it runs under a small `sh` supervisor that leads
   its process group and writes into a spool, `<journal>.calls/<call id>/`
@@ -952,7 +961,7 @@ login shell's `PATH` rather than trusting user-writable directories as root.
   spill, exit reporting, timeouts and hand-off to a task), with these
   differences: the command is a subshell (`BASH_SUBSHELL` is 1, a syntax
   error anywhere in it stops it before its first command), and a command killed
-  by a signal reads `(exit 128+N)` rather than `(killed by signal)`. Called
+  by a signal reads `(exit 128+N)` rather than `(killed by SIGNAME)`. Called
   again with a call id whose spool exists, the tool runs nothing: with an
   `exit` file it returns the recorded result; with its supervisor still
   alive it waits for it and returns its real result; with neither it returns
