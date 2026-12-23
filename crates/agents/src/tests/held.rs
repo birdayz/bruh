@@ -229,7 +229,10 @@ async fn stopping_an_agent_holding_a_request_answers_it_once_at_once() {
     );
     let entry = s.agents.entry("worker").unwrap();
     assert!(entry.held.is_none() && entry.waiting.is_empty());
-    until("the stop is recorded", || fold(&s.agents, "worker").owed.is_empty()).await;
+    until("the stop is recorded", || {
+        fold(&s.agents, "worker").owed.is_empty()
+    })
+    .await;
     // The build's notice still runs a turn, which answers nobody.
     finish.send_replace(true);
     until("the notice's turn ran", || {
@@ -238,6 +241,51 @@ async fn stopping_an_agent_holding_a_request_answers_it_once_at_once() {
     .await;
     idle(&s.agents).await;
     assert_eq!(s.root.inbox().pending_users().len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_request_after_a_stop_does_not_inherit_the_stopped_turns_wait() {
+    let (registry, finish) = builds();
+    let s = session_with_registry(
+        script(serde_json::json!([
+            start_build(),
+            collect("wait", true),
+            { "agent": "worker", "text": FILLER },
+            { "agent": "worker", "text": "The docs are fine." },
+            { "agent": "worker", "text": "(build done)" },
+        ])),
+        registry,
+    );
+    s.agents
+        .create(ROOT, create_request("worker"))
+        .await
+        .unwrap();
+    s.agents.send(ROOT, "worker", "build it").unwrap();
+    held(&s.agents, "worker").await;
+    s.agents.stop(Some(ROOT), "worker").unwrap();
+    until("the stop is answered", || {
+        s.root.inbox().pending_users().len() == 1
+    })
+    .await;
+    // The build is still running, waited on by the stopped turn; a request
+    // whose turn never touches it is answered when that turn ends.
+    s.agents.send(ROOT, "worker", "check the docs").unwrap();
+    until("the second request is answered", || {
+        s.root.inbox().pending_users().len() == 2
+    })
+    .await;
+    assert_eq!(
+        s.root.inbox().pending_users()[1],
+        "[reply from worker to #2]\nThe docs are fine."
+    );
+    assert!(s.agents.entry("worker").unwrap().held.is_none());
+    finish.send_replace(true);
+    until("the notice's turn ran", || {
+        s.agents.entry("worker").unwrap().turns == 3
+    })
+    .await;
+    idle(&s.agents).await;
+    assert_eq!(s.root.inbox().pending_users().len(), 2);
 }
 
 #[tokio::test]
@@ -267,7 +315,10 @@ async fn a_request_arriving_while_one_is_held_is_held_with_it() {
         let entry = s.agents.entry("worker").unwrap();
         entry.state == State::Idle
             && entry.turns == 2
-            && entry.held.as_ref().is_some_and(|held| held.requests.len() == 2)
+            && entry
+                .held
+                .as_ref()
+                .is_some_and(|held| held.requests.len() == 2)
     })
     .await;
     let both = s.agents.entry("worker").unwrap().held.unwrap();

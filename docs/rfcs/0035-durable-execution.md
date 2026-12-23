@@ -220,6 +220,7 @@ that change what recovery may do (`bruh_core::durable`):
 | `Resumed { attempt }` | by `Agent::recover`, before anything else it writes | `Acquire` of a working agent |
 | `InputAccepted { ids }` | in the batch that accepts durable inbox entries | `Accept` |
 | `RequestAccepted { from, id }` / `Replied { id }` | with an accepted request / after its reply is in the requester's inbox | the outbox of a reply |
+| `RequestHeld { id, task }` | after a turn that holds request `id` for background task `task` ends; cleared by `Replied` | the outbox of a reply (not modelled) |
 | `TaskStarted` / `TaskNotified` / `TaskSettled` | with the receipt of a background task / with its completion notice / once collected, cancelled or reported lost | a detached call that outlives its turn (not modelled) |
 
 There is no `StepStarted`: recovery treats "ready" and "sampling" alike (send

@@ -542,7 +542,7 @@ struct Origin {
 }
 
 /// `request #7`, or `requests #7, #8`.
-fn requests_named(ids: &[u64]) -> String {
+pub fn requests_named(ids: &[u64]) -> String {
     let list: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
     let noun = if ids.len() == 1 { "request" } else { "requests" };
     format!("{noun} {}", list.join(", "))
@@ -1414,9 +1414,8 @@ impl Tasks {
     }
 
     /// Mark the task issued as `handle` waited on, as a not-ready collect does:
-    /// a restored agent's held request keeps waiting for it. Whether there is
-    /// such a task.
-    pub fn mark_waited_on(&self, handle: &str) -> bool {
+    /// a restored agent's held request keeps waiting for it.
+    pub fn mark_waited_on(&self, handle: &str) {
         let mut g = self.inner.lock().unwrap();
         let id = g.aliases.get(handle).copied().or_else(|| {
             g.tasks
@@ -1424,12 +1423,8 @@ impl Tasks {
                 .find(|task| task.public_id == handle)
                 .map(|task| task.id)
         });
-        match id.and_then(|id| g.tasks.get_mut(&id)) {
-            Some(task) => {
-                task.awaited = true;
-                true
-            }
-            None => false,
+        if let Some(task) = id.and_then(|id| g.tasks.get_mut(&id)) {
+            task.awaited = true;
         }
     }
 

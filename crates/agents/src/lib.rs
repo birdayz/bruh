@@ -383,9 +383,12 @@ pub struct Held {
 impl std::fmt::Display for Held {
     /// `waiting on task <id> for request #7` (`requests #7, #8`).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ids: Vec<String> = self.requests.iter().map(|id| format!("#{id}")).collect();
-        let noun = if ids.len() == 1 { "request" } else { "requests" };
-        write!(f, "waiting on task {} for {noun} {}", self.task, ids.join(", "))
+        write!(
+            f,
+            "waiting on task {} for {}",
+            self.task,
+            bruh_core::task::requests_named(&self.requests)
+        )
     }
 }
 
@@ -3006,6 +3009,15 @@ fn request_id(text: &str) -> Option<u64> {
     rest[..end].parse().ok()
 }
 
+/// An outcome answering requests, with the last thing the agent said before
+/// it, so partial work still reaches the requester.
+fn with_last(outcome: String, last: Option<&str>) -> String {
+    match last {
+        Some(last) => format!("{outcome}\n\nIts last message before that:\n{last}"),
+        None => outcome,
+    }
+}
+
 /// A turn's event watcher must not outlive an aborted driver.
 struct Watcher(tokio::task::JoinHandle<TurnReply>);
 
@@ -3090,12 +3102,16 @@ async fn drive(
                         if slot.life != life.serial || slot.inbox.delivery().owner != owner {
                             break 'stop None;
                         }
-                        let text = match slot.held_said.take() {
-                            Some(last) => {
-                                format!("{name} was stopped\n\nIts last message before that:\n{last}")
+                        // A permit stored for input that just arrived belongs
+                        // to the turn that input starts: hand it back.
+                        if !slot.pending.iter().any(|request| request.held.is_some()) {
+                            if !slot.inbox.is_empty() {
+                                slot.stop.notify_one();
                             }
-                            None => format!("{name} was stopped"),
-                        };
+                            break 'stop Some(Vec::new());
+                        }
+                        let text =
+                            with_last(format!("{name} was stopped"), slot.held_said.take().as_deref());
                         let requests = cancel_requests(slot, &text);
                         let answered: Vec<u64> = requests.iter().map(|request| request.id).collect();
                         reply_to(&table, &name, requests, Err(&text));
@@ -3433,10 +3449,7 @@ async fn drive(
         let ids = std::mem::take(&mut turn_reply.ids);
         let sources = std::mem::take(&mut turn_reply.sources);
         // Work done before a stop or failure still reaches the requester.
-        let partial = |outcome: String| match turn_reply.last() {
-            Some(last) => format!("{outcome}\n\nIts last message before that:\n{last}"),
-            None => outcome,
-        };
+        let partial = |outcome: String| with_last(outcome, turn_reply.last());
         // A failed repair is caught by the readiness check before the next turn.
         let (reply, failure) = match outcome {
             Some(Ok(_)) => (Ok(turn_reply.reply()), None),

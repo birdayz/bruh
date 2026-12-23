@@ -189,8 +189,9 @@ waits, so a collect in a turn that served no request holds no later one.
 Cancelling the task ends the wait (a cancelled task is not outstanding), and an
 agent whose task table is gone was deleted, which answers anyway.
 
-Held requests are pending like any other: stop, failure, deletion and pause
-answer them at once with the outcome and the last assistant message, as above.
+Held requests are pending like any other and are answered at once by a stop
+(`NAME was stopped` with the held turn's last assistant message), a failure (as
+above), a deletion (`NAME was deleted`) or a pause (`NAME paused after …`).
 A request, reply or note arriving while requests are held starts a turn as it
 would for an idle agent; that turn serves the held requests too, and holds
 them all again if the task is still outstanding when it ends, so each
@@ -205,7 +206,8 @@ wording.
 
 Tests cover the live scenario (a pending collect, a filler final, no reply,
 the notice's turn answering once under the original header), a background task
-never collected not holding a request, stop of a held agent answering once, a
+never collected not holding a request, stop of a held agent answering once and
+its wait not holding a later request, a
 second request joining held ones, and a restart keeping a held request.
 
 The table is owned by the frontend's `Agents` handle, not by the drivers and
@@ -476,7 +478,7 @@ reply and `Replied` delivers it again on restore.
   from its last turn; that task is restored as waited on, and its notice (lost
   in the restart, or a reattached task's completion) starts the turn that
   answers. A host exit between the turn's end and the fact answers from the
-  last turn, as before this rule.
+  last turn, like any owed request (**Owed after the turn ended**, above).
 
 
 ## Terminal
