@@ -303,7 +303,7 @@ function ActivityRow({ group, presentation, callId, effects, cards, renderCall, 
   const showCalls = () => {
     setCallsOpen(true);
     setFetchRest(true);
-    requestAnimationFrame(() => callsRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+    requestAnimationFrame(() => callsRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }));
   };
   const own =
     key === "explore" ? <ExploreDetail actions={group.explore} omitted={group.exploreOmitted} onShow={showCalls} />

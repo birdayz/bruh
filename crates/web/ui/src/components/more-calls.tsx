@@ -26,6 +26,7 @@ export function MoreCalls({ callId, selection, offset, total, renderCall, autoLo
   const [known, setKnown] = useState(total);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
+  const [unrecorded, setUnrecorded] = useState(0);
   useEffect(() => setKnown((n) => Math.max(n, total)), [total]);
   const remaining = Math.max(0, known - offset - loaded.length);
 
@@ -36,6 +37,7 @@ export function MoreCalls({ callId, selection, offset, total, renderCall, autoLo
     try {
       const page = await listExecutionCalls(scope, callId ?? "", selection ?? {}, from);
       setLoaded((shown) => [...shown, ...page.calls]);
+      setUnrecorded(page.unrecorded);
       // An empty page ends paging, whatever the count said.
       setKnown(page.calls.length ? page.total : from);
     } catch (failure) {
@@ -53,6 +55,9 @@ export function MoreCalls({ callId, selection, offset, total, renderCall, autoLo
 
   return <>
     {loaded.map(renderCall)}
+    {remaining === 0 && unrecorded > 0 && <li className="script-call-more">
+      <p className="script-call-more-note">{unrecorded.toLocaleString()} more call{unrecorded === 1 ? " was" : "s were"} only counted: this session's call log is full.</p>
+    </li>}
     {(remaining > 0 || error) && <li className="script-call-more">
       {error && <p className="script-call-more-error" role="alert">Could not load the remaining calls: {error}</p>}
       {remaining > 0 && <button type="button" className="text-button" disabled={loading} aria-busy={loading} onClick={() => void load()}>

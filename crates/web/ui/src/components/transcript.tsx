@@ -336,7 +336,6 @@ export const TranscriptBlock = memo(function TranscriptBlock({
             notes={block.metadata?.notes}
             computer={block.metadata?.computer}
             media={sharedMedia}
-            images={block.images}
             effects={activity ? { commits: block.commits, pushes: block.pushes, merges: block.merges, tests: block.tests, messages: block.messages, skills: block.skills, schedules: block.schedules, spawns } : undefined}
             cards={cards}
             activity={block.activity}

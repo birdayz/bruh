@@ -89,7 +89,7 @@ it("shows nested image output once and refuses nonimage types or URLs", async ()
   expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,aGVsbG8=");
 });
 
-it("shows each nested call's images in that call's tab", async () => {
+it("shows the nested calls' images, in call order, with the script", async () => {
   const shot = { mediaType: "image/png", data: "c2hvdA==" };
   const map = { mediaType: "image/jpeg", data: "bWFw" };
   const presentation = parsePresentation(JSON.stringify({ kind: "code_execution", language: "typescript", source: "await read('a.png'); await read('b.txt'); await read('c.jpg');", value: null, logs: [], error: null, calls: [
@@ -99,17 +99,9 @@ it("shows each nested call's images in that call's tab", async () => {
   ] }));
   expect(presentation?.calls[0].images).toBe(1);
   await act(async () => root.render(<TranscriptBlock block={{ key: 1, kind: "tool", text: "", name: "script", output: "done", presentation, images: [shot, map] }} onPreview={() => {}} showIdentity={false} speaker={null} colorOf={() => ""} />));
-  const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].filter(tab => tab.textContent?.startsWith("read"));
-  expect(tabs).toHaveLength(3);
-  await act(async () => tabs[2].click());
-  expect([...container.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual(["data:image/jpeg;base64,bWFw"]);
-  expect(container.querySelector("img")?.getAttribute("alt")).toBe("Tool output image 2");
-  await act(async () => tabs[1].click());
   expect(container.querySelectorAll("img")).toHaveLength(0);
-  await act(async () => tabs[0].click());
-  expect(container.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,c2hvdA==");
   await click("script");
-  expect(container.querySelectorAll("img")).toHaveLength(2);
+  expect([...container.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual(["data:image/png;base64,c2hvdA==", "data:image/jpeg;base64,bWFw"]);
   expect(parsePresentation(JSON.stringify({ kind: "code_execution", language: "typescript", source: "", logs: [], error: null, calls: [{ name: "read", arguments: "{}", result: "", is_error: false, images: -1 }] }))).toBeUndefined();
 });
 
@@ -218,7 +210,7 @@ it.each([
   expect(container.querySelector('[aria-label="Error content"]')?.textContent).toBe(error);
   await click("Copy error");
   expect(copy).toHaveBeenCalledWith(error);
-  await click("Collapse script");
+  await click("Hide script source");
   expect(callout()).toBe(summary);
 });
 
@@ -242,80 +234,27 @@ it("shows each file the script changed as a colored diff with line numbers and u
   expect(copy).toHaveBeenCalledWith("@@ -1,1 +1,1 @@\n-const oldVal = 1;\n+const newVal = 2;");
 });
 
-it("presents a tabbed script workbench: tab 0 full script, Edits tab default-open with all file diffs, and individual call tabs switching below the tab bar", async () => {
+it("draws a script that made no calls as its heading, the source and return value a click away", async () => {
   const presentation = parsePresentation(JSON.stringify({
-    kind: "code_execution",
-    language: "typescript",
-    source: "const s = await read.text('src/a.ts');\nawait edit('src/a.ts', 'old', 'new');\nawait edit('src/b.ts', 'x', 'y');\nawait bash('cargo check');",
-    logs: ["build log"],
-    value: { ok: true },
-    error: null,
-    calls: [
-      { name: "read", arguments: '{"path":"src/a.ts"}', result: '"old"', is_error: false, elapsed_ms: 2 },
-      { name: "edit", arguments: '{"path":"src/a.ts","old":"old","new":"new"}', result: '"edited"', is_error: false, elapsed_ms: 3 },
-      { name: "edit", arguments: '{"path":"src/b.ts","old":"x","new":"y"}', result: '"edited"', is_error: false, elapsed_ms: 3 },
-      { name: "bash", arguments: '{"command":"cargo check"}', result: '"finished dev"', is_error: false, elapsed_ms: 420 },
-    ],
-    files: [
-      {
-        path: "src/a.ts",
-        added: 2,
-        removed: 1,
-        lines: [
-          { kind: "removed", text: "old()", line: 10 },
-          { kind: "added", text: "new()", line: 10 },
-          { kind: "added", text: "verify()", line: 11 },
-        ],
-      },
-      {
-        path: "src/b.ts",
-        added: 1,
-        removed: 1,
-        lines: [
-          { kind: "removed", text: "const x = 1;", line: 3 },
-          { kind: "added", text: "const y = 2;", line: 3 },
-        ],
-      },
-    ],
+    kind: "code_execution", language: "typescript", source: "return 6 * 7;", logs: [], value: 42, error: null, calls: [],
   }))!;
   await act(async () => root.render(
     <TranscriptBlock
-      block={{ key: 1, kind: "tool", text: "", name: "script", args: '{"source":"..."}', output: "{}", elapsed: 430, presentation }}
+      block={{ key: 1, kind: "tool", text: "", name: "script", args: '{"source":"return 6 * 7;"}', output: "{}", elapsed: 5, presentation }}
       onPreview={() => {}}
       showIdentity={false}
       speaker={null}
       colorOf={() => ""}
     />
   ));
-
-  const tabs = () => [...container.querySelectorAll('[role="tab"]')].map(t => t.textContent);
-  // Tab 0 is full script, Tab 1 is Edits (2 files, +3 −2), followed by one tab per non-edit call (read, bash).
-  expect(tabs()).toEqual(["script", "Edits2+3−2", "readsrc/a.ts", "bashcargo check"]);
-  expect(container.querySelector(".tool-heading-detail")?.textContent).toBe("4 tool calls");
-
-  // Default active tab when files changed is Edits, showing BOTH file diffs together without hiding the 2nd diff.
-  expect(container.querySelectorAll('[aria-label="Changes to src/a.ts"]')).toHaveLength(1);
-  expect(container.querySelectorAll('[aria-label="Changes to src/b.ts"]')).toHaveLength(1);
-  expect(container.querySelector('[aria-label="TypeScript source"]')).toBeNull();
-
-  // Clicking the bash tab swaps the single panel below the tab bar to that bash call (tab bar never disappears).
-  await click("bashcargo check");
-  expect(tabs()).toEqual(["script", "Edits2+3−2", "readsrc/a.ts", "bashcargo check"]);
-  expect(container.querySelector('[aria-label="bash command"]')?.textContent).toContain("cargo check");
-  expect(container.querySelector('[aria-label="bash result"]')?.textContent).toContain("finished dev");
-  expect(container.querySelector('[aria-label="Changes to src/a.ts"]')).toBeNull();
-
-  // Clicking Tab 0 ("script") switches to full script in/out (source, logs, return value, full call list).
-  await click("script");
-  expect(container.querySelector('[aria-label="TypeScript source"]')).not.toBeNull();
-  expect(container.querySelector('[aria-label="Console logs"]')?.textContent).toContain("build log");
-  expect(container.querySelector('[aria-label="Return value"]')?.textContent).toContain('"ok": true');
-
-  // Clicking Edits returns to all file diffs; clicking Edits again collapses the panel.
-  await click("Edits");
-  expect(container.querySelectorAll('[aria-label="Changes to src/a.ts"]')).toHaveLength(1);
-  expect(container.querySelectorAll('[aria-label="Changes to src/b.ts"]')).toHaveLength(1);
-  await click("Edits");
+  // One tab, no rows, nothing open.
+  expect([...container.querySelectorAll('[role="tab"]')].map(t => t.textContent)).toEqual(["script"]);
+  expect(container.querySelector(".activity-list")).toBeNull();
+  expect(container.querySelector('[role="tabpanel"]')).toBeNull();
+  await click("Show script source");
+  expect(container.querySelector('[aria-label="TypeScript source"]')?.textContent).toContain("return 6 * 7;");
+  expect(container.querySelector('[aria-label="Return value"]')?.textContent).toContain("42");
+  await click("Hide script source");
   expect(container.querySelector('[role="tabpanel"]')).toBeNull();
 });
 

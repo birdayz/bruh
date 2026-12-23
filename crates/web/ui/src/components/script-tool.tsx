@@ -2,9 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
-  FilePenLineIcon,
   SquareIcon,
-  TerminalIcon,
   TerminalSquareIcon,
   XIcon,
 } from "lucide-react";
@@ -13,10 +11,9 @@ import type { ToolPart } from "./ai-elements/tool";
 import { FileDiffView } from "./diff-view";
 import { RunningToolTime, ToolStatus } from "./tool-heading";
 import { copyText } from "@/lib/clipboard";
-import type { CodeExecution, ScriptActivity, ToolImage } from "@/lib/chat";
+import type { CodeExecution, ScriptActivity } from "@/lib/chat";
 import type { LoggedCall } from "@/lib/execution-calls";
 import { MoreCalls } from "./more-calls";
-import { ToolImages } from "./tool-images";
 import { ActivityRows, type ActivityEffects } from "./activity-rows";
 import { formatDuration, sampleCalls, toolSummary } from "@/lib/tool-summary";
 
@@ -216,76 +213,11 @@ export function ScriptTool({
   </div>;
 }
 
-const MAX_CALL_TABS = 8;
-
-function shortTarget(name: string, args: string): string {
-  const summary = toolSummary(name, args);
-  if (!summary) return "";
-  if (name === "read" || name === "edit" || name === "write" || name.startsWith("fs.")) {
-    const clean = summary.split(/\s+/)[0] ?? summary;
-    const parts = clean.split("/").filter(Boolean);
-    return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : clean;
-  }
-  return summary.length > 28 ? `${summary.slice(0, 27)}…` : summary;
-}
-
-function shortCallName(name: string): string {
-  const mcpMatch = /^mcp\.([^.]+)\.tools\.(.+)$/.exec(name);
-  if (mcpMatch) return `${mcpMatch[1]}/${mcpMatch[2]}`;
-  if (name === "child_process.exec" || name === "child_process.spawn") return "exec";
-  return name;
-}
-
-function bashCommandText(args: string): string | null {
-  try {
-    const parsed: unknown = JSON.parse(args);
-    if (record(parsed) && typeof parsed.command === "string") return parsed.command;
-  } catch {
-    /* fall through */
-  }
-  return null;
-}
-
-function ScriptSingleCallView({ call, images, firstImage }: { call: CodeExecution["calls"][number]; images: ToolImage[]; firstImage: number }) {
-  const unsettled = call.is_error && call.result.startsWith(UNSETTLED);
-  const resultText = readableCallResult(call.result);
-  const structured = isStructuredCallOutput(call.result);
-  const bashCmd = call.name === "bash" || call.name.startsWith("child_process.") ? bashCommandText(call.arguments) : null;
-  return (
-    <div className="script-call-panel" aria-label={`Step: ${call.name}`}>
-      <div className="script-call-panel-meta">
-        <span className="script-call-panel-name">{call.name}</span>
-        {call.computer && <span className="script-call-computer">Computer: {call.computer}</span>}
-        {call.elapsed_ms != null && <span className="script-call-time">{formatDuration(call.elapsed_ms)}</span>}
-      </div>
-      {bashCmd !== null ? (
-        <ScriptSection title="Command" label={`${call.name} command`} text={bashCmd} language="bash" />
-      ) : (
-        <ScriptSection title="Arguments" label={`${call.name} arguments`} text={prettyJson(call.arguments)} language="json" />
-      )}
-      {unsettled ? (
-        <p className="script-call-message">Did not finish before the script ended.</p>
-      ) : (
-        <ScriptSection
-          title={call.is_error ? "Error" : "Result"}
-          label={`${call.name} ${call.is_error ? "error" : "result"}`}
-          text={resultText}
-          language={structured && !call.is_error ? "json" : "text"}
-          error={call.is_error}
-        />
-      )}
-      <ToolImages images={images} first={firstImage} />
-    </div>
-  );
-}
-
 /**
- * Tabbed script workbench:
- * - Tab 0 (`script`): full script level (source, call trace, logs, return value, errors, media).
- *   A call's own images also show in its tab.
- * - Tab 1 (`edits`, when files changed — active by default): all changed-file colored diffs together.
- * - Tabs 2..N: one tab per detected non-edit call (`bash`, `read`, MCP, `agents`, etc.), plus any failed edit.
- * Content swaps directly below the top tab bar so the tab bar itself never moves under the cursor.
+ * A script as one card (RFC 0036): a heading whose chevron opens the source,
+ * the full call list, logs and outcome (the `script` tab), and under it, open
+ * or not, one row per kind of thing its calls did. A script that made no calls
+ * is the heading alone, its source and return value a click away.
  */
 export function ScriptWorkbench({
   title,
@@ -302,7 +234,6 @@ export function ScriptWorkbench({
   notes,
   computer,
   media,
-  images = [],
   effects,
   cards,
   activity,
@@ -322,111 +253,53 @@ export function ScriptWorkbench({
   notes?: string[];
   computer?: string;
   media?: ReactNode;
-  /** The result's images, in call order; `calls[i].images` says which are whose. */
-  images?: ToolImage[];
   /** What the calls produced, for the activity rows' summaries. */
   effects?: ActivityEffects;
   /** The transcript's cards for each effect kind, shown inside their activity rows. */
   cards?: Partial<Record<string, ReactNode>>;
-  /** What the calls amounted to (RFC 0036): with groups, rows replace the per-call tabs. */
+  /** What the calls amounted to (RFC 0036): one row per group. */
   activity?: ScriptActivity;
   /** The script's own call id, for paging its calls past the itemized ones. */
   callId?: string;
 }) {
-  const files = presentation?.files ?? [];
-  const calls: CodeExecution["calls"] =
-    presentation?.calls ??
-    (output !== undefined
-      ? parseScriptResult(output)?.trace.map((c) => ({
-          name: c.name,
-          arguments: c.arguments,
-          result: c.result.text,
-          is_error: c.result.is_error,
-          computer: c.computer,
-          elapsed_ms: c.elapsed_ms,
-        })) ?? []
-      : []);
-  const omitted = presentation?.omitted ?? { calls: 0, failed: 0 };
-  // Where each call's images start in `images`; the last entry ends them.
-  const firstImage = [0];
-  for (const call of calls) firstImage.push(firstImage[firstImage.length - 1] + (call.images ?? 0));
-
-  // Non-edit calls (plus any failed edit/write/fs call) get their own detected tab;
-  // successful file mutations are grouped together under the dedicated "Edits" tab.
-  const detectedCallIndices = calls.flatMap((call, idx) => {
-    const isFileMutation =
-      call.name === "edit" || call.name === "write" || call.name.startsWith("fs.");
-    if (files.length > 0 && isFileMutation && !call.is_error) return [];
-    return [idx];
-  });
-  const sampledLocal = sampleCalls(
-    detectedCallIndices.map((idx) => calls[idx].is_error),
-    MAX_CALL_TABS,
-    FAILED_ROWS,
-  );
-  const shownCallIndices = sampledLocal.map((pos) => detectedCallIndices[pos]);
-  const extraCalls = detectedCallIndices.length - shownCallIndices.length + omitted.calls;
-
-  const totalAdded = files.reduce((sum, d) => sum + d.added, 0);
-  const totalRemoved = files.reduce((sum, d) => sum + d.removed, 0);
+  const [open, setOpen] = useState(false);
+  const calls = presentation?.calls ?? [];
   const uncaughtError = presentation?.error ?? null;
-
-  // Automatic default tab: "edits" whenever files changed, otherwise collapsed (null).
-  const defaultTab = files.length > 0 ? "edits" : null;
-  const [selectedTab, setSelectedTab] = useState<string | null | undefined>(undefined);
-  // The script tab pages in every call at once when opened to show them all.
-  const rawTab = selectedTab === undefined ? defaultTab : selectedTab;
-  const activeTab =
-    rawTab === "edits" && files.length === 0
-      ? "script"
-      : rawTab?.startsWith("call-") && !calls[Number(rawTab.slice(5))]
-        ? "script"
-        : rawTab;
-
-  const callTab = activeTab?.startsWith("call-") ? Number(activeTab.slice(5)) : undefined;
-
-  const toggleTab = (id: string) => {
-    setSelectedTab(activeTab === id ? null : id);
-  };
-
-  // With an activity summary (RFC 0036) its rows replace the per-call tabs and
-  // the Edits tab: the card reads as what the script did, the source a click away.
-  if (activity?.groups.length) {
-    const open = activeTab === "script";
-    return (
-      <div className={`w-full rounded-md border tool-card script-workbench has-activity${open ? " is-open" : ""}`} data-status={state}>
-        <div className="script-tabbar">
-          <ToolStatus state={state} />
-          <div className="script-tablist" role="tablist" aria-label={`${title} views`}>
-            <button type="button" role="tab" aria-selected={open} data-state={open ? "active" : "inactive"} className="script-tab" onClick={() => toggleTab("script")}>
-              <TerminalSquareIcon className="script-tab-icon" aria-hidden />
-              <span className="tool-heading-name">{title}</span>
-            </button>
-          </div>
-          <button type="button" className="script-tabbar-meta" aria-label={open ? `Hide ${title} source` : `Show ${title} source`} onClick={() => toggleTab("script")}>
-            {detail && <span className={`tool-heading-detail${detail.code ? " tool-heading-code" : ""}`} title={detail.text}>{detail.text}</span>}
-            {elapsed != null ? <span className="tool-heading-elapsed">{formatDuration(elapsed)}</span>
-              : state === "input-available" && startedAt !== undefined ? <RunningToolTime startedAt={startedAt} /> : null}
-            <ChevronDownIcon className={`tool-heading-chevron${open ? " is-open" : ""}`} aria-hidden />
+  return (
+    <div className={`w-full rounded-md border tool-card script-workbench${open ? " is-open" : ""}`} data-status={state}>
+      <div className="script-tabbar">
+        <ToolStatus state={state} />
+        <div className="script-tablist" role="tablist" aria-label={`${title} views`}>
+          <button type="button" role="tab" aria-selected={open} data-state={open ? "active" : "inactive"} className="script-tab" onClick={() => setOpen(!open)}>
+            <TerminalSquareIcon className="script-tab-icon" aria-hidden />
+            <span className="tool-heading-name">{title}</span>
           </button>
         </div>
-        {open && (
-          <div className="script-tab-panel" role="tabpanel">
-            {notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
-            {computer && <div className="tool-result-heading">Computer: {computer}</div>}
-            <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} callId={callId} />
-            {media}
-          </div>
-        )}
-        {!open && uncaughtError && (
-          <div className="script-error-callout" role="alert">
-            <span>{uncaughtError.trimStart().split(/[\r\n]/, 1)[0].trimEnd() || "Script failed"}</span>
-            <button type="button" className="text-button" onClick={() => setSelectedTab("script")}>Show error</button>
-          </div>
-        )}
+        <button type="button" className="script-tabbar-meta" aria-label={open ? `Hide ${title} source` : `Show ${title} source`} onClick={() => setOpen(!open)}>
+          {detail && <span className={`tool-heading-detail${detail.code ? " tool-heading-code" : ""}`} title={detail.text}>{detail.text}</span>}
+          {elapsed != null ? <span className="tool-heading-elapsed">{formatDuration(elapsed)}</span>
+            : state === "input-available" && startedAt !== undefined ? <RunningToolTime startedAt={startedAt} /> : null}
+          <ChevronDownIcon className={`tool-heading-chevron${open ? " is-open" : ""}`} aria-hidden />
+        </button>
+      </div>
+      {open && (
+        <div className="script-tab-panel" role="tabpanel">
+          {notes?.map((note, index) => <div className="tool-result-heading" key={index}>{note}</div>)}
+          {computer && <div className="tool-result-heading">Computer: {computer}</div>}
+          <ScriptTool source={source} texts={texts} output={output} isError={isError} elapsed={elapsed} presentation={presentation} showSource={showSource} showFiles={false} callId={callId} />
+          {media}
+        </div>
+      )}
+      {!open && uncaughtError && (
+        <div className="script-error-callout" role="alert">
+          <span>{uncaughtError.trimStart().split(/[\r\n]/, 1)[0].trimEnd() || "Script failed"}</span>
+          <button type="button" className="text-button" onClick={() => setOpen(true)}>Show error</button>
+        </div>
+      )}
+      {!!activity?.groups.length && (
         <ActivityRows
           activity={activity}
-          presentation={{ calls, files, omitted }}
+          presentation={{ calls, files: presentation?.files ?? [], omitted: presentation?.omitted ?? { calls: 0, failed: 0 } }}
           callId={callId}
           renderLogged={loggedCallRow}
           effects={effects}
@@ -436,176 +309,6 @@ export function ScriptWorkbench({
             return call ? <CallRow key={index} call={{ id: String(index), name: call.name, arguments: call.arguments, computer: call.computer, elapsed_ms: call.elapsed_ms, result: { text: call.result, is_error: call.is_error } }} /> : null;
           }}
         />
-      </div>
-    );
-  }
-
-  return (
-    <div className={`w-full rounded-md border tool-card script-workbench${activeTab ? " is-open" : ""}`} data-status={state}>
-      <div className="script-tabbar">
-        <ToolStatus state={state} />
-        <div className="script-tablist" role="tablist" aria-label={`${title} views`}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "script"}
-            data-state={activeTab === "script" ? "active" : "inactive"}
-            className="script-tab"
-            onClick={() => toggleTab("script")}
-          >
-            <TerminalSquareIcon className="script-tab-icon" aria-hidden />
-            <span className="tool-heading-name">{title}</span>
-          </button>
-
-          {files.length > 0 && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "edits"}
-              data-state={activeTab === "edits" ? "active" : "inactive"}
-              className="script-tab script-tab-edits"
-              onClick={() => toggleTab("edits")}
-            >
-              <FilePenLineIcon className="script-tab-icon" aria-hidden />
-              <span className="script-tab-label">Edits</span>
-              {files.length > 1 ? (
-                <span className="script-tab-count">{files.length}</span>
-              ) : files[0]?.path ? (
-                <span className="script-tab-target">{shortTarget("edit", JSON.stringify({ path: files[0].path }))}</span>
-              ) : null}
-              <span className="diff-stat-add">+{totalAdded}</span>
-              <span className="diff-stat-del">−{totalRemoved}</span>
-            </button>
-          )}
-
-          {shownCallIndices.map((callIdx) => {
-            const call = calls[callIdx];
-            const tabId = `call-${callIdx}`;
-            const unsettled = call.is_error && call.result.startsWith(UNSETTLED);
-            const isBash = call.name === "bash" || call.name.startsWith("child_process.");
-            const target = shortTarget(call.name, call.arguments);
-            const fullSummary = toolSummary(call.name, call.arguments);
-            return (
-              <button
-                key={tabId}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tabId}
-                data-state={activeTab === tabId ? "active" : "inactive"}
-                className={`script-tab${call.is_error ? " is-failed" : ""}`}
-                title={`${call.name}${fullSummary ? ` ${fullSummary}` : ""}`}
-                onClick={() => toggleTab(tabId)}
-              >
-                {unsettled ? (
-                  <SquareIcon className="script-tab-icon" aria-hidden />
-                ) : call.is_error ? (
-                  <XIcon className="script-tab-icon" aria-hidden />
-                ) : isBash ? (
-                  <TerminalIcon className="script-tab-icon" aria-hidden />
-                ) : (
-                  <CheckIcon className="script-tab-icon" aria-hidden />
-                )}
-                <span className="script-tab-label">{shortCallName(call.name)}</span>
-                {target && <span className="script-tab-target">{target}</span>}
-              </button>
-            );
-          })}
-
-          {extraCalls > 0 && (
-            <button
-              type="button"
-              className="script-tab script-tab-more"
-              title="Inspect all calls in script view"
-              onClick={() => setSelectedTab("script")}
-            >
-              +{extraCalls.toLocaleString()} more
-            </button>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="script-tabbar-meta"
-          aria-label={activeTab ? `Collapse ${title}` : `Expand ${title}`}
-          onClick={() => setSelectedTab(activeTab ? null : defaultTab ?? "script")}
-        >
-          {detail && (
-            <span
-              className={`tool-heading-detail${detail.code ? " tool-heading-code" : ""}`}
-              title={detail.text}
-            >
-              {detail.text}
-            </span>
-          )}
-          {elapsed != null ? (
-            <span className="tool-heading-elapsed">{formatDuration(elapsed)}</span>
-          ) : state === "input-available" && startedAt !== undefined ? (
-            <RunningToolTime startedAt={startedAt} />
-          ) : null}
-          <ChevronDownIcon
-            className={`tool-heading-chevron${activeTab ? " is-open" : ""}`}
-            aria-hidden
-          />
-        </button>
-      </div>
-
-      {activeTab === null && uncaughtError && (
-        <div className="script-error-callout" role="alert">
-          <span>{uncaughtError.trimStart().split(/[\r\n]/, 1)[0].trimEnd() || "Script failed"}</span>
-          <button type="button" className="text-button" onClick={() => setSelectedTab("script")}>
-            Show error
-          </button>
-        </div>
-      )}
-
-      {activeTab !== null && (
-        <div
-          className={`script-tab-panel${activeTab === "edits" ? " is-edits" : ""}`}
-          role="tabpanel"
-        >
-          {activeTab === "script" && (
-            <>
-              {notes?.map((note, index) => (
-                <div className="tool-result-heading" key={index}>
-                  {note}
-                </div>
-              ))}
-              {computer && <div className="tool-result-heading">Computer: {computer}</div>}
-              <ScriptTool
-                source={source}
-                texts={texts}
-                output={output}
-                isError={isError}
-                elapsed={elapsed}
-                presentation={presentation}
-                showSource={showSource}
-                showFiles={false}
-                callId={callId}
-              />
-              {media}
-            </>
-          )}
-
-          {activeTab === "edits" && (
-            <div className="script-edits-list" aria-label="Edited files">
-              {files.map((diff, index) => (
-                <FileDiffView
-                  key={`${diff.path ?? "file"}-${index}`}
-                  diff={diff}
-                  defaultOpen={index < 8}
-                />
-              ))}
-            </div>
-          )}
-
-          {callTab !== undefined && calls[callTab] && (
-            <ScriptSingleCallView
-              call={calls[callTab]}
-              images={images.slice(firstImage[callTab], firstImage[callTab + 1])}
-              firstImage={firstImage[callTab]}
-            />
-          )}
-        </div>
       )}
     </div>
   );

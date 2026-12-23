@@ -202,10 +202,10 @@ it("lists an exploration's actions, the verb once for a run, and how many more",
   expect(el.querySelector(".activity-omitted")!.textContent).toBe("5 more actions");
 });
 
-it("draws the old workbench for a result without the activity effect", async () => {
+it("draws the heading alone, its effects below it, for a result without the activity effect", async () => {
   await render(presentation(), [commit]);
   expect(el.querySelector(".activity-list")).toBeNull();
-  expect(el.querySelectorAll(".script-tab").length).toBeGreaterThan(1);
+  expect(el.querySelectorAll(".script-tab")).toHaveLength(1);
   expect(el.querySelectorAll(".tool-commits")).toHaveLength(1);
 });
 
@@ -248,12 +248,32 @@ it("pages a group's calls past the itemized ones from the call log", async () =>
 });
 
 it("says why the remaining calls did not load, and keeps the way to retry", async () => {
-  callLog([], { listExecutionCalls: () => { throw new ConnectError("this host does not keep a call log yet", Code.Unimplemented); } });
+  const missing = "The call log has no calls of this script: it ran before calls were logged, or its log is gone";
+  callLog([], { listExecutionCalls: () => { throw new ConnectError(missing, Code.NotFound); } });
   await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 4, itemized: [4, 5] }])]);
   await act(async () => el.querySelector<HTMLButtonElement>(".script-call-more button")!.click());
   await vi.waitFor(() => expect(el.querySelector(".script-call-more-error")).not.toBeNull());
-  expect(el.querySelector(".script-call-more-error")!.textContent).toBe("Could not load the remaining calls: this host does not keep a call log yet");
+  expect(el.querySelector(".script-call-more-error")!.textContent).toBe(`Could not load the remaining calls: ${missing}`);
   expect(el.querySelector<HTMLButtonElement>(".script-call-more button")!.disabled).toBe(false);
+});
+
+it("says what the call log clipped, kept bare, or only counted", async () => {
+  callLog([], { listExecutionCalls: () => ({
+    total: 2, unrecorded: 1,
+    calls: [
+      { name: "zigbee.list_devices", arguments: "{\"a\":", argumentsBytes: 70000n, result: "ok", isError: false, ordinal: 6 },
+      { name: "zigbee.list_devices", arguments: "", argumentsBytes: 12n, result: "", resultBytes: 3n, bare: true, isError: false, ordinal: 7 },
+    ],
+  }) });
+  await render(presentation(), [activity([{ kind: Kind.TOOL, name: "zigbee.list_devices", calls: 5, itemized: [4, 5] }])]);
+  const row = el.querySelector<HTMLElement>('.activity-row[data-kind="tool"]')!;
+  await act(async () => row.querySelector<HTMLButtonElement>(".script-call-more button")!.click());
+  await vi.waitFor(() => expect(row.querySelector(".script-call-more-note")).not.toBeNull());
+  expect(row.querySelector(".script-call-more-note")!.textContent).toBe("1 more call was only counted: this session's call log is full.");
+  await act(async () => { row.querySelectorAll("details").forEach((d) => { d.open = true; }); });
+  const args = [...row.querySelectorAll('[aria-label="zigbee.list_devices arguments content"]')].map((n) => n.textContent);
+  expect(args.at(-2)).toContain("[clipped: 70,000 bytes in all]");
+  expect(args.at(-1)).toContain("[not recorded: this session's call log is full · 12 bytes]");
 });
 
 it("opens every call in order in place, under the rows, and pages the rest into it", async () => {
