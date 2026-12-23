@@ -3,7 +3,6 @@
 //! file content that broke JavaScript string syntax in real script calls.
 
 use crate::{Host, Limits, Operation, SourceLimits, TypeScriptEngine, TypeScriptTool};
-use bruh_core::execution::Coordinator as _;
 use bruh_core::tool::{BuiltinSettings, Tool as _};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -40,6 +39,13 @@ fn engine(text: bool) -> TypeScriptEngine {
 
 /// What the model reads of a call: the value on success, the error text on failure.
 async fn call(engine: &TypeScriptEngine, args: Value) -> (Result<Value, String>, Arc<Files>) {
+    call_with(engine, args).await
+}
+
+async fn call_with(
+    engine: &dyn bruh_core::execution::Coordinator,
+    args: Value,
+) -> (Result<Value, String>, Arc<Files>) {
     let files = Arc::new(Files::default());
     let result = engine
         .execute(args, files.clone())
@@ -55,8 +61,8 @@ fn settings(text: bool) -> BuiltinSettings {
     }
 }
 
-#[test]
-fn text_is_on_by_default_and_opting_out_removes_only_its_part() {
+#[tokio::test]
+async fn text_is_on_by_default_and_opting_out_removes_only_its_part() {
     let tool = TypeScriptTool::default();
     let on = tool.definition();
     assert!(on.parameters["properties"].get("text").is_some());
@@ -81,6 +87,19 @@ fn text_is_on_by_default_and_opting_out_removes_only_its_part() {
     assert!(!off.description.contains("T.name"));
     assert!(off.description.ends_with("attached computer."));
     assert!(off_tool.configure(&settings(false), &off).is_none());
+    // The opt-out reaches the engine: no T, as before the feature.
+    let (result, _) = call_with(
+        off_tool.coordinator().unwrap(),
+        json!({"source": "return typeof T;"}),
+    )
+    .await;
+    assert_eq!(result.unwrap(), json!("undefined"));
+    let (result, _) = call_with(
+        tool.coordinator().unwrap(),
+        json!({"source": "return typeof T;"}),
+    )
+    .await;
+    assert_eq!(result.unwrap(), json!("object"));
     // Back on: exactly the original definition.
     let (_, back) = off_tool.configure(&settings(true), &off).unwrap();
     assert_eq!(back.description, wrapped.description);

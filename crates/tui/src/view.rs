@@ -958,6 +958,14 @@ impl ToolTranscript {
                         ),
                     };
                     lines.extend(rows.into_iter().map(|line| clip_line(line, width)));
+                    // Its text blocks, one row each, go with the source.
+                    if source != Some(0) {
+                        lines.extend(
+                            crate::execution::text_blocks_from_args(name, args)
+                                .into_iter()
+                                .map(|line| clip_line(line, width)),
+                        );
+                    }
                 }
                 lines.extend(self.live_calls(id, frame, width, calls));
                 lines
@@ -2776,6 +2784,36 @@ mod tests {
         }
         // Resizing back up recovers the command, not an already-cut prefix.
         assert_eq!(tools.pending_lines(0, 240), rows);
+    }
+
+    /// A running script shows its text blocks under its source, as the
+    /// finished exchange does, and gives them up with the source when the
+    /// running block is short of rows.
+    #[test]
+    fn a_running_script_shows_its_text_block_rows() {
+        let mut tools = ToolTranscript::default();
+        tools.push(
+            &Item::ToolCall {
+                id: "s".into(),
+                name: "script".into(),
+                args: serde_json::json!({
+                    "source": "await write('a.md', T.doc);",
+                    "text": {"doc": "# Title\n\nRun `make`.\n"},
+                })
+                .to_string(),
+                opaque: None,
+            },
+            &SyntaxPalette::default(),
+        );
+        let rows = text_of(&tools.pending_lines(0, 120));
+        let source = rows.find("await write").expect("the source");
+        let doc = rows
+            .find("T.doc · 3 lines")
+            .unwrap_or_else(|| panic!("{rows}"));
+        assert!(source < doc, "{rows}");
+        assert!(!rows.contains("# Title"), "{rows}");
+        let tight = text_of(&tools.pending_lines_within(0, 120, 1));
+        assert!(!tight.contains("T.doc"), "{tight}");
     }
 
     #[test]

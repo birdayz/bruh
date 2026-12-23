@@ -24,7 +24,8 @@ coordinator interface without changing tool admission policy.
 
 ## Tool and language
 
-`script` accepts `source` and an optional `expected_revision`. Source is one
+`script` accepts `source` and optional `expected_revision`, `timeout_ms` and,
+with `tools.script.text` (the default), `text` ([text blocks](#text-blocks)). Source is one
 TypeScript module. Top-level await is supported. The result is the default
 export, or the value of a top-level `return` — common in other code hosts, so
 models write it. A returning module runs as the body of an async function whose
@@ -116,16 +117,17 @@ error before anything runs.
 
 The blocks are part of the call's arguments, so the journal keeps them and
 replay shows them as the call made them. The terminal shows one row per block
-under the source (`T.name · 12 lines`), the web each block as a section of its
+under the source (`T.name · 12 lines`), while the script runs and after, the web each block as a section of its
 own after the source; files the script wrote from them still show as diffs.
 
 The switch is a `BuiltinSettings` field and reconfigures the tool at the next
 model step like `tools.edit.strategy` ([tools](tools.md#strategies)). A
 description sentence naming the three escapes, without the parameter, was
 measured as the alternative and changed nothing (bench/hillclimb/script-mode.md,
-round 6). The parameter is on by default: it costs one sentence and one
-schema property, models use it unprompted for file content, and the measured
-runs showed no pass-rate cost (round 6).
+round 6). The parameter is on by default by the user's decision, made after
+one unconfirmed attempt per arm in round 6 (models used it unprompted for file
+content; pass not worse within a wide interval); the confirmation and
+held-out rounds run with it on as the default and `off` as the opt-out.
 
 Runtime, transform, serialization and source-map details belong in the script
 crate. Engine heap, stack, source, wall time, output, logs,

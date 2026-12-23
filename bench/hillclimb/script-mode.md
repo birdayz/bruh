@@ -333,3 +333,10 @@ Decision: keep both off by default. `tools.script.text` is a candidate:
 confirmation round (Sonnet, 2 more attempts, pooled) and a DeepSeek run once
 the DeepInfra balance is back, then held-out. `text_hint` rejected; V3
 (both) not run, since the hint added nothing alone.
+
+Later decision (the user's, after this round): `tools.script.text` is on by
+default in #55, with `tools.script.text: off` as the opt-out, ahead of the
+confirmation evidence; `text_hint` was removed from #55. The Sonnet
+confirmation (`script-tune-x2`, k=2, pooled with this round) and the held-out
+run (`script-holdout-x2`, k=2) still run, `st-text` as the default and
+`st-off` as the opt-out; DeepSeek waits for a DeepInfra top-up.
