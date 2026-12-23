@@ -299,6 +299,8 @@ fn mounted_at(path: &Path) -> Option<bruh_sandbox_api::mount::Mounted> {
 }
 
 /// A mount record whose bridge is `task`, as `mount` leaves it, at `mountpoint`.
+/// Used by the mount tests, which are Linux-only.
+#[cfg(target_os = "linux")]
 async fn record(
     mounts: &SandboxMounts,
     config: &Path,
@@ -328,6 +330,8 @@ async fn record(
     );
 }
 
+// Workspace mounts (SSHFS/FUSE, /proc/self/mountinfo) are Linux-only.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn unmounting_a_failed_mount_releases_it_instead_of_panicking() {
     let dir = tempfile::tempdir().unwrap();
@@ -354,6 +358,8 @@ async fn unmounting_a_failed_mount_releases_it_instead_of_panicking() {
     assert!(mounts.close().await.is_empty());
 }
 
+// Workspace mounts (SSHFS/FUSE, /proc/self/mountinfo) are Linux-only.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn unmounting_a_starting_mount_stops_sshfs_before_releasing_its_leases() {
     let dir = tempfile::tempdir().unwrap();
@@ -395,6 +401,8 @@ async fn mount_diagnostics_are_bounded_as_they_arrive() {
     assert_eq!(capped.bytes.len(), Capped::LIMIT);
 }
 
+// Workspace mounts (SSHFS/FUSE, /proc/self/mountinfo) are Linux-only.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn unmount_with_a_mountpoint_must_name_the_computers_mount() {
     let dir = tempfile::tempdir().unwrap();

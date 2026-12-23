@@ -64,6 +64,12 @@ jobs:
         # (docs/guide.md#linux-test-prerequisites).
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Use the canonical temporary directory
+        # macOS's TMPDIR is under /var, a symlink to /private/var. The program
+        # reports canonical paths and the tests compare them with the temporary
+        # paths they made (docs/guide.md#macos-test-prerequisites).
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=$(realpath "$TMPDIR")/" >> "$GITHUB_ENV"
       # Every failing test in one round, not only the first failing crate's.
       - run: cargo test --workspace --locked --no-fail-fast
       - name: The binary starts and reports its version

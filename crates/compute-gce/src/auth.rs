@@ -476,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn a_failing_gcloud_reports_its_stderr() {
         let mut auth = Auth::new(Credentials::Gcloud);
-        auth.gcloud = "/bin/false".into();
+        auth.gcloud = "false".into();
         assert!(
             auth.token()
                 .await

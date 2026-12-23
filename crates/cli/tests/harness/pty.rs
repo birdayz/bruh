@@ -37,13 +37,15 @@ impl Pty {
     pub fn spawn(mut cmd: Command, cols: u16, rows: u16) -> io::Result<Self> {
         let master = open_master()?;
         let slave_path = slave_name(master)?;
-        set_size(master, cols, rows)?;
 
         let slave = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&slave_path)?
             .into_raw_fd();
+        // After the slave is open: macOS refuses terminal ioctls on a master
+        // whose slave has never been opened (ENOTTY).
+        set_size(master, cols, rows)?;
 
         // Three separate descriptors: `Stdio::from_raw_fd` takes ownership, and
         // handing the same fd over three times is a triple close.

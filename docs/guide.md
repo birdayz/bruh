@@ -593,6 +593,19 @@ platforms. An environment that blocks these prerequisites cannot run the full
 Linux test suite; use a suitably provisioned Linux host or sandbox rather than
 skipping this assertion.
 
+### macOS test prerequisites
+
+macOS's `TMPDIR` lies under `/var`, a symlink to `/private/var`. bruh reports
+canonical paths, and many tests compare them with the temporary paths they
+created, so run the suite with a canonical temporary directory, as CI does:
+
+```sh
+TMPDIR="$(realpath "$TMPDIR")/" cargo test --workspace
+```
+
+Tests of Linux-only features (docs/specs/platforms.md) are compiled only on
+Linux.
+
 ## Not done yet
 
 Tool approval: the model runs whatever it likes. WASM plugins.

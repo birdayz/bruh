@@ -777,7 +777,8 @@ mod tests {
         assert!(!said.contains("  "), "no stray whitespace: {said}");
     }
 
-    #[cfg(unix)]
+    // sway is Linux-only, and the check reads /proc.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn cancelling_isolated_command_kills_its_process_group() {
         let dir = tempfile::tempdir().unwrap();

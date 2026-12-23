@@ -21,6 +21,8 @@ means a `sys/windows.rs` per module and removing the `compile_error!`.
 | Dictation in the terminal (PipeWire's `pw-record`) | yes | no |
 | Desktop control (sway, X11) | yes | no |
 | `bruh service` (systemd units) | yes | no |
+| Workspace mounts of computers (SSHFS/FUSE) | yes | no |
+| Noticing that a finished command left something running that holds its output | yes | no; the call returns as on Linux, without the note |
 | VM sandbox host and guest daemon (Firecracker, KVM, vsock) | yes | no; the `bruh sandbox` client works |
 
 Porting the macOS gaps is tracked in
