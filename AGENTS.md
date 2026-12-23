@@ -104,5 +104,6 @@ Three kinds of document, three jobs:
   [0031](docs/rfcs/0031-resume-after-restart.md) resuming interrupted work after a restart (superseded by 0035),
   [0033](docs/rfcs/0033-benchmark-driven-optimization.md) benchmark-driven optimization: tune/hold-out split, compliance, throughput,
   [0034](docs/rfcs/0034-terminal-browser-view.md) the browser view in the terminal: frames, kitty/sixel, takeover by click,
-  [0035](docs/rfcs/0035-durable-execution.md) durable execution: the journal as a state machine, model checked in TLA+.
+  [0035](docs/rfcs/0035-durable-execution.md) durable execution: the journal as a state machine, model checked in TLA+,
+  [0036](docs/rfcs/0036-script-activity.md) what a script did, at a glance: its calls summarized by kind.
 - [`docs/TODO.md`](docs/TODO.md) — the work queue. Not a design anywhere.
