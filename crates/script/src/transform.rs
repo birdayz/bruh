@@ -204,17 +204,26 @@ pub fn shift_line_one(error: ScriptError, shift: u32) -> ScriptError {
 }
 
 pub fn transpile(source: &str) -> Result<Transpiled, ScriptError> {
-    let rewritten = top_level_return(source)?;
+    let kept = crate::template_text::keep_template_text(source);
+    let (source, mut inserted) = match kept {
+        Some(kept) => (std::borrow::Cow::Owned(kept.source), kept.inserted),
+        None => (std::borrow::Cow::Borrowed(source), Vec::new()),
+    };
+    let rewritten = top_level_return(&source)?;
     let (source, line_one_shift) = match &rewritten {
         Some((wrapped, shift)) => (wrapped.as_str(), *shift),
-        None => (source, 0),
+        None => (&*source, 0),
     };
+    for offset in &mut inserted {
+        *offset += line_one_shift;
+    }
     compile(
         source,
         "script.ts",
         SourceType::ts(),
         line_one_shift,
         Origin::Entry,
+        &inserted,
     )
 }
 
@@ -240,7 +249,7 @@ pub(crate) fn transpile_module(
     let source_type = SourceType::from_path(path)
         .map_err(|error| ScriptError(error.to_string()))?
         .with_module(true);
-    compile(source, name, source_type, 0, Origin::Imported(script))
+    compile(source, name, source_type, 0, Origin::Imported(script), &[])
 }
 
 /// What is being compiled: the inline entry script the model typed, or an
@@ -257,6 +266,7 @@ fn compile(
     source_type: SourceType,
     line_one_shift: u32,
     origin: Origin<'_>,
+    inserted: &[u32],
 ) -> Result<Transpiled, ScriptError> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -264,7 +274,7 @@ fn compile(
         return Err(parse_error(source, name, &parsed.diagnostics, origin));
     }
     let mut program = parsed.program;
-    crate::shell_literals::keep_shell_backslashes(&allocator, &mut program);
+    crate::shell_literals::keep_shell_backslashes(&allocator, &mut program, inserted);
     let mut policy = Policy::default();
     policy.visit_program(&program);
     if !policy.errors.is_empty() {
@@ -312,9 +322,61 @@ fn compile(
         .ok_or_else(|| ScriptError("compiler did not produce a source map".into()))?;
     Ok(Transpiled {
         code: generated.code,
-        map: map.into_owned(),
+        map: without_inserted(map.into_owned(), source, inserted),
         line_one_shift,
     })
+}
+
+/// A source map whose authored columns count the script as written: each
+/// backslash [`crate::template_text`] inserted moves the rest of its line one
+/// column right, and back again here.
+fn without_inserted(map: SourceMap<'static>, source: &str, inserted: &[u32]) -> SourceMap<'static> {
+    if inserted.is_empty() {
+        return map;
+    }
+    // (line, UTF-16 column) of each inserted backslash, ascending.
+    let mut places = Vec::with_capacity(inserted.len());
+    let (mut line, mut column, mut next) = (0u32, 0u32, 0usize);
+    let mut chars = source.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        while inserted.get(next).is_some_and(|o| *o as usize == i) {
+            places.push((line, column));
+            next += 1;
+        }
+        if next == inserted.len() {
+            break;
+        }
+        match c {
+            '\r' if chars.peek().is_some_and(|(_, c)| *c == '\n') => column += 1,
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
+                line += 1;
+                column = 0;
+            }
+            c => column += c.len_utf16() as u32,
+        }
+    }
+    let mut parts = map.into_parts();
+    parts.tokens = parts
+        .tokens
+        .iter()
+        .map(|token| {
+            let (line, column) = (token.get_src_line(), token.get_src_col());
+            let before = places
+                .iter()
+                .filter(|(l, c)| *l == line && *c < column)
+                .count() as u32;
+            oxc_sourcemap::Token::new(
+                token.get_dst_line(),
+                token.get_dst_col(),
+                line,
+                column - before,
+                token.get_source_id(),
+                token.get_name_id(),
+            )
+        })
+        .collect();
+    parts.token_chunks = None;
+    SourceMap::from_parts(parts)
 }
 
 fn parse_error(
@@ -353,6 +415,18 @@ fn parse_error(
                     .map(std::borrow::Cow::Borrowed)
                 })
         });
+    let first_help_open = diagnostics
+        .first()
+        .is_some_and(|d| d.help.is_none() || is_semicolon_help(d));
+    let hint = match (&hint, origin) {
+        (None, Origin::Entry) if first_help_open => backtick_hint(source, diagnostics, name),
+        (Some(h), Origin::Entry) if *h == BACKTICK || *h == UNCLOSED_TEMPLATE => {
+            backtick_hint(source, diagnostics, name)
+        }
+        _ => None,
+    }
+    .map(std::borrow::Cow::Owned)
+    .or(hint);
     let source = oxc_diagnostics::NamedSource::new(name, source);
     let mut hint = hint;
     diagnostics_error(diagnostics.iter().enumerate().map(|(index, diagnostic)| {
@@ -373,6 +447,42 @@ fn parse_error(
     }))
 }
 
+fn is_semicolon_help(diagnostic: &oxc_diagnostics::OxcDiagnostic) -> bool {
+    diagnostic
+        .help
+        .as_deref()
+        .is_some_and(|help| help.starts_with("Try inserting a semicolon"))
+}
+
+const BACKTICK: &str = "A backtick inside a template literal ends it. If it belongs to the text, escape it as \\` or read the text from a file.";
+const UNCLOSED_TEMPLATE: &str =
+    "This template literal has no closing backtick. Check that the source is complete.";
+
+/// Names the backtick that most likely ended a template literal early, by its
+/// location in the script ([`crate::template_text::ended_by_backtick`]).
+fn backtick_hint(
+    source: &str,
+    diagnostics: &[oxc_diagnostics::OxcDiagnostic],
+    name: &str,
+) -> Option<String> {
+    let offset = diagnostics.first()?.labels.first()?.offset() as usize;
+    let (at, doubled) = crate::template_text::ended_by_backtick(source, offset)?;
+    let before = &source[..at];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or(before).chars().count() + 1;
+    Some(if doubled {
+        format!(
+            "At {name}:{line}:{column}, \\\\` is a literal backslash followed by the backtick that \
+             ends the template literal. For a backtick in the text, write \\` with one backslash."
+        )
+    } else {
+        format!(
+            "The backtick at {name}:{line}:{column} ends the template literal. If it belongs to the \
+             text, escape it as \\` or read the text from a file."
+        )
+    })
+}
+
 /// The usual cause of a parse error in code that embeds text: a backtick or a
 /// `${` in a template literal's content, or a newline in a quoted string.
 fn syntax_hint(
@@ -380,12 +490,9 @@ fn syntax_hint(
     message: &str,
     offsets: impl Iterator<Item = usize>,
 ) -> Option<&'static str> {
-    const BACKTICK: &str = "A backtick inside a template literal ends it. If it belongs to the text, escape it as \\` or read the text from a file.";
     const INTERPOLATION: &str = "${...} inside a template literal is JavaScript interpolation. \
         For a literal ${ (a shell variable, a format string) write \\${.";
     const QUOTE: &str = "Close the string with its opening quote. For multiline text, use a backtick template literal.";
-    const UNCLOSED_TEMPLATE: &str =
-        "This template literal has no closing backtick. Check that the source is complete.";
     const TRIPLE_QUOTE: &str = "JavaScript has no triple-quoted strings. For multiline text, use a backtick template literal.";
     const ADJACENT_QUOTES: &str = "If this quote belongs to the string before it, escape it or use the other kind of quote around the string.";
     const ESCAPE: &str = "Double a literal backslash (for example, \\\\1). Shell backreferences can also use a tagged template, bash`...`.";
@@ -1291,10 +1398,11 @@ second line""""#,
             ),
             (
                 "return write('note', `email `name` to confirm`)",
-                "backtick inside",
+                "The backtick at script.ts:1:29 ends the template literal",
             ),
-            (r#"return bash(`echo \1`)"#, "tagged template"),
         ];
+        // An escape a template cannot hold is the command's, as written.
+        assert!(transpile(r#"return bash(`echo \1`)"#).is_ok());
         for (source, hint) in cases {
             let error = transpile(source).err().expect("invalid source accepted");
             assert!(error.0.contains("script.ts:"), "{}", error.0);

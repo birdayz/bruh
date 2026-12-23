@@ -271,9 +271,16 @@ async fn a_failure_without_an_exit_status_rejects_unchanged() {
 #[tokio::test]
 async fn embedded_text_that_breaks_the_parse_says_why() {
     for (source, hint) in [
-        ("await edit('a', `Use the `foo` helper`, 'b');", "backtick"),
-        ("await bash(`x=1; echo ${x%%#*}`);", "interpolation"),
-        ("await bash(`sed 's/(a)/\\1/'`);", "tagged template"),
+        (
+            "await edit('a', `Use the `foo` helper`, 'b');",
+            "The backtick at script.ts:1:26 ends",
+        ),
+        // \\` meant as \`: a backslash, then the end of the template.
+        (
+            r"await edit('a', `Use \\`foo\\` helper`, 'b');",
+            "At script.ts:1:24, \\\\` is a literal backslash",
+        ),
+        ("const s = `a ${b c}`;", "interpolation"),
     ] {
         let error = execute(source, host(), Limits::default())
             .await
@@ -284,4 +291,84 @@ async fn embedded_text_that_breaks_the_parse_says_why() {
             "{source}: {error}"
         );
     }
+}
+
+/// Real commands and file text from the bench transcripts that failed to parse
+/// (docs/specs/scripting.md, "Template text that cannot be JavaScript stays text").
+#[tokio::test]
+async fn template_text_that_cannot_be_javascript_stays_text() {
+    let value = run(r#"
+        const loop = await bash('for f in /app/documents/*.pdf; do echo ==== "${f##*/}"; done');
+        const called = await bash(`for f in *.pdf; do echo "${f##*/}" "${#files[@]}"; done`);
+        const raw = await bash(String.raw`printf "==== %s\n" "${1##*/}" "${out:-none}"`);
+        const sed = await bash(`tail -8 smtp.log | sed -E 's/(confirm\+)[a-f0-9]+/\1[redacted]/g'`);
+        const tagged = await bash`sed -E 's#(https?://[^ ?]+)\?[^ )]+#\1#g' ${'f'}`;
+        const hook = await edit('post-receive', 'x', `branch="${refname#refs/heads/}"
+git --git-dir="${GIT_DIR:-/git/server}" archive "$newrev"`);
+        const text = `n=${#arr[@]} \1 ${'js'}`;
+        return { loop, called, raw, sed, tagged, hook, text };
+    "#)
+    .await;
+    let command = |key: &str| value[key]["args"]["command"].as_str().unwrap().to_owned();
+    assert_eq!(
+        command("loop"),
+        r#"for f in /app/documents/*.pdf; do echo ==== "${f##*/}"; done"#
+    );
+    assert_eq!(
+        command("called"),
+        r#"for f in *.pdf; do echo "${f##*/}" "${#files[@]}"; done"#
+    );
+    assert_eq!(
+        command("raw"),
+        r#"printf "==== %s\n" "${1##*/}" "${out:-none}""#
+    );
+    assert_eq!(
+        command("sed"),
+        r"tail -8 smtp.log | sed -E 's/(confirm\+)[a-f0-9]+/\1[redacted]/g'"
+    );
+    assert_eq!(
+        command("tagged"),
+        r"sed -E 's#(https?://[^ ?]+)\?[^ )]+#\1#g' 'f'"
+    );
+    assert_eq!(
+        value["hook"]["args"]["new"],
+        "branch=\"${refname#refs/heads/}\"\ngit --git-dir=\"${GIT_DIR:-/git/server}\" archive \"$newrev\""
+    );
+    assert_eq!(value["text"], r"n=${#arr[@]} \1 js");
+}
+
+#[tokio::test]
+async fn kept_template_text_does_not_move_error_locations() {
+    let error = execute(
+        r"const a = `${x:-y} \1`; missing();",
+        host(),
+        Limits::default(),
+    )
+    .await
+    .unwrap_err()
+    .0;
+    assert!(error.contains("script.ts:1:25"), "{error}");
+}
+
+#[tokio::test]
+async fn an_undefined_interpolation_says_how_to_write_the_shell_variable() {
+    let error = execute(
+        r#"const r = await bash(`set -o pipefail; make | tail; echo "status=${PIPESTATUS[0]}"`);"#,
+        host(),
+        Limits::default(),
+    )
+    .await
+    .unwrap_err()
+    .0;
+    assert!(
+        error.starts_with("ReferenceError: PIPESTATUS is not defined"),
+        "{error}"
+    );
+    assert!(error.contains(r"write \${ there instead of ${"), "{error}");
+    // A misspelt binding outside templates gets no such hint.
+    let error = execute("return PIPESTATUS;", host(), Limits::default())
+        .await
+        .unwrap_err()
+        .0;
+    assert!(!error.contains("interpolation"), "{error}");
 }
