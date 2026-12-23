@@ -731,18 +731,19 @@ def cache_gaps(path: Path) -> dict[str, int]:
 
     `cache_write`: tokens written to the cache. `cache_rebuilds`: model steps after the first
     whose cache write is at least half the prompt (the cached prefix was gone: expired, evicted or
-    changed). `gaps_5m`, `gaps_60m`: steps whose tool phase (the longest tool call between one
-    model request and the next) took over five minutes or over an hour: the pauses a five-minute
-    and a one-hour cache entry outlive or not. The journal has no wall clock, so a gap is the
-    tools' own measured time, a lower bound.
+    changed). `gaps_5m`, `gaps_60m`: requests that came over five minutes or over an hour after
+    the one before started (its own model time plus the longest tool call before the next): the
+    pauses a five-minute and a one-hour cache entry outlive or not. The journal has no wall clock,
+    so a gap is the measured model and tool time, a lower bound.
     """
     counts = dict.fromkeys(("cache_write", "cache_rebuilds", "gaps_5m", "gaps_60m"), 0)
     steps = 0
-    longest = 0
+    model = tools = 0
 
     def close() -> None:
-        counts["gaps_5m"] += longest > 300_000
-        counts["gaps_60m"] += longest > 3_600_000
+        gap = model + tools
+        counts["gaps_5m"] += gap > 300_000
+        counts["gaps_60m"] += gap > 3_600_000
 
     for record in _records(path):
         kind, data = record.get("kind"), record.get("data")
@@ -751,14 +752,15 @@ def cache_gaps(path: Path) -> dict[str, int]:
         if kind == "usage":
             if steps:
                 close()
-            longest = 0
+            model, tools = int(data.get("elapsed_ms") or 0), 0
             steps += 1
             write, prompt = int(data.get("cache_write") or 0), int(data.get("input") or 0)
             counts["cache_write"] += write
             counts["cache_rebuilds"] += steps > 1 and prompt > 0 and 2 * write >= prompt
         elif kind == "item" and data.get("type") == "tool_result":
-            longest = max(longest, _millis(data.get("elapsed")))
+            tools = max(tools, _millis(data.get("elapsed")))
     return counts
+
 
 def trajectory(path: Path, *, model: str, version: str, extra: dict[str, Any]) -> dict[str, Any]:
     """The journal as an ATIF trajectory: Harbor's interchange format.
