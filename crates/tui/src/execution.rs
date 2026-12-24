@@ -309,11 +309,14 @@ fn logs_row(logs: &[String]) -> Option<Line<'static>> {
     }
     let text = logs.join("\n");
     let lines = text.lines().count();
+    if lines == 0 {
+        return None;
+    }
     let row = match text.lines().next() {
         Some(line) if lines == 1 && line.chars().count() <= COMPACT_VALUE => {
             format!("  ⎿ Logged {line}")
         }
-        _ => format!("  ⎿ Logged {lines} lines"),
+        _ => format!("  ⎿ Logged {lines} line{}", if lines == 1 { "" } else { "s" }),
     };
     Some(clip_line(Line::styled(row, dim()), WIDTH))
 }
@@ -327,7 +330,10 @@ fn value_row(value: &serde_json::Value, syntax: &SyntaxPalette) -> Option<Line<'
         serde_json::Value::String(text) => match text.lines().count() {
             0 => row.push(Span::styled("\"\"", dim())),
             1 if text.chars().count() <= COMPACT_VALUE => row.push(Span::raw(text.clone())),
-            lines => row.push(Span::styled(format!("{lines} lines of text"), dim())),
+            lines => row.push(Span::styled(
+                format!("{lines} line{} of text", if lines == 1 { "" } else { "s" }),
+                dim(),
+            )),
         },
         value => {
             let compact = compact_json(value);

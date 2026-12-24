@@ -185,6 +185,57 @@ pub trait CallLog: Send + Sync {
     ) -> Result<Option<CallPage>>;
 }
 
+/// Why [`execution_page`] has no page to give.
+#[derive(Debug)]
+pub enum PageError {
+    /// The log has nothing of the execution: it ran before calls were
+    /// logged, or its log is gone.
+    Missing,
+    /// The log knows of a different number of calls under the call id than
+    /// the reader's script made: another execution's, or not all of this one.
+    Mismatch,
+    /// Reading the log failed.
+    Failed(anyhow::Error),
+}
+
+impl std::fmt::Display for PageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str(
+                "The call log has no calls of this script: it ran before calls were logged, or its log is gone",
+            ),
+            Self::Mismatch => f.write_str(
+                "The call log holds another execution with this call id, or not all of this script's calls",
+            ),
+            Self::Failed(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for PageError {}
+
+/// A page of `execution`'s calls for a reader that knows how many calls its
+/// script made (`expected_total`): refused when the log holds another number
+/// under that call id, as a reused id would. One rule for every reader, the
+/// web's `ListExecutionCalls` and an in-process terminal alike.
+pub fn execution_page(
+    log: &dyn CallLog,
+    execution: &str,
+    filter: Option<&CallFilter>,
+    offset: usize,
+    limit: usize,
+    expected_total: Option<u64>,
+) -> std::result::Result<CallPage, PageError> {
+    let page = log
+        .page(execution, filter, offset, limit)
+        .map_err(PageError::Failed)?
+        .ok_or(PageError::Missing)?;
+    if expected_total.is_some_and(|expected| page.recorded + page.unrecorded != expected) {
+        return Err(PageError::Mismatch);
+    }
+    Ok(page)
+}
+
 /// Pending records past which a flush is started without waiting for the
 /// next agent boundary, so a long script does not hold its calls in memory.
 const FLUSH_BYTES: usize = 8 * 1024 * 1024;
@@ -316,13 +367,49 @@ mod tests {
         }
         fn page(
             &self,
-            _: &str,
+            execution: &str,
             _: Option<&CallFilter>,
-            _: usize,
-            _: usize,
+            offset: usize,
+            limit: usize,
         ) -> Result<Option<CallPage>> {
-            Ok(None)
+            let calls: Vec<_> = self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.execution == execution)
+                .cloned()
+                .collect();
+            if calls.is_empty() {
+                return Ok(None);
+            }
+            let recorded = calls.len() as u64;
+            Ok(Some(CallPage {
+                calls: calls.into_iter().skip(offset).take(limit).collect(),
+                total: recorded,
+                unrecorded: 0,
+                recorded,
+            }))
         }
+    }
+
+    /// A page is refused when the log holds another number of calls under
+    /// the id than the reader's script made, and missing when it holds none.
+    #[test]
+    fn an_execution_page_checks_the_scripts_call_count() {
+        let log = Memory::default();
+        log.append(&[call(0), call(1), call(2)]).unwrap();
+        let page = execution_page(&log, "x", None, 1, 10, Some(3)).unwrap();
+        assert_eq!(page.calls.iter().map(|c| c.ordinal).collect::<Vec<_>>(), [1, 2]);
+        assert!(execution_page(&log, "x", None, 0, 10, None).is_ok());
+        assert!(matches!(
+            execution_page(&log, "x", None, 0, 10, Some(4)),
+            Err(PageError::Mismatch)
+        ));
+        assert!(matches!(
+            execution_page(&log, "y", None, 0, 10, Some(3)),
+            Err(PageError::Missing)
+        ));
     }
 
     fn call(ordinal: u64) -> LoggedCall {

@@ -280,18 +280,14 @@ impl ExecutionCalls for StoreCalls {
                 let log = store
                     .call_log(&journal)
                     .ok_or_else(|| anyhow::anyhow!("this session's store keeps no call log"))?;
-                let page = log
-                    .page(&request.call_id, None, request.offset, request.limit)?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "the call log has no calls of this script: it ran before calls were logged, or its log is gone"
-                        )
-                    })?;
-                anyhow::ensure!(
-                    page.recorded + page.unrecorded == request.expected_total as u64,
-                    "the call log holds another execution with this call id, or not all of this script's calls"
-                );
-                Ok(page)
+                Ok(bruh_core::call_log::execution_page(
+                    log.as_ref(),
+                    &request.call_id,
+                    None,
+                    request.offset,
+                    request.limit,
+                    Some(request.expected_total as u64),
+                )?)
             })
             .await?
         })

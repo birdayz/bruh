@@ -439,6 +439,19 @@ and output. Esc, q or Ctrl-R closes it without changing your draft or stopping
 work. Tool-level truncation still applies: the viewer cannot recover text the
 tool did not return.
 
+## Script detail
+
+A script shows in the transcript as what it did, one row per kind of thing:
+`Explored 4 files, 1 search`, `Edited 2 files +5 -1`, `✘ Ran sh build.sh ·
+exit 101` with the line that says what failed, `Tested`, `Committed`,
+`Pushed`, `Messaged`, `Spawned`, `Called`, then the diffs of what it changed.
+Its source is not in the transcript. **Ctrl-O** (or **`:scripts`**) opens the
+latest script whole: its source, every call with its arguments and result,
+logs, returned value and error. ←/→ goes to earlier scripts; a script that made
+more calls than its result lists offers `m` to page the rest in, 200 at a
+time. Esc, q or Ctrl-O closes it. (`:live`, the live-session selector, is on
+**Ctrl-G**.)
+
 ## Diagnostics
 
 **Ctrl-W** (or **`:diagnostics`**) opens warnings, errors, retries and runtime

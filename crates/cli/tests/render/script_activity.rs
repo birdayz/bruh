@@ -173,7 +173,12 @@ fn an_exploring_script_is_its_explored_row() {
         ],
     );
     // Ranges take the scheme's number colour, patterns its string colour.
-    assert!(styled.contains(":1-20"), "{styled}");
+    let styled_after = |text: &str| {
+        let at = styled.find(text).unwrap_or_else(|| panic!("no {text}: {styled}"));
+        styled[..at].ends_with('⟧')
+    };
+    assert!(styled_after(":1-20"), "{styled}");
+    assert!(styled_after("fn main"), "{styled}");
 }
 
 #[test]

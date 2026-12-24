@@ -860,9 +860,8 @@ their per-call diff to `files` as well (up to the 64-file cap). Whatever the
 source, a diff line is clipped at 1 KiB and the whole of `files` carries at most
 256 KiB of line text, later lines becoming an omitted count, the same bound every
 diff presentation has ([core tools](core-tools.md#presentation)). The terminal
-summarizes changed files on the settled script heading, bounds inline source
-more tightly when file diffs are present without an uncaught error, and draws
-each file diff after the calls with `✎` and the same syntax-highlighted,
+counts changed files and their +/- on the script's `Edited` activity row and
+draws each file diff after the rows with `✎` and the same syntax-highlighted,
 row-tinted diff presentation as `edit` and `write`. The web renders both direct
 `Diff` presentations and `CodeExecution.files` with the same colored,
 syntax-highlighted diff cards: a script's under its `edit` activity row (§

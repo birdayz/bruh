@@ -846,7 +846,7 @@ impl ToolTranscript {
                         text: output.clone(),
                         is_error: *is_error,
                         script: crate::scripts::run(
-                            id.clone(),
+                            crate::scripts::logged_under(name, id),
                             presentation.as_ref(),
                             *elapsed,
                             *is_error,
@@ -1161,7 +1161,7 @@ pub(crate) fn tool_outputs(items: &[Item]) -> Vec<std::sync::Arc<crate::outputs:
                     text: output.clone(),
                     is_error: *is_error,
                     script: crate::scripts::run(
-                        id.clone(),
+                        crate::scripts::logged_under(name, id),
                         presentation.as_ref(),
                         *elapsed,
                         *is_error,

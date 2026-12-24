@@ -140,7 +140,7 @@ fn script_execution_shows_typescript_return_logs_and_grouped_failed_activity() {
 }
 
 #[test]
-fn script_failure_keeps_diagnostics_and_bounds_long_source() {
+fn script_failure_keeps_diagnostics_and_leaves_its_source_to_the_detail_view() {
     let source = format!(
         "{}throw new Error('execution exploded');\nexport default null;",
         "// context line\n".repeat(16)
@@ -159,9 +159,13 @@ fn script_failure_keeps_diagnostics_and_bounds_long_source() {
     });
     let transcript = pty.vt.transcript().join("\n");
     println!("--- script diagnostic ---\n{transcript}");
+    assert!(
+        !transcript.contains("// context line"),
+        "the source is in Ctrl-O: {transcript}"
+    );
     for expected in [
         "✘ ",
-        " script",
+        "ms script",
         "⎿ Error",
         "execution exploded",
         "script.ts:",

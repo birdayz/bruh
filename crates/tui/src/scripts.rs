@@ -41,6 +41,17 @@ pub(crate) fn run(
     }
 }
 
+/// The call id a result's script calls are logged under: its own when it
+/// is a `script` call; none for a `tasks` collect of a background script,
+/// whose calls are logged under the call that started it.
+pub(crate) fn logged_under(name: &str, id: &str) -> String {
+    if name == "script" {
+        id.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 /// Calls a page asks the call log for.
 const PAGE: usize = 200;
 
@@ -131,8 +142,9 @@ fn detail(
         for (name, text) in blocks {
             let text = text.as_str().unwrap_or_default();
             out.push(Line::default());
+            let lines = text.lines().count();
             out.push(Line::styled(
-                format!("T.{name} · {} lines", text.lines().count()),
+                format!("T.{name} · {lines} line{}", if lines == 1 { "" } else { "s" }),
                 panel::title(),
             ));
             out.extend(literal(text, 4, Style::default()));
@@ -422,14 +434,19 @@ impl Ui {
         &self,
         run: &ScriptRun,
         offset: usize,
-    ) -> Option<BoxFuture<'static, Result<CallPage>>> {
+    ) -> Result<BoxFuture<'static, Result<CallPage>>, &'static str> {
+        if run.id.is_empty() {
+            return Err("a background task's calls are not paged here");
+        }
         let calls: Arc<dyn link::ExecutionCalls> = match &self.opts.execution_calls {
             Some(calls) => calls.clone(),
-            None => Arc::new(link::StoreCalls(self.opts.sessions.clone()?)),
+            None => Arc::new(link::StoreCalls(
+                self.opts
+                    .sessions
+                    .clone()
+                    .ok_or("this session keeps no call log")?,
+            )),
         };
-        if run.id.is_empty() {
-            return None;
-        }
         let agent = self.viewing.as_ref().map(|view| view.name.clone());
         let journal = match &agent {
             Some(name) => self
@@ -440,7 +457,7 @@ impl Ui {
                 .and_then(|entry| entry.journal),
             None => self.inbox.snapshot().session_path,
         };
-        Some(calls.page(link::CallsRequest {
+        Ok(calls.page(link::CallsRequest {
             agent,
             journal,
             call_id: run.id.clone(),
@@ -527,15 +544,11 @@ impl Ui {
                             && run.report.omitted.calls > viewer.paged.calls.len()
                         {
                             match self.call_page(run, viewer.paged.calls.len()) {
-                                Some(next) => {
+                                Ok(next) => {
                                     fetch = Some(next);
                                     viewer.paged.loading = true;
                                 }
-                                None => {
-                                    viewer.paged.error = Some(
-                                        "a background task's calls are not paged here".into(),
-                                    );
-                                }
+                                Err(why) => viewer.paged.error = Some(why.into()),
                             }
                             viewer.paged.revision += 1;
                         }
@@ -643,7 +656,7 @@ mod tests {
             "Script detail",
             "1 / 1 · ✔ done · 1.2s · 2 calls",
             "1 │ await bash`echo 0`;",
-            "T.doc · 1 lines",
+            "T.doc · 1 line",
             "block text",
             "What it did · 2 calls",
             "Ran       2 commands",
@@ -684,14 +697,20 @@ mod tests {
             bruh_core::call_log::LoggedCall::admitted("a", ordinal, "read", r#"{"path":"z"}"#)
                 .settled(Vec::new(), "zzz", false, None, None)
         };
+        let mut bare = logged(3);
+        bare = bare.bare();
         viewer.loaded(Ok(CallPage {
-            calls: (1..4).map(logged).collect(),
+            calls: (1..3).map(logged).chain([bare]).collect(),
             total: 3,
             unrecorded: 0,
             recorded: 4,
         }));
         let shown = screen(&mut viewer, &scripts);
-        assert!(shown.contains("• read z · #4"), "{shown}");
+        assert!(shown.contains("• read z · #3"), "{shown}");
+        assert!(
+            shown.contains("recorded without its arguments and result: the call log was full"),
+            "{shown}"
+        );
         assert!(!shown.contains("m loads"), "{shown}");
         // A page that fails says why, where the calls would be.
         viewer.paged = Paged::default();
@@ -700,6 +719,14 @@ mod tests {
             screen(&mut viewer, &scripts)
                 .contains("Could not load the remaining calls: no log here")
         );
+    }
+
+    /// A collected background script's calls are logged under the call
+    /// that started it, not the `tasks` call: nothing to page by.
+    #[test]
+    fn only_a_script_calls_own_id_pages_its_calls() {
+        assert_eq!(logged_under("script", "c1"), "c1");
+        assert_eq!(logged_under("tasks", "c2"), "");
     }
 
     /// The latest script first; ←/→ move between them, each from its top,

@@ -69,7 +69,7 @@ Grouping by kind rather than by time keeps a script with forty calls to a
 handful of rows, and a script is one step of the model's: the order inside it
 matters less than what it amounted to. The order is still there one click
 away: a group lists its calls in order, and the source and full trace stay
-where they are (the web's `script` tab, the terminal's Ctrl-R).
+where they are (the web's `script` tab, the terminal's Ctrl-O).
 
 ### Kinds
 
@@ -253,7 +253,7 @@ So every call is recorded, in two tiers:
   Writing is buffered and flushed at agent boundaries like the audit; a crash
   loses at most the unflushed tail, which the activity's counts still cover.
 - **Drill-down pages it.** The web asks for a range of one execution's calls,
-  optionally of one activity group; the terminal's Ctrl-R pages the same
+  optionally of one activity group; the terminal's Ctrl-O pages the same
   file. Itemized calls come from the journal as now; the rest from the log.
   A group's itemized calls are its first ones (the prefix is the script's
   first calls), so a row pages from `offset = itemized.length`.
