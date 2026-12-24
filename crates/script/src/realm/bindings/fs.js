@@ -417,34 +417,60 @@
     const heapBytes = typeof n.heapBytes === 'number' && n.heapBytes > 0 ? Math.trunc(n.heapBytes) : 1024 * 1024 * 1024;
     const kMaxChunk = 512 * 1024;
 
-    // What is left of the heap for a read that has `read` bytes so far: the
-    // chunks and their concatenation both have to fit, so a read past half
-    // of it could only exhaust the heap, at a point that leaves the
-    // interpreter no room to report even that (it throws null).
-    const readBudget = (read) => {
-      const [, used, , , limit] = typeof n.process?.heap === 'function' ? n.process.heap() : [];
-      return limit > 0 ? (limit - used + read) / 2 : Infinity;
+    // The heap a read may still use: the limit less what the allocator holds
+    // (QuickJS's malloc_size, the figure its limit is checked against, with
+    // every allocator's rounding in it) and a reserve to report a failure in.
+    // Infinity without a limit. Measuring walks the heap.
+    const kReadReserve = 256 * 1024;
+    const heapRoom = () => {
+      const [held, , , , limit] = typeof n.process?.heap === 'function' ? n.process.heap() : [];
+      return limit > 0 ? [limit - held - kReadReserve, held] : [Infinity, 0];
     };
+    const tooLarge = () => codeError('ERR_FS_FILE_TOO_LARGE',
+      `File size exceeds what is left of the interpreter heap (limit ${heapBytes} bytes)`);
 
     // fs.readFileSync(path, 'utf8') and friends: open, read to the end, close.
+    //
+    // A read that ran the heap out would fail where the interpreter has no
+    // room left to say so (it throws null), so the read stops first, with
+    // ERR_FS_FILE_TOO_LARGE. Before a chunk is read, the heap is measured
+    // whenever the reads since the last measurement may have used up a
+    // quarter of the room then left: a chunk is held twice while it arrives
+    // (the host's bytes and their copy), its copy stays, at the allocator's
+    // cost per byte (measured, at least 2), and the concatenation at the end
+    // needs the total once more. Reads under 64 KiB are never measured.
     function* readAll(fd, size, pathForErrors) {
       const chunks = [];
       let total = 0;
-      let budget;
       let want = Math.min(size > 0 ? size + 1 : 65536, kMaxChunk, heapBytes);
+      let next = 65536; // the total that needs a measurement before more is read
+      let cost = 2; // heap held per byte kept
+      let last; // [total, held] at the last measurement
       for (;;) {
+        if (total + want > next) {
+          const [room, held] = heapRoom();
+          if (last !== undefined && total > last[0]) {
+            cost = Math.min(16, Math.max(cost, (held - last[1]) / (total - last[0])));
+          }
+          last = [total, held];
+          // What is left once the total so far can be concatenated and this
+          // chunk can arrive.
+          const spare = room - total - 2 * want;
+          if (spare < (cost + 1) * want) throw tooLarge();
+          next = total + Math.max(want, spare / (cost + 1) / 2);
+        }
         const { bytes } = yield [{ op: 'read', fd, length: want, position: null }, undefined,
           { path: pathForErrors ?? null }];
         if (bytes === undefined || bytes.byteLength === 0) break;
         total += bytes.byteLength;
-        // Measuring walks the heap, so small reads skip it.
-        if (budget === undefined && total > kMaxChunk) budget = readBudget(total);
-        if (total > heapBytes || total > budget) {
+        if (total > heapBytes) {
           throw codeError('ERR_FS_FILE_TOO_LARGE', `File size exceeds interpreter heap limit (${heapBytes} bytes)`);
         }
         chunks.push(new Uint8Array(bytes));
         want = Math.min(65536, heapBytes - total + 1);
       }
+      // The concatenation, measured if anything was read since the last look.
+      if (last !== undefined && total > last[0] && heapRoom()[0] < total) throw tooLarge();
       return concat(chunks);
     }
 
