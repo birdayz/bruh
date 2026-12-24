@@ -249,11 +249,11 @@ fn quit(pty: &mut Pty) {
 /// until history takes them (`live_rows`' floor in the TUI), so how many
 /// blanks sit there is the tallest frame a terminal happened to draw, which
 /// is timing, not parity. Those blanks, and the empty rows above the first
-/// one written, are left out; every other blank row is compared. A held
-/// blank also moves everything up a row, so the cursor's row is counted
-/// from the end, and under an alternate screen the primary rows it covers
-/// are included (`styled_document`), so none of them hide in the screen
-/// one terminal shows and the scrollback the other does.
+/// one written, are left out; every other blank row is compared. Under an
+/// alternate screen the primary rows it covers are included
+/// (`styled_document`), and the blanks they end in are the same leftover. A
+/// held blank also moves everything up a row, so the cursor's row is
+/// counted from the end.
 #[derive(PartialEq)]
 struct Seen {
     rows: Vec<String>,
@@ -264,7 +264,7 @@ struct Seen {
 
 impl Seen {
     fn of(pty: &Pty) -> Self {
-        let (document, cursor_row) = pty.vt.styled_document();
+        let (document, cursor_row, alternate) = pty.vt.styled_document();
         let mut rows: Vec<String> = document
             .iter()
             .map(|row| {
@@ -283,7 +283,16 @@ impl Seen {
         let last = rows.iter().rposition(|row| !row.is_empty()).unwrap_or(0);
         let after = last.saturating_sub(cursor_row);
         rows.truncate(last + 1);
-        if let Some(prompt) = rows.iter().rposition(|row| is_prompt(row)) {
+        if let Some(alternate) = alternate.filter(|at| *at <= rows.len()) {
+            // The covered screen ends where its live region was: what it held
+            // there is the same leftover as above a prompt.
+            let held = rows[..alternate]
+                .iter()
+                .rev()
+                .take_while(|row| row.is_empty())
+                .count();
+            rows.drain(alternate - held..alternate);
+        } else if let Some(prompt) = rows.iter().rposition(|row| is_prompt(row)) {
             let held = rows[..prompt]
                 .iter()
                 .rev()
