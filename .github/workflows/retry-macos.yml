@@ -1,0 +1,37 @@
+# Re-runs CI's macOS check job when GitHub cancelled it because no hosted macOS
+# runner took it within the queue timeout ("The job was not acquired by Runner of
+# type hosted even after multiple attempts"), up to 3 times. Nothing else is
+# retried: see scripts/ci/retry-macos-capacity.sh. The macOS job runs on main,
+# manual runs and pull requests labelled "macos", so those are what this covers.
+#
+# A workflow_run workflow runs from the default branch's copy of this file.
+name: Retry macOS
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-macos-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: write # re-run the job
+      checks: read # read its annotations
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: scripts/ci/retry-macos-capacity.sh "$GITHUB_REPOSITORY" "$RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}

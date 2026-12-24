@@ -58,6 +58,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ env.SAVE_CACHE }}
+          # Main's macOS job fails or is cancelled often; the dependencies it built
+          # are good all the same, and without this macOS would never get a cache.
+          cache-on-failure: true
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Allow capabilities in unprivileged user namespaces
         # Ubuntu 24.04's AppArmor policy lets an unprivileged user namespace be
@@ -89,8 +92,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      # The image's toolchain, so the cache key follows the compiler that builds.
+      # rust-cache needs cargo on the host to prune the cache; the build itself
+      # runs in the image.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      # Dependencies only, as in check: the image's target directory and the
+      # downloaded crates. release.yml has no cache and always builds from nothing.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ env.SAVE_CACHE }}
+          workspaces: ". -> target/musl"
       - name: Build the static musl binary as release.yml does
-        run: scripts/release/build-linux.sh "$PWD" dist
+        run: |
+          BRUH_BUILD_TARGET_DIR=target/musl BRUH_BUILD_CARGO_REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry" \
+            scripts/release/build-linux.sh "$PWD" dist
       - run: file dist/bruh | tee /dev/stderr | grep -q 'static'
       - run: dist/bruh --version
 
@@ -101,7 +118,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh
+      - run: shellcheck packaging/install.sh scripts/release/*.sh proofs/check.sh scripts/ci/*.sh
       - name: No personal paths or markers in tracked files
         run: |
           python3 scripts/test_check_personal_data.py
@@ -112,7 +129,8 @@ jobs:
         # pages.yml uses a YAML alias, which actionlint cannot read; the rest is linted.
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color \
-            .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/publish.yml
+            .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/publish.yml \
+            .github/workflows/retry-macos.yml
 
   proofs:
     runs-on: ubuntu-24.04

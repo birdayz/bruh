@@ -11,6 +11,11 @@
 #
 # BRUH_BUILD_COMMIT is compiled in (`bruh --version` shows it); default: the
 # source's git HEAD. Needs Docker.
+#
+# For CI's cache only; release.yml sets neither, so a release builds from nothing:
+# BRUH_BUILD_TARGET_DIR keeps cargo's target directory there instead of in a
+# temporary one, and BRUH_BUILD_CARGO_REGISTRY is mounted as the image's cargo
+# registry (downloaded crates).
 set -eu
 
 src=$(cd "$1" && pwd)
@@ -19,12 +24,25 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 image=${BRUH_BUILD_IMAGE:-rust:1.99.1-alpine}
 commit=${BRUH_BUILD_COMMIT:-$(git -C "$src" rev-parse HEAD 2>/dev/null || true)}
-target=$(mktemp -d)
-trap 'rm -rf "$target"' EXIT
+if [ -n "${BRUH_BUILD_TARGET_DIR:-}" ]; then
+	mkdir -p "$BRUH_BUILD_TARGET_DIR"
+	target=$(cd "$BRUH_BUILD_TARGET_DIR" && pwd)
+else
+	target=$(mktemp -d)
+	trap 'rm -rf "$target"' EXIT
+fi
+registry=
+set --
+if [ -n "${BRUH_BUILD_CARGO_REGISTRY:-}" ]; then
+	mkdir -p "$BRUH_BUILD_CARGO_REGISTRY"
+	registry=$(cd "$BRUH_BUILD_CARGO_REGISTRY" && pwd)
+	set -- -v "$registry:/usr/local/cargo/registry"
+fi
 
 docker run --rm \
 	-v "$src:/src:ro" \
 	-v "$target:/target" \
+	"$@" \
 	-v "$out:/out" \
 	-w /src \
 	-e CARGO_TARGET_DIR=/target \
@@ -36,6 +54,7 @@ docker run --rm \
 		cargo build --release --locked --bin bruh
 		strip -o /out/bruh /target/release/bruh
 		chown -R $(id -u):$(id -g) /out/bruh /target
+		[ -z '$registry' ] || chown -R $(id -u):$(id -g) /usr/local/cargo/registry
 	"
 
 case "$(file -b "$out/bruh")" in
