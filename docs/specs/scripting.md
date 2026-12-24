@@ -37,12 +37,29 @@ The result may be any JavaScript value ([RFC 0024](../rfcs/0024-script-node-comp
 The model reads plain text, not a JSON envelope: console output, one entry per
 line, then the result — a string verbatim, anything else as YAML-like text — or,
 when the script failed, the error. YAML-like: keys bare, nested values indented,
-multi-line strings as `|` blocks with their lines verbatim, and JSON quotes only
-on strings that would otherwise read as a number, boolean, null or structure
-(`crates/script/src/render.rs`). Indented JSON escaped every newline and quote of
-a returned command output and quoted every key; this is for reading, not for
-parsing back, and a script that wants JSON returns `JSON.stringify(value)`. `undefined`, a function or a symbol is no
-result; with no console output either the text is `(no output)`. Serialization
+and JSON quotes only on strings that would otherwise read as a number, boolean,
+null or structure (`crates/script/src/render.rs`). Indented JSON escaped every
+newline and quote of a returned command output and quoted every key; this is for
+reading, not for parsing back, and a script that wants JSON returns
+`JSON.stringify(value)`.
+
+A multi-line string inside a returned object or array is shown so it can be
+copied byte for byte: `key: <<<`, then the text exactly as it is, never
+indented, never prefixed, then a line `>>>`. Like a shell heredoc, each text
+line ends with a newline; a text whose last line has none closes with
+`>>> (no final newline)` instead. When a line of the text itself starts with
+`>>>`, both delimiters grow to one `>`/`<` more than the longest such run, so
+the closing line is always the first line that starts with the opening's length
+in `>`. Tabs, carriage returns and trailing spaces stay as they are. Models
+copy file text out of results into `edit`; the earlier YAML `|` blocks indented
+every line by two spaces per level, and 123 of 132 collected edits whose old
+text missed by a uniform indentation were two or four spaces too deep. The
+unindented block costs fewer tokens than the indented one, because no
+indentation is repeated per line: on 1,110 real script results from a
+Terminal-Bench and SWE run that contained `|` blocks, 943k tokens became 894k
+(−5.2%, o200k; −5.0%, cl100k), 875 results cheaper, 177 dearer.
+
+`undefined`, a function or a symbol is no result; with no console output either the text is `(no output)`. Serialization
 never fails: a reference to an enclosing object becomes `"[Circular]"`, a
 `BigInt` its decimal string, a `Map` an object (an array of pairs when a key is
 not a string), a `Set` an array, an `Error` `{name, message, stack, code?,

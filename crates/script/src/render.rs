@@ -3,11 +3,14 @@
 //! Indented JSON quotes every key and escapes every newline and quote inside
 //! strings, so a returned `{ output }` of a 200-line command costs the model
 //! the text plus an escape per line, on one unreadable line. This writes the
-//! same value as YAML-like text instead: keys bare, nested values indented,
-//! multi-line strings as `|` blocks with their lines verbatim. Strings that
-//! would read as another type (`"42"`, `"true"`, `""`) or carry characters
-//! that would change the structure keep their JSON quotes, so the text stays
-//! unambiguous. It is for reading, not for parsing back.
+//! same value as YAML-like text instead: keys bare, nested values indented.
+//! Strings that would read as another type (`"42"`, `"true"`, `""`) or
+//! carry characters that would change the structure keep their JSON quotes, so
+//! the text stays unambiguous. It is for reading, not for parsing back.
+//!
+//! A multi-line string is shown between `<<<` and `>>>` lines exactly as it
+//! is, never indented: models copy file text out of a result into an edit, and
+//! a YAML `|` block's two spaces per level made that old text miss.
 use serde_json::Value;
 
 /// The value as text: scalars as JSON, containers as indented lines.
@@ -70,22 +73,42 @@ fn write_value(out: &mut String, value: &Value, indent: usize) {
             out.push('\n');
             write_list(out, items, indent + 2);
         }
-        Value::String(text) if text.contains('\n') => {
-            out.push_str(" |\n");
-            for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
-                if !line.is_empty() {
-                    push_indent(out, indent + 2);
-                    out.push_str(line);
-                }
-                out.push('\n');
-            }
-        }
+        Value::String(text) if text.contains('\n') => write_text(out, text),
         scalar => {
             out.push(' ');
             out.push_str(&inline(scalar).unwrap_or_else(|| block_inline(scalar)));
             out.push('\n');
         }
     }
+}
+
+/// A multi-line string, copyable byte for byte: ` <<<`, the text unchanged
+/// at column zero, then `>>>` on its own line. As in a heredoc, every text
+/// line ends with a newline; a text without a final newline closes with
+/// `>>> (no final newline)`. A text line starting with `>>>` lengthens both
+/// delimiters past it, so the closing line is the first that starts with as
+/// many `>` as the opening has `<`.
+fn write_text(out: &mut String, text: &str) {
+    let (body, final_newline) = match text.strip_suffix('\n') {
+        Some(body) => (body, true),
+        None => (text, false),
+    };
+    let longest = body
+        .split('\n')
+        .map(|line| line.bytes().take_while(|&b| b == b'>').count())
+        .max()
+        .unwrap_or(0);
+    let fence = 3.max(longest + 1);
+    out.push(' ');
+    out.extend(std::iter::repeat_n('<', fence));
+    out.push('\n');
+    out.push_str(body);
+    out.push('\n');
+    out.extend(std::iter::repeat_n('>', fence));
+    if !final_newline {
+        out.push_str(" (no final newline)");
+    }
+    out.push('\n');
 }
 
 /// A scalar on one line: bare when that cannot be misread, JSON otherwise.
@@ -146,7 +169,7 @@ mod tests {
         let value = json!({"ok": true, "exitCode": 0, "output": "a.rs\nb.rs\n"});
         assert_eq!(
             value_text(&value),
-            "ok: true\nexitCode: 0\noutput: |\n  a.rs\n  b.rs"
+            "ok: true\nexitCode: 0\noutput: <<<\na.rs\nb.rs\n>>>"
         );
     }
 
@@ -187,7 +210,93 @@ mod tests {
 
     #[test]
     fn blank_lines_inside_a_block_stay_blank() {
-        let value = json!({"text": "one\n\nthree"});
-        assert_eq!(value_text(&value), "text: |\n  one\n\n  three");
+        let value = json!({"text": "one\n\nthree\n"});
+        assert_eq!(value_text(&value), "text: <<<\none\n\nthree\n>>>");
+    }
+
+    /// The text between the delimiters of the first block in `rendered`,
+    /// read the way a model copies it.
+    fn block(rendered: &str) -> String {
+        let start = rendered.find("<<<").unwrap();
+        let fence = rendered[start..].bytes().take_while(|&b| b == b'<').count();
+        let body_start = start + fence + 1;
+        let close = ">".repeat(fence);
+        let mut body = String::new();
+        let mut final_newline = true;
+        for line in rendered[body_start..].split_inclusive('\n') {
+            let bare = line.strip_suffix('\n').unwrap_or(line);
+            if bare == close || bare == format!("{close} (no final newline)") {
+                final_newline = bare == close;
+                break;
+            }
+            body.push_str(line);
+        }
+        if !final_newline {
+            body.pop();
+        }
+        body
+    }
+
+    #[test]
+    fn nested_text_keeps_its_indentation_exactly() {
+        let source =
+            "fn main() {\n    let x = 1;\n\tif x > 0 {\n        println!(\"{x}\");  \n\t}\n}\n";
+        let value = json!({"files": {"src/main.rs": {"text": source, "lines": 6}}});
+        let rendered = value_text(&value);
+        assert_eq!(
+            rendered,
+            format!("files:\n  src/main.rs:\n    text: <<<\n{source}>>>\n    lines: 6")
+        );
+        assert_eq!(block(&rendered), source);
+        // Every indented line of the file is in the result as it is.
+        for line in source.lines() {
+            assert!(rendered.lines().any(|shown| shown == line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn list_items_hold_text_blocks() {
+        let value = json!(["  two spaces\nnone\n", {"stdout": "x\n", "stderr": ""}]);
+        assert_eq!(
+            value_text(&value),
+            "- <<<\n  two spaces\nnone\n>>>\n- stdout: <<<\nx\n>>>\n  stderr: \"\""
+        );
+    }
+
+    #[test]
+    fn a_missing_final_newline_is_marked() {
+        let value = json!({"text": "a\n  b"});
+        let rendered = value_text(&value);
+        assert_eq!(rendered, "text: <<<\na\n  b\n>>> (no final newline)");
+        assert_eq!(block(&rendered), "a\n  b");
+        let trailing = json!({"text": "a\n\n"});
+        assert_eq!(value_text(&trailing), "text: <<<\na\n\n>>>");
+        assert_eq!(block(&value_text(&trailing)), "a\n\n");
+    }
+
+    #[test]
+    fn carriage_returns_and_tabs_stay() {
+        let source = "a\r\n\tb\r\n";
+        let rendered = value_text(&json!({"text": source}));
+        assert_eq!(rendered, "text: <<<\na\r\n\tb\r\n>>>");
+        assert_eq!(block(&rendered), source);
+    }
+
+    #[test]
+    fn text_that_looks_like_a_delimiter_lengthens_it() {
+        let source = ">>>\n>>> (no final newline)\n<<<<<<< ours\n>>>>>>> theirs\n";
+        let rendered = value_text(&json!({"text": source, "next": 1}));
+        assert_eq!(
+            rendered,
+            format!("text: <<<<<<<<\n{source}>>>>>>>>\nnext: 1")
+        );
+        assert_eq!(block(&rendered), source);
+        let doctest = ">>> 1 + 1\n2";
+        let rendered = value_text(&json!({"text": doctest}));
+        assert_eq!(
+            rendered,
+            "text: <<<<\n>>> 1 + 1\n2\n>>>> (no final newline)"
+        );
+        assert_eq!(block(&rendered), doctest);
     }
 }
