@@ -2943,7 +2943,7 @@ struct Ui {
     /// and a count that lags it would be worse than none.
     tasks: Arc<dyn link::TaskView>,
     /// Display transitions have a session-long receiver, not an idle-only one.
-    task_rx: tokio::sync::mpsc::UnboundedReceiver<link::TaskNews>,
+    task_rx: tokio::sync::mpsc::UnboundedReceiver<pb::TaskUpdate>,
     /// How much of this round trip's tool batch has come back. Reset when the
     /// round trip's usage lands, which is the event that arrives just before
     /// its tools run.
@@ -3134,41 +3134,29 @@ impl Ui {
     /// move the status bar and nothing else — fifty of them would bury the
     /// conversation in bookkeeping about work the user already knows they
     /// started.
-    fn task_news(&mut self, news: link::TaskNews, screen: &mut dyn Screen) -> Result<()> {
+    fn task_news(&mut self, news: pb::TaskUpdate, screen: &mut dyn Screen) -> Result<()> {
         self.fold_task_news(news, screen.width().max(1))
     }
 
-    fn fold_task_news(&mut self, news: link::TaskNews, _width: usize) -> Result<()> {
-        let (update, result) = news;
-        let (id, tool) = (update.id, update.tool);
+    fn fold_task_news(&mut self, update: pb::TaskUpdate, _width: usize) -> Result<()> {
         let state = tasks::state_kind(update.state.as_known());
         if matches!(
             state,
-            bruh_proto::pb::TaskStateKind::Queued | bruh_proto::pb::TaskStateKind::Running
+            pb::TaskStateKind::Queued | pb::TaskStateKind::Running
         ) {
             return Ok(());
         }
         self.flush_streaming()?;
         self.conversation.break_section();
-        let failed = result.as_ref().is_some_and(|d| d.is_error);
+        let result = tasks::result(&update);
+        let (id, tool) = (update.id, update.tool);
+        let failed = result.as_ref().is_some_and(|result| result.is_error);
         let elapsed = result
             .as_ref()
-            .and_then(|done| done.elapsed)
+            .and_then(crate::result::elapsed)
             .or_else(|| self.tasks.elapsed(id));
         self.emit(vec![view::task_end(id, &tool, state, failed, elapsed)]);
-        if let Some(out) = result {
-            let item = bruh_core::Item::ToolResult {
-                id: id.to_string(),
-                output: out.text,
-                is_error: out.is_error,
-                presentation: out.presentation,
-                output_kind: out.output_kind,
-                metadata: out.metadata,
-                synthetic: None,
-                elapsed: out.elapsed,
-                images: Vec::new(),
-            };
-            let result = crate::result::bridge(&item);
+        if let Some(result) = result {
             let script = crate::scripts::run(String::new(), &result);
             let is_script = script.is_some();
             self.tool_transcript.outputs.push(Arc::new(outputs::Output {
@@ -7002,21 +6990,20 @@ mod tests {
         let mut rec = Recorder::new(80);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         ui.task_rx = rx;
-        tx.send((
-            bruh_proto::pb::TaskUpdate {
-                id: 1,
-                tool: "bash".into(),
-                state: bruh_proto::pb::TaskStateKind::Finished.into(),
-                elapsed_ms: Some(90_000),
-                has_result: true,
-                ..Default::default()
-            },
-            Some({
+        tx.send(bruh_proto::pb::TaskUpdate {
+            id: 1,
+            tool: "bash".into(),
+            state: bruh_proto::pb::TaskStateKind::Finished.into(),
+            elapsed_ms: Some(90_000),
+            has_result: true,
+            result: crate::result::sent(&{
                 let mut done = bruh_core::tool::Done::ok("built");
                 done.elapsed = Some(Duration::from_secs(90));
                 done
-            }),
-        ))
+            })
+            .into(),
+            ..Default::default()
+        })
         .unwrap();
 
         // The turn future can be ready before the renderer sees any of its
@@ -7053,17 +7040,15 @@ mod tests {
                 }
             };
             ui.event(delta(first), &mut rec).unwrap();
-            tx.send((
-                bruh_proto::pb::TaskUpdate {
-                    id: 1,
-                    tool: "bash".into(),
-                    state: bruh_proto::pb::TaskStateKind::Failed.into(),
-                    has_result: true,
-                    is_error: true,
-                    ..Default::default()
-                },
-                Some(bruh_core::tool::Done::err("exit 7")),
-            ))
+            tx.send(bruh_proto::pb::TaskUpdate {
+                id: 1,
+                tool: "bash".into(),
+                state: bruh_proto::pb::TaskStateKind::Failed.into(),
+                has_result: true,
+                is_error: true,
+                result: crate::result::sent(&bruh_core::tool::Done::err("exit 7")).into(),
+                ..Default::default()
+            })
             .unwrap();
 
             assert!(!ui.task_news_ready());

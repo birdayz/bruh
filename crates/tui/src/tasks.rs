@@ -18,6 +18,24 @@ pub(crate) fn state_kind(known: Option<State>) -> State {
     }
 }
 
+/// A finished task's result: the update's own, timed as the task was when it
+/// carries no time of its own; from an older host, only whether it failed and
+/// its presentation.
+pub(crate) fn result(update: &bruh_proto::pb::TaskUpdate) -> Option<bruh_proto::pb::ToolResult> {
+    let mut result = match update.result.as_option() {
+        Some(result) => result.clone(),
+        None if update.has_result => bruh_proto::pb::ToolResult {
+            is_error: update.is_error,
+            presentation_json: update.presentation_json.clone(),
+            ..Default::default()
+        },
+        None => return None,
+    };
+    result.id = update.id.to_string();
+    result.elapsed_ms = result.elapsed_ms.or(update.elapsed_ms);
+    Some(result)
+}
+
 fn open(task: &Listing) -> bool {
     matches!(
         state_kind(task.state.as_known()),

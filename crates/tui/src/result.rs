@@ -103,19 +103,6 @@ pub fn effects(result: &pb::ToolResult) -> Effects {
     effects
 }
 
-/// A result the terminal still holds as core's item, as the host sends it.
-///
-/// stage-3 bridge: removed when the transcript carries `pb::Entry`. It is the
-/// host's own conversion, so what the terminal renders from it is what it
-/// renders from the wire.
-pub(crate) fn bridge(item: &bruh_core::Item) -> pb::ToolResult {
-    // stage-3 bridge
-    match bruh_web::proto_conv::item_to_entry(item).kind {
-        Some(pb::__buffa::oneof::entry::Kind::ToolResult(result)) => *result,
-        _ => pb::ToolResult::default(),
-    }
-}
-
 /// `done` as the host sends it, for tests that hold a core result.
 #[cfg(test)]
 pub(crate) fn sent(done: &bruh_core::tool::Done) -> pb::ToolResult {

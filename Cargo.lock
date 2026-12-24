@@ -1183,7 +1183,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
- "bruh-browser",
  "bruh-core",
  "bruh-md",
  "bruh-proto",

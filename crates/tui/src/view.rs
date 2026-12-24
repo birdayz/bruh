@@ -5548,9 +5548,13 @@ pub fn queued_from(
 }
 
 pub fn queued(text: &str, width: usize) -> Line<'static> {
-    // A browser activity block is data for the model, not lines of the message.
-    let (text, _) = bruh_browser::live::split_activity(text);
-    let text = display_input(&text);
+    // A browser activity block is data for the model, not lines of the
+    // message (the block `<bruh-browser-activity>` the host appends).
+    let text = text
+        .rsplit_once("\n\n<bruh-browser-activity>\n")
+        .filter(|(_, block)| block.contains("\n</bruh-browser-activity>\n"))
+        .map_or(text, |(body, _)| body);
+    let text = display_input(text);
     let mut lines = text.split('\n');
     let head = lines.next().unwrap_or("");
     let more = lines.count();

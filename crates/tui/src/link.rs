@@ -267,13 +267,6 @@ impl CommandSource for FixedCommands {
     }
 }
 
-/// A background task's transition, as the connection reports it.
-///
-/// stage-3 bridge: the lead renders pb::ToolResult. Until the transcript
-/// renders the protocol's tool result, a finished task's result also comes as
-/// core's `Done`, converted by the adapter from the update's `result`.
-pub type TaskNews = (pb::TaskUpdate, Option<bruh_core::tool::Done>);
-
 /// The root's operation table, as far as the status bar and the tasks panel
 /// read it.
 pub trait TaskView: Send + Sync {
@@ -537,7 +530,7 @@ pub struct Start {
     pub commands: Arc<dyn CommandSource>,
     pub tasks: Arc<dyn TaskView>,
     /// Background task transitions, for the whole session.
-    pub task_news: mpsc::UnboundedReceiver<TaskNews>,
+    pub task_news: mpsc::UnboundedReceiver<pb::TaskUpdate>,
     /// Replacement snapshots: after falling behind, reconnecting or a
     /// session switch.
     pub recoveries: Option<mpsc::UnboundedReceiver<Recovery>>,

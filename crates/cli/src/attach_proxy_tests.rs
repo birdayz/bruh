@@ -439,7 +439,7 @@ struct Attached {
     stream: WatchStream,
     news: mpsc::UnboundedReceiver<News>,
     tasks: TaskTx,
-    task_rx: mpsc::UnboundedReceiver<bruh_tui::link::TaskNews>,
+    task_rx: mpsc::UnboundedReceiver<pb::TaskUpdate>,
     recoveries: mpsc::UnboundedReceiver<bruh_tui::link::Recovery>,
     replayed: Vec<pb::Entry>,
 }
@@ -504,14 +504,11 @@ impl Attached {
         .await
         .expect("attached cache did not reach expected state");
     }
-    async fn task_event(
-        &mut self,
-        ready: impl Fn(&pb::TaskUpdate) -> bool,
-    ) -> bruh_tui::link::TaskNews {
+    async fn task_event(&mut self, ready: impl Fn(&pb::TaskUpdate) -> bool) -> pb::TaskUpdate {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 while let Ok(news) = self.task_rx.try_recv() {
-                    if ready(&news.0) {
+                    if ready(&news) {
                         return news;
                     }
                 }
@@ -878,7 +875,7 @@ async fn remote_commands_return_tables_only_to_the_caller_and_publish_committed_
     assert_eq!(output.message.as_deref(), Some("private reply"));
     assert_eq!(
         output.table.as_option(),
-        Some(&proto_conv::command_table_to_proto(&table()))
+        Some(&bruh_web::proto_conv::command_table_to_proto(&table()))
     );
     assert!(caller.link.prepare(":not-a-plugin").unwrap().is_none());
     assert!(
@@ -1045,10 +1042,10 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
         tokio::time::timeout(Duration::from_secs(60), work.started.notified())
             .await
             .unwrap();
-        let (queued, result) = attached
+        let queued = attached
             .task_event(|update| update.state.as_known() == Some(pb::TaskStateKind::Queued))
             .await;
-        assert!(result.is_none() && !queued.result.is_set());
+        assert!(!queued.result.is_set() && !queued.has_result);
         assert_eq!(queued.tool, "held_work");
         let task_id = queued.id;
         assert_eq!(attached.link.tally().running, 1);
@@ -1137,20 +1134,38 @@ async fn background_task_lifecycle_reaches_task_view_with_full_results_and_froze
             .elapsed(task_id)
             .expect("terminal task has elapsed time");
         assert_eq!(attached.link.tally().running, 0);
-        {
-            let (_, result) = completed;
-            if finish == "cancel" {
-                assert!(result.is_none());
-            } else {
-                let result = result.unwrap();
-                assert_eq!(result.text, done.text);
-                assert_eq!(result.output_kind, done.output_kind);
-                assert_eq!(result.metadata, done.metadata);
-                assert_eq!(result.presentation, done.presentation);
-                assert_eq!(result.is_error, done.is_error);
-                assert_eq!(result.elapsed, Some(elapsed));
-                assert_eq!(attached.link.tally().ready, 1);
-            }
+        if finish == "cancel" {
+            assert!(!completed.result.is_set());
+        } else {
+            let result = completed.result.as_option().unwrap();
+            // What the host sends for the tool's result, as it sends any.
+            let Some(EntryKind::ToolResult(sent)) =
+                bruh_web::proto_conv::item_to_entry(&Item::ToolResult {
+                    id: result.id.clone(),
+                    output: done.text.clone(),
+                    output_kind: done.output_kind,
+                    metadata: done.metadata.clone(),
+                    elapsed: None,
+                    is_error: done.is_error,
+                    presentation: done.presentation.clone(),
+                    synthetic: None,
+                    images: Vec::new(),
+                })
+                .kind
+            else {
+                panic!("a tool result entry")
+            };
+            assert_eq!(result.output, sent.output);
+            assert_eq!(result.output_kind, sent.output_kind);
+            assert_eq!(result.metadata_json, sent.metadata_json);
+            assert_eq!(result.presentation_json, sent.presentation_json);
+            assert_eq!(result.effects, sent.effects);
+            assert_eq!(result.is_error, sent.is_error);
+            assert_eq!(
+                result.elapsed_ms.or(completed.elapsed_ms),
+                Some(elapsed.as_millis() as u64)
+            );
+            assert_eq!(attached.link.tally().ready, 1);
         }
         tokio::time::sleep(Duration::from_millis(15)).await;
         assert_eq!(
@@ -1888,7 +1903,10 @@ mod projections {
         child_wire.inputs[1].reason = Some("cancelled before provider submission".into());
         child_expected.inputs[1].state = delivery::State::Discarded;
         child_expected.inputs[1].reason = Some("cancelled before provider submission".into());
-        assert_eq!(proto_conv::delivery_from_proto(&child_wire), child_expected);
+        assert_eq!(
+            bruh_web::proto_conv::delivery_from_proto(&child_wire),
+            child_expected
+        );
         fixture.change("worker", Change::Delivery(Box::new(child_wire.clone())));
         attached.next().await;
         assert_eq!(
@@ -1912,7 +1930,7 @@ mod projections {
             expected.inputs.drain(..3);
             wire.waits.clear();
             expected.waits.clear();
-            assert_eq!(proto_conv::delivery_from_proto(wire), *expected);
+            assert_eq!(bruh_web::proto_conv::delivery_from_proto(wire), *expected);
         }
         fixture.snapshot(snapshot(
             child,

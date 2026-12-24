@@ -21,7 +21,7 @@ use bruh_proto::client::{Channel, ConnectError, ErrorCode, Transport, WatchStrea
 use bruh_proto::pb;
 use bruh_proto::service::BruhServiceClient;
 use bruh_tui::link::{ActionKind, ConnectionState, Elsewhere, News, Reconnected, Root};
-use bruh_web::proto_conv;
+
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
@@ -30,7 +30,7 @@ use pb::__buffa::oneof::entry::Kind as EntryKind;
 use pb::__buffa::oneof::{agent_update::Change, watch_response::Update};
 use tokio::sync::{mpsc, watch};
 /// Where background task transitions go, for the terminal.
-type TaskTx = mpsc::UnboundedSender<bruh_tui::link::TaskNews>;
+type TaskTx = mpsc::UnboundedSender<pb::TaskUpdate>;
 
 use crate::Opts;
 
@@ -1830,9 +1830,7 @@ impl Link {
                     }
                 }
                 self.tasks.send_replace(());
-                // stage-3 bridge: the lead renders pb::ToolResult.
-                let done = proto_conv::task_result_from_proto(&task);
-                let _ = tasks.send((*task, done));
+                let _ = tasks.send(*task);
             }
             Update::TaskTally(tally) => {
                 self.state.lock().unwrap().tally = *tally;

@@ -344,7 +344,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         .as_option_mut()
         .unwrap()
         .actions
-        .push(proto_conv::pending_action_to_proto(&action));
+        .push(bruh_web::proto_conv::pending_action_to_proto(&action));
     target
         .inbox
         .as_option_mut()
@@ -352,7 +352,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
         .pending
         .push(pb::PendingInputItem {
             kind: Some(pb::__buffa::oneof::pending_input_item::Kind::Action(
-                Box::new(proto_conv::pending_action_to_proto(&action)),
+                Box::new(bruh_web::proto_conv::pending_action_to_proto(&action)),
             )),
             ..Default::default()
         });
@@ -399,7 +399,7 @@ async fn rebind_translates_all_generation_projections_and_keeps_resync_in_the_sa
     );
     link.apply_root(pb::AgentUpdate {
         change: Some(Change::Status(Box::new(pb::AgentStatus {
-            action_finished: proto_conv::action_finished_to_proto(
+            action_finished: bruh_web::proto_conv::action_finished_to_proto(
                 &action,
                 &Ok(bruh_core::action::Outcome::Name(Some("b named".into()))),
                 Duration::from_millis(10),

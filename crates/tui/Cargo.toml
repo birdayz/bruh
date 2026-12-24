@@ -11,13 +11,8 @@ bruh-proto.workspace = true
 # Unpacking a result's effects (`Any`s) and naming their types.
 buffa = "0.9"
 buffa-types = "0.9"
-# stage-3 bridge: removed when tool results render from the protocol.
-bruh-web.workspace = true
 bruh-md.workspace = true
 bruh-speech.workspace = true
-# Only `live::split_activity`: the transcript reads the human's browser steps
-# out of a message they went with (view.rs).
-bruh-browser.workspace = true
 
 anyhow.workspace = true
 serde_json.workspace = true
