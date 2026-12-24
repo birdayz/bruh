@@ -84,7 +84,10 @@ async fn project_schedules_run_script_reminders_and_report_turn_errors() {
         call(&server, anonymous).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    let runs = tokio::time::timeout(Duration::from_secs(12), async {
+    // Bounded only against a hang: three scheduled turns, claimed on a 1 s
+    // tick after a lock taken on a 5 s retry, took longer than 12 s at load
+    // ~80. The loop returns as soon as they settle.
+    let runs = tokio::time::timeout(Duration::from_secs(90), async {
         loop {
             let response = call(&server, request("GET", &path)).await;
             assert_eq!(response.status(), StatusCode::OK);
