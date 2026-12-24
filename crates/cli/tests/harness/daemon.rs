@@ -142,7 +142,7 @@ impl Daemon {
         cmd.env("LANG", "C.UTF-8");
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("NO_COLOR");
-        Pty::spawn(cmd, self.cols, self.rows).expect("pty")
+        Pty::spawn_draining(cmd, self.cols, self.rows).expect("pty")
     }
 
     /// The journals the daemon wrote.
