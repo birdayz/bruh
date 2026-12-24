@@ -926,11 +926,11 @@ impl crate::connect::bruh::web::v1::BruhService for Api {
                 }) {
                     *done = true;
                 }
-                // A browser's stream sends text in frames. An attached
-                // terminal's keeps every update's own sequence number, which
-                // it holds updates by.
+                // Text goes out in frames, to a browser and a terminal alike
+                // (`docs/specs/web.md`). A gathered delta carries its last
+                // part's sequence, which a terminal holds it by.
                 let next = match next {
-                    Some(next) if !local && is_delta(&next) => {
+                    Some(next) if is_delta(&next) => {
                         Some(coalesce(next, updates, conversation, held).await)
                     }
                     next => next,
