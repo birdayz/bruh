@@ -1072,7 +1072,7 @@ struct State {
     transcripts: HashMap<String, bruh_tui::link::AgentTranscript>,
     secrets: bruh_secrets::SecretState,
     /// The conversation's MCP servers, as Ctrl-M shows them.
-    mcp: Arc<[bruh_tui::McpRuntimeEntry]>,
+    mcp: Arc<[pb::McpServer]>,
     /// The remote computer each agent, the root included, is attached to.
     computers: HashMap<String, bruh_tui::computers::Attached>,
     /// The conversation's browsers as `Watch` last listed them, the root's
@@ -1204,8 +1204,8 @@ impl State {
             mcp: snapshot
                 .mcp
                 .as_option()
-                .map(|list| mcp_from_proto(&list.servers))
-                .unwrap_or_else(|| Arc::new([])),
+                .map(|list| list.servers.clone().into())
+                .unwrap_or_default(),
             computers: snapshot
                 .agents
                 .iter()
@@ -1888,13 +1888,13 @@ impl Link {
                 self.secrets.send_modify(|v| *v += 1);
             }
             Update::Mcp(list) => {
-                let servers = mcp_from_proto(&list.servers);
+                let servers: Arc<[pb::McpServer]> = list.servers.into();
                 let mut state = self.state.lock().unwrap();
                 for server in servers.iter() {
-                    if let bruh_tui::McpRuntimeState::Authorizing(Some(url)) = &server.state
+                    if let Some(url) = authorization_url(server)
                         && state.mcp_logins.remove(&server.id)
                     {
-                        let url = url.clone();
+                        let url = url.to_owned();
                         tokio::task::spawn_blocking(move || {
                             let _ = crate::open_browser(&url);
                         });
@@ -3280,9 +3280,17 @@ impl bruh_tui::BrowserView for Link {
 }
 
 impl Link {
-    fn mcp(&self) -> Arc<[bruh_tui::McpRuntimeEntry]> {
+    fn mcp(&self) -> Arc<[pb::McpServer]> {
         self.state.lock().unwrap().mcp.clone()
     }
+}
+
+/// The authorization URL of a server waiting for consent, when the daemon
+/// knows it.
+fn authorization_url(server: &pb::McpServer) -> Option<&str> {
+    (server.state.as_known() == Some(pb::McpServerState::MCP_SERVER_STATE_AUTHORIZING)
+        && !server.detail.is_empty())
+    .then_some(server.detail.as_str())
 }
 
 impl bruh_tui::McpControl for Link {
@@ -3290,33 +3298,11 @@ impl bruh_tui::McpControl for Link {
         &self,
         id: String,
         generation: u64,
-        action: bruh_tui::McpAction,
+        action: pb::McpAction,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        use bruh_tui::McpAction;
-        let wire = match action {
-            // The browser opens where the human is: on this terminal's machine.
-            McpAction::OpenBrowser(url) => {
-                let current = self.mcp().iter().any(|server| {
-                    server.id == id
-                        && server.generation == generation
-                        && matches!(&server.state, bruh_tui::McpRuntimeState::Authorizing(Some(current)) if current == &url)
-                });
-                return Box::pin(async move {
-                    if !current {
-                        bail!("Authorization link is no longer current");
-                    }
-                    tokio::task::spawn_blocking(move || crate::open_browser(&url)).await?
-                });
-            }
-            McpAction::Authenticate => {
-                self.state.lock().unwrap().mcp_logins.insert(id.clone());
-                pb::McpAction::MCP_ACTION_AUTHENTICATE
-            }
-            McpAction::Reconnect => pb::McpAction::MCP_ACTION_RECONNECT,
-            McpAction::CancelAuthorization => pb::McpAction::MCP_ACTION_CANCEL_AUTHORIZATION,
-            McpAction::Enable => pb::McpAction::MCP_ACTION_ENABLE,
-            McpAction::Disable => pb::McpAction::MCP_ACTION_DISABLE,
-        };
+        if action == pb::McpAction::MCP_ACTION_AUTHENTICATE {
+            self.state.lock().unwrap().mcp_logins.insert(id.clone());
+        }
         let client = self.client.clone();
         let conversation_id = self.id();
         self.later(async move {
@@ -3325,11 +3311,31 @@ impl bruh_tui::McpControl for Link {
                     conversation_id,
                     server_id: id,
                     generation,
-                    action: wire.into(),
+                    action: action.into(),
                     ..Default::default()
                 })
                 .await
                 .map(|_| ())
+        })
+    }
+
+    // The browser opens where the human is: on this terminal's machine.
+    fn open_authorization(
+        &self,
+        id: String,
+        generation: u64,
+        url: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        let current = self.mcp().iter().any(|server| {
+            server.id == id
+                && server.generation == generation
+                && authorization_url(server) == Some(url.as_str())
+        });
+        Box::pin(async move {
+            if !current {
+                bail!("Authorization link is no longer current");
+            }
+            tokio::task::spawn_blocking(move || crate::open_browser(&url)).await?
         })
     }
 }
@@ -3349,48 +3355,6 @@ fn attached_from_proto(status: &pb::AgentStatus) -> Option<bruh_tui::computers::
             _ => Connection::Disconnected,
         },
     })
-}
-
-fn mcp_from_proto(servers: &[pb::McpServer]) -> Arc<[bruh_tui::McpRuntimeEntry]> {
-    use bruh_tui::McpRuntimeState as S;
-    servers
-        .iter()
-        .map(|server| {
-            let detail = server.detail.clone();
-            bruh_tui::McpRuntimeEntry {
-                id: server.id.clone(),
-                generation: server.generation,
-                tools: server.tools as usize,
-                catalog: server
-                    .catalog
-                    .iter()
-                    .map(|tool| bruh_tui::McpToolInfo {
-                        name: tool.name.clone(),
-                        description: tool.description.clone(),
-                        input_schema: tool.input_schema.clone(),
-                        output_schema: tool.output_schema.clone(),
-                    })
-                    .collect(),
-                authenticated: server.authenticated,
-                state: match server.state.as_known() {
-                    Some(pb::McpServerState::MCP_SERVER_STATE_READY) => S::Ready,
-                    Some(pb::McpServerState::MCP_SERVER_STATE_DEGRADED) => S::Degraded(detail),
-                    Some(pb::McpServerState::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED) => {
-                        S::AuthorizationRequired(detail)
-                    }
-                    Some(pb::McpServerState::MCP_SERVER_STATE_AUTHORIZING) => {
-                        S::Authorizing((!detail.is_empty()).then_some(detail))
-                    }
-                    Some(pb::McpServerState::MCP_SERVER_STATE_DISABLED) => S::Disabled,
-                    _ => S::Applying,
-                },
-                transport: server.transport.clone(),
-                endpoint: server.endpoint.clone(),
-                config_location: server.config_location.clone(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .into()
 }
 
 impl bruh_tui::SecretControl for Link {

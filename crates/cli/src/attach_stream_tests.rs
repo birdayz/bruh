@@ -2671,7 +2671,7 @@ async fn watch_secrets_updates_state_and_secret_control_forwards_rpcs() {
 
 #[tokio::test]
 async fn watch_keeps_mcp_servers_current_and_mcp_control_forwards_rpcs() {
-    use bruh_tui::{McpAction, McpControl as _, McpRuntimeState};
+    use bruh_tui::McpControl as _;
 
     let service = Arc::new(Controlled::default());
     let watch_tx = service.watch_channel();
@@ -2710,9 +2710,10 @@ async fn watch_keeps_mcp_servers_current_and_mcp_control_forwards_rpcs() {
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].tools, 3);
     assert_eq!(
-        shown[0].state,
-        McpRuntimeState::AuthorizationRequired("sign in".into())
+        shown[0].state.as_known(),
+        Some(pb::McpServerState::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED)
     );
+    assert_eq!(shown[0].detail, "sign in");
 
     let (task_tx, _task_rx) = bruh_core::event::channel();
     let pump_link = link.clone();
@@ -2736,21 +2737,21 @@ async fn watch_keeps_mcp_servers_current_and_mcp_control_forwards_rpcs() {
         }
     })
     .await;
-    assert_eq!(link.mcp()[0].state, McpRuntimeState::Authorizing(None));
+    assert_eq!(
+        link.mcp()[0].state.as_known(),
+        Some(pb::McpServerState::MCP_SERVER_STATE_AUTHORIZING)
+    );
+    assert_eq!(link.mcp()[0].detail, "");
 
-    link.action("files".into(), 2, McpAction::Reconnect)
+    link.action("files".into(), 2, pb::McpAction::MCP_ACTION_RECONNECT)
         .await
         .unwrap();
-    link.action("files".into(), 2, McpAction::Disable)
+    link.action("files".into(), 2, pb::McpAction::MCP_ACTION_DISABLE)
         .await
         .unwrap();
     // A link the daemon no longer shows is not opened.
     let stale = link
-        .action(
-            "files".into(),
-            2,
-            McpAction::OpenBrowser("https://login.example/old".into()),
-        )
+        .open_authorization("files".into(), 2, "https://login.example/old".into())
         .await
         .unwrap_err();
     assert!(stale.to_string().contains("no longer current"));

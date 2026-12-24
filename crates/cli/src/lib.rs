@@ -949,77 +949,86 @@ fn mcp_runtime_view(
     snapshot: &bruh_mcp::RuntimeSnapshot,
     config: &bruh_config::Config,
     path: &Path,
-) -> Arc<[bruh_tui::McpRuntimeEntry]> {
+) -> Arc<[bruh_proto::pb::McpServer]> {
+    use bruh_proto::pb;
+    use pb::McpServerState as S;
     snapshot
         .servers
         .iter()
-        .map(|server| bruh_tui::McpRuntimeEntry {
-            id: server.id.clone(),
-            generation: server.generation,
-            tools: match server.state {
-                bruh_mcp::ApplyState::Ready { tools, .. } => tools,
-                _ => 0,
-            },
-            catalog: match &server.state {
-                bruh_mcp::ApplyState::Ready { catalog, .. } => {
-                    let prefix = format!("{}.", server.id);
-                    catalog
-                        .iter()
-                        .map(|tool| bruh_tui::McpToolInfo {
-                            name: tool
-                                .name
-                                .strip_prefix(&prefix)
-                                .unwrap_or(&tool.name)
-                                .to_string(),
-                            description: tool.description.clone(),
-                            input_schema: pretty_json(&tool.input_schema),
-                            output_schema: tool.output_schema.as_ref().map(pretty_json),
-                        })
-                        .collect()
-                }
-                _ => Vec::new(),
-            },
-            authenticated: matches!(
-                server.state,
-                bruh_mcp::ApplyState::Ready {
-                    authenticated: true,
-                    ..
-                }
-            ),
-            transport: config
-                .mcp
-                .servers
-                .get(&server.id)
-                .and_then(|s| s.http.as_ref())
-                .map_or("stdio", |h| match h.transport {
-                    bruh_config::HttpMcpTransport::Sse => "HTTP+SSE",
-                    _ => "HTTP",
-                })
-                .into(),
-            endpoint: config
-                .mcp
-                .servers
-                .get(&server.id)
-                .and_then(|s| s.http.as_ref())
-                .map(|h| h.url.clone()),
-            config_location: path.display().to_string(),
-            state: match &server.state {
-                bruh_mcp::ApplyState::Applying => bruh_tui::McpRuntimeState::Applying,
-                bruh_mcp::ApplyState::Ready { .. } => bruh_tui::McpRuntimeState::Ready,
+        .map(|server| {
+            let (state, detail) = match &server.state {
+                bruh_mcp::ApplyState::Applying => (S::MCP_SERVER_STATE_APPLYING, String::new()),
+                bruh_mcp::ApplyState::Ready { .. } => (S::MCP_SERVER_STATE_READY, String::new()),
                 bruh_mcp::ApplyState::AuthorizationRequired { summary } => {
-                    bruh_tui::McpRuntimeState::AuthorizationRequired(summary.clone())
+                    (S::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED, summary.clone())
                 }
-                bruh_mcp::ApplyState::Authorizing { url } => {
-                    bruh_tui::McpRuntimeState::Authorizing(url.clone())
-                }
-                bruh_mcp::ApplyState::Disabled => bruh_tui::McpRuntimeState::Disabled,
+                bruh_mcp::ApplyState::Authorizing { url } => (
+                    S::MCP_SERVER_STATE_AUTHORIZING,
+                    url.clone().unwrap_or_default(),
+                ),
+                bruh_mcp::ApplyState::Disabled => (S::MCP_SERVER_STATE_DISABLED, String::new()),
                 bruh_mcp::ApplyState::Degraded { summary } => {
-                    bruh_tui::McpRuntimeState::Degraded(summary.clone())
+                    (S::MCP_SERVER_STATE_DEGRADED, summary.clone())
                 }
-                bruh_mcp::ApplyState::Closed => {
-                    bruh_tui::McpRuntimeState::Degraded("closed".into())
-                }
-            },
+                bruh_mcp::ApplyState::Closed => (S::MCP_SERVER_STATE_DEGRADED, "closed".into()),
+            };
+            pb::McpServer {
+                id: server.id.clone(),
+                generation: server.generation,
+                tools: match server.state {
+                    bruh_mcp::ApplyState::Ready { tools, .. } => {
+                        u32::try_from(tools).unwrap_or(u32::MAX)
+                    }
+                    _ => 0,
+                },
+                catalog: match &server.state {
+                    bruh_mcp::ApplyState::Ready { catalog, .. } => {
+                        let prefix = format!("{}.", server.id);
+                        catalog
+                            .iter()
+                            .map(|tool| pb::McpTool {
+                                name: tool
+                                    .name
+                                    .strip_prefix(&prefix)
+                                    .unwrap_or(&tool.name)
+                                    .to_string(),
+                                description: tool.description.clone(),
+                                input_schema: pretty_json(&tool.input_schema),
+                                output_schema: tool.output_schema.as_ref().map(pretty_json),
+                                ..Default::default()
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                },
+                authenticated: matches!(
+                    server.state,
+                    bruh_mcp::ApplyState::Ready {
+                        authenticated: true,
+                        ..
+                    }
+                ),
+                transport: config
+                    .mcp
+                    .servers
+                    .get(&server.id)
+                    .and_then(|s| s.http.as_ref())
+                    .map_or("stdio", |h| match h.transport {
+                        bruh_config::HttpMcpTransport::Sse => "HTTP+SSE",
+                        _ => "HTTP",
+                    })
+                    .into(),
+                endpoint: config
+                    .mcp
+                    .servers
+                    .get(&server.id)
+                    .and_then(|s| s.http.as_ref())
+                    .map(|h| h.url.clone()),
+                config_location: path.display().to_string(),
+                state: state.into(),
+                detail,
+                ..Default::default()
+            }
         })
         .collect::<Vec<_>>()
         .into()
@@ -1029,47 +1038,44 @@ struct McpManagement {
     runtime: bruh_mcp::RuntimeHandle,
     path: PathBuf,
 }
-impl bruh_tui::McpControl for McpManagement {
+impl McpManagement {
+    /// Run `action` on server `id` as it was at `generation`.
     fn action(
         &self,
         id: String,
         generation: u64,
-        action: bruh_tui::McpAction,
+        action: bruh_proto::pb::McpAction,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
+        use bruh_proto::pb::McpAction;
         let runtime = self.runtime.clone();
         let path = self.path.clone();
         Box::pin(async move {
-            use bruh_tui::McpAction;
             let snapshot = runtime.current();
-            let server = snapshot
+            if !snapshot
                 .servers
                 .iter()
-                .find(|s| s.id == id && s.generation == generation)
-                .ok_or_else(|| anyhow::anyhow!("MCP selection changed; select it again"))?;
-            match action {
-                McpAction::Enable | McpAction::Disable => {
+                .any(|s| s.id == id && s.generation == generation)
+            {
+                bail!("MCP selection changed; select it again");
+            }
+            let action = match action {
+                McpAction::MCP_ACTION_ENABLE | McpAction::MCP_ACTION_DISABLE => {
                     tokio::task::spawn_blocking(move || {
-                        bruh_config::save_mcp_enabled(&path, &id, action == McpAction::Enable)
+                        bruh_config::save_mcp_enabled(
+                            &path,
+                            &id,
+                            action == McpAction::MCP_ACTION_ENABLE,
+                        )
                     })
                     .await??;
+                    return Ok(());
                 }
-                McpAction::OpenBrowser(url) => {
-                    if !matches!(&server.state, bruh_mcp::ApplyState::Authorizing { url: Some(current) } if current == &url)
-                    {
-                        bail!("Authorization link is no longer current");
-                    }
-                    tokio::task::spawn_blocking(move || open_browser(&url)).await??;
-                }
-                action => {
-                    let action = match action {
-                        McpAction::Authenticate => bruh_mcp::Action::Authenticate,
-                        McpAction::Reconnect => bruh_mcp::Action::Reconnect,
-                        McpAction::CancelAuthorization => bruh_mcp::Action::CancelAuthorization,
-                        _ => unreachable!(),
-                    };
-                    runtime.request(&id, generation, action)?;
-                }
-            }
+                McpAction::MCP_ACTION_AUTHENTICATE => bruh_mcp::Action::Authenticate,
+                McpAction::MCP_ACTION_RECONNECT => bruh_mcp::Action::Reconnect,
+                McpAction::MCP_ACTION_CANCEL_AUTHORIZATION => bruh_mcp::Action::CancelAuthorization,
+                McpAction::MCP_ACTION_UNSPECIFIED => bail!("unknown MCP action"),
+            };
+            runtime.request(&id, generation, action)?;
             Ok(())
         })
     }
@@ -2736,6 +2742,7 @@ mod browser_profile_tests {
                 name: "example".into(),
                 path: "/fixture/profile with spaces".into(),
                 in_use: true,
+                ..Default::default()
             }])
         }
         fn select(&self, source: &str) -> Result<String> {

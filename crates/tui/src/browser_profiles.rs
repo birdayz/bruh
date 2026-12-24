@@ -1,6 +1,7 @@
 //! Explicit browser credential-source selection; browser I/O belongs to the frontend.
 use crate::panel;
 use anyhow::Result;
+use bruh_proto::pb;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
@@ -150,6 +151,7 @@ mod tests {
                     name: "same label".into(),
                     path: "/profiles/second profile".into(),
                     in_use: false,
+                    ..Default::default()
                 },
             ])
         }

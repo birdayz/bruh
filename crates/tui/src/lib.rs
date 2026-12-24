@@ -971,61 +971,29 @@ pub use bruh_core::provider::ProviderLogin;
 pub use browser_profiles::BrowserProfile;
 pub use browser_view::BrowserView;
 
-/// Frontend-neutral projection of one configured MCP server's current runtime.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpRuntimeEntry {
-    pub id: String,
-    pub generation: u64,
-    pub tools: usize,
-    pub catalog: Vec<McpToolInfo>,
-    pub authenticated: bool,
-    pub state: McpRuntimeState,
-    pub transport: String,
-    pub endpoint: Option<String>,
-    pub config_location: String,
-}
-
-/// One tool a server currently offers, named as the server does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpToolInfo {
-    pub name: String,
-    pub description: String,
-    pub input_schema: String,
-    pub output_schema: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpRuntimeState {
-    Applying,
-    Ready,
-    Degraded(String),
-    AuthorizationRequired(String),
-    Authorizing(Option<String>),
-    Disabled,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpAction {
-    Authenticate,
-    Reconnect,
-    CancelAuthorization,
-    Enable,
-    Disable,
-    OpenBrowser(String),
-}
-
+/// Ctrl-M's actions on the conversation's MCP servers.
 pub trait McpControl: Send + Sync {
+    /// Run `action` on server `id` as it was at `generation`, where it runs.
     fn action(
         &self,
         id: String,
         generation: u64,
-        action: McpAction,
+        action: bruh_proto::pb::McpAction,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+    /// Open server `id`'s authorization link `url` again, on this machine,
+    /// where the human is: refused once it is not the one shown for
+    /// `generation`.
+    fn open_authorization(
+        &self,
+        id: String,
+        generation: u64,
+        url: String,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 }
 
-/// Clone the immutable, precomputed runtime view. Called repeatedly while
-/// Ctrl-M is open; providers must not do I/O or reconciliation here.
-pub type McpRuntime = dyn Fn() -> std::sync::Arc<[McpRuntimeEntry]> + Send + Sync;
+/// Clone the conversation's MCP servers as last reported. Called repeatedly
+/// while Ctrl-M is open; providers must not do I/O or reconciliation here.
+pub type McpRuntime = dyn Fn() -> std::sync::Arc<[bruh_proto::pb::McpServer]> + Send + Sync;
 
 /// The `tui` scrollback settings, as the frontend applies them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3486,14 +3454,17 @@ impl Ui {
                 };
                 match panel.key(key, &entries) {
                     mcp::Outcome::Close => break,
-                    mcp::Outcome::Action(entry, action) => {
+                    mcp::Outcome::Action(entry, choice) => {
                         if pending.is_none() {
                             if let Some(control) = self.opts.mcp_control.clone() {
-                                pending = Some(tokio::spawn(control.action(
-                                    entry.id,
-                                    entry.generation,
-                                    action,
-                                )));
+                                pending = Some(tokio::spawn(match choice {
+                                    mcp::Choice::Run(action) => {
+                                        control.action(entry.id, entry.generation, action)
+                                    }
+                                    mcp::Choice::OpenLink(url) => {
+                                        control.open_authorization(entry.id, entry.generation, url)
+                                    }
+                                }));
                             } else {
                                 panel.notice =
                                     Some("MCP management is unavailable in this build".into());

@@ -466,7 +466,7 @@ impl CliFactory {
                 crate::mcp_runtime_view(snapshot, &current.value, &path)
                     .iter()
                     .map(|entry| {
-                        let mut server = mcp_server_to_proto(entry);
+                        let mut server = entry.clone();
                         server.config = current
                             .value
                             .mcp
@@ -928,19 +928,6 @@ impl bruh_web::McpServers for DaemonMcp {
         generation: u64,
         action: pb::McpAction,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-        use bruh_tui::McpControl;
-        let action = match action {
-            pb::McpAction::MCP_ACTION_AUTHENTICATE => bruh_tui::McpAction::Authenticate,
-            pb::McpAction::MCP_ACTION_RECONNECT => bruh_tui::McpAction::Reconnect,
-            pb::McpAction::MCP_ACTION_CANCEL_AUTHORIZATION => {
-                bruh_tui::McpAction::CancelAuthorization
-            }
-            pb::McpAction::MCP_ACTION_ENABLE => bruh_tui::McpAction::Enable,
-            pb::McpAction::MCP_ACTION_DISABLE => bruh_tui::McpAction::Disable,
-            pb::McpAction::MCP_ACTION_UNSPECIFIED => {
-                return Box::pin(async { bail!("unknown MCP action") });
-            }
-        };
         self.control.action(id, generation, action)
     }
 
@@ -1162,47 +1149,6 @@ fn mcp_config_from_proto(
         stdio,
         http,
     })
-}
-
-fn mcp_server_to_proto(entry: &bruh_tui::McpRuntimeEntry) -> pb::McpServer {
-    use bruh_tui::McpRuntimeState as S;
-    let (state, detail) = match &entry.state {
-        S::Applying => (pb::McpServerState::MCP_SERVER_STATE_APPLYING, String::new()),
-        S::Ready => (pb::McpServerState::MCP_SERVER_STATE_READY, String::new()),
-        S::Degraded(why) => (pb::McpServerState::MCP_SERVER_STATE_DEGRADED, why.clone()),
-        S::AuthorizationRequired(why) => (
-            pb::McpServerState::MCP_SERVER_STATE_AUTHORIZATION_REQUIRED,
-            why.clone(),
-        ),
-        S::Authorizing(url) => (
-            pb::McpServerState::MCP_SERVER_STATE_AUTHORIZING,
-            url.clone().unwrap_or_default(),
-        ),
-        S::Disabled => (pb::McpServerState::MCP_SERVER_STATE_DISABLED, String::new()),
-    };
-    pb::McpServer {
-        id: entry.id.clone(),
-        generation: entry.generation,
-        tools: u32::try_from(entry.tools).unwrap_or(u32::MAX),
-        catalog: entry
-            .catalog
-            .iter()
-            .map(|tool| pb::McpTool {
-                name: tool.name.clone(),
-                description: tool.description.clone(),
-                input_schema: tool.input_schema.clone(),
-                output_schema: tool.output_schema.clone(),
-                ..Default::default()
-            })
-            .collect(),
-        authenticated: entry.authenticated,
-        state: state.into(),
-        detail,
-        transport: entry.transport.clone(),
-        endpoint: entry.endpoint.clone(),
-        config_location: entry.config_location.clone(),
-        ..Default::default()
-    }
 }
 
 fn session_mcp(config: &bruh_config::Config, cwd: &std::path::Path) -> Result<bruh_config::Mcp> {
