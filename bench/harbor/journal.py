@@ -383,6 +383,78 @@ def _arguments(raw: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+# A doubled backslash before a character one backslash escapes in a regex,
+# jq or printf: what a model writes out of JSON/JavaScript habit. A script's
+# shell template reaches the shell as written (docs/specs/scripting.md,
+# "Commands keep their backslashes"), so inside single quotes the shell
+# passes both on: grep 'a\\|b' searches for a backslash.
+_DOUBLED_BACKSLASH = re.compile(r'(?<!\\)\\\\(?!\\)[().|dDwWsSbBntr$"+?*\[\]{}^/<>1-9]')
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
+
+
+def _single_quoted(command: str) -> list[str]:
+    """The shell's single-quoted strings in command, outside heredoc bodies
+    (whose text is another language's, where a doubled backslash can be meant)."""
+    out: list[str] = []
+    heredocs: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "\n" and heredocs:
+            i += 1
+            for word in heredocs:
+                while i < n:
+                    end = command.find("\n", i)
+                    end = n if end < 0 else end
+                    line, i = command[i:end], end + 1
+                    if line.strip() == word:
+                        break
+            heredocs = []
+        elif c == "\\":
+            i += 2
+        elif c == "'":
+            end = command.find("'", i + 1)
+            end = n if end < 0 else end
+            out.append(command[i + 1:end])
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while i < n and command[i] != '"':
+                i += 2 if command[i] == "\\" else 1
+            i += 1
+        elif command.startswith("<<", i) and not command.startswith("<<<", i) and (m := _HEREDOC.match(command, i)):
+            heredocs.append(m.group(2))
+            i = m.end()
+        else:
+            i += 1
+    return out
+
+
+def doubled_backslashes(command: str, source: str) -> list[str]:
+    """Doubled backslashes in command's single-quoted strings that the script's
+    source has as written: from a shell template (a string literal would have
+    needed four)."""
+    return [m.group(0) for text in _single_quoted(command)
+            for m in _DOUBLED_BACKSLASH.finditer(text)
+            if m.group(0) in source and m.group(0)[0] * 2 + m.group(0) not in source]
+
+
+def _bash_outcome(call: dict[str, Any]) -> str:
+    """`failed` (an error or nonzero exit), `empty` (no output) or `ok`."""
+    result = call.get("result")
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except json.JSONDecodeError:
+            pass
+    failed = bool(call.get("is_error"))
+    if isinstance(result, dict):
+        failed = failed or result.get("exitCode", 0) not in (0, None)
+        text = f"{result.get('stdout') or ''}{result.get('stderr') or ''}"
+    else:
+        text = re.sub(r"\((exit -?\d+, )?no output\)$", "", str(result or "").strip())
+    return "failed" if failed else "empty" if not text.strip() else "ok"
+
 def mechanisms(path: Path) -> dict[str, int]:
     """How the work was done, counted from one journal: the signals a harness
     change moves before pass rate or cost do.
@@ -410,11 +482,18 @@ def mechanisms(path: Path) -> dict[str, int]:
     Text blocks (`script`'s `text` parameter): `text_calls` the scripts that
     passed any, `text_blocks` how many, `text_missing` the scripts that failed
     reading a block they did not pass.
+
+    Doubled backslashes: `doubled_bs` the nested bash commands with a doubled
+    backslash in single quotes as the script's template wrote it
+    (doubled_backslashes), and of those `doubled_bs_failed` (an error or a
+    nonzero exit) and `doubled_bs_empty` (no output). A command that goes on
+    after the miss (`grep 'a\\|b' f; ls`) is neither.
     """
     counts = dict.fromkeys(("edits", "edit_failures", "rereads", "writes", "script_calls", "script_errors",
                             "result_bytes", "large_results", "cut_results", "spill_reads",
                             "poll_steps", "not_ready", "stubs", "string_syntax", "text_calls",
-                            "text_blocks", "text_missing"), 0)
+                            "text_blocks", "text_missing", "doubled_bs", "doubled_bs_failed",
+                            "doubled_bs_empty"), 0)
     counts.update({f"edit_fail_{k}": 0 for k in EDIT_FAILURES})
     counts.update({f"script_err_{k}": 0 for k in SCRIPT_ERRORS})
     names: dict[str, str] = {}
@@ -505,6 +584,11 @@ def mechanisms(path: Path) -> dict[str, int]:
                 elif name == "bash":
                     command = str(arguments.get("command", ""))
                     counts["spill_reads"] += _SPILL[0] in command
+                    if doubled_backslashes(command, sources.get(owner, "")):
+                        counts["doubled_bs"] += 1
+                        outcome = _bash_outcome(call)
+                        if outcome != "ok":
+                            counts[f"doubled_bs_{outcome}"] += 1
                     if _SHOW.search(command):
                         counts["rereads"] += sum(1 for p in edited_before if p.rsplit("/", 1)[-1] in command)
             counts["rereads"] += len(shown & edited_before)

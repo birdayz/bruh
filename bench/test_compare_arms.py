@@ -203,6 +203,33 @@ class Detail(unittest.TestCase):
         self.assertEqual((m["script_err_syntax"], m["string_syntax"]), (2, 1))
         self.assertEqual((m["text_calls"], m["text_blocks"], m["text_missing"]), (1, 2, 1))
 
+    def test_doubled_backslashes(self):
+        # Habit doubling in a template reaches the shell as written.
+        grep = r"grep -n 'a\\|b' f"
+        self.assertEqual(journal.doubled_backslashes(grep, f"bash(`{grep}`)"), [r"\\|"])
+        # Not in double quotes (the shell halves it), not in a heredoc body,
+        # not from a string literal (which needed four to get two).
+        quoted = r'grep "a\\.b" f'
+        self.assertEqual(journal.doubled_backslashes(quoted, f"bash(`{quoted}`)"), [])
+        heredoc = "python3 - <<'E'\nprint('a\\\\nb')\nE\nls"
+        self.assertEqual(journal.doubled_backslashes(heredoc, f"bash(`{heredoc}`)"), [])
+        jq = r"jq '\\(.x)' f"
+        literal = r"bash('jq \'\\\\(.x)\' f')"
+        self.assertEqual(journal.doubled_backslashes(jq, literal), [])
+        sed = r"sed 's/\\./,/' f; ls"
+        printf = r"printf 'a\\n'"
+        m = self.count([
+            call("a", source=f"await bash(`{grep}`)"), usage(1),
+            *ran("a", [("bash", {"command": grep}, "(exit 1, no output)", True)]),
+            call("b", source=f"await bash(`{printf}`)"), usage(2),
+            *ran("b", [("bash", {"command": printf}, json.dumps({"exitCode": 0, "stdout": "", "stderr": ""}), False)]),
+            call("c", source=f"await bash(`{sed}`)"), usage(3),
+            *ran("c", [("bash", {"command": sed}, "a\nb", False)]),
+            call("d", source=f"await {literal}"), usage(4),
+            *ran("d", [("bash", {"command": jq}, "", False)]),
+        ])
+        self.assertEqual((m["doubled_bs"], m["doubled_bs_failed"], m["doubled_bs_empty"]), (3, 1, 1))
+
     def test_classes_are_counted_once(self):
         shape = "TypeError: edit: edits[0] must be { old, new } or [old, new]\n    at script.ts:2:1"
         m = self.count([
